@@ -48,7 +48,7 @@ func onlyInstalled(t *testing.T, hs ...core.Harness) {
 }
 
 // Without a model list confirmed by codex for this account, nothing is forced: the first
-// choice is "chosen by codex for this account", and /switch doesn't pin a guessed model.
+// choice is "chosen by codex for this account", and /fork codex doesn't pin a guessed model.
 func TestUnconfirmedModelListDoesNotForceAModel(t *testing.T) {
 	m, mgr := guardrailModel(t)
 	m.openNewTaskModal(false, "", t.TempDir())
@@ -69,17 +69,17 @@ func TestUnconfirmedModelListDoesNotForceAModel(t *testing.T) {
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	snap, _ := mgr.Snapshot(task.ID)
-	_, cmd := m.executeSlashCommand(snap, "switch", "codex")
+	_, cmd := m.executeSlashCommand(snap, "fork", "codex --shared")
 	if cmd == nil {
-		t.Fatalf("/switch started nothing, toast %q", m.toast)
+		t.Fatalf("/fork codex started nothing, toast %q", m.toast)
 	}
 	m.Update(cmd())
 	snap, _ = mgr.Snapshot(m.activeTaskID)
 	if snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Model != "" {
-		t.Fatalf("switch with an unconfirmed list must not pin a model: harness=%s model=%q", snap.Task.ActiveHarness, snap.Task.Model)
+		t.Fatalf("a fork with an unconfirmed list must not pin a model: harness=%s model=%q", snap.Task.ActiveHarness, snap.Task.Model)
 	}
 	if !strings.Contains(m.toast, "chosen by codex") {
-		t.Fatalf("switch toast should say codex picks the model, got %q", m.toast)
+		t.Fatalf("fork toast should say codex picks the model, got %q", m.toast)
 	}
 }
 
@@ -108,10 +108,10 @@ func TestMissingHarnessIsLabelledAndRefused(t *testing.T) {
 	m.mode = modeChat
 	m.setActiveTask(task.ID)
 	snap, _ := mgr.Snapshot(task.ID)
-	m.executeSlashCommand(snap, "switch", "agy")
+	m.executeSlashCommand(snap, "fork", "agy")
 	snap, _ = mgr.Snapshot(task.ID)
 	if snap.Task.ActiveHarness != core.HarnessCodex || !strings.Contains(m.toast, "agy isn't installed") {
-		t.Fatalf("/switch to a missing harness must be refused: harness=%s toast=%q", snap.Task.ActiveHarness, m.toast)
+		t.Fatalf("/fork to a missing harness must be refused: harness=%s toast=%q", snap.Task.ActiveHarness, m.toast)
 	}
 }
 

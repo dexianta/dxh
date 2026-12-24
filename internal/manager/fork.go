@@ -120,8 +120,8 @@ type ForkRequest struct {
 	LaunchEnv []string `json:"-"`
 }
 
-// ContinueOnRequest is the fork behind /switch: a new session on harness in the same folder,
-// carrying the source's conversation. A session keeps one harness for life, since each harness
+// ContinueOnRequest is the phone's "Fork to": a new session on harness in the same folder,
+// carrying the source's conversation (/fork <harness> --shared). A session keeps one harness for life, since each harness
 // keeps its own history: moving one to another is a new conversation that starts from a summary.
 func ContinueOnRequest(sourceTaskID string, harness core.Harness) ForkRequest {
 	return ForkRequest{SourceTaskID: sourceTaskID, Harness: harness, CarryContext: true}
@@ -924,8 +924,8 @@ func DefaultForkName(sourceName, sourceCwd string, harness core.Harness) string 
 }
 
 // hydrateSparseTimeline swaps a sparse in-memory timeline for the native transcript's
-// history when the transcript holds more conversation turns. After /switch the native
-// session only covers the latest harness, so memory wins whenever it has more.
+// history when the transcript holds more conversation turns. After a /compact the native
+// session only covers the latest thread, so memory wins whenever it has more.
 func hydrateSparseTimeline(ctx context.Context, h core.Harness, nativeID, cwd string, mem []TimelineItem) []TimelineItem {
 	have := countConversationTurns(mem)
 	if nativeID == "" || have >= forkHydrateBelowTurns {

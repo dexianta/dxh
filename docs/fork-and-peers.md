@@ -29,7 +29,7 @@ Core principles:
 | --- | --- | --- |
 | `/new` | `n` | Start a blank session from scratch |
 | `/fork` | `f` | Branch the current session (context + working-tree snapshot) locally or to `@<peer>` |
-| `/switch` | `s` | Continue on another harness: `/fork --harness <h> --shared` under a short name. A session never changes harness |
+| `/fork <harness> --shared` | — | Continue on another harness in the same folder. A session never changes harness (this replaced `/switch`) |
 | `/park` | — | Distill the current session into a saved Markdown brief |
 | `/peer` | — | Register, inspect, share, and manage peer `dxh` instances |
 
@@ -49,7 +49,7 @@ Core principles:
     - **Harness / Model / Effort / Permission mode:** inherit from current session or override
     - **Instruction:** optional prompt sent immediately to the forked session
 - **Quick slash form (unambiguous flags):**
-  - `/fork [@peer [--isolated|--existing <path>|--new-dir <path>]] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]` — `@peer` alone uses the default destination above
+  - `/fork [@peer [--isolated|--existing <path>|--new-dir <path>]] [agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]` — `@peer` alone uses the default destination above; a harness name as the first word is `--harness <h>` (`--` before it keeps it in the prompt)
   - Keep `/parallel [agy|codex|claude] [name]` as a backwards-compatible alias so existing callers/Muscle memory don't break.
 - **Garbage collection:** `/fork gc [--force]` prunes deleted/orphaned worktrees under `~/.dxh/worktrees/`, legacy `<repo>/.dxh/worktrees/`, and legacy `~/.dxh/repos/*/worktrees/` (`git worktree remove` + `git worktree prune`), removes locked worktrees with `-f -f` when forced (or locked-initializing leftovers), and deletes the `dxh/fork-*` branch of every worktree it removes. "Orphaned" means no active/unarchived task references it AND it has no uncommitted changes and no commits unmerged/unpulled elsewhere (unless `--force` is passed). `KillTask` can offer cleanup when the fork is clean.
 

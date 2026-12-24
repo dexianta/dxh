@@ -26,7 +26,7 @@ func NewDispatcher(b Backend) *Dispatcher { return &Dispatcher{b: b} }
 
 // retiredMethods are methods older windows still call, and what to tell their user.
 var retiredMethods = map[string]string{
-	"SwitchHarness": "this window runs an older dxh: /reload it, then /switch opens a new session on the other harness",
+	"SwitchHarness": "this window runs an older dxh: /reload it, then /fork <harness> --shared continues on another harness",
 }
 
 // Handle decodes call's arguments, invokes the named Backend method with ctx for any

@@ -27,7 +27,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/note", Body: "save a folder-linked idea without interrupting the agent", IsCmd: true},
 	{Trigger: "/model", Body: "switch model & thinking tier mid-session", IsCmd: true},
 	{Trigger: "/permission", Body: "tune per-provider permissions, sandbox & safety guard", IsCmd: true},
-	{Trigger: "/switch", Body: "continue in a new agy, codex, or claude session", IsCmd: true},
+	{Trigger: "/fork codex", Body: "continue on another harness in a new session (--shared stays in this folder)", IsCmd: true},
 	{Trigger: "/copy", Body: "copy the last reply (or /copy code) to clipboard", IsCmd: true},
 	{Trigger: "/find", Body: "search messages inside the current conversation", IsCmd: true},
 	{Trigger: "/diff", Body: "inspect uncommitted git changes & file hunks inline", IsCmd: true},

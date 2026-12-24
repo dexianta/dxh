@@ -316,7 +316,7 @@ func writeTestPNG(t *testing.T, path string, n int) []byte {
 }
 
 // TestUnifiedRemoteHost_SwitchDiffNewModelPark verifies the marquee features that were
-// previously impossible or split on remote hosts: /switch, /diff, /new, /model, /park,
+// previously impossible or split on remote hosts: /fork, /diff, /new, /model, /park,
 // /note, /rename, /compact, /kill, and window-local /theme + /pixel.
 func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -358,12 +358,12 @@ func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 		t.Fatalf("expected attached to mini chat: onRemote=%v mode=%v active=%q", m.onRemoteHost(), m.mode, m.activeTaskID)
 	}
 
-	// 1. /switch codex opens a new codex session on the remote host and leaves this one alone.
-	typeUnifiedKeys(m, "/switch codex")
+	// 1. /fork codex --shared opens a new codex session on the remote host and leaves this one alone.
+	typeUnifiedKeys(m, "/fork codex --shared")
 	m.slashHidden = true
 	contCmd := pressUnifiedKey(m, tea.KeyEnter)
 	if contCmd == nil {
-		t.Fatalf("/switch started nothing, toast %q", m.toast)
+		t.Fatalf("/fork codex started nothing, toast %q", m.toast)
 	}
 	m.Update(contCmd())
 	if cont, ok := f.remoteMgr.SnapshotMeta(m.activeTaskID); !ok || m.activeTaskID == f.remoteTask.ID || cont.Task.ActiveHarness != core.HarnessCodex {

@@ -249,7 +249,7 @@ dxh skill install
 | | `←` / `t` | Focus the folder bar (type to fuzzy-filter, `*` to pin, `-` to archive) |
 | | `0`–`3` / `g` / `v` / `/` | Filter harness / cycle grouping / toggle Peek / search all sessions (`Enter` opens, `Esc` clears) |
 | | `B` / `A` / `Alt+T` | Toggle Brief pane / Ask Catalog / Topics view |
-| | `n` / `f` / `s` / `x` / `R` | New session / parallel child / continue on another harness / kill & archive / remote control |
+| | `n` / `f` / `x` / `R` | New session / fork / kill & archive / remote control |
 | | `Space` / `*` / `Alt+P` / `u` | Mark seen / pin / Parked & Notes / usage limits |
 | | `?` / `L` | Keys for this screen (`Tab` switches to messages) / message log |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw`/`/brief` card or return to Catalog |
@@ -280,8 +280,8 @@ Type `/` at the start of the composer to see available commands.
 - `/sub [agy|codex|claude] <prompt>` — spin off an inline side sub-agent (`Ctrl+G`; alias `/side`) with parent context without distracting the main thread
 - `/btw <question>` / `/brief [focus]` — ask an ephemeral side question or get an in-chat catch-up summary without adding to chat history
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
-- `/new` / `/parallel` / `/switch` — create sessions, spawn parallel children (with optional git worktrees), or continue in a new session on another harness (`/switch codex` is `/fork --harness codex --shared`)
-- `/fork [@peer [--isolated]] [--harness h] [--auto|--ask] [--no-context] [--shared] [prompt]` / `/fork pull @peer <id>` / `/fork gc` — fork into a new worktree locally or on a peer, pull remote work back, or clean up old fork worktrees
+- `/new` / `/parallel` — create sessions or spawn parallel children (with optional git worktrees)
+- `/fork [@peer [--isolated]] [agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]` / `/fork pull @peer <id>` / `/fork gc` — fork into a new worktree locally or on a peer, continue on another harness (`/fork codex`, plus `--shared` to stay in the same folder; a session never changes harness), pull remote work back, or clean up old fork worktrees
 - `/clear` — start a blank conversation with the same folder, harness, and model settings (previous session stays in Catalog)
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts

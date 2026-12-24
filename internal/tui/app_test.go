@@ -194,8 +194,8 @@ func TestTUIStartupCatalogAndShortcuts(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 	dropView := m.View()
 	assertLayoutFits(t, "chat-slash-dropdown-120x28", dropView, 120, 28)
-	if !strings.Contains(stripANSI(dropView), "/sessions") || !strings.Contains(stripANSI(dropView), "/switch") {
-		t.Fatalf("expected /sessions and /switch in slash dropdown:\n%s", stripANSI(dropView))
+	if !strings.Contains(stripANSI(dropView), "/sessions") || !strings.Contains(stripANSI(dropView), "/send") {
+		t.Fatalf("expected /sessions and /send in slash dropdown:\n%s", stripANSI(dropView))
 	}
 
 	// Type "/sidebar" + Enter toggles sidebar off.
@@ -466,14 +466,10 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 		t.Fatalf("expected attention badge preserved in narrow 80x24 header:\n%s", stripANSI(narrowView))
 	}
 
-	// New session & Switch harness modals
+	// New session modal
 	m.openNewTaskModal(false, "", "")
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
 	assertLayoutFits(t, "new-task-100x28", m.View(), 100, 28)
-
-	m.mode = modeSwitchHarness
-	m.switchTaskID = t1.ID
-	assertLayoutFits(t, "switch-harness-100x28", m.View(), 100, 28)
 }
 
 func TestCatalogUsesManagedSessionActivity(t *testing.T) {
@@ -1635,12 +1631,11 @@ func TestBelowComposerDrawersUpExitsBackUp(t *testing.T) {
 		t.Fatalf("expected Up at top of Model drawer to return to Chat, got %v", m.mode)
 	}
 
-	// 5. Single-row drawers (Switch Harness, Rename, Confirm Kill, Help): Up immediately goes back up to Chat.
+	// 5. Single-row drawers (Rename, Confirm Kill, Help): Up immediately goes back up to Chat.
 	for _, tc := range []struct {
 		name  string
 		setup func()
 	}{
-		{"switch", func() { m.prevMode = modeChat; m.mode = modeSwitchHarness }},
 		{"rename", func() { m.prevMode = modeChat; m.mode = modeRename; m.renameTaskID = task.ID }},
 		{"confirmKill", func() { m.prevMode = modeChat; m.mode = modeConfirmKill; m.killTaskID = task.ID }},
 		{"help", func() { m.prevMode = modeChat; m.mode = modeHelp }},

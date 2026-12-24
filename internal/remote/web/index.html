@@ -2522,7 +2522,7 @@ const mobileTheme = (() => {
     </div>
   </div>
   <div class="ctl-row">
-    <label for="ctrlHarness">Continue on</label>
+    <label for="ctrlHarness">Fork to</label>
     <select id="ctrlHarness">
       <option value="agy">agy</option>
       <option value="codex">codex</option>
@@ -3425,7 +3425,6 @@ const mobileTheme = (() => {
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
     { name: 'new', args: '[harness] [name]', desc: 'Create a new session', needsArgs: false },
-    { name: 'switch', args: '[agy|codex|claude]', desc: 'Continue on another harness, in a new session', needsArgs: false },
     { name: 'model', args: '[id] [effort]', desc: 'Set model & reasoning effort', needsArgs: false },
     { name: 'permission', args: '[auto|ask]', desc: 'Set tool approval mode', needsArgs: false },
     { name: 'auto', args: '', desc: 'Auto-approve guarded tool calls', needsArgs: false, hiddenWhenEmpty: true },
@@ -7715,7 +7714,7 @@ const mobileTheme = (() => {
     elSlashMenu.style.display = 'none';
     if (elBtnSlash) elBtnSlash.classList.remove('active');
     if (!cmd) return;
-    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'switch' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
       elInput.value = '/' + cmd.name + ' ';
       resizeComposerInput();
       updateComposerState();
@@ -10566,11 +10565,8 @@ const mobileTheme = (() => {
         case 'switch': {
           clearComposerInput();
           if (!state.task) { openDrawer(); return; }
-          if (/^(agy|codex|claude)$/i.test(arg)) {
-            sendWS({ type: 'switch_harness', req_id: nextReqId(), task_id: state.task.id, harness: arg.toLowerCase() });
-          } else {
-            openControls();
-          }
+          openControls();
+          showToast('/switch is now “Fork to” in Session controls');
           return;
         }
         case 'model': {

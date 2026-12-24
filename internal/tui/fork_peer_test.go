@@ -115,6 +115,22 @@ func TestParseForkArgs(t *testing.T) {
 	if p := parseForkArgs("@mini --isolated try it"); p.Err != "" || p.DestMode != "isolated" || p.Prompt != "try it" {
 		t.Fatalf("unexpected isolated dest parse: %+v", p)
 	}
+
+	// A harness name as the first word picks the harness, wherever the flags are.
+	for in, prompt := range map[string]string{
+		"codex": "", "codex fix the tests": "fix the tests", "codex --shared fix it": "fix it",
+		"--shared codex fix it": "fix it", "@mini codex fix it": "fix it", "codex claude's bug": "claude's bug",
+		"codex claude broke this": "claude broke this", "codex -- --shared is broken": "--shared is broken",
+	} {
+		if p := parseForkArgs(in); p.Err != "" || p.Harness != core.HarnessCodex || p.Prompt != prompt || p.SharedDir != (strings.Contains(in, "--shared") && !strings.Contains(in, "-- ")) {
+			t.Fatalf("/fork %s: %+v", in, p)
+		}
+	}
+	for _, in := range []string{"fix codex", "-- codex is broken"} {
+		if p := parseForkArgs(in); p.Harness != "" || !strings.Contains(p.Prompt, "codex") {
+			t.Fatalf("/fork %s: %+v", in, p)
+		}
+	}
 }
 
 func TestPeerCommandRequiresConfirmedLock(t *testing.T) {

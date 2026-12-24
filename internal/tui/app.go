@@ -35,7 +35,6 @@ const (
 	modeHelp
 	modeNewTask
 	modeRename
-	modeSwitchHarness
 	modeSelectModel
 	modeConfirmKill
 	modeParked
@@ -527,8 +526,6 @@ type Model struct {
 	renameBuf    []rune
 
 	// Switch harness modal state
-	switchTaskID string
-	switchIdx    int
 
 	// Model & effort modal state (/model)
 	modelTaskID    string
@@ -977,7 +974,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = tea.Batch(cmd, brief)
 	}
 	if _, isKey := msg.(tea.KeyMsg); isKey {
-		// Only keys open pickers or /switch; never on the spinner tick.
+		// Only keys open pickers; never on the spinner tick.
 		if refresh := m.refreshModelsForPickerCmd(); refresh != nil {
 			cmd = tea.Batch(cmd, refresh)
 		}
@@ -1318,10 +1315,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.newForkSubmitting = false
 		if msg.err != nil {
-			if msg.continued {
-				m.setErrorToast("/switch: " + msg.err.Error())
-				return m, nil
-			}
 			m.setErrorToast("Fork error: " + msg.err.Error())
 			return m, nil
 		}
@@ -1336,18 +1329,19 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mgr.MarkSessionSeen(sessionKeyFor(task.ActiveHarness, "", task.ID), time.Now())
 		m.mode = modeChat
 		toast := fmt.Sprintf("⑂ Forked %s", truncateDisplay(task.Name, 36))
+		if msg.otherHarness {
+			toast += " · " + string(task.ActiveHarness) + " · " + m.forkModelLabel(task)
+		}
 		if msg.res.Branch != "" {
 			toast += " (" + msg.res.Branch + ")"
 		}
 		if len(msg.res.Notes) > 0 {
 			toast += " · " + msg.res.Notes[0]
 		}
-		if msg.continued {
-			toast = fmt.Sprintf("New %s session", task.ActiveHarness) + m.pinHarnessDefaultModel(task.ID, task.ActiveHarness) + " · the original is unchanged"
-			m.setToast(toast)
+		m.setToast(toast)
+		if msg.otherHarness {
 			return m, tea.Batch(m.ensureGitStatusCmd(task.Cwd), m.refreshModelsCmd(task.ActiveHarness))
 		}
-		m.setToast(toast)
 		return m, m.ensureGitStatusCmd(task.Cwd)
 
 	case forkGCDoneMsg:
@@ -2251,8 +2245,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateNewTask(msg)
 		case modeRename:
 			return m.updateRename(msg)
-		case modeSwitchHarness:
-			return m.updateSwitchHarness(msg)
 		case modeSelectModel:
 			return m.updateSelectModel(msg)
 		case modeConfirmKill:
@@ -3312,7 +3304,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if len(flat) > 0 && m.catalogCursor >= 0 && flat[m.catalogCursor].RemoteTaskID != "" {
 		switch msg.String() {
-		case " ", "*", "b", "ctrl+o", "o", "f", "r", "s", "p", "x", "d", "H", "-":
+		case " ", "*", "b", "ctrl+o", "o", "f", "r", "p", "x", "d", "H", "-":
 			if !m.catalogFolderFocus {
 				m.setToast("Open the session on its host with Enter")
 				return m, nil
@@ -3781,18 +3773,6 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Import external session first, then immediately open rename prompt.
 		m.prevMode = modeCatalog
 		return m, m.importEntryCmd(sel, true)
-
-	case "s":
-		if len(flat) > 0 && flat[m.catalogCursor].TaskID != "" {
-			sel := flat[m.catalogCursor]
-			m.prevMode = modeCatalog
-			m.switchTaskID = sel.TaskID
-			m.switchIdx = harnessIndex(sel.Harness)
-			m.mode = modeSwitchHarness
-		} else if len(flat) > 0 {
-			m.setToast("Open the session first (Enter), then continue it on another harness")
-		}
-		return m, nil
 
 	case "y":
 		if m.onRemoteHost() {
@@ -4756,7 +4736,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" || name == "switch" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -4913,6 +4893,10 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		if req.Harness != "" && !m.harnessInstalled(req.Harness) {
 			m.setErrorToast(harnessNotInstalledHint(req.Harness, "pick another harness"))
 			return m, nil
+		}
+		if req.Harness != "" && req.Harness != snap.Task.ActiveHarness {
+			m.setToast("⑂ Forking to " + string(req.Harness) + "…")
+			return m, m.forkToHarnessCmd(req)
 		}
 		m.setToast("⑂ Forking session…")
 		return m, m.forkTaskCmd(req)
@@ -5114,21 +5098,14 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "model":
 		return m.runLocalModelCommand(snap, args)
 
-	case "switch":
-		if args != "" {
-			fields := strings.Fields(args)
-			if h, ok := core.ParseHarness(fields[0]); ok {
-				if !m.harnessInstalled(h) {
-					m.setErrorToast(harnessNotInstalledHint(h, "continue on"))
-					return m, nil
-				}
-				return m, m.continueOnCmd(m.activeTaskID, h)
+	case "switch": // removed: a session keeps its harness, and /fork goes to another
+		h := "codex"
+		if f := strings.Fields(args); len(f) > 0 {
+			if p, ok := core.ParseHarness(f[0]); ok {
+				h = string(p)
 			}
 		}
-		m.prevMode = modeChat
-		m.switchTaskID = m.activeTaskID
-		m.switchIdx = harnessIndex(snap.Task.ActiveHarness)
-		m.mode = modeSwitchHarness
+		m.setToast("/switch is now /fork — /fork " + h + " --shared continues on " + h + " in this folder")
 		return m, nil
 
 	case "permission", "permissions", "perms":
@@ -6275,41 +6252,6 @@ func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // --- Switch harness modal / inline panel ---
-
-func (m *Model) updateSwitchHarness(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "up", "k", "esc":
-		if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
-		} else {
-			m.mode = modeCatalog
-		}
-		return m, nil
-	case "left", "h":
-		m.switchIdx = (m.switchIdx + len(allHarnesses) - 1) % len(allHarnesses)
-	case "right", "l":
-		m.switchIdx = (m.switchIdx + 1) % len(allHarnesses)
-	case "1":
-		m.switchIdx = 0
-	case "2":
-		m.switchIdx = 1
-	case "3":
-		m.switchIdx = 2
-	case "enter":
-		target := allHarnesses[m.switchIdx]
-		if !m.harnessInstalled(target) {
-			m.setErrorToast(harnessNotInstalledHint(target, "continue on"))
-			return m, nil
-		}
-		if m.prevMode == modeChat && m.activeTaskID != "" {
-			m.mode = modeChat
-		} else {
-			m.mode = modeCatalog
-		}
-		return m, m.continueOnCmd(m.switchTaskID, target)
-	}
-	return m, nil
-}
 
 // --- Confirm kill modal ---
 
@@ -8377,8 +8319,6 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineNewTaskPanel(width)
 	case modeSelectModel:
 		return m.renderInlineModelPanel(width)
-	case modeSwitchHarness:
-		return m.renderInlineSwitchPanel(width)
 	case modeRename:
 		return m.renderInlineRenamePanel(width)
 	case modeConfirmKill:
@@ -8772,30 +8712,6 @@ func (m *Model) renderInlineModelPanel(width int) []string {
 		lines = append(lines, "  "+styleDim.Render(truncateDisplay(string(m.modelHarness)+" hasn't confirmed which of these models this account can use", max(12, width-4))))
 	}
 	return append(lines, "  "+styleDim.Render(truncateDisplay("←/→ change · ↑/↓ row · Enter apply · Esc close", max(12, width-4))))
-}
-
-func (m *Model) renderInlineSwitchPanel(width int) []string {
-	var pills []string
-	for i, h := range allHarnesses {
-		label := fmt.Sprintf("%d:%s", i+1, h)
-		if !m.harnessInstalled(h) {
-			label += " (not installed)"
-		}
-		if i == m.switchIdx {
-			pills = append(pills, stylePillActive.Foreground(harnessColor(h)).Render(label))
-		} else {
-			pills = append(pills, stylePillIdle.Render(label))
-		}
-	}
-	head := "  " + styleDrawerTitle.Render("Continue on")
-	if rem := width - lipgloss.Width(head); rem >= 16 {
-		head += styleDim.Render(truncateDisplay("  (opens a new session with this conversation's context; this one stays as it is)", rem))
-	}
-	return []string{
-		head,
-		"  " + strings.Join(pills, " "),
-		"  " + styleDim.Render(truncateDisplay("←/→ or 1/2/3 choose · Enter open · Esc close", max(12, width-4))),
-	}
 }
 
 func (m *Model) renderInlineRenamePanel(width int) []string {
@@ -9618,21 +9534,27 @@ func withFooterClock(clock string, room bool) string {
 	return styleDim.Render(" · ") + clock + "  "
 }
 
-// pinHarnessDefaultModel sets a session just continued on another harness (so it has no
-// model yet) to h's preselected model and default effort, so it never runs on an implicit
-// provider default. Returns " · <model · effort>" for toasts ("" if nothing was pinned).
-func (m *Model) pinHarnessDefaultModel(taskID string, h core.Harness) string {
-	opts := m.modelOptionsForHarness(h)
-	if len(opts) == 0 || opts[0].ID == "" {
-		// Unconfirmed list: leave the model to the harness rather than force a guess.
-		return " · model chosen by " + string(h) + " for this account"
+// forkToHarnessCmd forks onto a harness other than the source's. The source's model means nothing
+// there, so the fork is pinned to that harness's preselected model, unless its list isn't
+// confirmed for this account: then the harness chooses rather than dxh forcing a guess.
+func (m *Model) forkToHarnessCmd(req manager.ForkRequest) tea.Cmd {
+	if opts := m.modelOptionsForHarness(req.Harness); len(opts) > 0 && opts[0].ID != "" {
+		req.Model, req.Effort = discover.ProfileFor(req.Harness).ResolveOption(opts[0], opts[0].DefaultEffort)
 	}
-	prof := discover.ProfileFor(h)
-	model, eff := prof.ResolveOption(opts[0], opts[0].DefaultEffort)
-	if err := m.mgr.SetTaskModelEffort(taskID, model, eff); err != nil {
-		return ""
+	fork := m.forkTaskCmd(req)
+	return func() tea.Msg {
+		msg := fork().(forkDoneMsg)
+		msg.otherHarness = true
+		return msg
 	}
-	return " · " + sessionModelLabel(prof, model, eff)
+}
+
+// forkModelLabel names the model a fork onto another harness starts with.
+func (m *Model) forkModelLabel(t core.Task) string {
+	if t.Model == "" {
+		return "model chosen by " + string(t.ActiveHarness) + " for this account"
+	}
+	return sessionModelLabel(discover.ProfileFor(t.ActiveHarness), t.Model, t.Effort)
 }
 
 // deferredApplyNote explains that a Claude model change waits for background work, since
@@ -9939,16 +9861,13 @@ func (m *Model) refreshModelsCmd(h core.Harness) tea.Cmd {
 }
 
 // refreshModelsForPickerCmd asks for a fresh model list when a model choice is on screen (New
-// Session, the model panel, the switch panel) and that harness's list isn't confirmed. /switch
-// asks for its target's list itself.
+// Session, the model panel) and that harness's list isn't confirmed.
 func (m *Model) refreshModelsForPickerCmd() tea.Cmd {
 	switch m.mode {
 	case modeNewTask:
 		return m.refreshModelsCmd(allHarnesses[m.newHarnessIdx])
 	case modeSelectModel:
 		return m.refreshModelsCmd(m.modelHarness)
-	case modeSwitchHarness:
-		return m.refreshModelsCmd(allHarnesses[m.switchIdx])
 	}
 	return nil
 }

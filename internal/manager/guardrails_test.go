@@ -71,7 +71,7 @@ func TestMissingHarnessCLIGivesActionableErrorWithoutRetries(t *testing.T) {
 	}
 	waitUntil(t, 3*time.Second, func() bool { return lastTimelineText(mgr, task.ID, "error") != "" })
 	msg := lastTimelineText(mgr, task.ID, "error")
-	for _, want := range []string{"agy isn't installed on this machine", "wasn't sent", "/switch codex", "/switch claude"} {
+	for _, want := range []string{"agy isn't installed on this machine", "wasn't sent", "/fork codex --shared", "/fork claude --shared"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error should contain %q, got %q", want, msg)
 		}

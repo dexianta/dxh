@@ -91,50 +91,46 @@ func TestSwitchAndModelRespectClaudeBackgroundWork(t *testing.T) {
 		t.Fatalf("expected deferred-apply note, got toast %q", m.toast)
 	}
 
-	// Continuing on codex, by command or picker, opens a new session: the subagent keeps
-	// running in this one.
+	// Continuing on codex opens a new session: the subagent keeps running in this one.
 	onlyInstalled(t, core.HarnessCodex, core.HarnessClaude)
-	for name, start := range map[string]func() tea.Cmd{
-		"/switch codex": func() tea.Cmd {
-			snap, _ := mgr.Snapshot(task.ID)
-			_, cmd := m.executeSlashCommand(snap, "switch", "codex")
-			return cmd
-		},
-		"picker": func() tea.Cmd {
-			m.prevMode = modeChat
-			m.switchTaskID = task.ID
-			m.switchIdx = harnessIndex(core.HarnessCodex)
-			m.mode = modeSwitchHarness
-			_, cmd := m.updateSwitchHarness(tea.KeyMsg{Type: tea.KeyEnter})
-			return cmd
-		},
-	} {
-		m.mode = modeChat
-		m.setActiveTask(task.ID)
-		cmd := start()
-		if cmd == nil {
-			t.Fatalf("%s: nothing started, toast %q", name, m.toast)
-		}
-		m.Update(cmd())
-		if m.activeTaskID == task.ID || m.mode != modeChat {
-			t.Fatalf("%s: expected the new session's chat, still on %s in mode %v (toast %q)", name, m.activeTaskID, m.mode, m.toast)
-		}
-		if snap, _ := mgr.Snapshot(m.activeTaskID); snap.Task.ActiveHarness != core.HarnessCodex || snap.Task.Cwd != task.Cwd {
-			t.Fatalf("%s: new session on %s in %s", name, snap.Task.ActiveHarness, snap.Task.Cwd)
-		}
-		if snap, _ := mgr.Snapshot(m.activeTaskID); m.mgr.SessionMeta(sessionKeyFor(snap.Task.ActiveHarness, "", snap.Task.ID)).LastSeenAt.IsZero() {
-			t.Fatalf("%s: the session it just opened counts as unread", name)
-		}
-		if snap, _ := mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessClaude || snap.RunningSubagents != 1 {
-			t.Fatalf("%s: the original changed: %s, %d subagents", name, snap.Task.ActiveHarness, snap.RunningSubagents)
-		}
+	snap, _ = mgr.Snapshot(task.ID)
+	_, cmd := m.executeSlashCommand(snap, "fork", "codex --shared")
+	if cmd == nil {
+		t.Fatalf("/fork codex: nothing started, toast %q", m.toast)
+	}
+	m.Update(cmd())
+	if m.activeTaskID == task.ID || m.mode != modeChat {
+		t.Fatalf("expected the new session's chat, still on %s in mode %v (toast %q)", m.activeTaskID, m.mode, m.toast)
+	}
+	fork, _ := mgr.Snapshot(m.activeTaskID)
+	if fork.Task.ActiveHarness != core.HarnessCodex || fork.Task.Cwd != task.Cwd {
+		t.Fatalf("new session on %s in %s", fork.Task.ActiveHarness, fork.Task.Cwd)
+	}
+	if m.mgr.SessionMeta(sessionKeyFor(fork.Task.ActiveHarness, "", fork.Task.ID)).LastSeenAt.IsZero() {
+		t.Fatal("the session it just opened counts as unread")
+	}
+	if snap, _ := mgr.Snapshot(task.ID); snap.Task.ActiveHarness != core.HarnessClaude || snap.RunningSubagents != 1 {
+		t.Fatalf("the original changed: %s, %d subagents", snap.Task.ActiveHarness, snap.RunningSubagents)
 	}
 
-	// On the harness it's already on there's nothing to continue.
+	// Enter on a bare "/fork " opens the dialog instead of forking onto the first harness listed.
 	m.setActiveTask(task.ID)
-	snap, _ = mgr.Snapshot(task.ID)
-	if _, cmd := m.executeSlashCommand(snap, "switch", "claude"); cmd != nil || !strings.Contains(m.toast, "already on claude") {
-		t.Fatalf("same harness: cmd=%v toast=%q", cmd != nil, m.toast)
+	m.inputRunes = []rune("/fork ")
+	m.inputPos = len(m.inputRunes)
+	m.slashCursor, m.slashHidden = 0, false
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeNewTask || m.newField != 0 {
+		t.Fatalf("/fork + Enter should open the dialog, mode %v (toast %q)", m.mode, m.toast)
+	}
+	m.mode = modeChat
+
+	// /switch is gone: it starts nothing and names its replacement.
+	m.setActiveTask(task.ID)
+	if !isBuiltinSlashCommand("switch") {
+		t.Fatal("/switch would be sent to the harness as a prompt")
+	}
+	if _, cmd := m.executeSlashCommand(snap, "switch", "agy"); cmd != nil || m.activeTaskID != task.ID || !strings.Contains(m.toast, "/fork agy --shared") {
+		t.Fatalf("/switch: cmd=%v toast=%q", cmd != nil, m.toast)
 	}
 }
 

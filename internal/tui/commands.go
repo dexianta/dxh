@@ -72,11 +72,14 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "fork",
-		Args:    "[@peer [--isolated]] [--harness agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt] | pull @peer <id> | gc",
-		Desc:    "Fork this session locally or to a registered peer (context + worktree snapshot)",
-		Details: "No arg opens the fork modal. Leaves your original checkout and session untouched. @peer forks into a worktree of the peer's own clone when it has one (fetching what it lacks), else into an isolated mirror.",
+		Args:    "[@peer [--isolated]] [agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt] | pull @peer <id> | gc",
+		Desc:    "Fork this session: here, onto another harness, or to a peer (context + worktree snapshot)",
+		Details: "No arg opens the fork modal. Leaves your original checkout and session untouched. /fork codex continues on codex; add --shared to stay in this folder. @peer forks into a worktree of the peer's own clone when it has one (fetching what it lacks), else into an isolated mirror.",
 		Options: []slashArgOption{
-			{Value: "--harness", Desc: "Fork onto another harness (agy, codex, or claude)"},
+			{Value: "", Desc: "Choose the harness, folder and more in a dialog"}, // first, so Enter on a bare "/fork " never forks by accident
+			{Value: "agy", Desc: "Fork onto Antigravity"},
+			{Value: "codex", Desc: "Fork onto Codex"},
+			{Value: "claude", Desc: "Fork onto Claude Code"},
 			{Value: "--shared", Desc: "Share the current folder instead of creating a new worktree"},
 			{Value: "--isolated", Desc: "With @peer: use an isolated mirror even if the peer has a clone"},
 			{Value: "--no-context", Desc: "Start with a fresh conversation (no carried context)"},
@@ -229,17 +232,6 @@ var slashCommands = []slashCommand{
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
 	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
 	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session", Details: "Updates the display name in Catalog, sidebar, and mobile. Example: /rename auth refactor"},
-	{
-		Name:    "switch",
-		Args:    "[agy|codex|claude]",
-		Desc:    "Continue on another harness, in a new session",
-		Details: "Opens a new session in this folder with this conversation's context, like /fork --harness <h> --shared. This session stays as it is. No arg opens the picker.",
-		Options: []slashArgOption{
-			{Value: "agy", Desc: "Continue in a new Antigravity session"},
-			{Value: "codex", Desc: "Continue in a new Codex session"},
-			{Value: "claude", Desc: "Continue in a new Claude Code session"},
-		},
-	},
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},
 	{Name: "ask", Desc: "Require confirmation before every tool call", Details: "Shortcut for /permission ask on the active task.", HiddenWhenEmpty: true},
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", Details: "Relays a prompt to a sibling session by name. Example: /send backend check tests", NeedsArgs: true},
@@ -615,7 +607,11 @@ func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOp
 				valStyle = styleSelectName
 				descStyle = styleMuted
 			}
-			valStr := padRightDisplay(opt.Value, valW)
+			val := opt.Value
+			if val == "" {
+				val = "…"
+			}
+			valStr := padRightDisplay(val, valW)
 			left := sp(1) + bar + sp(1) + bg(valStyle).Render(valStr)
 			descAvail := width - lipgloss.Width(left) - 4
 			if descAvail >= 8 {
@@ -628,7 +624,7 @@ func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOp
 		}
 
 		chosen := opts[min(max(0, cursor), len(opts)-1)]
-		hint := fmt.Sprintf("  ↑/↓ select · Tab complete · Enter run /%s %s · Esc close", cmd.Name, chosen.Value)
+		hint := fmt.Sprintf("  ↑/↓ select · Tab complete · Enter run %s · Esc close", strings.TrimSpace("/"+cmd.Name+" "+chosen.Value))
 		rows = append(rows, styleDim.Render(truncateDisplay(hint, max(12, width-2))))
 		return rows
 	}

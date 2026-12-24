@@ -157,7 +157,7 @@ dxh skill show                     # Print bundled SKILL.md
 
 ## 13. Troubleshooting
 
-- **`<harness> isn't installed on this machine`**: dxh couldn't find that CLI (`agy`, `codex` or `claude`), so nothing was sent and nothing is retried. Use `/switch` to continue in a new session on one that is installed (New Session and `/switch` mark missing ones "not installed"), or install it and send again.
+- **`<harness> isn't installed on this machine`**: dxh couldn't find that CLI (`agy`, `codex` or `claude`), so nothing was sent and nothing is retried. Use `/fork <harness> --shared` to continue in a new session on one that is installed (New Session marks missing ones "not installed"), or install it and send again.
 - **`<harness> can't use the model X on this account`**: the harness refused the session's model (e.g. a ChatGPT-plan Codex account). dxh dropped the model so the harness picks one this account can use, and sent your message again once. Choose a specific model with `/model`. When a harness hasn't confirmed its model list, the first model choice reads "chosen by <harness> for this account" and nothing is forced.
 - **`cannot reach the dxh bridge`**: No dxh server is running, so `~/.dxh/bridge.sock` isn't listening. Open a `dxh` window to start one (it stays up while a window is open, and for 10 idle minutes after).
 - **Several windows**: every `dxh` (and `dxh .`) window attaches to the same server, so they share live sessions, settings and running turns. A window opened inside a dxh session is just another window.

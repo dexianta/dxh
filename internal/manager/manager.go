@@ -4443,7 +4443,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qWire := qp.text
 				var clearedHandoffTask *core.Task
 				if h := mt.pendingHandoff; h != "" {
-					// A /switch, /fork, or parked-brief handoff applies to whichever prompt goes next,
+					// A /fork, /compact or parked-brief handoff applies to whichever prompt goes next,
 					// queued or not.
 					mt.pendingHandoff = ""
 					mt.task.PendingHandoff = ""
@@ -7022,7 +7022,7 @@ func adapterErrorText(h core.Harness, err error) string {
 	var others []string
 	for _, o := range discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}) {
 		if o != h {
-			others = append(others, "/switch "+string(o))
+			others = append(others, "/fork "+string(o)+" --shared")
 		}
 	}
 	msg := fmt.Sprintf("%s isn't installed on this machine (no `%s` command found), so this message wasn't sent.", h, h)
