@@ -1243,10 +1243,55 @@ html.kb-compact .composer { padding-block: 4px; }
   background: var(--surface); border-right: 1px solid var(--border);
   z-index: 50; transform: translateX(-100%);
   transition: transform 260ms var(--ease-drawer);
-  display: flex; flex-direction: column;
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   padding-top: env(safe-area-inset-top);
 }
 .drawer.open { transform: translateX(0); }
+/* Tools return to their original DOM slots on close. Don't slide the
+   newly revealed session list across the chat on the way out. */
+.drawer.closing-tool:not(.open) { transition: none; }
+/* Keep the catalog laid out behind a tool so its scroll position, search
+   and expanded folders survive a round trip, including live updates. */
+#drawerCatalog, #drawerPage { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+#drawerCatalog { display: flex; flex-direction: column; }
+#drawerCatalog[inert] { visibility: hidden; }
+#drawerPage { position: relative; }
+#drawerPage > :is(.sheet, dialog) {
+  position: static; transform: none; transition: none;
+  width: 100%; max-width: none; height: 100%; max-height: none;
+  margin: 0; border: 0; border-radius: 0; box-shadow: none;
+  padding: 0 14px calc(18px + env(safe-area-inset-bottom));
+  overflow: auto; overscroll-behavior: contain; scroll-padding-top: 68px;
+}
+#drawerPage > .sheet > * { flex: none; min-width: 0; }
+#drawerPage > .sheet:not(.open) { display: none; }
+#drawerPage > :is(.sheet, dialog) > :first-child {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center;
+  margin: 0 -14px; padding: 7px 8px 7px 52px; min-height: 58px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+#drawerPage :is(h2, h3) { font-size: 17px; letter-spacing: -.3px; }
+#drawerPage .icon-btn {
+  width: 40px; height: 40px; border: 0; background: transparent;
+  padding: 0; border-radius: 12px; color: var(--muted);
+}
+#drawerPage #btnDrawerBack {
+  position: absolute; top: 7px; left: 4px; z-index: 2;
+  width: 44px; height: 44px; color: var(--bright);
+}
+#drawerPage #closeInstall { margin: 0 0 0 auto; }
+#drawerPage .install-head img { width: 34px; height: 34px; }
+#drawerPage .notes-list { max-height: none; overflow: visible; }
+#noteFolderHint { white-space: nowrap; }
+#drawerPage #noteFolderHint { white-space: normal; overflow-wrap: anywhere; }
+#drawerPage .host-actions, #drawerPage .note-card-actions { flex-wrap: wrap; }
+#drawerPage #qrSheet > :last-child { flex-direction: column; }
+#drawerPage #qrSheet .opt-btn { flex: 1; text-align: center; min-height: 44px; }
+#drawerPage #themeOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#drawerPage #btnCheckHosts, #drawerPage #btnRefreshUsage { color: var(--accent); }
+@media (hover: hover) {
+  #drawerPage .icon-btn:hover { background: var(--surface-2); color: var(--bright); }
+}
 .drawer-tools {
   padding: 10px 12px 8px; display: flex; gap: 8px; align-items: center;
 }
@@ -2311,7 +2356,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v91';
+const PWA_VERSION = 'v92';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2477,45 +2522,52 @@ const mobileTheme = (() => {
 <div class="backdrop" id="backdrop"></div>
 
 <aside class="drawer" id="drawer">
-  <div class="drawer-head">
-    <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
-    <button class="drawer-brand-col" type="button" id="drawerHostCard" title="Switch host or check status">
-      <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
-      <span class="drawer-current">
-        <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
-        <span id="hostLabel">No host</span>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
-      </span>
-    </button>
-    <div style="display:flex;gap:6px;flex-shrink:0">
-      <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
+  <div id="drawerCatalog">
+    <div class="drawer-head">
+      <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
+      <button class="drawer-brand-col" type="button" id="drawerHostCard" aria-controls="connectSheet" title="Switch host or check status">
+        <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
+        <span class="drawer-current">
+          <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
+          <span id="hostLabel">No host</span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+        </span>
       </button>
-      <button class="icon-btn" id="btnNewDrawer" title="New session" aria-label="New session">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-      </button>
-      <button class="icon-btn" id="btnCloseDrawer" title="Close" aria-label="Close">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
-      </button>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
+        </button>
+        <button class="icon-btn" id="btnNewDrawer" aria-controls="newSheet" title="New session" aria-label="New session">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+        </button>
+        <button class="icon-btn" id="btnCloseDrawer" title="Close" aria-label="Close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+        </button>
+      </div>
+    </div>
+    <h2 id="catalogScope" hidden></h2>
+    <div id="workspaceNotice" role="status" hidden></div>
+    <div id="machineFilters" role="group" aria-label="Choose a host" hidden></div>
+    <div class="drawer-tools">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+      <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search folders or sessions">
+    </div>
+    <div class="folder-tabs" id="folderTabs"></div>
+    <div class="drawer-list" id="sessList"></div>
+    <div class="drawer-foot">
+      <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
+      <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
+      <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
+      <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
+      <button class="drawer-foot-btn" id="btnSwitchHost" aria-controls="connectSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg> Manage hosts</button>
+      <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
+      <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
     </div>
   </div>
-  <h2 id="catalogScope" hidden></h2>
-  <div id="workspaceNotice" role="status" hidden></div>
-  <div id="machineFilters" role="group" aria-label="Choose a host" hidden></div>
-  <div class="drawer-tools">
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
-    <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search folders or sessions">
-  </div>
-  <div class="folder-tabs" id="folderTabs"></div>
-  <div class="drawer-list" id="sessList"></div>
-  <div class="drawer-foot">
-    <button class="drawer-foot-btn" id="btnNewOnHost" type="button">+ New session</button>
-    <button class="drawer-foot-btn" id="btnDrawerScan" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
-    <button class="drawer-foot-btn" id="btnDrawerNotes" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
-    <button class="drawer-foot-btn" id="btnDrawerUsage" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
-    <button class="drawer-foot-btn" id="btnSwitchHost" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg> Manage hosts</button>
-    <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
-    <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-haspopup="dialog" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
+  <div id="drawerPage" hidden>
+    <button class="icon-btn" id="btnDrawerBack" type="button" aria-label="Back to sessions" title="Back to sessions">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+    </button>
   </div>
 </aside>
 
@@ -2776,7 +2828,7 @@ const mobileTheme = (() => {
     <label id="noteQuickLabel" for="noteQuickInput">Quick Note</label>
     <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis"></span>
       <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>
     </div>
   </div>
@@ -3308,8 +3360,11 @@ const mobileTheme = (() => {
     if (!h || getHostEffectiveStatus(h).status !== 'online') { showToast('This host is unavailable'); return; }
     if (outboxBusy()) { showToast('Wait for your message to finish sending'); return; }
     const hasExplicitTarget = !!(target && (target.session || target.create));
-    switchConnection(id, h.secret, h.relay || '', { skipRestoreTask: hasExplicitTarget, keepCatalogFilters: hasExplicitTarget });
-    if (hasExplicitTarget) workspaceTarget = { id, ...target };
+    const fromDrawer = !!target?.create && elDrawer.classList.contains('open');
+    switchConnection(id, h.secret, h.relay || '', {
+      skipRestoreTask: hasExplicitTarget, keepCatalogFilters: hasExplicitTarget, keepDrawerOpen: fromDrawer,
+    });
+    if (hasExplicitTarget) workspaceTarget = { id, ...target, fromDrawer };
     connectionNotice = 'Connecting to ' + machineName(h) + '…';
     showToast(connectionNotice);
   }
@@ -3782,7 +3837,7 @@ const mobileTheme = (() => {
       install.textContent = installState === 'accepted' ? 'Find DXH' : isIOS() ? 'Add to Home Screen' : 'Install DXH';
     }
     if (!visible) {
-      if (sheet.open) sheet.close();
+      if (sheet.open) closeInstallSheet();
       return;
     }
     const accepted = installState === 'accepted';
@@ -5026,7 +5081,7 @@ const mobileTheme = (() => {
         const target = workspaceTarget;
         if (target && target.id === tunnelId) {
           workspaceTarget = null;
-          if (target.create) openNewSheet(target.cwd, target.form);
+          if (target.create) openNewSheet(target.cwd, target.form, true);
           else if (target.session) {
             const row = state.sessions.find(s => s.task_id ? s.task_id === target.session.task_id :
               s.native_id === target.session.native_id && s.harness === target.session.harness);
@@ -7991,10 +8046,8 @@ const mobileTheme = (() => {
     }).join('');
   }
   function openUsageSheet(forceRefresh) {
-    closeOverlays();
     if (!elUsage) return;
-    elUsage.classList.add('open');
-    elBackdrop.classList.add('open');
+    showTool(elUsage);
     if (state.connected && state.hostOnline) {
       state.usageLoading = true;
       sendWS({ type: 'get_usage', req_id: nextReqId(), refresh: !!forceRefresh });
@@ -8458,8 +8511,84 @@ const mobileTheme = (() => {
     else if (elDrawer.classList.contains('open')) catalogScroll = list.scrollTop;
   }
 
+  // The same tools can be opened from chat or from the drawer. Move the
+  // original node (including its fields and handlers) only for drawer visits.
+  const drawerPages = [];
+  const drawerCatalog = $('drawerCatalog');
+  const drawerPage = $('drawerPage');
+  const drawerBack = $('btnDrawerBack');
+  function showTool(tool) {
+    const dialog = tool instanceof HTMLDialogElement;
+    if (!elDrawer.classList.contains('open')) {
+      if (dialog) { tool.showModal(); return; }
+      closeOverlays();
+      tool.classList.add('open');
+      elBackdrop.classList.add('open');
+      return;
+    }
+    if (drawerPages.at(-1)?.tool === tool) return;
+    catalogOpenAttempt++;
+    elDrawer.classList.remove('searching');
+    const previous = drawerPages.at(-1);
+    if (previous) {
+      previous.scroll = previous.tool.scrollTop;
+      previous.tool.classList.remove('open');
+    }
+    const slot = document.createComment(tool.id);
+    drawerPages.push({tool, slot, trigger: document.activeElement});
+    tool.replaceWith(slot);
+    drawerPage.append(tool);
+    drawerCatalog.inert = true;
+    drawerPage.hidden = false;
+    if (dialog) tool.show();
+    else tool.classList.add('open');
+    tool.scrollTop = 0;
+    focusDrawerBack();
+  }
+
+  function focusDrawerBack() {
+    const hosts = drawerPages.length > 1 || elDrawer.classList.contains('choosing-host');
+    drawerBack.title = hosts ? 'Back to hosts' : 'Back to sessions';
+    drawerBack.setAttribute('aria-label', drawerBack.title);
+    drawerBack.focus({preventScroll:true});
+  }
+
+  function removeDrawerPage() {
+    const {tool, slot, trigger} = drawerPages.pop();
+    if (tool === elQR) stopQRScanner();
+    if (tool instanceof HTMLDialogElement) tool.close();
+    else tool.classList.remove('open');
+    slot.replaceWith(tool);
+    if (!drawerPages.length) {
+      drawerPage.hidden = true;
+      drawerCatalog.inert = false;
+    }
+    return trigger;
+  }
+
+  function backFromTool() {
+    if (!drawerPages.length) { closeOverlays(); return; }
+    if (drawerPages.at(-1).tool === elNew) {
+      if (workspaceTarget?.fromDrawer) workspaceTarget = null;
+      state.pendingCreateTask = null;
+      clearNewSheetFeedback();
+    }
+    const trigger = removeDrawerPage();
+    const previous = drawerPages.at(-1);
+    if (previous) {
+      previous.tool.classList.add('open');
+      previous.tool.scrollTop = previous.scroll;
+      focusDrawerBack();
+    }
+    if (trigger?.isConnected && elDrawer.contains(trigger)) trigger.focus({preventScroll:true});
+    else if (!previous) $('btnCloseDrawer').focus({preventScroll:true});
+  }
+
   function closeOverlays() {
     catalogOpenAttempt++;
+    if (workspaceTarget?.fromDrawer) workspaceTarget = null;
+    elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);
+    while (drawerPages.length) removeDrawerPage();
     listScrollRestore('save');
     stopQRScanner();
     if (elHeaderActions.open) elHeaderActions.close();
@@ -9097,6 +9226,7 @@ const mobileTheme = (() => {
   }
 
   let qrStream = null;
+  let qrAttempt = 0;
   let qrLoopTimer = null;
   let qrCanvas = null;
   let qrCtx = null;
@@ -9124,6 +9254,7 @@ const mobileTheme = (() => {
   }
 
   function stopQRScanner() {
+    qrAttempt++;
     if (qrLoopTimer) {
       clearTimeout(qrLoopTimer);
       qrLoopTimer = null;
@@ -9235,11 +9366,13 @@ const mobileTheme = (() => {
 
   async function scanQRFrameLoop() {
     if (!qrStream || !elQR.classList.contains('open')) return;
+    const attempt = qrAttempt;
     try {
       if (elQRVideo.readyState >= 2 && elQRVideo.videoWidth > 0) {
         if (qrDetector) {
           try {
             const codes = await qrDetector.detect(elQRVideo);
+            if (attempt !== qrAttempt) return;
             if (codes && codes.length > 0 && codes[0].rawValue) {
               if (handleScannedQR(codes[0].rawValue)) return;
             }
@@ -9260,9 +9393,9 @@ const mobileTheme = (() => {
 
   async function openQRScanner(phoneOnly = false) {
     scanPhoneOnly = phoneOnly === true;
-    closeOverlays();
-    elQR.classList.add('open');
-    elBackdrop.classList.add('open');
+    showTool(elQR);
+    // Permission prompts can outlive a trip back to Hosts and into Scan again.
+    const attempt = ++qrAttempt;
     elQRStatus.textContent = 'Starting camera…';
 
     if (!qrDetector && typeof window.BarcodeDetector === 'function') {
@@ -9276,6 +9409,7 @@ const mobileTheme = (() => {
       }
     }
     // Always load jsQR in parallel so dark-mode terminal QRs & iPadOS WebKit work reliably.
+    if (attempt !== qrAttempt) return;
     ensureJsQR().catch(() => {});
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -9287,7 +9421,7 @@ const mobileTheme = (() => {
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
-      if (!elQR.classList.contains('open')) {
+      if (attempt !== qrAttempt || !elQR.classList.contains('open')) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
@@ -9296,10 +9430,12 @@ const mobileTheme = (() => {
       elQRVideo.muted = true;
       elQRVideo.srcObject = stream;
       await elQRVideo.play();
+      if (attempt !== qrAttempt) return;
       elQRStatus.textContent = 'Point camera at /remote QR code…';
       await ensureJsQR().catch(() => {});
-      scanQRFrameLoop();
+      if (attempt === qrAttempt) scanQRFrameLoop();
     } catch (err) {
+      if (attempt !== qrAttempt) return;
       const msg = (err && err.name === 'NotAllowedError')
         ? 'Camera permission denied — allow access or tap Take / Pick Photo.'
         : 'Camera unavailable — tap Take / Pick Photo below to scan.';
@@ -9309,6 +9445,7 @@ const mobileTheme = (() => {
 
   async function scanQRFromPhotoFile(file) {
     if (!file) return;
+    const attempt = qrAttempt;
     elQRStatus.textContent = 'Decoding QR photo…';
     try {
       await ensureJsQR();
@@ -9323,6 +9460,7 @@ const mobileTheme = (() => {
             if (codes && codes.length > 0 && codes[0].rawValue) decoded = codes[0].rawValue;
           } catch (_) {}
         }
+        if (attempt !== qrAttempt) return;
         if (!decoded) {
           decoded = decodeSourceToQR(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
         }
@@ -9482,7 +9620,7 @@ const mobileTheme = (() => {
   }
 
   function openNotesSheet(preferredTab) {
-    closeOverlays();
+    showTool(elNotes);
     if (preferredTab === 'note' || preferredTab === 'park') {
       state.notesTab = preferredTab;
     } else {
@@ -9493,8 +9631,6 @@ const mobileTheme = (() => {
     }
     state.renderedNotesSig = '';
     renderNotesSheet();
-    elNotes.classList.add('open');
-    elBackdrop.classList.add('open');
   }
 
   function renderSavedHosts() {
@@ -9978,14 +10114,16 @@ const mobileTheme = (() => {
   }
 
   function openConnectSheet() {
-    closeOverlays();
-    $('connectUrlInput').value = '';
-    $('pairByLink').hidden = availableHosts().length > 0;
-    $('workspaceSettings').open = false;
+    // Hosts → Scan → Paste link returns to the existing host form.
+    if (drawerPages.at(-1)?.tool === elQR) backFromTool();
+    if (drawerPages.at(-1)?.tool !== elConnect) {
+      $('connectUrlInput').value = '';
+      $('pairByLink').hidden = availableHosts().length > 0;
+      $('workspaceSettings').open = false;
+    }
     updateInstallButton();
-    elConnect.classList.add('open');
+    showTool(elConnect);
     elConnect.scrollTop = 0;
-    elBackdrop.classList.add('open');
     checkHosts();
   }
 
@@ -10381,9 +10519,9 @@ const mobileTheme = (() => {
     visitMachine(id, {create: true, form});
   };
 
-  function openNewSheet(preferredCwd, form) {
+  function openNewSheet(preferredCwd, form, switchedHost = false) {
     const inDrawer = elDrawer.classList.contains('open');
-    if (inDrawer && machineFilter && machineFilter !== tunnelId) {
+    if (inDrawer && !switchedHost && machineFilter && machineFilter !== tunnelId) {
       visitMachine(machineFilter, {create: true, cwd: preferredCwd});
       return;
     }
@@ -10393,7 +10531,7 @@ const mobileTheme = (() => {
       return;
     }
     updateMachinePicker();
-    closeOverlays();
+    showTool(elNew);
     populateFolderSelect();
     const sel = $('newFolderSelect');
     const explicit = String(preferredCwd || '').trim();
@@ -10410,8 +10548,6 @@ const mobileTheme = (() => {
     $('newName').value = form?.name || '';
     $('newPrompt').value = form?.prompt || '';
     clearNewSheetFeedback();
-    elNew.classList.add('open');
-    elBackdrop.classList.add('open');
   }
 
   function fmtBytes(n) {
@@ -11418,6 +11554,12 @@ const mobileTheme = (() => {
   });
   $('headerTitle').onclick = openDrawer;
   $('btnCloseDrawer').onclick = closeOverlays;
+  drawerBack.onclick = backFromTool;
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || !drawerPages.length) return;
+    ev.preventDefault();
+    backFromTool();
+  });
   $('btnHeaderActions').onclick = ev => {
     const top = ev.currentTarget.closest('.topbar').getBoundingClientRect().bottom + 4;
     elHeaderActions.style.setProperty('--actions-top', `${top}px`);
@@ -11637,7 +11779,7 @@ const mobileTheme = (() => {
   $('btnBrowseCatalogHosts').onclick = browseDrawerHosts;
   $('btnNewOnHost').onclick = () => openNewSheet(state.selectedFolder || '');
   $('btnNewDrawer').onclick = () => openNewSheet(state.selectedFolder || '');
-  $('btnCancelNew').onclick = closeOverlays;
+  $('btnCancelNew').onclick = backFromTool;
   $('btnSwitchHost').onclick = openConnectSheet;
   $('hostBar').onclick = openConnectSheet;
   $('drawerHostCard').onclick = openConnectSheet;
@@ -11656,7 +11798,7 @@ const mobileTheme = (() => {
   $('btnConnectScan').onclick = openQRScanner;
   $('btnPhoneOnlyScan').onclick = () => openQRScanner(true);
   $('btnCloseQR').onclick = closeOverlays;
-  $('btnQRCancel').onclick = closeOverlays;
+  $('btnQRCancel').onclick = backFromTool;
   $('btnQRManual').onclick = () => { openConnectSheet(); revealLinkInput(); };
   $('btnQRPhoto').onclick = () => {
     if (elQRFile) { elQRFile.value = ''; elQRFile.click(); }
@@ -11706,16 +11848,25 @@ const mobileTheme = (() => {
   function openThemePicker() {
     const selected = themeOptions.querySelector(`input[value="${mobileTheme.choice}"]`);
     selected.checked = true;
-    $('themeSheet').showModal();
+    showTool($('themeSheet'));
     selected.focus();
   }
+  $('themeSheet').onsubmit = ev => {
+    if (!drawerPage.contains(ev.currentTarget)) return;
+    ev.preventDefault();
+    backFromTool();
+  };
   themeOptions.onchange = event => mobileTheme.select(event.target.value);
   $('btnDrawerTheme').onclick = $('btnControlsTheme').onclick = openThemePicker;
   $('btnInstallApp').onclick = () => {
     updateInstallButton();
-    $('installSheet').showModal();
+    showTool($('installSheet'));
   };
-  $('closeInstall').onclick = () => $('installSheet').close();
+  function closeInstallSheet() {
+    if (drawerPage.contains($('installSheet'))) backFromTool();
+    else $('installSheet').close();
+  }
+  $('closeInstall').onclick = closeInstallSheet;
   $('installNative').onclick = async () => {
     const prompt = deferredInstallPrompt;
     if (!prompt) return;

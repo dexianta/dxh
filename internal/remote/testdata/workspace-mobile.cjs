@@ -216,6 +216,10 @@ async function check(browser) {
   await el('#sessTitle').getByText('Build app').waitFor();
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await el('#sessList').isVisible(), false);
+  await tap('#btnSwitchHost');
+  await el('#drawerPage #connectSheet.open').waitFor();
+  await tap('#btnDrawerBack');
+  await el('#machineFilters').waitFor();
   await tap('[data-machine=machine0]');
   await el('#catalogScope').getByText('MacBook', {exact:true}).waitFor();
   assert.equal(await el('#sessList .sess-item').count(), 1);
@@ -355,6 +359,18 @@ async function check(browser) {
   if (pages) assert.equal(saved.relay, origin);
   assert.equal(await draft.inputValue(), 'MacBook draft');
   await tap('#btnDrawer');
+  // Creating on a different host must keep the new-session form in the
+  // drawer across the asynchronous host change, including on the way back.
+  await tap('#btnBrowseCatalogHosts');
+  for (const id of ['machine1', 'machine0']) {
+    await tap('[data-machine=' + id + ']');
+    await tap('#btnNewOnHost');
+    await el('#drawerPage #newSheet.open').waitFor();
+    assert.equal(await el('#newMachine').inputValue(), id);
+    await tap('#btnCancelNew');
+    await tap('#btnBrowseCatalogHosts');
+  }
+  await tap('[data-machine=""]');
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await tap('#btnBrowseCatalogHosts');
   assert.match(await el('#machineFilters').innerText(), /Unknown/);
