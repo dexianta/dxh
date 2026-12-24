@@ -629,9 +629,9 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 	return err
 }
 
-// cancelPendingPermissions withdraws every outstanding permission request: it replies the
-// ACP "cancelled" outcome to agy (when peer is live) and emits EventInputCancelled for each so
-// the manager drops the dead prompt.
+// cancelPendingPermissions withdraws every outstanding permission request: it emits
+// EventInputCancelled for each so the manager drops the dead prompt, and replies the ACP
+// "cancelled" outcome to agy (when peer is live).
 func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
 	a.permMu.Lock()
 	ids := make([]string, 0, len(a.pending))
@@ -643,19 +643,24 @@ func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
 	clear(a.pending)
 	a.permMu.Unlock()
 
+	// Withdraw before replying: agy may end the turn as soon as it has the reply, and the
+	// turn's end must not overtake the withdrawal.
 	evs := make([]core.Event, 0, len(ids))
 	for i, p := range perms {
-		if peer != nil {
-			_ = peer.ReplyResult(p.rpcID, map[string]any{
-				"outcome": map[string]any{"outcome": "cancelled"},
-			})
-		}
 		if p.isQuestion {
 			a.settleQuestionTool(p.toolCallID)
 		}
 		evs = append(evs, core.Event{Type: core.EventInputCancelled, InputReq: &core.InputRequest{ID: ids[i]}})
 	}
 	a.emitMany(evs...)
+	if peer == nil {
+		return
+	}
+	for _, p := range perms {
+		_ = peer.ReplyResult(p.rpcID, map[string]any{
+			"outcome": map[string]any{"outcome": "cancelled"},
+		})
+	}
 }
 
 func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) error {
