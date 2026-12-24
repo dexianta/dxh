@@ -124,6 +124,22 @@ func (f *fakeAdapter) Respond(ctx context.Context, d core.InputDecision) error {
 	}
 	return nil
 }
+
+// emit sends evs as one of the adapter's own callbacks would: Close waits for it, and a closed
+// adapter drops them. For a test ending a turn after which the manager may replace the adapter.
+func (f *fakeAdapter) emit(evs ...core.Event) {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.cbWg.Add(1)
+	f.mu.Unlock()
+	defer f.cbWg.Done()
+	for _, ev := range evs {
+		f.events <- ev
+	}
+}
 func (f *fakeAdapter) Close() error {
 	f.mu.Lock()
 	if f.closed {
@@ -1649,8 +1665,10 @@ func TestQueuedPromptTransparentReconnectAfterTurnDone(t *testing.T) {
 			ad1.mu.Lock()
 			ad1.promptErr = errors.New("epipe after turn 1")
 			ad1.mu.Unlock()
-			ad1.events <- core.Event{Type: core.EventTurnDone}
-			ad1.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+			ad1.emit(
+				core.Event{Type: core.EventTurnDone},
+				core.Event{Type: core.EventStateChanged, State: core.StateIdle},
+			)
 
 			// Manager should automatically respawn ad2, resume nativeID, and deliver queued Turn 2.
 			waitUntil(t, 2*time.Second, func() bool {
