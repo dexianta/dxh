@@ -36,8 +36,12 @@ type slowStart struct {
 }
 
 func (s slowStart) Start(ctx context.Context, o adapter.StartOptions) (string, error) {
-	<-s.gate
-	return s.fakeAdapter.Start(ctx, o)
+	select {
+	case <-s.gate:
+		return s.fakeAdapter.Start(ctx, o)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func newMsgWorld(t *testing.T) *msgWorld {
@@ -426,11 +430,12 @@ func TestRequestToAStartingWorkerSurvivesACrash(t *testing.T) {
 	waitCond(t, 2*time.Second, func() bool { v, _ := w.st.GetSetting(agentMessagesSettingKey); return strings.Contains(v, "audit") }, "the message to be saved")
 	saved, _ := w.st.GetSetting(agentMessagesSettingKey)
 	journal, _ := w.st.GetSetting(inflightWorkSettingKey)
-	close(gate)
+	// The start must not finish before dxh is gone: its session would be saved, which the
+	// crash replayed below never got to.
 	w.mgr.Close()
+	close(gate)
 	w.mu.Lock()
 	w.works = nil
-	w.launch = gate
 	w.mu.Unlock()
 	_ = w.st.SetSetting(agentMessagesSettingKey, saved) // as a crash leaves it
 	_ = w.st.SetSetting(inflightWorkSettingKey, journal)
