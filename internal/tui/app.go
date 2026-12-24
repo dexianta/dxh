@@ -37,6 +37,7 @@ const (
 	modeRename
 	modeSelectModel
 	modeConfirmKill
+	modeConfirmFork
 	modeParked
 	modeFind
 	modeUsage
@@ -482,9 +483,13 @@ type Model struct {
 	newParentID         string
 	newSourceSession    *discover.Session // non-nil when forking a native-only Catalog row
 	newParkedID         string            // non-empty when delegating a /park brief to a new session
-	newCarryContext     bool              // when true on /fork, carry path-rewritten conversation handoff
-	newWorktree         bool              // when true on /fork, snapshot into an isolated git worktree under .dxh/worktrees/
+	newCarryContext     bool              // when true on /fork, carry conversation history (native fork or handoff)
+	newWorktree         bool              // when true on /fork, snapshot into an isolated git worktree under ~/.dxh/worktrees/
+	newWorktreeTouched  bool              // true once user explicitly toggles Worktree in the fork modal
 	newCanWorktree      bool
+	newSourceHarness    core.Harness
+	newSourceNativeID   string
+	newSourceEmpty      bool
 	newForkPreflight    *manager.ForkPreflight
 	newForkPreflightSeq int
 	newPeerNames        []string                  // ["local", "mini", ...] populated when opening /fork modal
@@ -494,6 +499,8 @@ type Model struct {
 	newPeerDestIdx      int                       // index into peerDestOptions(): default first, new_dir last
 	newPeerDestPath     []rune                    // editable path when new_dir is selected
 	newForkSubmitting   bool                      // guards against double-Enter duplicate forks
+	confirmFork         *forkConfirmPlan          // active inline confirmation for quick /fork
+	confirmForkSeq      int
 
 	cachedPeers []cachedPeer // the peer list, for the slash-command dropdown
 
@@ -1320,8 +1327,37 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.newForkPreflight = &pf
 			canWT := msg.err == nil && pf.IsGitRepo && pf.HasCommits && !pf.HasConflicts && !pf.IsShallow
 			m.newCanWorktree = canWT
-			m.newWorktree = canWT
+			if !m.newWorktreeTouched {
+				// Smart default: only create an isolated worktree when there are local
+				// tracked or untracked changes to protect; clean repos share the folder.
+				m.newWorktree = canWT && pf.HasLocalChanges()
+			} else if !canWT {
+				m.newWorktree = false
+			}
 		}
+		return m, nil
+
+	case forkConfirmPreflightMsg:
+		if msg.hostSeq != m.hostSwitchSeq || msg.seq != m.confirmForkSeq {
+			return m, nil
+		}
+		plan := msg.plan
+		if !plan.CanWorktree {
+			// Not a git repo or unborn HEAD — no worktree choice to ask about; fork directly in shared folder.
+			plan.Req.Worktree = false
+			m.newForkSubmitting = true
+			if plan.OtherHarness {
+				m.setToast("⑂ Forking to " + string(plan.Req.Harness) + "…")
+				return m, m.forkToHarnessCmd(plan.Req)
+			}
+			m.setToast("⑂ Forking session…")
+			return m, m.forkTaskCmd(plan.Req)
+		}
+		m.confirmFork = &plan
+		m.prevMode = modeChat
+		m.mode = modeConfirmFork
+		m.toast = ""
+		m.toastErr = false
 		return m, nil
 
 	case forkDoneMsg:
@@ -1343,18 +1379,28 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// It opens right here, so the conversation it carried over isn't unread.
 		m.mgr.MarkSessionSeen(sessionKeyFor(task.ActiveHarness, "", task.ID), time.Now())
 		m.mode = modeChat
-		toast := fmt.Sprintf("⑂ Forked %s", truncateDisplay(task.Name, 36))
-		if msg.otherHarness {
-			toast += " · " + string(task.ActiveHarness) + " · " + m.forkModelLabel(task)
-		}
-		if msg.res.Branch != "" {
-			toast += " (" + msg.res.Branch + ")"
-		}
-		if len(msg.res.Notes) > 0 {
-			toast += " · " + msg.res.Notes[0]
+		var toast string
+		if msg.res.ReusedInPlace {
+			toast = fmt.Sprintf("Switched to %s · %s (empty session — no fork needed)", task.ActiveHarness, m.forkModelLabel(task))
+		} else {
+			toast = fmt.Sprintf("⑂ Forked %s", truncateDisplay(task.Name, 36))
+			if msg.otherHarness {
+				toast += " · " + string(task.ActiveHarness) + " · " + m.forkModelLabel(task)
+			}
+			if msg.res.Branch != "" {
+				toast += " (" + msg.res.Branch + ")"
+			}
+			if msg.res.NativeFork {
+				toast += " · native full history"
+			} else if msg.res.UsedSharedFolder && len(msg.res.Notes) == 0 {
+				toast += " · shared folder"
+			}
+			if len(msg.res.Notes) > 0 {
+				toast += " · " + msg.res.Notes[0]
+			}
 		}
 		m.setToast(toast)
-		if msg.otherHarness {
+		if msg.otherHarness || msg.res.ReusedInPlace {
 			return m, tea.Batch(m.ensureGitStatusCmd(task.Cwd), m.refreshModelsCmd(task.ActiveHarness))
 		}
 		return m, m.ensureGitStatusCmd(task.Cwd)
@@ -2311,6 +2357,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSelectModel(msg)
 		case modeConfirmKill:
 			return m.updateConfirmKill(msg)
+		case modeConfirmFork:
+			return m.updateConfirmFork(msg)
 		case modeParked:
 			return m.updateParked(msg)
 		case modeFind:
@@ -4960,26 +5008,61 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				parsed.DestPath,
 			)
 		}
+		isOtherHarness := parsed.Harness != "" && parsed.Harness != snap.Task.ActiveHarness
+		if parsed.Harness != "" && !m.harnessInstalled(parsed.Harness) {
+			m.setErrorToast(harnessNotInstalledHint(parsed.Harness, "pick another harness"))
+			return m, nil
+		}
+		sourceEmpty := snap.IsEmpty()
+		// Unused 0-turn session switching harnesses without explicit -w/--shared or custom --name:
+		// switch in-place instead of creating a second session or prompting for a worktree.
+		if sourceEmpty && isOtherHarness && parsed.WorktreeMode == "" && parsed.Name == "" {
+			req := manager.ForkRequest{
+				SourceTaskID:   m.activeTaskID,
+				Cwd:            snap.Task.Cwd,
+				Harness:        parsed.Harness,
+				PermissionMode: parsed.PermMode,
+				Worktree:       false,
+				CarryContext:   false,
+				ReuseIfEmpty:   true,
+				Prompt:         parsed.Prompt,
+			}
+			m.newForkSubmitting = true
+			m.setToast("Switching empty session to " + string(req.Harness) + "…")
+			return m, m.forkToHarnessCmd(req)
+		}
 		req := manager.ForkRequest{
 			SourceTaskID:   m.activeTaskID,
 			Cwd:            snap.Task.Cwd,
 			Name:           parsed.Name,
 			Harness:        parsed.Harness,
 			PermissionMode: parsed.PermMode,
-			Worktree:       !parsed.SharedDir,
-			CarryContext:   !parsed.NoContext,
+			Worktree:       parsed.WorktreeMode == "worktree",
+			CarryContext:   !parsed.NoContext && !sourceEmpty,
 			Prompt:         parsed.Prompt,
 		}
-		if req.Harness != "" && !m.harnessInstalled(req.Harness) {
-			m.setErrorToast(harnessNotInstalledHint(req.Harness, "pick another harness"))
-			return m, nil
+		// Explicit -w/--worktree or --shared/--no-worktree: execute immediately without confirmation.
+		if parsed.WorktreeMode != "" {
+			m.newForkSubmitting = true
+			if isOtherHarness {
+				m.setToast("⑂ Forking to " + string(req.Harness) + "…")
+				return m, m.forkToHarnessCmd(req)
+			}
+			m.setToast("⑂ Forking session…")
+			return m, m.forkTaskCmd(req)
 		}
-		if req.Harness != "" && req.Harness != snap.Task.ActiveHarness {
-			m.setToast("⑂ Forking to " + string(req.Harness) + "…")
-			return m, m.forkToHarnessCmd(req)
+		// Smart default: inspect repo cleanliness first, then ask user to confirm whether a worktree will be created.
+		m.confirmForkSeq++
+		plan := forkConfirmPlan{
+			Req:            req,
+			SourceHarness:  snap.Task.ActiveHarness,
+			SourceName:     snap.Task.Name,
+			SourceNativeID: snap.NativeID,
+			SourceEmpty:    sourceEmpty,
+			OtherHarness:   isOtherHarness,
 		}
-		m.setToast("⑂ Forking session…")
-		return m, m.forkTaskCmd(req)
+		m.setToast("⑂ Checking repository state…")
+		return m, m.forkConfirmPreflightCmd(m.confirmForkSeq, plan)
 
 	case "parallel":
 		fields := strings.Fields(args)
@@ -5178,14 +5261,35 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "model":
 		return m.runLocalModelCommand(snap, args)
 
-	case "switch": // removed: a session keeps its harness, and /fork goes to another
-		h := "codex"
+	case "switch": // active sessions keep their harness; empty sessions can switch in-place
+		h := core.HarnessCodex
+		hasArg := false
 		if f := strings.Fields(args); len(f) > 0 {
 			if p, ok := core.ParseHarness(f[0]); ok {
-				h = string(p)
+				h = p
+				hasArg = true
 			}
 		}
-		m.setToast("/switch is now /fork — /fork " + h + " --shared continues on " + h + " in this folder")
+		if hasArg && snap.IsEmpty() {
+			if h == snap.Task.ActiveHarness {
+				m.setToast("Already on " + string(h))
+				return m, nil
+			}
+			if !m.harnessInstalled(h) {
+				m.setErrorToast(harnessNotInstalledHint(h, "pick another harness"))
+				return m, nil
+			}
+			req := manager.ForkRequest{
+				SourceTaskID: m.activeTaskID,
+				Cwd:          snap.Task.Cwd,
+				Harness:      h,
+				ReuseIfEmpty: true,
+			}
+			m.newForkSubmitting = true
+			m.setToast("Switching empty session to " + string(h) + "…")
+			return m, m.forkToHarnessCmd(req)
+		}
+		m.setToast("/switch is now /fork — /fork " + string(h) + " --shared continues on " + string(h) + " in this folder")
 		return m, nil
 
 	case "permission", "permissions", "perms":
@@ -5703,10 +5807,23 @@ func (m *Model) jumpToNeedsInput() bool {
 
 func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Session, fallbackCwd string) tea.Cmd {
 	m.openNewTaskModal(true, sourceTaskID, fallbackCwd)
+	m.newWorktreeTouched = false
+	m.newSourceHarness = ""
+	m.newSourceNativeID = ""
+	m.newSourceEmpty = false
+	if sourceTaskID != "" {
+		if snap, ok := m.mgr.Snapshot(sourceTaskID); ok {
+			m.newSourceHarness = snap.Task.ActiveHarness
+			m.newSourceNativeID = snap.NativeID
+			m.newSourceEmpty = snap.IsEmpty()
+		}
+	}
 	if sourceSession != nil {
 		cp := *sourceSession
 		m.newSourceSession = &cp
 		if sourceTaskID == "" {
+			m.newSourceHarness = cp.Harness
+			m.newSourceNativeID = cp.SessionID
 			if cp.Harness != "" {
 				m.newHarnessIdx = harnessIndex(cp.Harness)
 				m.newModelIdx, m.newEffortIdx = discover.ProfileFor(cp.Harness).MatchOption(m.currentModelOptions(), cp.Model, cp.Effort)
@@ -5716,7 +5833,7 @@ func (m *Model) openForkModal(sourceTaskID string, sourceSession *discover.Sessi
 			}
 		}
 	}
-	m.newCarryContext = true
+	m.newCarryContext = !m.newSourceEmpty
 	m.newForkPreflight = nil
 	m.newPeerResolve = nil
 	m.newPeerIdx = 0
@@ -6278,6 +6395,7 @@ func (m *Model) updateNewTask(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "left", "right", "h", "l", " ":
 				m.newWorktree = !m.newWorktree
+				m.newWorktreeTouched = true
 			}
 		}
 	case 7: // Target peer selector (local vs registered @peers)
@@ -8416,6 +8534,8 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineRenamePanel(width)
 	case modeConfirmKill:
 		return m.renderInlineConfirmKillPanel(width)
+	case modeConfirmFork:
+		return m.renderInlineConfirmForkPanel(width)
 	case modeParked:
 		return m.renderInlineParkedPanel(width)
 	case modeFind:
@@ -8565,23 +8685,34 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 
 	rows := []string{head, harnessLine, modelLine, effortRow, nameRow, dirRow}
 	if m.newIsParallel {
+		isRemoteFork := m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames)
+		willNativeFork := !isRemoteFork && !m.newWorktree && m.newSourceNativeID != "" && allHarnesses[m.newHarnessIdx] == m.newSourceHarness
+		carryLabel := "carry (recent turns + transcript)"
+		if willNativeFork {
+			carryLabel = "carry (native full history)"
+		} else if isRemoteFork || m.newWorktree {
+			carryLabel = "carry (recent turns + diff)"
+		}
+		freshLabel := "fresh (blank thread)"
+		if m.newSourceEmpty {
+			freshLabel = "fresh (empty session)"
+		}
 		var ctxVal string
 		if m.newCarryContext {
 			if m.newField == 5 {
-				ctxVal = stylePillActive.Foreground(colorGreen).Render("carry (recent turns + diff)") + "  " + styleDim.Render("fresh")
+				ctxVal = stylePillActive.Foreground(colorGreen).Render(carryLabel) + "  " + styleDim.Render("fresh")
 			} else {
-				ctxVal = styleToolOK.Render("carry (recent turns + diff)") + "  " + styleDim.Render("fresh")
+				ctxVal = styleToolOK.Render(carryLabel) + "  " + styleDim.Render("fresh")
 			}
 		} else {
 			if m.newField == 5 {
-				ctxVal = styleDim.Render("carry") + "  " + stylePillActive.Foreground(colorAccent).Render("fresh (blank thread)")
+				ctxVal = styleDim.Render("carry") + "  " + stylePillActive.Foreground(colorAccent).Render(freshLabel)
 			} else {
-				ctxVal = styleDim.Render("carry  ") + styleBold.Render("fresh") + styleDim.Render(" (blank thread)")
+				ctxVal = styleDim.Render("carry  ") + styleBold.Render("fresh") + styleDim.Render(strings.TrimPrefix(freshLabel, "fresh"))
 			}
 		}
 		rows = append(rows, truncateANSIWidth(cur(5)+styleMuted.Render(padRightDisplay("Context:", 11))+ctxVal, width))
 
-		isRemoteFork := m.newPeerIdx > 0 && m.newPeerIdx < len(m.newPeerNames)
 		if isRemoteFork {
 			destOpts := m.peerDestOptions()
 			sel := destOpts[min(m.newPeerDestIdx, len(destOpts)-1)]
@@ -8603,23 +8734,32 @@ func (m *Model) renderInlineNewTaskPanel(width int) []string {
 				}
 			}
 		} else if m.newCanWorktree {
-			wtNote := "on (isolated worktree + dirty snapshot)"
-			if m.newForkPreflight != nil && m.newForkPreflight.UntrackedCount > 0 {
-				wtNote = fmt.Sprintf("on (isolated worktree · +%d untracked, %s)",
-					m.newForkPreflight.UntrackedCount, formatBytesShort(m.newForkPreflight.UntrackedBytes))
+			hasChanges := m.newForkPreflight != nil && m.newForkPreflight.HasLocalChanges()
+			wtOnNote := "on — will create worktree"
+			if hasChanges {
+				if m.newForkPreflight.UntrackedCount > 0 {
+					wtOnNote = fmt.Sprintf("on — will create worktree (local changes · +%d untracked, %s)",
+						m.newForkPreflight.UntrackedCount, formatBytesShort(m.newForkPreflight.UntrackedBytes))
+				} else {
+					wtOnNote = "on — will create worktree (local changes)"
+				}
+			}
+			wtOffNote := "off — shared folder (no local changes)"
+			if hasChanges {
+				wtOffNote = "off — shared folder (no worktree)"
 			}
 			var wtVal string
 			if m.newWorktree {
 				if m.newField == 6 {
-					wtVal = styleDim.Render("off") + "  " + stylePillActive.Foreground(colorGreen).Render(wtNote)
+					wtVal = styleDim.Render("off") + "  " + stylePillActive.Foreground(colorGreen).Render(wtOnNote)
 				} else {
-					wtVal = styleDim.Render("off") + "  " + styleToolOK.Render(wtNote)
+					wtVal = styleDim.Render("off") + "  " + styleToolOK.Render(wtOnNote)
 				}
 			} else {
 				if m.newField == 6 {
-					wtVal = stylePillActive.Foreground(colorAccent).Render("off (shared dir)") + "  " + styleDim.Render("on")
+					wtVal = stylePillActive.Foreground(colorAccent).Render(wtOffNote) + "  " + styleDim.Render("on")
 				} else {
-					wtVal = styleBold.Render("off") + styleDim.Render(" (shared dir)  on")
+					wtVal = styleBold.Render("off") + styleDim.Render(strings.TrimPrefix(wtOffNote, "off")+"  on")
 				}
 			}
 			rows = append(rows, truncateANSIWidth(cur(6)+styleMuted.Render(padRightDisplay("Worktree:", 11))+wtVal, width))
@@ -8704,6 +8844,130 @@ func (m *Model) renderInlineConfirmKillPanel(width int) []string {
 	row2 := "  " + styleDim.Render(truncateDisplay("Terminates any running subprocess and removes it from active sessions.", max(12, width-4)))
 	row3 := "  " + styleKeyHint.Render("[y]") + styleMuted.Render(" Kill   ") + styleKeyHint.Render("[n]") + styleMuted.Render(" Cancel")
 	return []string{row1, row2, row3}
+}
+
+func (m *Model) updateConfirmFork(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	retMode := modeChat
+	if m.prevMode == modeCatalog || m.activeTaskID == "" {
+		retMode = modeCatalog
+	}
+	if m.confirmFork == nil {
+		m.mode = retMode
+		return m, nil
+	}
+	switch msg.String() {
+	case "ctrl+c":
+		return m.requestQuit("Ctrl+C")
+	case "esc", "n":
+		m.confirmFork = nil
+		m.mode = retMode
+		return m, nil
+	case "w", " ", "left", "right", "h", "l":
+		if m.confirmFork.CanWorktree {
+			m.confirmFork.Worktree = !m.confirmFork.Worktree
+			m.confirmFork.Touched = true
+		}
+		return m, nil
+	case "enter", "y":
+		if m.newForkSubmitting {
+			return m, nil
+		}
+		plan := *m.confirmFork
+		m.confirmFork = nil
+		m.mode = retMode
+		req := plan.Req
+		req.Worktree = plan.Worktree && plan.CanWorktree
+		m.newForkSubmitting = true
+		if plan.OtherHarness {
+			m.setToast("⑂ Forking to " + string(req.Harness) + "…")
+			return m, m.forkToHarnessCmd(req)
+		}
+		m.setToast("⑂ Forking session…")
+		return m, m.forkTaskCmd(req)
+	}
+	return m, nil
+}
+
+func (m *Model) renderInlineConfirmForkPanel(width int) []string {
+	if m.confirmFork == nil {
+		return nil
+	}
+	plan := m.confirmFork
+	targetHarness := plan.Req.Harness
+	if targetHarness == "" {
+		targetHarness = plan.SourceHarness
+	}
+	heading := "⑂ Fork session"
+	if plan.OtherHarness && targetHarness != "" {
+		heading = "⑂ Fork to " + string(targetHarness)
+	}
+	var histTag string
+	switch {
+	case !plan.Req.CarryContext:
+		if plan.SourceEmpty {
+			histTag = "  (fresh — empty session)"
+		} else {
+			histTag = "  (fresh thread)"
+		}
+	case !plan.Worktree && !plan.OtherHarness && plan.SourceNativeID != "":
+		histTag = "  (native full history)"
+	default:
+		histTag = "  (carried history + transcript)"
+	}
+	row1 := "  " + styleDrawerTitle.Render(heading) + styleDim.Render(histTag)
+	rows := []string{truncateANSIWidth(row1, width)}
+
+	hasChanges := plan.Preflight.HasLocalChanges()
+	if plan.Worktree {
+		reason := ""
+		if hasChanges {
+			if plan.Preflight.UntrackedCount > 0 {
+				reason = fmt.Sprintf(" (local changes · +%d untracked, %s)",
+					plan.Preflight.UntrackedCount, formatBytesShort(plan.Preflight.UntrackedBytes))
+			} else {
+				reason = " (local changes detected)"
+			}
+		}
+		rows = append(rows, truncateANSIWidth("  "+styleToolOK.Render("Will create a git worktree")+styleDim.Render(reason), width))
+		forkName := strings.TrimSpace(plan.Req.Name)
+		if forkName == "" {
+			forkName = manager.DefaultForkName(plan.SourceName, plan.Req.Cwd, targetHarness)
+		}
+		wtName := peer.ForkWorktreeName("dxh/fork-"+forkName, forkName)
+		repoName := filepath.Base(plan.Req.Cwd)
+		if plan.Preflight.MainRepoRoot != "" {
+			repoName = filepath.Base(plan.Preflight.MainRepoRoot)
+		}
+		container := manager.WorktreeContainerDir("~/.dxh/worktrees", repoName, plan.Preflight.RootCommit)
+		where := filepath.Join(container, wtName) + " (branch dxh/fork-" + wtName + ")"
+		rows = append(rows, truncateANSIWidth("  "+styleDim.Render("→ "+where), width))
+	} else {
+		reason := " (no local changes)"
+		if hasChanges {
+			reason = " (local changes stay in shared folder)"
+		}
+		rows = append(rows, truncateANSIWidth("  "+styleBold.Render("Will NOT create a worktree")+styleDim.Render(reason), width))
+		where := shortenPath(plan.Req.Cwd)
+		rows = append(rows, truncateANSIWidth("  "+styleDim.Render("→ sharing "+where), width))
+	}
+
+	if prompt := strings.TrimSpace(plan.Req.Prompt); prompt != "" {
+		rows = append(rows, truncateANSIWidth("  "+styleMuted.Render("Prompt: ")+styleText.Render(truncateDisplay(prompt, max(12, width-12))), width))
+	}
+	if plan.Worktree && len(plan.Preflight.Warnings) > 0 {
+		warnLine := "  " + styleWarnBadge.Render("⚠ "+truncateDisplay(strings.Join(plan.Preflight.Warnings, " · "), max(16, width-6)))
+		rows = append(rows, warnLine)
+	}
+
+	toggleLabel := " Create worktree instead   "
+	if plan.Worktree {
+		toggleLabel = " Share folder instead   "
+	}
+	hint := "  " + styleKeyHint.Render("[Enter]") + styleMuted.Render(" Confirm   ") +
+		styleKeyHint.Render("[w]") + styleMuted.Render(toggleLabel) +
+		styleKeyHint.Render("[Esc]") + styleMuted.Render(" Cancel")
+	rows = append(rows, truncateANSIWidth(hint, width))
+	return rows
 }
 
 func (m *Model) renderInlineModelPanel(width int) []string {

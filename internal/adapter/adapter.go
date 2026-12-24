@@ -247,6 +247,16 @@ type LiveTurnReporter interface {
 	HasActiveTurn() bool
 }
 
+// SessionIDReporter is implemented by adapters that expose their currently active native
+// session ID (used after Resume(..., ForkSession: true) to read the newly minted session ID).
+type SessionIDReporter interface {
+	SessionID() string
+}
+
+// ErrForkUnsupported reports that the harness or CLI version does not support native session
+// forking, so the caller should fall back to a fresh thread with carried handoff context.
+var ErrForkUnsupported = errors.New("native session fork not supported")
+
 // ErrHarnessNotInstalled reports that a harness's CLI (agy, codex, claude) couldn't be found
 // on this machine, so nothing was started. Retrying can't help.
 var ErrHarnessNotInstalled = errors.New("harness CLI not installed")

@@ -19,8 +19,10 @@ type ForkedFrom struct {
 	WIPCommit      string    `json:"wip_commit,omitempty"`     // synthetic WIP commit SHA (if dirty)
 	SourceTaskID   string    `json:"source_task_id,omitempty"`
 	SourceTaskName string    `json:"source_task_name,omitempty"`
-	Isolated       bool      `json:"isolated,omitempty"` // true when materialized under ~/.dxh/repos/
-	ForkID         string    `json:"fork_id,omitempty"`  // client-generated idempotency key
+	Isolated       bool      `json:"isolated,omitempty"`         // true when materialized under ~/.dxh/repos/
+	ForkID         string    `json:"fork_id,omitempty"`          // client-generated idempotency key
+	NativeForkFrom string    `json:"native_fork_from,omitempty"` // source native session ID awaiting native fork on first turn
+	NativeForked   bool      `json:"native_forked,omitempty"`    // true once native session fork succeeded (transcript holds pre-fork turns)
 	ForkedAt       time.Time `json:"forked_at"`
 }
 

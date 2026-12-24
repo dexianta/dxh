@@ -88,6 +88,11 @@ func NewAgyAdapter() *AgyAdapter {
 
 func (a *AgyAdapter) Harness() core.Harness    { return core.HarnessAgy }
 func (a *AgyAdapter) Events() <-chan core.Event { return a.bus.Events() }
+func (a *AgyAdapter) SessionID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessionID
+}
 
 func (a *AgyAdapter) emit(ev core.Event) {
 	a.bus.Emit(ev)
@@ -358,6 +363,37 @@ func (a *AgyAdapter) Resume(ctx context.Context, sessionID string, opts StartOpt
 		"mcpServers": []any{},
 	}
 	var res json.RawMessage
+	if opts.ForkSession {
+		a.replaying.Store(true)
+		forkErr := a.peer.Call(ctx, "session/fork", params, &res)
+		a.replaying.Store(false)
+		if forkErr != nil {
+			_ = a.Close()
+			if isRPCMethodNotFoundErr(forkErr) {
+				return fmt.Errorf("agy session/fork %s: %w: %v", sessionID, ErrForkUnsupported, forkErr)
+			}
+			if isAgyMissingSessionErr(forkErr) {
+				return fmt.Errorf("agy session/fork %s: %w: %v", sessionID, ErrSessionNotFound, forkErr)
+			}
+			return fmt.Errorf("agy session/fork %s: %w", sessionID, forkErr)
+		}
+		newSID, curModel, curEffort := parseAgySessionMeta(res)
+		if newSID == "" || newSID == sessionID {
+			_ = a.Close()
+			return fmt.Errorf("agy session/fork %s: %w: server did not return a new sessionId", sessionID, ErrForkUnsupported)
+		}
+		a.mu.Lock()
+		a.sessionID = newSID
+		a.mu.Unlock()
+		curModel, curEffort, note := a.applyRequestedModel(ctx, newSID, opts, curModel, curEffort)
+		a.emit(core.Event{Type: core.EventSessionReady, SessionID: newSID, Model: curModel, Effort: curEffort})
+		if note != "" {
+			a.emit(core.Event{Type: core.EventSystemNote, Text: note})
+		}
+		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+		return nil
+	}
+
 	a.replaying.Store(true)
 	resumeErr := a.peer.Call(ctx, "session/resume", params, &res)
 	if resumeErr != nil {

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,6 +131,15 @@ func TestParseForkArgs(t *testing.T) {
 		if p := parseForkArgs(in); p.Harness != "" || !strings.Contains(p.Prompt, "codex") {
 			t.Fatalf("/fork %s: %+v", in, p)
 		}
+	}
+	if p := parseForkArgs("-w codex fix tests"); p.Err != "" || p.WorktreeMode != "worktree" || p.Harness != core.HarnessCodex || p.Prompt != "fix tests" {
+		t.Fatalf("/fork -w codex: %+v", p)
+	}
+	if p := parseForkArgs("--worktree --shared codex"); p.Err == "" {
+		t.Fatalf("expected error combining --worktree and --shared, got %+v", p)
+	}
+	if p := parseForkArgs("codex fix it"); p.WorktreeMode != "" {
+		t.Fatalf("expected smart default WorktreeMode==\"\", got %+v", p)
 	}
 }
 
@@ -711,5 +721,171 @@ func TestOutsideForkWorktrees_CatalogGroupingAndSubagents(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(wtDir, ".git"), future, future)
 	if got := projectRootForTab(wtDir); got != catalogTabRemoteForks {
 		t.Fatalf("reused outside worktree path kept stale tab %q, want %q", got, catalogTabRemoteForks)
+	}
+}
+
+func TestSmartForkConfirmationAndEmptySwitch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	onlyInstalled(t, core.HarnessAgy, core.HarnessCodex, core.HarnessClaude)
+
+	// Init a clean git repo.
+	repo := t.TempDir()
+	if real, err := filepath.EvalSymlinks(repo); err == nil {
+		repo = real
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("clean\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+
+	m, mgr := guardrailModel(t)
+	m.width = 120
+	m.height = 30
+
+	// 1. Empty 0-turn session: /fork codex switches in-place without prompting or creating a worktree.
+	emptyTask, err := mgr.CreateTask("blank", core.HarnessClaude, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mode = modeChat
+	m.setActiveTask(emptyTask.ID)
+	snap, _ := mgr.Snapshot(emptyTask.ID)
+	_, cmd := m.executeSlashCommand(snap, "fork", "codex")
+	if cmd == nil {
+		t.Fatalf("expected in-place switch cmd for empty session, toast=%q", m.toast)
+	}
+	m.Update(cmd())
+	if m.activeTaskID != emptyTask.ID {
+		t.Fatalf("expected empty session switched in-place (same ID %s), got %s", emptyTask.ID, m.activeTaskID)
+	}
+	if s, _ := mgr.Snapshot(emptyTask.ID); s.Task.ActiveHarness != core.HarnessCodex || s.Task.Cwd != repo {
+		t.Fatalf("expected codex in %s, got %+v", repo, s.Task)
+	}
+	if !strings.Contains(m.toast, "no fork needed") {
+		t.Fatalf("expected clear empty-session toast, got %q", m.toast)
+	}
+
+	// /switch agy on the still-empty session also switches in-place cleanly.
+	snap, _ = mgr.Snapshot(emptyTask.ID)
+	_, cmd = m.executeSlashCommand(snap, "switch", "agy")
+	if cmd == nil {
+		t.Fatalf("expected /switch agy on empty session to run in-place switch, toast=%q", m.toast)
+	}
+	m.Update(cmd())
+	if s, _ := mgr.Snapshot(emptyTask.ID); s.Task.ActiveHarness != core.HarnessAgy {
+		t.Fatalf("expected agy after /switch on empty session, got %s", s.Task.ActiveHarness)
+	}
+
+	// 2. Make the session non-empty; clean repo + /fork codex opens confirmation saying NO worktree.
+	if err := mgr.SendPrompt(emptyTask.ID, "first turn"); err != nil {
+		t.Fatal(err)
+	}
+	// Stub adapter doesn't finish automatically; reset state cleanly with one recorded user turn.
+	mgr.CancelTurn(emptyTask.ID)
+	snap, _ = mgr.Snapshot(emptyTask.ID)
+	if snap.IsEmpty() {
+		t.Fatalf("expected non-empty snapshot after prompt")
+	}
+
+	// Clean repo -> /fork modal defaults Worktree OFF (smart default).
+	pfCmd := m.openForkModal(emptyTask.ID, nil, repo)
+	m.Update(pfCmd())
+	if !m.newCanWorktree || m.newWorktree {
+		t.Fatalf("expected clean repo modal default newCanWorktree=true newWorktree=false, got can=%v wt=%v", m.newCanWorktree, m.newWorktree)
+	}
+	modalPlain := stripANSI(strings.Join(m.renderInlineNewTaskPanel(120), "\n"))
+	if !strings.Contains(modalPlain, "no local changes") {
+		t.Fatalf("expected clean modal to explain no local changes:\n%s", modalPlain)
+	}
+	m.mode = modeChat
+
+	// Quick /fork codex on clean repo -> opens confirmation panel saying Will NOT create a worktree.
+	_, confirmCmd := m.executeSlashCommand(snap, "fork", "codex")
+	if confirmCmd == nil {
+		t.Fatalf("expected preflight cmd for quick /fork codex")
+	}
+	m.Update(confirmCmd())
+	if m.mode != modeConfirmFork || m.confirmFork == nil || m.confirmFork.Worktree {
+		t.Fatalf("expected modeConfirmFork with Worktree=false on clean repo, got mode=%v plan=%+v", m.mode, m.confirmFork)
+	}
+	confirmView := stripANSI(m.View())
+	if !strings.Contains(confirmView, "Will NOT create a worktree") || !strings.Contains(confirmView, "no local changes") {
+		t.Fatalf("expected clear no-worktree confirmation:\n%s", confirmView)
+	}
+	// Pressing w toggles live to Will create a git worktree, then back to shared.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	if !m.confirmFork.Worktree {
+		t.Fatalf("expected w to toggle worktree ON")
+	}
+	if v := stripANSI(m.View()); !strings.Contains(v, "Will create a git worktree") {
+		t.Fatalf("expected toggled view to say Will create a git worktree:\n%s", v)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	if m.confirmFork.Worktree {
+		t.Fatalf("expected second w to toggle worktree OFF")
+	}
+	// Pressing Enter confirms and forks into the shared folder.
+	_, runFork := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if runFork == nil {
+		t.Fatalf("expected Enter in modeConfirmFork to execute fork")
+	}
+	m.Update(runFork())
+	if m.activeTaskID == emptyTask.ID {
+		t.Fatalf("expected new forked task ID")
+	}
+	sharedSnap, _ := mgr.Snapshot(m.activeTaskID)
+	if sharedSnap.Task.Cwd != repo || sharedSnap.Task.ActiveHarness != core.HarnessCodex {
+		t.Fatalf("expected shared folder codex fork in %s, got cwd=%q harness=%s", repo, sharedSnap.Task.Cwd, sharedSnap.Task.ActiveHarness)
+	}
+
+	// 3. Explicit -w on a clean repo skips confirmation and creates a worktree directly.
+	m.setActiveTask(emptyTask.ID)
+	snap, _ = mgr.Snapshot(emptyTask.ID)
+	_, explicitCmd := m.executeSlashCommand(snap, "fork", "-w codex")
+	if explicitCmd == nil {
+		t.Fatalf("expected explicit -w fork to run directly")
+	}
+	if m.mode == modeConfirmFork {
+		t.Fatalf("explicit -w should skip confirmation panel")
+	}
+	m.Update(explicitCmd())
+	wtSnap, _ := mgr.Snapshot(m.activeTaskID)
+	wantWTPrefix := filepath.Join(home, ".dxh", "worktrees") + string(filepath.Separator)
+	if !strings.HasPrefix(wtSnap.Task.Cwd, wantWTPrefix) {
+		t.Fatalf("expected explicit -w to create worktree under %s, got %q", wantWTPrefix, wtSnap.Task.Cwd)
+	}
+
+	// 4. Dirty repo + /fork codex -> opens confirmation defaulting Worktree ON (local changes detected).
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("dirty change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.setActiveTask(emptyTask.ID)
+	snap, _ = mgr.Snapshot(emptyTask.ID)
+	_, dirtyConfirmCmd := m.executeSlashCommand(snap, "fork", "codex")
+	m.Update(dirtyConfirmCmd())
+	if m.mode != modeConfirmFork || m.confirmFork == nil || !m.confirmFork.Worktree {
+		t.Fatalf("expected modeConfirmFork with Worktree=true on dirty repo, got mode=%v plan=%+v", m.mode, m.confirmFork)
+	}
+	if v := stripANSI(m.View()); !strings.Contains(v, "Will create a git worktree") || !strings.Contains(v, "local changes") {
+		t.Fatalf("expected dirty confirmation view:\n%s", v)
+	}
+	// Esc cancels cleanly.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeChat || m.confirmFork != nil {
+		t.Fatalf("expected Esc to cancel fork confirmation cleanly, got mode=%v plan=%+v", m.mode, m.confirmFork)
 	}
 }

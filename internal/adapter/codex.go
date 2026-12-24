@@ -76,6 +76,11 @@ func NewCodexAdapter() *CodexAdapter {
 
 func (c *CodexAdapter) Harness() core.Harness     { return core.HarnessCodex }
 func (c *CodexAdapter) Events() <-chan core.Event { return c.bus.Events() }
+func (c *CodexAdapter) SessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.threadID
+}
 
 func (c *CodexAdapter) emit(ev core.Event) {
 	c.bus.Emit(ev)
@@ -363,7 +368,11 @@ type codexResumeResult struct {
 func (c *CodexAdapter) callThreadResume(ctx context.Context, sessionID string, opts StartOptions) (codexResumeResult, error) {
 	// Resume may replay live notifications before the RPC reply arrives.
 	c.mu.Lock()
-	c.threadID = sessionID
+	if opts.ForkSession {
+		c.threadID = ""
+	} else {
+		c.threadID = sessionID
+	}
 	peer := c.peer
 	c.mu.Unlock()
 	approvalPolicy, sandbox := codexPermissionParams(opts.Permissions)
@@ -375,11 +384,18 @@ func (c *CodexAdapter) callThreadResume(ctx context.Context, sessionID string, o
 	if opts.Cwd != "" {
 		params["cwd"] = opts.Cwd
 	}
+	method := "thread/resume"
+	if opts.ForkSession {
+		method = "thread/fork"
+		if opts.Model != "" {
+			params["model"] = opts.Model
+		}
+	}
 	var res codexResumeResult
 	if peer == nil {
 		return res, errors.New("codex rpc connection closed")
 	}
-	if err := peer.Call(ctx, "thread/resume", params, &res); err != nil {
+	if err := peer.Call(ctx, method, params, &res); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -454,15 +470,22 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	}
 	if err != nil {
 		_ = c.Close()
+		op := "thread/resume"
+		if opts.ForkSession {
+			op = "thread/fork"
+		}
 		if isCodexActiveWriterErr(err) {
 			return fmt.Errorf("codex session %s: %w (such as Codex Desktop or another terminal); close or switch away from it there and retry, or run /fork to continue in a new thread", shortCodexThreadID(sessionID), ErrSessionLocked)
+		}
+		if opts.ForkSession && isRPCMethodNotFoundErr(err) {
+			return fmt.Errorf("codex %s %s: %w: %v", op, sessionID, ErrForkUnsupported, err)
 		}
 		if isCodexMissingThreadErr(err) {
 			// Classify from the RPC error itself, never the stderr tail (unrelated log lines
 			// containing "not found" must not trigger a fresh-thread fallback).
-			return fmt.Errorf("codex thread/resume %s: %w: %v", sessionID, ErrSessionNotFound, err)
+			return fmt.Errorf("codex %s %s: %w: %v", op, sessionID, ErrSessionNotFound, err)
 		}
-		return fmt.Errorf("codex thread/resume %s: %w (stderr: %s)", sessionID, err, c.stderrBuf.Tail(400))
+		return fmt.Errorf("codex %s %s: %w (stderr: %s)", op, sessionID, err, c.stderrBuf.Tail(400))
 	}
 
 	c.mu.Lock()
@@ -473,8 +496,13 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 		_ = c.Close()
 		return fmt.Errorf("codex thread/resume %s: rpc connection closed", sessionID)
 	}
-	tid := res.Thread.ID
-	if tid == "" {
+	tid := strings.TrimSpace(res.Thread.ID)
+	if opts.ForkSession {
+		if tid == "" || tid == sessionID {
+			_ = c.Close()
+			return fmt.Errorf("codex thread/fork %s: %w: server did not return a new thread id", sessionID, ErrForkUnsupported)
+		}
+	} else if tid == "" {
 		tid = sessionID
 	}
 	effModel := opts.Model
@@ -489,9 +517,9 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 	// The shared app-server may still be running a turn on this thread (dxh restarted
 	// mid-turn). Adopt it so the next prompt steers into it rather than colliding with it via
 	// turn/start. Only a live ("active") thread counts: a rollout left mid-turn by a crash can
-	// list an inProgress turn that nothing is running any more.
+	// list an inProgress turn that nothing is running any more. Never adopt on fork.
 	liveTurn := ""
-	if res.Thread.Status.Type == "active" {
+	if !opts.ForkSession && res.Thread.Status.Type == "active" {
 		for i := len(res.Thread.Turns) - 1; i >= 0; i-- {
 			if res.Thread.Turns[i].Status == "inProgress" {
 				liveTurn = res.Thread.Turns[i].ID
@@ -1317,6 +1345,19 @@ func shortCodexThreadID(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+// isRPCMethodNotFoundErr reports whether err is a JSON-RPC "method not found" error (-32601).
+func isRPCMethodNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rErr *rpcError
+	if errors.As(err, &rErr) && rErr.Code == -32601 {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "method not found") || strings.Contains(low, "unknown method") || strings.Contains(low, "unsupported method")
 }
 
 // isCodexMissingThreadErr matches Codex's "thread is gone" resume errors, e.g.

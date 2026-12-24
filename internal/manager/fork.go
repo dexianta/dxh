@@ -59,6 +59,12 @@ type ForkPreflight struct {
 	Warnings       []string
 }
 
+// HasLocalChanges reports whether the working tree has tracked modifications or untracked
+// non-ignored files that warrant isolating into a separate git worktree.
+func (pf ForkPreflight) HasLocalChanges() bool {
+	return pf.DirtyTracked || pf.UntrackedCount > 0
+}
+
 // GitSnapshot holds the immutable commit objects produced by SnapshotRepoState.
 type GitSnapshot struct {
 	MainRepoRoot string
@@ -108,9 +114,10 @@ type ForkRequest struct {
 
 	// Fork behavior.
 	Worktree          bool // true = isolated git worktree with dirty snapshot; false = shared folder
-	CarryContext      bool // true = carry path-rewritten conversation handoff
+	CarryContext      bool // true = carry conversation history (native fork or rich handoff)
 	IncludeLargeFiles bool // true = include untracked files above DefaultForkMaxUntrackedFileBytes
 	AllowRunning      bool // true = allow snapshotting even if source task is currently running
+	ReuseIfEmpty      bool // true = if source is an unused 0-turn session switching harness in shared folder, switch in-place
 
 	// Optional initial prompt to dispatch immediately after creation.
 	Prompt string
@@ -133,6 +140,8 @@ type ForkResult struct {
 	Branch           string
 	WorktreePath     string
 	UsedSharedFolder bool
+	ReusedInPlace    bool // true when an unused 0-turn session switched harness in-place
+	NativeFork       bool // true when the fork branches the source's native session directly
 	Notes            []string
 }
 
@@ -440,6 +449,29 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 	name, customNamed := fp.name, fp.customNamed
 	harness, model, effort, permMode := fp.harness, fp.model, fp.effort, fp.perm
 
+	// If the source session hasn't started any work yet (0 turns, no native thread, no
+	// handoff/background work) and the user is switching harnesses in the same folder
+	// without naming a separate fork, switch the session in-place instead of leaving an
+	// empty orphan session behind.
+	if req.ReuseIfEmpty && !req.Worktree && req.SourceTaskID != "" && strings.TrimSpace(req.Name) == "" &&
+		req.Harness != "" && fp.sourceEmpty && req.Harness != sourceHarness {
+		if switched, ok, err := m.switchEmptyTaskHarness(req.SourceTaskID, harness, model, effort, permMode, req.LaunchEnv); err != nil {
+			return res, err
+		} else if ok {
+			res = ForkResult{
+				Task:             switched,
+				UsedSharedFolder: true,
+				ReusedInPlace:    true,
+			}
+			if prompt := strings.TrimSpace(req.Prompt); prompt != "" {
+				if err := m.SendPrompt(switched.ID, prompt); err != nil {
+					return res, fmt.Errorf("switched empty session (%s) but initial prompt failed: %w", switched.ID, err)
+				}
+			}
+			return res, nil
+		}
+	}
+
 	targetCwd := sourceCwd
 	sourceTop := sourceCwd
 	targetTop := sourceCwd
@@ -532,7 +564,12 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 
 	var handoff string
 	var seedHistory []core.ForkHistoryItem
-	if req.CarryContext {
+	canNativeFork := !usedWorktree && req.CarryContext && harness == sourceHarness && fp.sourceNativeID != ""
+	if canNativeFork {
+		origin.NativeForkFrom = fp.sourceNativeID
+		res.NativeFork = true
+		seedHistory = ExtractForkHistory(sourceTimeline, sourceTop, targetTop, 30)
+	} else if req.CarryContext {
 		seedHistory = ExtractForkHistory(sourceTimeline, sourceTop, targetTop, 30)
 		handoff = BuildForkHandoff(ForkHandoffInput{
 			TaskName:    sourceName,
@@ -543,6 +580,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 			TargetCwd:   targetCwd,
 			DiffStat:    snap.DiffStat,
 			Timeline:    sourceTimeline,
+			Steps:       fp.sourceSteps,
 			HasWorktree: usedWorktree,
 			Transcript:  fp.sourceTranscript,
 		})
@@ -588,7 +626,7 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 
 	timeline := m.persistSeededHistory(taskID, harness, seedHistory, now)
 
-	note := formatForkCreatedNote(origin, res.Branch, usedWorktree, req.CarryContext, res.Notes)
+	note := formatForkCreatedNote(origin, res.Branch, usedWorktree, req.CarryContext, canNativeFork, res.Notes)
 	ev := core.Event{
 		TaskID:    taskID,
 		RunID:     carriedRunID,
@@ -710,6 +748,7 @@ func (m *Manager) PrepareRemoteFork(ctx context.Context, req ForkRequest) (Remot
 			// No TargetCwd: it would `git status` this process's cwd, not the fork.
 			DiffStat:     snap.DiffStat,
 			Timeline:     fp.sourceTimeline,
+			Steps:        fp.sourceSteps,
 			SkippedFiles: snap.SkippedFiles,
 		})
 	} else if len(snap.SkippedFiles) > 0 {
@@ -749,9 +788,12 @@ type forkPlan struct {
 	sourceName     string
 	sourceCwd      string
 	sourceHarness  core.Harness
+	sourceNativeID string
 	sourcePeer     string
 	sourcePeerID   string
 	sourceTimeline []TimelineItem
+	sourceSteps    []core.StepItem
+	sourceEmpty    bool
 	// sourceTranscript is the source conversation's native transcript ("" if unknown).
 	sourceTranscript string
 
@@ -761,6 +803,93 @@ type forkPlan struct {
 	model       string
 	effort      string
 	perm        core.PermissionMode
+}
+
+// isEmptyTaskLocked reports whether mt has not started any conversation or background work yet.
+func (m *Manager) isEmptyTaskLocked(mt *managedTask) bool {
+	if mt == nil || mt.task.Archived || mt.task.State != core.StateIdle {
+		return false
+	}
+	if mt.nativeID != "" || mt.liveAdapter != nil || mt.launching {
+		return false
+	}
+	if strings.TrimSpace(mt.pendingHandoff) != "" || mt.pendingInput != nil || len(mt.queuedPrompts) > 0 {
+		return false
+	}
+	if mt.task.ForkedFrom != nil && mt.task.ForkedFrom.NativeForkFrom != "" {
+		return false
+	}
+	if hasBackgroundWorkLocked(mt) || len(mt.subagents) > 0 || len(mt.bgTasks) > 0 {
+		return false
+	}
+	for _, other := range m.tasks {
+		if !other.task.Archived && other.task.ParentTaskID == mt.task.ID {
+			return false
+		}
+	}
+	for _, r := range mt.runs {
+		if r.NativeSessionID != "" {
+			return false
+		}
+	}
+	return countConversationTurns(mt.timeline) == 0
+}
+
+// switchEmptyTaskHarness switches an unused 0-turn session to another harness in-place.
+// Returns (task, false, nil) if the task is no longer empty (caller proceeds with normal fork).
+func (m *Manager) switchEmptyTaskHarness(taskID string, harness core.Harness, model, effort string, permMode core.PermissionMode, launchEnv []string) (core.Task, bool, error) {
+	now := time.Now()
+	m.mu.RLock()
+	mt, ok := m.tasks[taskID]
+	if !ok || !m.isEmptyTaskLocked(mt) {
+		m.mu.RUnlock()
+		return core.Task{}, false, nil
+	}
+	tCopy := mt.task
+	oldHarness := tCopy.ActiveHarness
+	runID := tCopy.ActiveRunID
+	m.mu.RUnlock()
+
+	tCopy.ActiveHarness = harness
+	tCopy.Model = model
+	tCopy.Effort = effort
+	tCopy.PermissionMode = permMode
+	tCopy.ModelPending = model != ""
+	tCopy.UpdatedAt = now
+	if !tCopy.CustomName {
+		oldAuto := fmt.Sprintf("%s-%s", filepath.Base(tCopy.Cwd), string(oldHarness))
+		if tCopy.Name == oldAuto {
+			tCopy.Name = fmt.Sprintf("%s-%s", filepath.Base(tCopy.Cwd), string(harness))
+		}
+	}
+
+	if err := m.store.UpdateEmptyTaskHarness(tCopy, runID); err != nil {
+		return core.Task{}, false, err
+	}
+
+	m.mu.Lock()
+	mt, ok = m.tasks[taskID]
+	if !ok || !m.isEmptyTaskLocked(mt) || mt.task.ActiveRunID != runID {
+		m.mu.Unlock()
+		return core.Task{}, false, nil
+	}
+	mt.task = tCopy
+	for i := range mt.runs {
+		if mt.runs[i].ID == runID {
+			mt.runs[i].Harness = harness
+			mt.runs[i].UpdatedAt = now
+		}
+	}
+	if len(launchEnv) > 0 {
+		mt.launchEnv = launchEnv
+	}
+	mt.lastActivity = "Ready"
+	m.writeStatusFileLocked()
+	m.mu.Unlock()
+
+	m.notify(taskID, "tasks")
+	m.notify(taskID, "state")
+	return tCopy, true, nil
 }
 
 // forkHydrateBelowTurns: a managed source with fewer user/assistant turns than this in
@@ -782,6 +911,8 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceEffort   string
 		sourcePerm     core.PermissionMode
 		sourceTimeline []TimelineItem
+		sourceSteps    []core.StepItem
+		sourceEmpty    bool
 		sourceTaskID   string
 		sourceNativeID string
 		sourcePeer     string
@@ -806,6 +937,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceModel = mt.task.Model
 		sourceEffort = mt.task.Effort
 		sourcePerm = mt.task.PermissionMode
+		sourceEmpty = m.isEmptyTaskLocked(mt)
 		if mt.task.ForkedFrom != nil && mt.task.ForkedFrom.SourcePeerID != "" {
 			sourcePeer = mt.task.ForkedFrom.SourcePeer
 			sourcePeerID = mt.task.ForkedFrom.SourcePeerID
@@ -815,6 +947,9 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 			// Deep-copy TimelineItem (including mutable *ToolEntry) while holding m.mu.RLock
 			// so concurrent adapter tool updates cannot race with BuildForkHandoff.
 			sourceTimeline = deepCopyTimeline(mt.timeline)
+		}
+		if req.CarryContext && len(mt.steps) > 0 {
+			sourceSteps = append([]core.StepItem(nil), mt.steps...)
 		}
 		m.mu.RUnlock()
 		if transcript == "" && sourceNativeID != "" {
@@ -831,6 +966,7 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 			sourceCwd = strings.TrimSpace(req.Cwd) // the folder the user picked, not dxh's own cwd
 		}
 		sourceHarness = s.Harness
+		sourceNativeID = strings.TrimSpace(s.SessionID)
 		sourceModel = strings.TrimSpace(s.Model)
 		sourceEffort = strings.TrimSpace(s.Effort)
 		if req.CarryContext {
@@ -899,9 +1035,12 @@ func (m *Manager) resolveFork(ctx context.Context, req ForkRequest) (forkPlan, e
 		sourceName:       sourceName,
 		sourceCwd:        sourceCwd,
 		sourceHarness:    sourceHarness,
+		sourceNativeID:   sourceNativeID,
 		sourcePeer:       sourcePeer,
 		sourcePeerID:     sourcePeerID,
 		sourceTimeline:   sourceTimeline,
+		sourceSteps:      sourceSteps,
+		sourceEmpty:      sourceEmpty,
 		sourceTranscript: transcript,
 		name:             name,
 		customNamed:      customNamed,
@@ -1108,6 +1247,7 @@ type ForkHandoffInput struct {
 	TargetCwd    string
 	DiffStat     string
 	Timeline     []TimelineItem
+	Steps        []core.StepItem
 	HasWorktree  bool
 	SkippedFiles []string
 	// Transcript is the source conversation's file on this machine ("" if unknown, or if the
@@ -1127,7 +1267,7 @@ func formatSkippedFilesSection(skipped []string) string {
 	return b.String()
 }
 
-// BuildForkHandoff builds a bounded, path-rewritten handoff context for a forked session.
+// BuildForkHandoff builds a bounded, multi-line, path-rewritten handoff context for a forked session.
 func BuildForkHandoff(in ForkHandoffInput) string {
 	var b strings.Builder
 	if banner := forkBoundaryNotice(in.Origin, in.SourceTop, in.TargetTop, in.TargetCwd); banner != "" {
@@ -1152,55 +1292,67 @@ func BuildForkHandoff(in ForkHandoffInput) string {
 		b.WriteString("\n")
 	}
 
+	// Active step checklist (if any), so the receiving harness sees what is done vs pending.
+	if len(in.Steps) > 0 {
+		b.WriteString("## Current steps\n")
+		for _, st := range in.Steps {
+			title := rewriteSourcePaths(core.OneLine(st.Title, 140), in.SourceTop, in.TargetTop)
+			if title == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "- [%s] %s\n", st.Status, title)
+		}
+		b.WriteString("\n")
+	}
+
 	if len(in.Timeline) > 0 {
-		// Select the last 16 user/assistant messages so tool bursts from the final turn
-		// never crowd out earlier conversation history.
-		var msgs []TimelineItem
-		var lastTurnTools []TimelineItem
-		for _, item := range in.Timeline {
-			switch item.Kind {
-			case "user":
-				if strings.TrimSpace(item.Text) != "" {
-					msgs = append(msgs, item)
-					lastTurnTools = nil
-				}
-			case "assistant":
-				if strings.TrimSpace(item.Text) != "" {
-					msgs = append(msgs, item)
-				}
-			case "tool":
-				if item.Tool != nil {
-					lastTurnTools = append(lastTurnTools, item)
-				}
+		turns := groupHandoffTurns(in.Timeline)
+		omittedTurns := 0
+		if len(turns) > handoffMaxTurns {
+			omittedTurns = len(turns) - handoffMaxTurns
+			if firstGoal := strings.TrimSpace(turns[0].user); firstGoal != "" {
+				b.WriteString("## Initial goal\n")
+				b.WriteString(rewriteSourcePaths(truncateHandoffText(firstGoal, handoffInitialGoalChars), in.SourceTop, in.TargetTop))
+				b.WriteString("\n\n")
 			}
+			turns = turns[omittedTurns:]
 		}
-		if len(msgs) > 16 {
-			msgs = msgs[len(msgs)-16:]
-		}
-		if len(msgs) > 0 {
-			b.WriteString("## Conversation history\n")
-			for _, item := range msgs {
-				if item.Kind == "user" {
-					txt := rewriteSourcePaths(core.OneLine(item.Text, 600), in.SourceTop, in.TargetTop)
-					fmt.Fprintf(&b, "- User: %s\n", txt)
-				} else {
-					txt := rewriteSourcePaths(core.OneLine(item.Text, 1200), in.SourceTop, in.TargetTop)
-					hName := string(item.Harness)
-					if hName == "" {
-						hName = fromLabel
-					}
-					fmt.Fprintf(&b, "- %s: %s\n", hName, txt)
+		if len(turns) > 0 {
+			if omittedTurns > 0 {
+				fmt.Fprintf(&b, "## Recent conversation (%d earlier turns omitted)\n", omittedTurns)
+			} else {
+				b.WriteString("## Recent conversation\n")
+			}
+			rendered := make([]string, len(turns))
+			for i, tr := range turns {
+				hot := i >= len(turns)-handoffHotTurns
+				userCap, asstCap := handoffWarmUserChars, handoffWarmAssistantChars
+				if hot {
+					userCap, asstCap = handoffHotUserChars, handoffHotAssistantChars
 				}
+				chunk, _ := renderHandoffTurn(tr, in.From, in.SourceTop, userCap, asstCap)
+				rendered[i] = rewriteSourcePaths(chunk, in.SourceTop, in.TargetTop)
 			}
-		}
-		if len(lastTurnTools) > 0 {
-			if len(lastTurnTools) > 6 {
-				lastTurnTools = lastTurnTools[len(lastTurnTools)-6:]
+
+			// Reserve room for diffstat/status tail while keeping as many recent turns as fit.
+			budget := handoffTotalMaxChars - b.Len()
+			if budget < 2000 {
+				budget = 2000
 			}
-			b.WriteString("\n## Recent tool actions\n")
-			for _, item := range lastTurnTools {
-				info := rewriteSourcePaths(core.OneLine(item.Tool.Info, 160), in.SourceTop, in.TargetTop)
-				fmt.Fprintf(&b, "- Tool [%s] %s %s\n", item.Tool.Status, item.Tool.Name, info)
+			keepFrom := len(rendered) - 1
+			used := len(rendered[keepFrom])
+			for i := len(rendered) - 2; i >= 0; i-- {
+				if used+len(rendered[i]) > budget {
+					break
+				}
+				used += len(rendered[i])
+				keepFrom = i
+			}
+			if keepFrom > 0 {
+				fmt.Fprintf(&b, "(... %d additional turns trimmed to stay concise ...)\n\n", keepFrom)
+			}
+			for i := keepFrom; i < len(rendered); i++ {
+				b.WriteString(rendered[i])
 			}
 		}
 	}
@@ -1287,7 +1439,7 @@ func rewriteSourcePaths(text, sourceTop, targetTop string) string {
 	return out
 }
 
-func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree, carriedContext bool, notes []string) string {
+func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree, carriedContext, nativeFork bool, notes []string) string {
 	var parts []string
 	src := origin.SourceCwd
 	if origin.SourcePeer != "" && origin.SourcePeer != "local" {
@@ -1300,7 +1452,9 @@ func formatForkCreatedNote(origin *core.ForkedFrom, branch string, usedWorktree,
 	if usedWorktree && branch != "" {
 		head += fmt.Sprintf(" → branch %s", branch)
 	}
-	if carriedContext {
+	if nativeFork {
+		head += " · native full history"
+	} else if carriedContext {
 		head += " · context ready for next prompt"
 	}
 	parts = append(parts, head)

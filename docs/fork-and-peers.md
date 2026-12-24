@@ -29,7 +29,7 @@ Core principles:
 | --- | --- | --- |
 | `/new` | `n` | Start a blank session from scratch |
 | `/fork` | `f` | Branch the current session (context + working-tree snapshot) locally or to `@<peer>` |
-| `/fork <harness> --shared` | — | Continue on another harness in the same folder. A session never changes harness (this replaced `/switch`) |
+| `/fork <harness>` | — | Continue on another harness (shares folder when clean, confirms worktree when dirty, or switches in-place on an empty 0-turn session) |
 | `/park` | — | Distill the current session into a saved Markdown brief |
 | `/peer` | — | Register, inspect, share, and manage peer `dxh` instances |
 
@@ -44,12 +44,12 @@ Core principles:
       3. **Same-history clones with a different origin** *(root-commit-only matches)* — offered explicitly after the isolated mirror, never picked silently
       4. **New folder on peer** *(user-specified path within receiver-approved roots)* — `git init` + `git fetch` from bundle + `git remote add origin`, opening it as a normal project folder
       - Until `resolve-repo` answers, the first entry reads **auto**: confirming then lets the sender pick the same default.
-    - **Worktree (when local):** outside worktree `~/.dxh/worktrees/<repo>-<root8>/<name>` (default on in git repos; falls back to shared folder for non-git dirs or unborn `HEAD`) vs. shared folder (conversation fork sharing checkout)
-    - **Context:** carry session context (default on) vs. fresh slate
+    - **Worktree (when local):** smart default — outside worktree `~/.dxh/worktrees/<repo>-<root8>/<name>` when local tracked/untracked changes exist, or shared folder when clean (falls back to shared folder for non-git dirs or unborn `HEAD`). Users can toggle freely in the modal or pass `-w`/`--worktree` or `--shared` explicitly.
+    - **Context:** carry session context (default on for non-empty sessions; fresh for empty 0-turn sessions). Local same-harness shared-folder forks branch the native session directly (`claude --fork-session`, `codex thread/fork`, `agy session/fork`) for lossless history with automatic fallback to structured handoff; cross-harness and worktree forks carry a multi-line structured handoff plus the source transcript path.
     - **Harness / Model / Effort / Permission mode:** inherit from current session or override
     - **Instruction:** optional prompt sent immediately to the forked session
 - **Quick slash form (unambiguous flags):**
-  - `/fork [@peer [--isolated|--existing <path>|--new-dir <path>]] [agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt]` — `@peer` alone uses the default destination above; a harness name as the first word is `--harness <h>` (`--` before it keeps it in the prompt)
+  - `/fork [@peer [--isolated|--existing <path>|--new-dir <path>]] [agy|codex|claude] [-w|--worktree|--shared] [--auto|--ask] [--no-context] [prompt]` — `@peer` alone uses the default destination above; a harness name as the first word is `--harness <h>` (`--` before it keeps it in the prompt). Local `/fork` without `-w` or `--shared` in a git repo shows an inline confirmation stating whether a worktree will be created (toggleable with `w`). On an empty 0-turn session, `/fork <other-harness>` or `/switch <other-harness>` switches harness in-place without creating a second session.
   - Keep `/parallel [agy|codex|claude] [name]` as a backwards-compatible alias so existing callers/Muscle memory don't break.
 - **Garbage collection:** `/fork gc [--force]` prunes deleted/orphaned worktrees under `~/.dxh/worktrees/`, legacy `<repo>/.dxh/worktrees/`, and legacy `~/.dxh/repos/*/worktrees/` (`git worktree remove` + `git worktree prune`), removes locked worktrees with `-f -f` when forced (or locked-initializing leftovers), and deletes the `dxh/fork-*` branch of every worktree it removes. "Orphaned" means no active/unarchived task references it AND it has no uncommitted changes and no commits unmerged/unpulled elsewhere (unless `--force` is passed). `KillTask` can offer cleanup when the fork is clean.
 

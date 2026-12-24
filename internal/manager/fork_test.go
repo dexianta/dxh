@@ -6,9 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/store"
 )
 
@@ -320,5 +324,276 @@ func TestPreflightFork_LargeAndSecretWarnings_And_GC(t *testing.T) {
 	}
 	if len(gc3.Removed) != 1 {
 		t.Fatalf("expected clean orphaned worktree removed, got %+v", gc3)
+	}
+}
+
+type nativeForkTestAdapter struct {
+	*fakeAdapter
+	forkID      string
+	forkErr     error
+	onResume    func(sessionID string, opts adapter.StartOptions)
+	currentSID  string
+	mu          sync.Mutex
+}
+
+func (a *nativeForkTestAdapter) Resume(ctx context.Context, sessionID string, opts adapter.StartOptions) error {
+	if a.onResume != nil {
+		a.onResume(sessionID, opts)
+	}
+	if opts.ForkSession {
+		if a.forkErr != nil {
+			return a.forkErr
+		}
+		a.mu.Lock()
+		a.currentSID = a.forkID
+		a.mu.Unlock()
+		a.events <- core.Event{Type: core.EventSessionReady, SessionID: a.forkID}
+		a.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		return nil
+	}
+	a.mu.Lock()
+	a.currentSID = sessionID
+	a.mu.Unlock()
+	return a.fakeAdapter.Resume(ctx, sessionID, opts)
+}
+
+func (a *nativeForkTestAdapter) SessionID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.currentSID
+}
+
+func TestForkTask_NativeSameHarness_And_Fallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := initTestGitRepo(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// 1. Successful native fork on same harness in shared folder.
+	var (
+		mu             sync.Mutex
+		sawResumeID    string
+		sawForkSession bool
+		sawPrompts     []string
+		failFork       bool
+	)
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		fa := newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			mu.Lock()
+			sawPrompts = append(sawPrompts, text)
+			mu.Unlock()
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "reply"}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}, nil)
+		mu.Lock()
+		shouldFail := failFork
+		mu.Unlock()
+		nfa := &nativeForkTestAdapter{
+			fakeAdapter: fa,
+			forkID:      "native-forked-2",
+			onResume: func(sessionID string, opts adapter.StartOptions) {
+				mu.Lock()
+				sawResumeID = sessionID
+				sawForkSession = opts.ForkSession
+				mu.Unlock()
+			},
+		}
+		if shouldFail {
+			nfa.forkErr = adapter.ErrForkUnsupported
+		}
+		return nfa, nil
+	})
+
+	trDir := t.TempDir()
+	srcTr := filepath.Join(trDir, "src.jsonl")
+	claudeTranscript(t, srcTr, "old", 2, time.Now().Add(-time.Hour))
+	src, err := mgr.ImportSession(context.Background(), discover.Session{
+		Harness: core.HarnessClaude, SessionID: "native-src-1", Cwd: repo, Transcript: srcTr,
+	}, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := mgr.ForkTask(context.Background(), ForkRequest{
+		SourceTaskID: src.ID,
+		Harness:      core.HarnessClaude,
+		Worktree:     false,
+		CarryContext: true,
+	})
+	if err != nil {
+		t.Fatalf("ForkTask: %v", err)
+	}
+	if !res.NativeFork || !res.UsedSharedFolder {
+		t.Fatalf("expected NativeFork=true, UsedSharedFolder=true, got %+v", res)
+	}
+	if res.Task.PendingHandoff != "" {
+		t.Fatalf("native fork should not pre-arm lossy text handoff, got %q", res.Task.PendingHandoff)
+	}
+	if res.Task.ForkedFrom == nil || res.Task.ForkedFrom.NativeForkFrom != "native-src-1" {
+		t.Fatalf("expected NativeForkFrom=native-src-1, got %+v", res.Task.ForkedFrom)
+	}
+	// Before first prompt, the forked task must NOT claim the source native ID.
+	if keys := mgr.AllLinkedNativeTasks(); keys["claude:native-src-1"].ID != src.ID {
+		t.Fatalf("source native session ownership hijacked: %+v", keys)
+	}
+
+	if err := mgr.SendPrompt(res.Task.ID, "continue from here"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(res.Task.ID)
+		return ok && s.Task.State == core.StateIdle && s.NativeID == "native-forked-2"
+	})
+	mu.Lock()
+	gotResumeID, gotFork, gotPrompts := sawResumeID, sawForkSession, append([]string(nil), sawPrompts...)
+	mu.Unlock()
+	if gotResumeID != "native-src-1" || !gotFork {
+		t.Fatalf("expected Resume(native-src-1, ForkSession=true), got id=%q fork=%v", gotResumeID, gotFork)
+	}
+	if len(gotPrompts) != 1 || gotPrompts[0] != "continue from here" {
+		t.Fatalf("native fork should send clean user prompt without text handoff blob, got %q", gotPrompts)
+	}
+	snap, _ := mgr.Snapshot(res.Task.ID)
+	if snap.Task.ForkedFrom == nil || snap.Task.ForkedFrom.NativeForkFrom != "" || !snap.Task.ForkedFrom.NativeForked {
+		t.Fatalf("expected NativeForkFrom cleared & NativeForked=true, got %+v", snap.Task.ForkedFrom)
+	}
+
+	// Reloading from the forked native transcript (which holds both old + new turns) must NOT duplicate old turns.
+	forkedTr := filepath.Join(trDir, "forked.jsonl")
+	claudeTranscript(t, forkedTr, "old", 3, time.Now().Add(-time.Minute))
+	mgr.mu.Lock()
+	mgr.tasks[res.Task.ID].transcriptPath = forkedTr
+	mgr.mu.Unlock()
+	if _, err := mgr.SyncHistory(context.Background(), res.Task.ID, true); err != nil {
+		t.Fatalf("SyncHistory: %v", err)
+	}
+	snapAfterSync, _ := mgr.Snapshot(res.Task.ID)
+	seenQ0 := 0
+	for _, it := range snapAfterSync.Timeline {
+		if it.Kind == "user" && it.Text == "old question 0" {
+			seenQ0++
+		}
+	}
+	if seenQ0 != 1 {
+		t.Fatalf("expected old question 0 exactly once after native fork sync, got %d", seenQ0)
+	}
+
+	// 2. Fallback when native fork returns ErrForkUnsupported: starts fresh + attaches rich handoff.
+	mu.Lock()
+	failFork = true
+	sawPrompts = nil
+	mu.Unlock()
+	res2, err := mgr.ForkTask(context.Background(), ForkRequest{
+		SourceTaskID: src.ID,
+		Harness:      core.HarnessClaude,
+		Worktree:     false,
+		CarryContext: true,
+	})
+	if err != nil {
+		t.Fatalf("ForkTask #2: %v", err)
+	}
+	if err := mgr.SendPrompt(res2.Task.ID, "fallback prompt"); err != nil {
+		t.Fatalf("SendPrompt #2: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s, ok := mgr.Snapshot(res2.Task.ID)
+		return ok && s.Task.State == core.StateIdle && s.LastAssistant == "reply"
+	})
+	mu.Lock()
+	fbPrompts := append([]string(nil), sawPrompts...)
+	mu.Unlock()
+	if len(fbPrompts) != 1 || !strings.Contains(fbPrompts[0], "old answer 1") || !strings.Contains(fbPrompts[0], "fallback prompt") {
+		t.Fatalf("expected fallback prompt to carry rich handoff with prior history, got %q", fbPrompts)
+	}
+	snap2, _ := mgr.Snapshot(res2.Task.ID)
+	if snap2.Task.ForkedFrom == nil || snap2.Task.ForkedFrom.NativeForkFrom != "" || snap2.Task.ForkedFrom.NativeForked {
+		t.Fatalf("expected NativeForkFrom cleared & NativeForked=false on fallback, got %+v", snap2.Task.ForkedFrom)
+	}
+}
+
+func TestForkTask_ReuseEmptySessionInPlace_And_RichHandoff(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := initTestGitRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "dxh.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// 1. Empty 0-turn session switching harness with ReuseIfEmpty switches in-place.
+	emptyTask, err := mgr.CreateTask("", core.HarnessClaude, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.ForkTask(context.Background(), ForkRequest{
+		SourceTaskID: emptyTask.ID,
+		Harness:      core.HarnessCodex,
+		Worktree:     false,
+		ReuseIfEmpty: true,
+	})
+	if err != nil {
+		t.Fatalf("ForkTask(ReuseIfEmpty): %v", err)
+	}
+	if !res.ReusedInPlace || res.Task.ID != emptyTask.ID || res.Task.ActiveHarness != core.HarnessCodex {
+		t.Fatalf("expected in-place switch to codex on %s, got %+v", emptyTask.ID, res)
+	}
+	if len(mgr.SortedSnapshots()) != 1 {
+		t.Fatalf("expected no orphan session left behind, got %d tasks", len(mgr.SortedSnapshots()))
+	}
+	// Verify persisted across store reload.
+	mgr2, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+	if s2, ok := mgr2.Snapshot(emptyTask.ID); !ok || s2.Task.ActiveHarness != core.HarnessCodex {
+		t.Fatalf("reloaded task did not keep switched harness: ok=%v task=%+v", ok, s2.Task)
+	}
+
+	// 2. Non-empty session with ReuseIfEmpty does NOT mutate in-place, and BuildForkHandoff
+	// preserves multi-line code blocks and step checklists.
+	mgr.mu.Lock()
+	mgr.tasks[emptyTask.ID].timeline = append(mgr.tasks[emptyTask.ID].timeline,
+		TimelineItem{Kind: "user", Harness: core.HarnessCodex, Text: "Fix auth in " + filepath.Join(repo, "README.md")},
+		TimelineItem{Kind: "assistant", Harness: core.HarnessCodex, Text: "Plan:\n```go\nfunc fix() {}\n```"},
+	)
+	mgr.tasks[emptyTask.ID].steps = []core.StepItem{
+		{Title: "Add tests", Status: "in_progress"},
+	}
+	mgr.mu.Unlock()
+
+	forkRes, err := mgr.ForkTask(context.Background(), ForkRequest{
+		SourceTaskID: emptyTask.ID,
+		Harness:      core.HarnessClaude,
+		Worktree:     false,
+		CarryContext: true,
+		ReuseIfEmpty: true,
+	})
+	if err != nil {
+		t.Fatalf("ForkTask on non-empty session: %v", err)
+	}
+	if forkRes.ReusedInPlace || forkRes.Task.ID == emptyTask.ID {
+		t.Fatalf("non-empty session must fork into a new task, got %+v", forkRes)
+	}
+	if !strings.Contains(forkRes.Task.PendingHandoff, "```go\nfunc fix() {}\n```") {
+		t.Fatalf("expected multi-line code block preserved in PendingHandoff:\n%s", forkRes.Task.PendingHandoff)
+	}
+	if !strings.Contains(forkRes.Task.PendingHandoff, "- [in_progress] Add tests") {
+		t.Fatalf("expected step checklist preserved in PendingHandoff:\n%s", forkRes.Task.PendingHandoff)
 	}
 }

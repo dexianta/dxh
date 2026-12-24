@@ -3,6 +3,7 @@ package adapter
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1770,5 +1771,189 @@ for line in sys.stdin:
 	}
 	if cl.HasBackgroundWork() {
 		t.Fatalf("expected no background work at the end")
+	}
+}
+
+func TestCodexNativeThreadFork(t *testing.T) {
+	mock := writeMockScript(t, "mock-codex-fork", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    mid = req.get("id")
+    m = req.get("method")
+    params = req.get("params") or {}
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"serverInfo": {"name": "mock"}}})
+    elif m == "thread/fork":
+        tid = params.get("threadId", "")
+        if tid == "unsupported":
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "thread": {"id": "forked-" + tid, "status": {"type": "idle"}},
+                "model": "gpt-5.4",
+                "reasoningEffort": "high",
+            }})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ad := NewCodexAdapter()
+	defer ad.Close()
+	if err := ad.Resume(ctx, "src-thread-1", StartOptions{BinaryPath: mock, Cwd: t.TempDir(), ForkSession: true}); err != nil {
+		t.Fatalf("CodexAdapter.Resume(ForkSession=true): %v", err)
+	}
+	if got := ad.SessionID(); got != "forked-src-thread-1" {
+		t.Fatalf("SessionID() = %q, want forked-src-thread-1", got)
+	}
+	var readyID string
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for EventSessionReady")
+		case ev := <-ad.Events():
+			if ev.Type == core.EventSessionReady {
+				readyID = ev.SessionID
+			}
+			if ev.Type == core.EventStateChanged {
+				if readyID != "forked-src-thread-1" {
+					t.Fatalf("EventSessionReady SessionID = %q, want forked-src-thread-1", readyID)
+				}
+				goto checkUnsupported
+			}
+		}
+	}
+
+checkUnsupported:
+	ad2 := NewCodexAdapter()
+	defer ad2.Close()
+	err := ad2.Resume(ctx, "unsupported", StartOptions{BinaryPath: mock, Cwd: t.TempDir(), ForkSession: true})
+	if !errors.Is(err, ErrForkUnsupported) {
+		t.Fatalf("expected ErrForkUnsupported, got %v", err)
+	}
+}
+
+func TestAgyNativeSessionFork(t *testing.T) {
+	mock := writeMockScript(t, "mock-agy-fork", `
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    mid = req.get("id")
+    m = req.get("method")
+    params = req.get("params") or {}
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif m == "session/fork":
+        sid = params.get("sessionId", "")
+        if sid == "unsupported":
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "sessionId": "forked-" + sid,
+                "models": {"currentModelId": "gemini-4-neon-xhigh"},
+            }})
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ad := NewAgyAdapter()
+	defer ad.Close()
+	if err := ad.Resume(ctx, "agy-src-1", StartOptions{BinaryPath: mock, Cwd: t.TempDir(), ForkSession: true}); err != nil {
+		t.Fatalf("AgyAdapter.Resume(ForkSession=true): %v", err)
+	}
+	if got := ad.SessionID(); got != "forked-agy-src-1" {
+		t.Fatalf("SessionID() = %q, want forked-agy-src-1", got)
+	}
+
+	ad2 := NewAgyAdapter()
+	defer ad2.Close()
+	err := ad2.Resume(ctx, "unsupported", StartOptions{BinaryPath: mock, Cwd: t.TempDir(), ForkSession: true})
+	if !errors.Is(err, ErrForkUnsupported) {
+		t.Fatalf("expected ErrForkUnsupported, got %v", err)
+	}
+}
+
+func TestClaudeNativeForkDefersSessionID(t *testing.T) {
+	cfgDir := t.TempDir()
+	projDir := filepath.Join(cfgDir, "projects", "demo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "src-claude-1.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := writeMockScript(t, "mock-claude-fork", `
+import sys, json
+
+assert "--resume" in sys.argv and "--fork-session" in sys.argv, f"missing fork flags: {sys.argv}"
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") != "user":
+        continue
+    sys.stdout.write(json.dumps({"type": "system", "subtype": "init", "session_id": "forked-claude-1", "model": "claude-opus-5-5"}) + "\n")
+    sys.stdout.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "forked ok"}]}}) + "\n")
+    sys.stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "forked-claude-1"}) + "\n")
+    sys.stdout.flush()
+    break
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cl := NewClaudeAdapter()
+	defer cl.Close()
+	if err := cl.Resume(ctx, "src-claude-1", StartOptions{
+		BinaryPath:  mock,
+		Cwd:         t.TempDir(),
+		Env:         []string{"CLAUDE_CONFIG_DIR=" + cfgDir},
+		ForkSession: true,
+	}); err != nil {
+		t.Fatalf("ClaudeAdapter.Resume(ForkSession=true): %v", err)
+	}
+	// Must NOT claim the source session ID before Claude emits its init envelope.
+	if got := cl.SessionID(); got != "" {
+		t.Fatalf("expected empty SessionID before init, got %q", got)
+	}
+	if err := cl.Prompt(ctx, "hello"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var readyIDs []string
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for turn done; readyIDs=%v", readyIDs)
+		case ev := <-cl.Events():
+			if ev.Type == core.EventSessionReady {
+				readyIDs = append(readyIDs, ev.SessionID)
+			}
+			if ev.Type == core.EventTurnDone {
+				if len(readyIDs) != 1 || readyIDs[0] != "forked-claude-1" {
+					t.Fatalf("expected only forked-claude-1 in EventSessionReady, got %v", readyIDs)
+				}
+				if got := cl.SessionID(); got != "forked-claude-1" {
+					t.Fatalf("SessionID() = %q, want forked-claude-1", got)
+				}
+				return
+			}
+		}
 	}
 }

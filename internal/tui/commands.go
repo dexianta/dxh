@@ -72,15 +72,16 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "fork",
-		Args:    "[@peer [--isolated]] [agy|codex|claude] [--auto|--ask] [--no-context] [--shared] [prompt] | pull @peer <id> | gc",
-		Desc:    "Fork this session: here, onto another harness, or to a peer (context + worktree snapshot)",
-		Details: "No arg opens the fork modal. Leaves your original checkout and session untouched. /fork codex continues on codex; add --shared to stay in this folder. @peer forks into a worktree of the peer's own clone when it has one (fetching what it lacks), else into an isolated mirror.",
+		Args:    "[@peer [--isolated]] [agy|codex|claude] [-w|--shared] [--auto|--ask] [--no-context] [prompt] | pull @peer <id> | gc",
+		Desc:    "Fork this session: here, onto another harness, or to a peer (smart worktree)",
+		Details: "No arg opens the fork modal. Smart worktree default: shares this folder when clean, creates an isolated worktree when local changes exist (confirms before forking unless -w or --shared is passed). Same-harness shared forks keep full native history; empty sessions switch harness in-place.",
 		Options: []slashArgOption{
 			{Value: "", Desc: "Choose the harness, folder and more in a dialog"}, // first, so Enter on a bare "/fork " never forks by accident
 			{Value: "agy", Desc: "Fork onto Antigravity"},
 			{Value: "codex", Desc: "Fork onto Codex"},
 			{Value: "claude", Desc: "Fork onto Claude Code"},
-			{Value: "--shared", Desc: "Share the current folder instead of creating a new worktree"},
+			{Value: "-w", Desc: "Explicitly create an isolated git worktree (skip confirmation)"},
+			{Value: "--shared", Desc: "Explicitly share the current folder without a worktree (skip confirmation)"},
 			{Value: "--isolated", Desc: "With @peer: use an isolated mirror even if the peer has a clone"},
 			{Value: "--no-context", Desc: "Start with a fresh conversation (no carried context)"},
 			{Value: "--auto", Desc: "Start forked session in auto-approve mode"},

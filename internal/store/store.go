@@ -477,6 +477,41 @@ func (s *Store) UpdateRunSessionID(runID, nativeSessionID string) error {
 	return err
 }
 
+// UpdateEmptyTaskHarness atomically updates an unused task's harness/model/effort/permissions
+// and its active run's harness in a single transaction.
+func (s *Store) UpdateEmptyTaskHarness(t core.Task, runID string) error {
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = time.Now()
+	}
+	if t.PermissionMode == "" {
+		t.PermissionMode = core.PermAuto
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	forkedJSON := marshalForkedFrom(t.ForkedFrom)
+	if _, err := tx.Exec(
+		`UPDATE tasks
+		 SET parent_task_id = ?, name = ?, custom_name = ?, cwd = ?, active_harness = ?, active_run_id = ?, model = ?, effort = ?, permission_mode = ?, state = ?, attention_note = ?, archived = ?, forked_from = ?, pending_handoff = ?, model_pending = ?, updated_at = ?
+		 WHERE id = ? AND archived = 0`,
+		t.ParentTaskID, t.Name, boolToInt(t.CustomName), t.Cwd, string(t.ActiveHarness), t.ActiveRunID, t.Model, t.Effort, string(t.PermissionMode), string(t.State),
+		t.AttentionNote, boolToInt(t.Archived), forkedJSON, t.PendingHandoff, boolToInt(t.ModelPending), t.UpdatedAt.UnixNano(), t.ID,
+	); err != nil {
+		return err
+	}
+	if runID != "" {
+		if _, err := tx.Exec(
+			`UPDATE runs SET harness = ?, updated_at = ? WHERE id = ? AND task_id = ?`,
+			string(t.ActiveHarness), t.UpdatedAt.UnixNano(), runID, t.ID,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ListArchivedNativeSessions returns "<harness>:<native_session_id>" -> the archived
 // (killed) task's updated_at for every run of an archived task, so the catalog can keep
 // killed sessions hidden even though their native transcripts remain on disk.

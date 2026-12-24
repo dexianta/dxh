@@ -100,6 +100,27 @@ type TaskSnapshot struct {
 	HasOlderHistory   bool
 }
 
+// IsEmpty reports whether the session has not started any conversation or work yet
+// (0 turns, no native thread, no pending handoff/fork, idle, no background work).
+func (s TaskSnapshot) IsEmpty() bool {
+	if s.Task.ID == "" || s.Task.Archived || s.Task.State != core.StateIdle {
+		return false
+	}
+	if s.NativeID != "" || s.Live || s.PendingHandoff || s.PendingInput != nil || len(s.QueuedPrompts) > 0 {
+		return false
+	}
+	if s.Task.ForkedFrom != nil && s.Task.ForkedFrom.NativeForkFrom != "" {
+		return false
+	}
+	if s.RunningSubagents > 0 || len(s.BgTasks) > 0 || len(s.Subagents) > 0 {
+		return false
+	}
+	if s.LastUser != "" || s.LastAssistant != "" || s.HasOlderHistory {
+		return false
+	}
+	return countConversationTurns(s.Timeline) == 0
+}
+
 type queuedPrompt struct {
 	id          string
 	moving      bool // reserved while a side sub-agent starts
@@ -280,13 +301,19 @@ func (mt *managedTask) threadTimelineLocked() []TimelineItem {
 // hasEarlierThreadsLocked reports whether the store may hold conversation from before the
 // current thread.
 func (mt *managedTask) hasEarlierThreadsLocked() bool {
-	return len(mt.runs) > 1 || mt.task.ForkedFrom != nil
+	return len(mt.runs) > 1 || (mt.task.ForkedFrom != nil && !mt.task.ForkedFrom.NativeForked)
 }
 
 // resetThreadLocked clears the current thread's items, keeping the earlier conversation, so the
 // thread can be rebuilt from its transcript. A thread's transcript knows nothing of what came
-// before it, so rebuilding must never touch that.
-func (mt *managedTask) resetThreadLocked() {
+// before it, so rebuilding must never touch that — except on a native fork whose own transcript
+// now holds the full pre-fork history, where carried preview rows are dropped to avoid duplicates.
+func (mt *managedTask) resetThreadLocked() (dropCarried bool) {
+	if mt.task.ForkedFrom != nil && mt.task.ForkedFrom.NativeForked && len(mt.runs) <= 1 {
+		mt.resetTimelineLocked()
+		mt.storeHasMore = false
+		return true
+	}
 	kept, _ := mt.splitTimelineLocked()
 	storeHasMore := mt.storeHasMore && mt.hasEarlierThreadsLocked()
 	mt.resetTimelineLocked()
@@ -295,6 +322,7 @@ func (mt *managedTask) resetThreadLocked() {
 		mt.cachedLastMsg = latestTimelineMessageTime(kept)
 	}
 	mt.storeHasMore = storeHasMore
+	return false
 }
 
 // replayEventsLocked rebuilds the timeline from stored events, marking those of any run but the
@@ -2002,8 +2030,9 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		mt.hydrateMaxItems = max(mt.hydrateMaxItems, maxItems)
 		mt.transcriptHasMore = hRes.HasMore
 	}
+	var dropCarried bool
 	if applyHist {
-		mt.resetThreadLocked()
+		dropCarried = mt.resetThreadLocked()
 		fallback := latestHistoryTime(hist)
 		if fallback.IsZero() {
 			fallback = mt.task.UpdatedAt
@@ -2024,7 +2053,11 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 	// instead of being wiped by it.
 	if applyHist || updatedTask != nil {
 		replace := applyHist
+		clearCarried := dropCarried
 		m.enqueuePersist(func() {
+			if clearCarried {
+				_ = m.store.ReplaceThreadEvents(taskID, carriedRunID, nil)
+			}
 			if replace {
 				_ = m.store.ReplaceThreadEvents(taskID, runID, hydratedEvents)
 			}
@@ -2175,7 +2208,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 	thread = mt.threadTimelineLocked()
 	prevTurns := countTimelineUserTurns(thread)
 	if len(hRes.Messages) > len(thread) || countHistoryUserTurns(hRes.Messages) > prevTurns {
-		mt.resetThreadLocked()
+		dropCarried := mt.resetThreadLocked()
 		fallback := latestHistoryTime(hRes.Messages)
 		if fallback.IsZero() {
 			fallback = mt.task.UpdatedAt
@@ -2187,6 +2220,9 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		mt.markHydrated(historySignature(hRes.Messages))
 		added = max(0, len(mt.timeline)-prevLen)
 		m.enqueuePersist(func() {
+			if dropCarried {
+				_ = m.store.ReplaceThreadEvents(taskID, carriedRunID, nil)
+			}
 			_ = m.store.ReplaceThreadEvents(taskID, runID, hydratedEvents)
 		})
 	} else {
@@ -3492,6 +3528,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	parentTaskID := ""
 	bridgeToken := ""
 	forkSession := false
+	nativeForkSource := ""
 	var forkedFrom *core.ForkedFrom
 	var priorTimeline []TimelineItem
 	baseEnv := m.launchEnvLocked(taskID)
@@ -3504,6 +3541,10 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		if mt.task.ForkedFrom != nil {
 			cp := *mt.task.ForkedFrom
 			forkedFrom = &cp
+			if nativeID == "" && cp.NativeForkFrom != "" {
+				nativeForkSource = cp.NativeForkFrom
+				forkSession = true
+			}
 		}
 		if mt.forkNextResume {
 			forkSession = true
@@ -3560,12 +3601,18 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	}
 
 	var (
-		ad            adapter.Adapter
-		err           error
-		fallbackNote  string
-		handoffPrefix string
+		ad                  adapter.Adapter
+		err                 error
+		fallbackNote        string
+		handoffPrefix       string
+		nativeForkDone      bool
+		nativeForkSucceeded bool
 	)
-	if nativeID != "" {
+	resumeTargetID := nativeID
+	if nativeForkSource != "" {
+		resumeTargetID = nativeForkSource
+	}
+	if resumeTargetID != "" {
 		resumed := false
 		var lastResumeErr error
 		for attempt := 0; attempt < 2; attempt++ {
@@ -3579,9 +3626,21 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 				lastResumeErr = fmt.Errorf("init %s adapter: %w", harness, err)
 				continue
 			}
-			if rErr := ad.Resume(ctx, nativeID, opts); rErr == nil {
+			if rErr := ad.Resume(ctx, resumeTargetID, opts); rErr == nil {
 				resumed = true
-				if lt, ok := ad.(adapter.LiveTurnReporter); ok && lt.HasActiveTurn() {
+				if nativeForkSource != "" {
+					// Never record the source session's ID onto the forked run: only use
+					// a newly minted session ID reported by the adapter (Codex thread/fork
+					// or Agy session/fork), or wait for Claude's init EventSessionReady.
+					nativeID = ""
+					if sr, ok := ad.(adapter.SessionIDReporter); ok {
+						if sid := strings.TrimSpace(sr.SessionID()); sid != "" && sid != nativeForkSource {
+							nativeID = sid
+						}
+					}
+					nativeForkDone = true
+					nativeForkSucceeded = true
+				} else if lt, ok := ad.(adapter.LiveTurnReporter); ok && lt.HasActiveTurn() {
 					// The harness kept the turn running across the restart (Codex's shared
 					// app-server) and we re-attached to it: it was never stopped.
 					m.mu.Lock()
@@ -3598,16 +3657,35 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			_ = ad.Close()
 			ad = nil
 			if errors.Is(lastResumeErr, adapter.ErrSessionNotFound) ||
+				errors.Is(lastResumeErr, adapter.ErrForkUnsupported) ||
 				errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) ||
 				errors.Is(lastResumeErr, adapter.ErrSessionLocked) {
 				break // definitive: retrying immediately can't restore or unlock the session
 			}
 		}
-		if !resumed && (errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) || errors.Is(lastResumeErr, adapter.ErrSessionLocked)) {
-			// Not a missing session: keep the session ID and report the clean error directly.
+		if !resumed && errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
 			return nil, "", lastResumeErr
 		}
-		if !resumed {
+		if !resumed && nativeForkSource != "" {
+			// Native fork failed (e.g. old session missing/locked or older CLI without
+			// session/fork): fall back seamlessly to a fresh native thread carrying the
+			// rich multi-line handoff + source transcript path.
+			ad, nativeID, err = startFresh()
+			if err != nil {
+				return nil, "", err
+			}
+			nativeForkDone = true
+			nativeForkSucceeded = false
+			fallbackNote = fmt.Sprintf("Native %s fork unavailable (%s) — started a fresh thread with carried context.", harness, core.OneLine(lastResumeErr.Error(), 100))
+			if len(priorTimeline) > 0 {
+				handoffPrefix = buildHandoffTextWithMeta(taskName, harness, cwd, priorTimeline, handoffMeta{
+					transcriptPath: discover.LocateTranscript(harness, nativeForkSource),
+				})
+			}
+		} else if !resumed && errors.Is(lastResumeErr, adapter.ErrSessionLocked) {
+			// Not a missing session: keep the session ID and report the clean error directly.
+			return nil, "", lastResumeErr
+		} else if !resumed {
 			// Only fall back to a fresh native thread when the old session is genuinely missing/expired.
 			// On transient errors (timeout, auth, daemon busy), preserve nativeID and surface the error
 			// so the user never silently loses conversation context.
@@ -3631,7 +3709,10 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		}
 	}
 
-	var fallbackEv *core.Event
+	var (
+		fallbackEv   *core.Event
+		forkedToSave *core.Task
+	)
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	// Superseded: the task is gone, switched runs, or the launch was called off while the
@@ -3649,10 +3730,20 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	// Start and Resume can report Idle before the first prompt is accepted.
 	mt.dispatchingQueued = true
 	mt.dispatchingQueuedAt = time.Now()
-	mt.nativeID = nativeID
-	for i := range mt.runs {
-		if mt.runs[i].ID == runID {
-			mt.runs[i].NativeSessionID = nativeID
+	if nativeForkDone && mt.task.ForkedFrom != nil {
+		cp := *mt.task.ForkedFrom
+		cp.NativeForkFrom = ""
+		cp.NativeForked = nativeForkSucceeded
+		mt.task.ForkedFrom = &cp
+		tCopy := mt.task
+		forkedToSave = &tCopy
+	}
+	if nativeID != "" {
+		mt.nativeID = nativeID
+		for i := range mt.runs {
+			if mt.runs[i].ID == runID {
+				mt.runs[i].NativeSessionID = nativeID
+			}
 		}
 	}
 	if fallbackNote != "" {
@@ -3689,6 +3780,12 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		return nil, "", errors.New("dxh is shutting down")
 	}
 
+	if forkedToSave != nil {
+		tCopy := *forkedToSave
+		m.enqueuePersist(func() {
+			m.saveLatestTask(tCopy)
+		})
+	}
 	if nativeID != "" {
 		m.enqueuePersist(func() {
 			_ = m.store.UpdateRunSessionID(runID, nativeID)
@@ -6490,6 +6587,7 @@ func (m *Manager) pollExternalOnce() {
 				var staleAdapter adapter.Adapter
 				var autoEvents []core.Event
 				var autoReplaced bool
+				var autoDropCarried bool
 				var autoRunID string
 				var autoTaskToSave *core.Task
 				m.mu.Lock()
@@ -6506,7 +6604,7 @@ func (m *Manager) pollExternalOnce() {
 						mt.lastAdapterEventAt.Equal(tg.lastAdapterEv)
 					if stillEligible {
 						if sig := historySignature(autoHist); len(autoHist) > 0 && !mt.hydrationUnchanged(sig) {
-							mt.resetThreadLocked()
+							autoDropCarried = mt.resetThreadLocked()
 							mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 							mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
 							mt.transcriptHasMore = autoRes.HasMore
@@ -6577,8 +6675,12 @@ func (m *Manager) pollExternalOnce() {
 					tid := tg.taskID
 					evs := autoEvents
 					replace := autoReplaced
+					clearCarried := autoDropCarried
 					tCopy := autoTaskToSave
 					m.enqueuePersist(func() {
+						if clearCarried {
+							_ = m.store.ReplaceThreadEvents(tid, carriedRunID, nil)
+						}
 						if replace {
 							_ = m.store.ReplaceThreadEvents(tid, autoRunID, evs)
 						}
@@ -6699,8 +6801,9 @@ func (m *Manager) pollExternalOnce() {
 			changedUI = true
 		}
 		var extReplaced bool
+		var extDropCarried bool
 		if sig := historySignature(newHist); len(newHist) > 0 && !mt.hydrationUnchanged(sig) {
-			mt.resetThreadLocked()
+			extDropCarried = mt.resetThreadLocked()
 			mt.hydrateTurns = max(mt.hydrateTurns, tg.minTurns)
 			mt.hydrateMaxItems = max(mt.hydrateMaxItems, tg.maxItems)
 			mt.transcriptHasMore = newRes.HasMore
@@ -6758,8 +6861,12 @@ func (m *Manager) pollExternalOnce() {
 			tid, run := tg.taskID, mt.task.ActiveRunID
 			evs := extEvents
 			replace := extReplaced
+			clearCarried := extDropCarried
 			tCopy := extTaskToSave
 			m.enqueuePersist(func() {
+				if clearCarried {
+					_ = m.store.ReplaceThreadEvents(tid, carriedRunID, nil)
+				}
 				if replace {
 					_ = m.store.ReplaceThreadEvents(tid, run, evs)
 				}

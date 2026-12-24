@@ -33,22 +33,45 @@ type forkGCDoneMsg struct {
 	err     error
 }
 
+// forkConfirmPlan holds a pending local /fork command awaiting user confirmation of
+// whether to create a git worktree or share the current folder.
+type forkConfirmPlan struct {
+	Req            manager.ForkRequest
+	SourceHarness  core.Harness
+	SourceName     string
+	SourceNativeID string
+	SourceEmpty    bool
+	OtherHarness   bool
+	Preflight      manager.ForkPreflight
+	CanWorktree    bool
+	Worktree       bool
+	Touched        bool
+}
+
+type forkConfirmPreflightMsg struct {
+	hostSeq int
+	seq     int
+	plan    forkConfirmPlan
+	err     error
+}
+
 type parsedForkCommand struct {
-	IsGC        bool
-	ForceGC     bool
-	IsPull      bool
-	PullTaskID  string
-	Peer        string // without leading '@'
-	DestMode    string // "" (default: the peer's own clone, else isolated) | "isolated" | "existing" | "new_dir"
-	DestPath    string
-	Harness     core.Harness
-	PermMode    core.PermissionMode
-	NoContext   bool
-	SharedDir   bool
-	Name        string
-	Prompt      string
-	HasAnyInput bool
-	Err         string
+	IsGC         bool
+	ForceGC      bool
+	IsPull       bool
+	PullTaskID   string
+	Peer         string // without leading '@'
+	DestMode     string // "" (default: the peer's own clone, else isolated) | "isolated" | "existing" | "new_dir"
+	DestPath     string
+	Harness      core.Harness
+	PermMode     core.PermissionMode
+	NoContext    bool
+	SharedDir    bool   // true when --shared / --no-worktree was passed explicitly
+	WorktreeMode string // "" (smart default) | "worktree" (-w/--worktree) | "shared" (--shared/--no-worktree)
+	Name         string
+	Prompt       string
+	HasAnyInput  bool
+	Err          string
 }
 
 func parseForkArgs(raw string) parsedForkCommand {
@@ -96,7 +119,19 @@ func parseForkArgs(raw string) parsedForkCommand {
 			case "--no-context", "--fresh":
 				out.NoContext = true
 				continue
+			case "-w", "--worktree":
+				if out.WorktreeMode == "shared" {
+					out.Err = "cannot combine --worktree (-w) and --shared"
+					return out
+				}
+				out.WorktreeMode = "worktree"
+				continue
 			case "--shared", "--no-worktree":
+				if out.WorktreeMode == "worktree" {
+					out.Err = "cannot combine --worktree (-w) and --shared"
+					return out
+				}
+				out.WorktreeMode = "shared"
 				out.SharedDir = true
 				continue
 			case "--auto":
@@ -171,6 +206,21 @@ func (m *Model) forkPreflightCmd(seq int, cwd string) tea.Cmd {
 		defer cancel()
 		pf, err := mgr.PreflightFork(ctx, cwd)
 		return forkPreflightMsg{hostSeq: hostSeq, seq: seq, preflight: pf, err: err}
+	}
+}
+
+func (m *Model) forkConfirmPreflightCmd(seq int, plan forkConfirmPlan) tea.Cmd {
+	mgr := m.mgr
+	hostSeq := m.hostSwitchSeq
+	cwd := plan.Req.Cwd
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		pf, err := mgr.PreflightFork(ctx, cwd)
+		plan.Preflight = pf
+		plan.CanWorktree = err == nil && pf.IsGitRepo && pf.HasCommits && !pf.HasConflicts && !pf.IsShallow
+		plan.Worktree = plan.CanWorktree && pf.HasLocalChanges()
+		return forkConfirmPreflightMsg{hostSeq: hostSeq, seq: seq, plan: plan, err: err}
 	}
 }
 

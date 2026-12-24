@@ -95,6 +95,12 @@ func (c *ClaudeAdapter) currentSessionID() string {
 	return c.sessionID
 }
 
+// SessionID returns Claude's current native session ID (empty while waiting for
+// --fork-session's init envelope to report the newly minted ID).
+func (c *ClaudeAdapter) SessionID() string {
+	return c.currentSessionID()
+}
+
 func (c *ClaudeAdapter) emitBackground() {
 	bgs, subs := c.bg.snapshot(c.currentSessionID())
 	c.emit(core.Event{Type: core.EventBackground, BgTasks: bgs, Subagents: subs})
@@ -194,7 +200,13 @@ func (c *ClaudeAdapter) launch(opts StartOptions, sessionID string, resume bool)
 	c.cmd = cmd
 	c.stdin = stdin
 	c.rawLog = opts.RawLog
-	c.sessionID = sessionID
+	if resume && opts.ForkSession {
+		// Wait for Claude's init envelope to report the newly forked session ID
+		// so we never record the source session's ID on the forked run.
+		c.sessionID = ""
+	} else {
+		c.sessionID = sessionID
+	}
 	c.mu.Unlock()
 
 	go c.readLoop(stdout)
@@ -221,7 +233,9 @@ func (c *ClaudeAdapter) Resume(ctx context.Context, sessionID string, opts Start
 	if err := c.launch(opts, sessionID, true); err != nil {
 		return err
 	}
-	c.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID})
+	if !opts.ForkSession {
+		c.emit(core.Event{Type: core.EventSessionReady, SessionID: sessionID})
+	}
 	c.emit(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
 	return nil
 }
