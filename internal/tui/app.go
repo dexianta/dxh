@@ -8064,7 +8064,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		m.highlightSelection(visibleProse, topIdx, snap.Task.ID, hasStickyHeader)
 	}
 	composerTopRule := m.renderBottomDivider(paneWidth)
-	composerBottomRule := styleDivider.Render(strings.Repeat("─", paneWidth))
+	plainDivider := styleDivider.Render(strings.Repeat("─", paneWidth))
+	composerBottomRule := plainDivider
 	if snap.Task.State == core.StateRunning && len(m.inputRunes) > 0 && m.inputRunes[0] != '/' && m.inputRunes[0] != '!' && paneWidth >= 46 {
 		hint := " " + styleKeyHint.Render("Enter") + styleDim.Render(" queue · ") + styleKeyHint.Render("Ctrl+G") + styleDim.Render(" side /sub ")
 		hintW := lipgloss.Width(hint)
@@ -8141,7 +8142,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			m.dockRowHits = dockHits
 			out = append(out, dockLines...)
 			m.dockEndY = len(out) - 1
-			out = append(out, composerBottomRule)
+			out = append(out, plainDivider)
 		}
 		out = append(out, footer)
 		if footerPadBottom {

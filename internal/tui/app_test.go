@@ -998,6 +998,21 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 		t.Fatalf("expected subagents pinned below composer while scrolled:\n%s", plainScrolled)
 	}
 
+	// Typing while running shows the queue/side hint once below the composer, never duplicated under the dock.
+	m.scrollFromBottom = 0
+	m.inputRunes = []rune("s")
+	m.inputPos = 1
+	typingView := strings.Join(m.renderChatMainPane(snap, 120, "⠋"), "\n")
+	assertLayoutFits(t, "chat-subagents-typing-running-120x28", typingView, 120, 28)
+	plainTyping := stripANSI(typingView)
+	const queueHint = "Enter queue · Ctrl+G side /sub"
+	if got := strings.Count(plainTyping, queueHint); got != 1 {
+		t.Fatalf("expected queue/side hint once (above dock, not duplicated below dock), got %d:\n%s", got, plainTyping)
+	}
+	if strings.Index(plainTyping, queueHint) > strings.Index(plainTyping, "1 subagent active (6 done)") {
+		t.Fatalf("expected queue/side hint above subagent dock:\n%s", plainTyping)
+	}
+
 	// Opening slash dropdown temporarily takes over the below-composer slot cleanly without overflowing.
 	m.scrollFromBottom = 0
 	m.inputRunes = []rune("/")
