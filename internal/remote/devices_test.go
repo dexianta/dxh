@@ -305,6 +305,10 @@ func TestPhoneWorkspaceBrowser(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("browser test: %v: %s", err, out)
 	}
+	// The script leaves the first two linked and has forgotten the third.
+	waitForCondition(t, 5*time.Second, "the linked pair to see each other", func() bool {
+		return len(a.RelayPeers()) == 1 && len(b.RelayPeers()) == 1 && !c.RelayPeerHubActive()
+	})
 }
 
 func TestDeviceDirectoryGuards(t *testing.T) {

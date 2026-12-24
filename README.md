@@ -134,7 +134,7 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 Run `/remote` (or `/remote dxh.example.com` to configure a relay and open the QR in one step, or press `R` in Catalog). Install the **PWA** from [DXH on GitHub Pages](https://dexianta.github.io/dxh/) on iPhone, iPad, or Android (`Share → Add to Home Screen` / `Install app`) for fullscreen access across all your computers:
 
-- **Host catalog & grouped search.** With multiple paired hosts, the phone drawer opens to **Hosts** showing live online/offline status and workspace membership on each host card. Pick a host to browse its folders (tap one to open its sessions in place; each says what needs you, is new or is running), search across the whole host with results grouped into **Folders** first and **Sessions** second, or start a session there. **All hosts** opens the combined inbox. Use **‹ Hosts** to switch, or **Manage hosts** for pairing and connection settings. A single host opens directly to sessions.
+- **Host catalog & grouped search.** With multiple paired hosts, the phone drawer opens to **Hosts** showing live online/offline status on each host card, with a switch for whether your other computers can reach it. Pick a host to browse its folders (tap one to open its sessions in place; each says what needs you, is new or is running), search across the whole host with results grouped into **Folders** first and **Sessions** second, or start a session there. **All hosts** opens the combined inbox. Use **‹ Hosts** to switch, or **Hosts** in the drawer for pairing and connection settings. A single host opens directly to sessions.
 - **File transfers.** Choose **+**, drop files into chat, or paste them into the composer. Attach up to four files per prompt. Documents such as PDFs upload on send to `~/.dxh/remote-uploads` on the host. The agent receives their paths. Photos still use the compressed image flow. To download an original file, open a link in chat or choose **⋯ → Browse files** in the session and select **Download**. Document uploads and file downloads support up to 32 MiB per file.
 - **Sandboxed HTML & SVG live preview.** Tap HTML or SVG files referenced in chat to inspect a live sandboxed preview with desktop viewport scaling right on your phone or iPad.
 - **Live voice dictation with waveform.** Tap the microphone in the composer, speak with a real-time WhatsApp-style loudness waveform (accent color on speech, red on clipping, Screen Wake Lock active while recording, safe chunked capture), and tap **■ Stop** to transcribe privately on your connected Mac via local `whisper.cpp`.
@@ -186,9 +186,9 @@ Then connect any computer in one step:
 /remote https://dxh.example.com
 ```
 
-#### Approve computers from your phone
+#### Link your computers by scanning them
 
-To let each phone create a personal workspace, add `--device-file` to an open relay. Use a private, persistent path writable by a single relay process.
+Computers you scan with the same phone app can open each other’s sessions. To allow this, add `--device-file` to an open relay. Use a private, persistent path writable by a single relay process.
 
 ```bash
 dxh relay --listen 127.0.0.1:8787 --public-url https://dxh.example.com \
@@ -196,11 +196,11 @@ dxh relay --listen 127.0.0.1:8787 --public-url https://dxh.example.com \
 ```
 
 1. Connect each computer to the same HTTPS relay with `/remote https://dxh.example.com`. Use the updated relay, desktop and PWA together.
-2. Scan each host’s QR in the same phone app. In **Hosts**, use **Add to workspace** on a saved host to enroll it while your current session stays open. Enable **Add new scans to my workspace** to enroll future scans automatically. **Phone only** keeps a scan separate.
+2. Scan each host’s QR in the same phone app. Each one is linked with the computers you scanned before (tap **Undo** in the note, or turn off **Reachable from my other computers** on its card in **Hosts**, to keep it to itself; that choice sticks if you scan it again). Computers paired before this was automatic are not linked silently: **Hosts** asks about them once.
 3. Open **Sessions** on the phone or **Catalog** in the TUI and choose a host. Open a session from its folder, or choose **All hosts** for the combined inbox. In the TUI, use **↑/↓** to choose a host and **→** or **Enter** to open it; in the Catalog, **Esc** or **M** goes back to Hosts. The phone can go offline after enrollment.
-4. Use **Remove from workspace** on a host’s card in **Hosts** to end peer access, including for an offline host. Removing a member keeps its separate phone pairing. Forgetting a phone link (✕) alone leaves membership intact: the computer stays listed as *Not paired on this phone* so you can still remove it.
+4. Turn off **Reachable from my other computers** on a host’s card to end peer access, including for an offline host; the phone stays paired with it. Forgetting a host (✕) unlinks it too. A linked computer this phone isn’t paired with is listed as *Not paired on this phone*, with **Unlink**. A computer linked from another phone is managed there, or freed with `/remote off` on the computer itself.
 
-Only enroll computers you trust with each other’s sessions. The relay authenticates membership, sends roster updates within that workspace and carries peer traffic on demand. Use a trusted relay. No direct listener or VPN is required. Existing pairings stay private unless you approve them.
+Linked computers can open and control each other’s sessions, so only scan computers you trust, or turn the switch off for the rest. The relay authenticates membership, sends roster updates within that workspace and carries peer traffic on demand. Use a trusted relay. No direct listener or VPN is required.
 
 Each PWA installation keeps a management key per relay in browser storage. Clearing that storage loses management access. Each computer keeps its own credential. The relay file stores credential digests, tunnel IDs, names and workspace revisions. The relay supports up to 32 computers per phone workspace and 4,096 enrolled computers in total. Phone workspaces are separate from workspaces provisioned with `--workspace-file`. The `--isolate-hosts` flag disables peer access and cannot be combined with `--device-file`.
 

@@ -182,7 +182,7 @@ html.kb-open .composer-wrap {
 html.kb-overlay .composer-wrap {
   padding-bottom: max(30px, env(safe-area-inset-bottom));
 }
-html.kb-compact .attn-bar { display: none !important; }
+html.kb-compact .attn-pill { display: none; }
 html.kb-compact .topbar { min-height: 44px; padding-block: 1px; }
 html.kb-compact .composer { padding-block: 4px; }
 .topbar.working::after {
@@ -285,31 +285,19 @@ html.kb-compact .composer { padding-block: 4px; }
   color: var(--on-fill); background: var(--amber); border-color: var(--amber); font-weight: 700;
 }
 .pill.error { color: var(--red); }
-.attn-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 12px; flex-shrink: 0;
-  background: color-mix(in srgb, var(--amber) 18%, var(--surface));
-  border-bottom: 1.5px solid var(--amber);
-  color: var(--amber); font-size: 12.5px;
-  cursor: pointer;
+.attn-pill {
+  position: absolute; left: 50%; top: calc(var(--attn-top, 0px) + 8px); transform: translateX(-50%);
+  z-index: 15; min-height: 36px; padding: 0 14px;
+  display: inline-flex; align-items: center; gap: 8px; border-radius: 99px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
+  background: color-mix(in srgb, var(--amber) 13%, var(--surface));
+  color: var(--amber); font-size: 13px; font-weight: 600; white-space: nowrap;
+  box-shadow: 0 5px 16px rgb(0 0 0 / 24%);
 }
-.attn-bar-main {
-  display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
-}
-.attn-bar-tag {
-  font-size: 10.5px; font-weight: 700; letter-spacing: 0.2px;
-  background: var(--amber); color: var(--on-fill); padding: 2px 7px; border-radius: 99px; flex-shrink: 0;
-}
-.attn-bar-name {
-  color: var(--bright); font-weight: 600;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.attn-bar-jump {
-  font-size: 11.5px; font-weight: 650;
-  color: var(--amber); border: 1px solid var(--amber); border-radius: 99px;
-  background: color-mix(in srgb, var(--amber) 12%, var(--surface-2));
-  padding: 2px 9px; flex-shrink: 0;
-}
+.attn-pill[hidden] { display: none; }
+.attn-pill:active { transform: translateX(-50%) scale(.97); }
+/* Room for it above the first message. */
+html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; }
 .sess-sec-head {
   font-size: 11px; font-weight: 700;
   letter-spacing: 0.4px; padding: 6px 6px 2px;
@@ -1315,14 +1303,24 @@ html.kb-compact .composer { padding-block: 4px; }
 #pairByLink[hidden], #btnCheckHosts[hidden], #workspaceSettings[hidden] { display: none; }
 #workspaceSettings { font-size: 13px; color: var(--muted); }
 #workspaceSettings summary { cursor: pointer; padding: 8px 0; }
-#autoEnrollPref[hidden], #btnPhoneOnlyScan[hidden] { display: none; }
 .host-workspace-action { grid-column: 1 / -1; justify-self: start; margin: 0 0 6px 10px; min-height: 36px; }
 .host-workspace-action.quiet { background: none; border-color: transparent; color: var(--muted); font-weight: 550; font-size: 13px; margin: -12px 0 0 0; min-height: 34px; padding: 4px 12px 8px; }
 .host-row.orphan .host-pick { cursor: default; margin-right: 40px; } /* lines up with cards that have ✕ */
 .host-row.orphan .host-pick-name { color: var(--text); }
-.workspace-scan-pref { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0 4px; font-size: 14px; }
-.workspace-scan-pref input { margin-top: 3px; }
-.workspace-scan-pref small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.host-link {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; cursor: pointer;
+  margin: 0 12px; padding: 9px 0 11px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text);
+}
+.host-link > span { flex: 1; min-width: 0; }
+.host-link small, .link-ask small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.host-link.note { cursor: default; color: var(--muted); }
+.link-ask {
+  border: 1px solid var(--accent); border-radius: 12px; padding: 12px; font-size: 14px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+.link-ask b { color: var(--bright); }
+.link-ask .host-actions { margin-top: 10px; }
+.link-hint { margin: 0; font-size: 12.5px; color: var(--muted); }
 #forgetWorkspace { color: var(--red); }
 .host-list { display: flex; flex-direction: column; gap: 7px; }
 .host-row {
@@ -1909,6 +1907,10 @@ label.ctl-row { cursor: pointer; }
   transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out);
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.has-action { display: flex; align-items: center; gap: 4px; border-radius: 18px; text-align: left; }
+.toast.show.has-action { pointer-events: auto; }
+.toast:not(.show) button { visibility: hidden; }
+.toast button { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 650; padding: 8px 4px 8px 12px; margin: -8px 0; cursor: pointer; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes px-walk {
@@ -1948,14 +1950,6 @@ label.ctl-row { cursor: pointer; }
   .topbar { background: var(--bg); padding-inline: 16px; }
   .topbar .icon-btn { background: transparent; border: 0; border-radius: 50%; padding: 0; }
   .topbar .badge-dot { top: -1px; right: -1px; box-shadow: 0 0 0 2px var(--bg); }
-  .attn-bar {
-    padding-inline: 20px;
-    background: color-mix(in srgb, var(--amber) 8%, var(--bg));
-    border-bottom: 1px solid color-mix(in srgb, var(--amber) 20%, var(--bg));
-  }
-  .attn-bar-tag, .attn-bar-jump {
-    color: var(--amber); background: transparent; border: 0; font-size: 12px;
-  }
   .sticky-q, .chat-find-bar {
     padding-inline: max(20px, (100% - var(--chat-width)) / 2);
     background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: none;
@@ -2018,15 +2012,6 @@ label.ctl-row { cursor: pointer; }
     background: none; border: 0; padding: 0; font-size: 12px;
   }
   .sub-row { grid-area: 2 / 2; margin: 0; gap: 4px; }
-  .attn-bar {
-    min-height: 42px; padding-inline: 15px;
-    background: color-mix(in srgb, var(--amber) 9%, var(--bg));
-    border-bottom: 1px solid color-mix(in srgb, var(--amber) 25%, var(--bg));
-  }
-  .attn-bar-tag, .attn-bar-jump {
-    background: none; color: var(--amber); border: none; padding: 0; font-size: 12px;
-  }
-
   .timeline { padding: 18px 16px; }
   .strip-toggle { min-height: 42px; padding: 8px 14px; }
   .strip-panel { padding: 8px 14px 12px; }
@@ -2307,7 +2292,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v93';
+const PWA_VERSION = 'v94';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2370,7 +2355,6 @@ const mobileTheme = (() => {
   </header>
 
   <div class="conn-banner" id="connBanner" style="display:none"></div>
-  <div class="attn-bar" id="attnBar" style="display:none" role="button" tabindex="0"></div>
 
   <main class="main-area">
     <div class="timeline-wrap">
@@ -2392,6 +2376,7 @@ const mobileTheme = (() => {
         <button class="sticky-q-btn" id="btnStickyJump" type="button" title="Jump to prompt" aria-label="Jump to prompt">↑</button>
         <button class="sticky-q-btn" id="btnStickyHide" type="button" title="Hide sticky question" aria-label="Hide sticky question">✕</button>
       </div>
+      <button class="attn-pill" id="attnPill" type="button" hidden></button>
       <div class="timeline" id="timeline">
         <div class="load-earlier-bar" id="loadEarlierBar" hidden>
           <button type="button" class="load-earlier-btn" id="btnLoadEarlier"></button>
@@ -2689,12 +2674,11 @@ const mobileTheme = (() => {
   </div>
   <div class="host-list" id="savedHostsList"></div>
   <div class="sheet-divider" id="connectNewSection">
-    <label class="workspace-scan-pref" id="autoEnrollPref" hidden><input id="autoEnrollHosts" type="checkbox"><span>Add new scans to my workspace<small>Computers in your workspace can open each other’s sessions.</small></span></label>
     <div class="host-actions">
       <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
-      <button class="opt-btn" id="btnPhoneOnlyScan" type="button" hidden>Phone only</button>
       <button class="opt-btn" id="btnPasteLink" type="button" aria-controls="pairByLink">Paste link</button>
     </div>
+    <p class="link-hint">Computers you scan can open each other’s sessions. Scan only ones you trust, or turn it off on a computer’s card.</p>
     <div class="field" id="pairByLink" hidden>
       <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
              aria-label="Remote control link" placeholder="Paste a dxh link">
@@ -3460,7 +3444,6 @@ const mobileTheme = (() => {
   const pathParts = location.pathname.split('/').filter(Boolean);
   let tunnelId = pathParts[0] === 'r' ? (pathParts[1] || '') : '';
   let secret = tunnelId && location.hash ? location.hash.slice(1) : '';
-  let offerAfterScan = !!(tunnelId && secret);
   if (tunnelId && secret) {
     upsertSavedHost(tunnelId, secret, '');
     // Strip the secret from the address bar and browser history once persisted locally.
@@ -3652,7 +3635,7 @@ const mobileTheme = (() => {
   const elWorkElapsed = $('workElapsed');
   const elWorkDetail = $('workDetail');
   const elBanner = $('connBanner');
-  const elAttnBar = $('attnBar');
+  const elAttnPill = $('attnPill');
   const elInput = $('promptInput');
   const elComposerBox = $('composerBox');
   const elCmdHintRow = $('cmdHintRow');
@@ -3860,8 +3843,16 @@ const mobileTheme = (() => {
   }
 
   let toastTimer = null;
-  function showToast(msg, duration = 2600) {
+  function showToast(msg, duration = 2600, action = null) {
     elToast.textContent = msg;
+    elToast.classList.toggle('has-action', !!action);
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = action.label;
+      b.onclick = () => { elToast.classList.remove('show'); action.run(); };
+      elToast.append(b);
+    }
     elToast.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => elToast.classList.remove('show'), duration);
@@ -4461,6 +4452,7 @@ const mobileTheme = (() => {
     state.hostProbeInFlight = false;
     state.hostProbeAt = Date.now();
     updateHostUI();
+    wakeEnrollments();
   }
 
   function buildDirectWSURL(baseUrl, tid) {
@@ -4494,7 +4486,6 @@ const mobileTheme = (() => {
       state.lastSentSeenKey = '';
     }
     forceDropSocket(state.ws, { quiet: true });
-    offerAfterScan = !!opts?.fromScan;
     relayOrigin = nextRelay;
     tunnelId = newTid;
     secret = newSec;
@@ -5009,8 +5000,13 @@ const mobileTheme = (() => {
         renderHeader();
         if (state.hostOnline) {
           setBanner('', false);
-          showToast(`${formatHostName(state.hostName, tunnelId)} is back online`);
+          if (!linkBlip()) showToast(`${formatHostName(state.hostName, tunnelId)} is back online`);
           flushOutbox(false);
+        } else if (linkBlip()) {
+          const wasOn = tunnelId;
+          setTimeout(() => {
+            if (tunnelId === wasOn && state.connected && !state.hostOnline) setBanner(`${formatHostName(state.hostName, tunnelId)} is offline — waiting for reconnect…`, false, true, true);
+          }, 5000);
         } else {
           setBanner(`${formatHostName(state.hostName, tunnelId)} is offline — waiting for reconnect…`, false, true, true);
         }
@@ -5931,6 +5927,7 @@ const mobileTheme = (() => {
     elStickyQ.style.display = 'none';
     elStickyQ.classList.remove('expanded');
     state.stickyTurnEl = null;
+    placeAttnPill();
   }
 
   function computeTimelineSig(t, activeSubOrBg, turnLimit) {
@@ -6007,6 +6004,7 @@ const mobileTheme = (() => {
     if (elStickyQTag.textContent !== tag) elStickyQTag.textContent = tag;
     if (elStickyQText.textContent !== promptTxt) elStickyQText.textContent = promptTxt;
     elStickyQ.style.display = 'flex';
+    placeAttnPill();
   }
 
   function scrollTimelineToBottom(smooth) {
@@ -6382,6 +6380,18 @@ const mobileTheme = (() => {
     if (stillOpen()) showToast(machineName(h) + ' is unavailable');
   }
 
+  // The pill hangs below the search bar and the pinned question, whichever are there. Called where
+  // those change: watching their size instead makes Safari report a layout loop.
+  let pillFrame = 0;
+  function placeAttnPill() {
+    if (pillFrame || elAttnPill.hidden) return;
+    pillFrame = requestAnimationFrame(() => {
+      pillFrame = 0;
+      const bottom = Math.max(...[$('chatFindBar'), elStickyQ].map(el => el?.offsetHeight ? el.offsetTop + el.offsetHeight : 0));
+      if (elAttnPill.style.getPropertyValue('--attn-top') !== bottom + 'px') elAttnPill.style.setProperty('--attn-top', bottom + 'px');
+    });
+  }
+
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
@@ -6395,26 +6405,24 @@ const mobileTheme = (() => {
       badge.style.display = 'none';
     }
     const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
-    if (elAttnBar) {
-      if (otherWaiting.length > 0 && state.connected && state.hostOnline) {
-        const first = otherWaiting[0];
-        const extra = otherWaiting.length > 1 ? ` (+${otherWaiting.length - 1} more)` : '';
-        const aSig = `${first.machine}:${first.id}:${first.name}:${otherWaiting.length}`;
-        if (elAttnBar.dataset.asig !== aSig) {
-          elAttnBar.dataset.asig = aSig;
-          elAttnBar.innerHTML =
-            `<div class="attn-bar-main">` +
-              `<span class="attn-bar-tag">▲ Needs you</span>` +
-              `<span class="attn-bar-name">${esc(first.machineName ? first.machineName + " · " : "")}${esc(first.name)}${esc(extra)}</span>` +
-            `</div>` +
-            `<span class="attn-bar-jump">Jump →</span>`;
-        }
-        elAttnBar.onclick = () => openSessionEntry(first);
-        elAttnBar.style.display = 'flex';
-      } else {
-        elAttnBar.dataset.asig = '';
-        elAttnBar.style.display = 'none';
-      }
+    const first = state.connected && state.hostOnline ? otherWaiting[0] : null;
+    if (first) {
+      const machine = availableHosts().length > 1 && first.machineName ? first.machineName + ' · ' : '';
+      const more = otherWaiting.length - 1;
+      if (!elAttnPill.firstChild) elAttnPill.innerHTML = statusIcon('needs_input') + '<span>Needs you</span>';
+      const label = `Needs you: open ${machine}${first.name}` + (more ? `, ${more} more waiting` : '');
+      if (elAttnPill.getAttribute('aria-label') !== label) elAttnPill.setAttribute('aria-label', label);
+      elAttnPill.onclick = () => openSessionEntry(first);
+    }
+    if (elAttnPill.hidden === !!first) {
+      // The room above the first message comes and goes with it: keep what is being read in place.
+      const atBottom = isTimelineAtBottom();
+      const top = elTimeline.scrollTop;
+      const height = elTimeline.scrollHeight;
+      elAttnPill.hidden = !first;
+      placeAttnPill();
+      if (atBottom) elTimeline.scrollTop = elTimeline.scrollHeight;
+      else if (top > 0) elTimeline.scrollTop = top + elTimeline.scrollHeight - height;
     }
     const notesBadge = $('notesBadge');
     const totalNotes = state.parked.length;
@@ -8635,6 +8643,7 @@ const mobileTheme = (() => {
   function closeChatFind() {
     const bar = $('chatFindBar');
     if (bar) bar.hidden = true;
+    placeAttnPill();
     const pop = $('turnJumpPop');
     if (pop) pop.hidden = true;
     const ftb = $('btnFindTurns');
@@ -8651,6 +8660,7 @@ const mobileTheme = (() => {
     const inp = $('chatFindInput');
     if (!bar || !inp) return;
     bar.hidden = false;
+    placeAttnPill();
     if (typeof initialQuery === 'string' && initialQuery.trim()) {
       inp.value = initialQuery.trim();
     }
@@ -9187,7 +9197,7 @@ const mobileTheme = (() => {
     }
   }
 
-  function pairLink(parsed, phoneOnly = false) {
+  function pairLink(parsed) {
     if (!hosted && parsed.origin !== location.origin) {
       closeOverlays();
       location.href = parsed.href;
@@ -9206,9 +9216,17 @@ const mobileTheme = (() => {
       if (machineFilter === parsed.tunnelId) machineFilter = '';
       saveWorkspace();
     }
+    // Scanning or pasting here says "this is my computer", so it joins the others. A link that
+    // merely opened this page doesn't: Hosts asks about that one.
+    const scannedKey = hostCatalogKey({tunnelId:parsed.tunnelId, relay:parsed.origin});
+    if (hostLinks()[scannedKey] !== 'off') {
+      setHostLink(scannedKey, 'want');
+      linkTries.delete(scannedKey);
+      justScanned.add(scannedKey);
+    }
     if (!tunnelId || !secret || !deviceOriginOK(parsed.origin) ||
         (parsed.tunnelId === tunnelId && (parsed.secret !== secret || parsed.origin !== relayOrigin))) {
-      switchConnection(parsed.tunnelId, parsed.secret, parsed.origin, {fromScan:!phoneOnly});
+      switchConnection(parsed.tunnelId, parsed.secret, parsed.origin);
       showToast('Connecting…');
       return;
     }
@@ -9226,8 +9244,8 @@ const mobileTheme = (() => {
     }
     writeSavedHosts([h, ...saved.filter(host => host.tunnelId !== h.tunnelId)]);
     openConnectSheet();
-    if (!phoneOnly && wantsAutomaticEnrollment(parsed.origin)) requestHostEnrollment(h);
-    else showToast('Host saved');
+    showToast('Host saved');
+    if (hostLinks()[scannedKey] === 'want') requestHostEnrollment(h);
   }
 
   function handleScannedQR(raw) {
@@ -9239,7 +9257,7 @@ const mobileTheme = (() => {
       if (elQRStatus) elQRStatus.textContent = 'QR decoded — connecting…';
       // Frame decoding retries silently. Surface pairing failures separately.
       try {
-        pairLink(parsed, scanPhoneOnly);
+        pairLink(parsed);
       } catch (_) {
         openConnectSheet();
         showToast('QR decoded but pairing failed. Try scanning again.');
@@ -9309,8 +9327,7 @@ const mobileTheme = (() => {
     }
   }
 
-  async function openQRScanner(phoneOnly = false) {
-    scanPhoneOnly = phoneOnly === true;
+  async function openQRScanner() {
     showTool(elQR);
     // Permission prompts can outlive a trip back to Hosts and into Scan again.
     const attempt = ++qrAttempt;
@@ -9560,7 +9577,7 @@ const mobileTheme = (() => {
     $('btnCheckHosts').hidden = !total && !workspaceKey;
     $('connectNewSection').classList.toggle('sheet-divider', !!total);
     let status = known === total ? up + ' of ' + total + ' online' : up + ' online · ' + (total - known) + ' unconfirmed';
-    if (!total) status = workspaceKey ? 'Waiting for hosts' : 'Pair a host or workspace';
+    if (!total) status = workspaceKey ? 'Waiting for hosts' : 'No computers yet';
     if (state.netOffline) status = 'Phone offline';
     else if (directoryError) status = directoryError;
     else if (checkingHosts) status = 'Checking status…';
@@ -9569,9 +9586,7 @@ const mobileTheme = (() => {
       if (checkedAt) status += ' · Checked ' + relTime(checkedAt);
     }
     if (summary.textContent !== status) summary.textContent = status;
-    renderWorkspaceControls();
-
-    const markup = hosts.map(h => {
+    const markup = linkAskMarkup(hosts) + hosts.map(h => {
       const current = h.tunnelId === tunnelId;
       const workspace = machines.has(h.tunnelId);
       const eff = getHostEffectiveStatus(h);
@@ -9610,8 +9625,6 @@ const mobileTheme = (() => {
         }
         if (health.dxhVersion) meta.push('v' + health.dxhVersion);
         if (health.harnesses?.length) meta.push(health.harnesses.join(', '));
-        if (workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId)) meta.push('Workspace');
-        else meta.push('Phone only');
       }
       if (eff.route) meta.push(eff.route === 'direct' ? 'Direct' : 'Relay');
       if (eff.status === 'offline') {
@@ -9619,28 +9632,13 @@ const mobileTheme = (() => {
         if (since && relTime(since)) meta.push('Disconnected ' + relTime(since));
       }
       const id = esc(h.tunnelId);
-      const key = hostCatalogKey(h);
-      const pending = queuedEnrollments.get(key);
-      const catalog = savedCatalog.get(key);
-      const joined = workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId) || catalog?.joined;
-      let action = '';
-      if (!workspace && workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId)) {
-        action = '<button class="opt-btn host-workspace-action quiet" type="button" data-leave-workspace="' + id + '">Remove from workspace</button>';
-      } else if (!workspace && deviceOriginOK(hostOrigin(h)) && !joined && eff.status !== 'revoked') {
-        if (pending) {
-          action = '<button class="opt-btn host-workspace-action" type="button" data-cancel-enroll="' + id + '">' +
-            (pending.running ? 'Adding… · Cancel' : 'Waiting for host · Cancel') + '</button>';
-        } else if (catalog?.eligible !== false) {
-          action = '<button class="opt-btn host-workspace-action" type="button" data-enroll-host="' + id + '">Add to workspace</button>';
-        }
-      }
       return '<div class="host-row' + (current ? ' active' : '') + '">' +
         '<button class="host-pick" type="button" data-pick-host="' + id + '" aria-current="' + current + '">' +
           '<span class="host-pick-name">' + esc(title) + (current ?
             '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 8 4 4 8-8"/></svg>' : '') + '</span>' +
           '<span class="host-status-pill ' + color + '"><span class="host-dot ' + color + '" aria-hidden="true"></span>' + label + '</span>' +
           '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></button>' +
-        (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>') + action +
+        (workspace ? '' : '<button class="host-del" type="button" aria-label="Forget ' + esc(title) + '" data-del-host="' + id + '">✕</button>' + hostLinkMarkup(h, eff.status, hosts)) +
         '</div>';
     }).join('') + workspaceOrphansMarkup(hosts);
     if (list.renderedMarkup !== markup) {
@@ -9649,8 +9647,64 @@ const mobileTheme = (() => {
     }
   }
 
-  // Computers in a phone workspace that this phone isn't paired with (forgotten with ✕, or
-  // enrolled from another install): listed after the cards so they can still be removed.
+  // One switch per computer: may my other computers open its sessions?
+  function hostLinkMarkup(h, status, hosts) {
+    const key = hostCatalogKey(h);
+    if (!deviceOriginOK(hostOrigin(h)) || status === 'revoked') return '';
+    const catalog = savedCatalog.get(key);
+    const linked = isLinked(h) || !!catalog?.joined && !membersKnown(hostOrigin(h));
+    const note = text => hosts.length > 1 ? '<div class="host-link note"><span>' + text + '</span></div>' : '';
+    if (!linked && catalog?.joined && membersKnown(hostOrigin(h))) {
+      return note('Linked from another phone. To manage it here, run <b>/remote off</b> and then <b>/remote</b> on that computer, and scan it again.');
+    }
+    if (!linked && catalog?.eligible === false && !catalog.joined) {
+      return note('Linking with your other computers isn’t available for this one on this relay.');
+    }
+    const pending = queuedEnrollments.get(key);
+    const want = hostLinks()[key] === 'want';
+    let small = '';
+    if (!linked && want) {
+      if (pending?.running) small = 'Linking…';
+      else if (status === 'offline') small = 'Links when it’s online';
+      else small = linkTries.get(key)?.error || 'Linking…';
+    } else if (linked && hosts.some(x => hostOrigin(x) !== hostOrigin(h))) small = 'Only by those on the same relay';
+    return '<label class="host-link"><span>Reachable from my other computers' + (small ? '<small>' + esc(small) + '</small>' : '') + '</span>' +
+      '<input class="ctl-switch" type="checkbox" role="switch" data-link-host="' + esc(h.tunnelId) + '"' + (linked || want ? ' checked' : '') + '></label>';
+  }
+
+  // Computers saved before linking was automatic: ask about them together, once.
+  function linkAsk(hosts = availableHosts()) {
+    const links = hostLinks();
+    for (const origin of new Set(hosts.map(hostOrigin))) {
+      if (!deviceOriginOK(origin)) continue;
+      const mine = hosts.filter(h => hostOrigin(h) === origin && !machines.has(h.tunnelId) && getHostEffectiveStatus(h).status !== 'revoked');
+      const undecided = mine.filter(h => {
+        const c = savedCatalog.get(hostCatalogKey(h));
+        return !links[hostCatalogKey(h)] && !isLinked(h) && !c?.joined && c?.eligible !== false;
+      });
+      const others = new Set((workspaceMemberList.get(origin) || []).map(m => m.id));
+      for (const h of mine) if (links[hostCatalogKey(h)] === 'want') others.add(h.tunnelId);
+      if (undecided.some(h => savedCatalog.get(hostCatalogKey(h))?.eligible) && undecided.length + others.size > 1) {
+        return {hosts:undecided, others:others.size};
+      }
+    }
+    return null;
+  }
+
+  function linkAskMarkup(hosts) {
+    const ask = linkAsk(hosts);
+    if (!ask) return '';
+    const names = ask.hosts.map(h => '<b>' + esc(machineName(h)) + '</b>');
+    if (ask.others) names.push(ask.others === 1 ? 'the one already linked' : 'the ' + ask.others + ' already linked');
+    const list = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0];
+    return '<div class="link-ask" role="group" aria-label="Link your computers">Let your computers reach each other?' +
+      '<small>' + list + ' could open and control each other’s sessions. Say yes only if you trust them all.</small>' +
+      '<div class="host-actions"><button class="opt-btn primary" type="button" data-link-all="1">Link them</button>' +
+      '<button class="opt-btn" type="button" data-link-all="0">Not now</button></div></div>';
+  }
+
+  // Linked computers this phone isn't paired with (added from another install, or forgotten
+  // while the relay was away): listed after the cards so they can still be unlinked.
   function workspaceOrphansMarkup(hosts) {
     let out = '';
     for (const [origin, members] of workspaceMemberList) {
@@ -9659,66 +9713,120 @@ const mobileTheme = (() => {
         const [color, label] = m.online ? ['up', 'Online'] : ['down', 'Offline'];
         const meta = [];
         if (hosted) { try { meta.push(new URL(origin).host); } catch (_) {} }
-        meta.push('Workspace', 'Not paired on this phone');
+        meta.push('Linked', 'Not paired on this phone');
         out += '<div class="host-row orphan">' +
           '<div class="host-pick"><span class="host-pick-name">' + esc(m.name || m.id) + '</span>' +
             '<span class="host-status-pill ' + color + '"><span class="host-dot ' + color + '" aria-hidden="true"></span>' + label + '</span>' +
             '<span class="host-pick-meta">' + esc(meta.join(' · ')) + '</span></div>' +
-          '<button class="opt-btn host-workspace-action quiet" type="button" data-leave-origin="' + esc(origin) + '" data-leave-orphan="' + esc(m.id) + '" data-leave-name="' + esc(m.name || m.id) + '">Remove from workspace</button>' +
+          '<button class="opt-btn host-workspace-action quiet" type="button" data-leave-origin="' + esc(origin) + '" data-leave-orphan="' + esc(m.id) + '" data-leave-name="' + esc(m.name || m.id) + '">Unlink</button>' +
           '</div>';
       }
     }
     return out;
   }
 
-  async function leaveWorkspace(origin, id, name, button, confirmText) {
-    if (!confirm(confirmText)) return;
-    button.disabled = true;
-    try {
-      await deviceRequest(origin, 'remove', id);
-      const key = origin + '/r/' + id;
-      if (savedCatalog.has(key)) {
-        savedCatalog.set(key, {...savedCatalog.get(key), joined:false, eligible:undefined, checkedAt:0});
+  // The relay no longer lets the other computers reach it. False when that couldn't be confirmed.
+  async function unlinkComputer(origin, id) {
+    const key = origin + '/r/' + id;
+    const pending = queuedEnrollments.get(key);
+    if (pending) {
+      cancelHostEnrollment(pending.host);
+      await pending.settled; // it may just have been added
+    }
+    let hasOwner = false;
+    try { hasOwner = !!localStorage.getItem(ownerPrefix + origin); } catch (_) {}
+    if (!hasOwner) return true; // this phone never linked anything there
+    relinked.set(key, Date.now()); // the reconnect can come before the answer
+    try { noteMembers(origin, await deviceRequest(origin, 'remove', id)); }
+    catch (_) { relinked.delete(key); return false; }
+    noteRelink(key);
+    if (savedCatalog.has(key)) {
+      savedCatalog.set(key, {...savedCatalog.get(key), joined:false, eligible:undefined, checkedAt:0});
+    }
+    return true;
+  }
+
+  async function setReachable(h, on) {
+    const key = hostCatalogKey(h);
+    linkTries.delete(key);
+    justScanned.delete(key);
+    if (on) {
+      setHostLink(key, 'want');
+      requestHostEnrollment(h);
+    } else {
+      setHostLink(key, 'off');
+      if (!await unlinkComputer(hostOrigin(h), h.tunnelId)) {
+        showToast('Could not unlink ' + machineName(h) + '. Check your connection and try again.', 4000);
       }
-      showToast('Removed ' + name + ' from the workspace');
-    } catch (_) { showToast('Could not confirm removal. Check Hosts.'); }
-    refreshDevices();
+      refreshDevices();
+    }
+    $('savedHostsList').renderedMarkup = null; // the tapped switch may differ from what was drawn
+    renderSavedHosts();
+  }
+
+  async function forgetHost(h, name, button) {
+    const key = hostCatalogKey(h);
+    const linked = isLinked(h) || ['want', 'done'].includes(hostLinks()[key]);
+    if (!confirm(linked ? 'Forget ' + name + ' on this phone and unlink it from your other computers?' : 'Forget ' + name + ' on this phone?')) return;
+    if (linked) {
+      button.disabled = true;
+      setHostLink(key, 'off'); // nothing may link it again meanwhile
+      const gone = await unlinkComputer(hostOrigin(h), h.tunnelId);
+      button.disabled = false;
+      if (!gone && !confirm('Could not unlink ' + name + '. Forget it on this phone anyway? Your other computers may still reach it.')) {
+        setHostLink(key, 'done');
+        renderSavedHosts();
+        return;
+      }
+    }
+    if (!savedLinkIsCurrent(h)) return;
+    if (h.tunnelId === tunnelId) switchConnection('', '');
+    setHostLink(key, '');
+    savedCatalog.delete(key);
+    removeSavedHost(h.tunnelId);
+    forgetDrafts(h.tunnelId);
+    delete state.hostHealth[h.tunnelId];
+    if (!tunnelId && workspaceKey) {
+      directoryTag = '';
+      refreshDirectory();
+    }
+    updateHostUI();
+    renderTimeline();
+    renderSavedHosts();
+    if (linked) refreshDevices();
+    showToast('Removed ' + name);
   }
 
   $('savedHostsList').onclick = ev => {
-    const btn = ev.target.closest('[data-pick-host],[data-del-host],[data-enroll-host],[data-cancel-enroll],[data-leave-workspace],[data-leave-orphan]');
+    const btn = ev.target.closest('[data-pick-host],[data-del-host],[data-link-host],[data-link-all],[data-leave-orphan]');
     if (!btn) return;
     if (btn.dataset.leaveOrphan) {
-      const name = btn.dataset.leaveName;
-      leaveWorkspace(btn.dataset.leaveOrigin, btn.dataset.leaveOrphan, name, btn, 'Remove ' + name + ' from the workspace? This ends its peer connections.');
+      const {leaveName:name, leaveOrigin:origin, leaveOrphan:orphan} = btn.dataset;
+      if (!confirm('Unlink ' + name + '? Your other computers will no longer reach it.')) return;
+      btn.disabled = true;
+      unlinkComputer(origin, orphan).then(gone => {
+        btn.disabled = false;
+        showToast(gone ? 'Unlinked ' + name : 'Could not unlink ' + name + '. Check your connection and try again.');
+        refreshDevices();
+      });
       return;
     }
-    const id = btn.dataset.pickHost || btn.dataset.delHost || btn.dataset.enrollHost || btn.dataset.cancelEnroll || btn.dataset.leaveWorkspace;
+    if (btn.dataset.linkAll) {
+      for (const h of linkAsk()?.hosts || []) {
+        setHostLink(hostCatalogKey(h), btn.dataset.linkAll === '1' ? 'want' : 'off');
+        if (btn.dataset.linkAll === '1') requestHostEnrollment(h);
+      }
+      renderSavedHosts();
+      return;
+    }
+    const id = btn.dataset.pickHost || btn.dataset.delHost || btn.dataset.linkHost;
     const h = availableHosts().find(x => x.tunnelId === id);
     if (!h) return;
     const name = machineName(h);
-    if (btn.dataset.leaveWorkspace) {
-      leaveWorkspace(hostOrigin(h), id, name, btn, 'Remove ' + name + ' from the workspace? This ends peer connections and keeps the phone pairing.');
-      return;
-    }
-    if (btn.dataset.enrollHost) { requestHostEnrollment(h); return; }
-    if (btn.dataset.cancelEnroll) { cancelHostEnrollment(h); return; }
+    if (btn.dataset.linkHost) { setReachable(h, btn.checked); return; }
     if (outboxBusy()) { showToast('Wait for your message to finish sending'); return; }
     if (btn.dataset.delHost) {
-      if (!confirm('Forget ' + name + ' on this phone?')) return;
-      if (id === tunnelId) switchConnection('', '');
-      cancelHostEnrollment(h);
-      savedCatalog.delete(hostCatalogKey(h));
-      removeSavedHost(id);
-      forgetDrafts(id);
-      delete state.hostHealth[id];
-      if (!tunnelId && workspaceKey) {
-        directoryTag = '';
-        refreshDirectory();
-      }
-      updateHostUI();
-      renderTimeline();
-      showToast('Removed ' + name);
+      forgetHost(h, name, btn);
     } else if (id === tunnelId && secret) {
       closeOverlays();
       if (!state.connected || !state.hostOnline) forceReconnectNow('Reconnecting to ' + name + '…');
@@ -9733,12 +9841,25 @@ const mobileTheme = (() => {
   // Management credentials belong to this browser installation and relay.
   // Computers see only a digest. Never send the credential through a host.
   const ownerPrefix = storagePrefix + 'dxh_device_owner_v1:';
-  const autoEnrollKey = storagePrefix + 'dxh_auto_enroll_hosts_v1';
+  // What was decided for each computer: 'want' = link it as soon as it can be reached, 'done' =
+  // linked (from then on the relay's list is the truth), 'off' = keep it to itself. Nothing =
+  // never asked. Kept apart from the saved hosts, whose records are rebuilt on every sync.
+  const hostLinksKey = storagePrefix + 'dxh_host_links_v1';
+  const linkTries = new Map();   // host key → {at, error} of the last failed try
+  const justScanned = new Set(); // host keys to announce when they are linked
+  const LINK_RETRY_MS = 60000;
+
+  // Linking or unlinking makes a computer reconnect to the relay: a moment offline that isn't news.
+  const relinked = new Map(); // host key → when
+  function linkBlip() { return Date.now() - (relinked.get(relayOrigin + '/r/' + tunnelId) || 0) < 10000; }
+  function noteRelink(key) {
+    relinked.set(key, Date.now());
+    setTimeout(probeSavedHosts, 1500);
+  }
   const workspaceMembers = new Map();
   const workspaceMemberList = new Map(); // origin → [{id, name, online}], from the relay
   const queuedEnrollments = new Map();
   let refreshingSavedCatalog = false;
-  let scanPhoneOnly = false;
 
   function deviceOriginOK(origin) {
     return hosted ? validRelay(origin) : origin === location.origin && isSecureContext;
@@ -9750,26 +9871,44 @@ const mobileTheme = (() => {
     return loadSavedHosts().some(saved => hostCatalogKey(saved) === hostCatalogKey(h) && saved.secret === h.secret);
   }
 
-  function wantsAutomaticEnrollment(origin = relayOrigin) {
-    try { return deviceOriginOK(origin) && localStorage.getItem(autoEnrollKey + ':' + origin) === 'on'; }
-    catch (_) { return false; }
+  function hostLinks() {
+    try {
+      const v = JSON.parse(localStorage.getItem(hostLinksKey));
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch (_) { return {}; }
+  }
+  function setHostLink(key, value) {
+    const links = hostLinks();
+    if (value) links[key] = value; else delete links[key];
+    try { localStorage.setItem(hostLinksKey, JSON.stringify(links)); }
+    catch (_) { showToast('Could not save this on your phone'); }
+  }
+  function isLinked(h) { return !!workspaceMembers.get(hostOrigin(h))?.has(h.tunnelId); }
+  // Before the relay's list has arrived, "linked, but not by me" can't be told from "linked".
+  function membersKnown(origin) {
+    if (workspaceMembers.has(origin)) return true;
+    try { return !localStorage.getItem(ownerPrefix + origin); } catch (_) { return false; }
+  }
+  function noteMembers(origin, data) {
+    if (!Array.isArray(data?.members)) return;
+    workspaceMembers.set(origin, new Set(data.members.map(member => member.id)));
+    workspaceMemberList.set(origin, data.members);
   }
 
-  function renderWorkspaceControls() {
-    const auto = wantsAutomaticEnrollment();
-    $('autoEnrollHosts').disabled = !deviceOriginOK(relayOrigin);
-    $('autoEnrollHosts').checked = auto;
-    $('btnConnectScan').textContent = auto ? 'Scan into workspace' : 'Scan QR code';
-    $('btnPhoneOnlyScan').hidden = !auto;
-    $('autoEnrollPref').hidden = !loadSavedHosts().some(h => deviceOriginOK(hostOrigin(h)));
+  // pursueLinks links what should be linked and isn't yet: computers that were offline when
+  // scanned, or whose last try failed a while ago.
+  function pursueLinks() {
+    const links = hostLinks();
+    for (const h of loadSavedHosts()) {
+      const key = hostCatalogKey(h);
+      if (links[key] !== 'want' || queuedEnrollments.has(key) || machines.has(h.tunnelId)) continue;
+      const seen = savedCatalog.get(key);
+      if (isLinked(h)) { setHostLink(key, 'done'); continue; }
+      if (!deviceOriginOK(hostOrigin(h)) || !seen?.eligible && !seen?.joined) continue;
+      if (seen.joined && membersKnown(hostOrigin(h))) continue; // another phone's
+      if (Date.now() - (linkTries.get(key)?.at || 0) > LINK_RETRY_MS) requestHostEnrollment(h);
+    }
   }
-
-  $('autoEnrollHosts').onchange = ev => {
-    if (!deviceOriginOK(relayOrigin)) return;
-    try { localStorage.setItem(autoEnrollKey + ':' + relayOrigin, ev.target.checked ? 'on' : 'off'); }
-    catch (_) { showToast('Could not save your scan preference'); }
-    renderWorkspaceControls();
-  };
 
   function withHostState(h, signal, handle) {
     const origin = hostOrigin(h);
@@ -9846,15 +9985,10 @@ const mobileTheme = (() => {
   }
 
   function receiveDeviceState(msg) {
-    const intent = offerAfterScan;
-    offerAfterScan = false;
     const h = loadSavedHosts().find(saved => saved.tunnelId === tunnelId && saved.secret === secret && hostOrigin(saved) === relayOrigin);
     if (!h) return;
     cacheHostState(h, msg);
-    if (intent && msg.device_challenge && (wantsAutomaticEnrollment() ||
-        confirm('Add ' + machineName(h) + ' to your workspace? Workspace hosts can open each other’s sessions.'))) {
-      requestHostEnrollment(h);
-    }
+    pursueLinks();
   }
 
   async function refreshSavedCatalog() {
@@ -9887,17 +10021,15 @@ const mobileTheme = (() => {
         if (elDrawer.classList.contains('open')) renderSessions();
         if (elConnect.classList.contains('open')) renderSavedHosts();
       }
-      for (const entry of queuedEnrollments.values()) {
-        if (!savedLinkIsCurrent(entry.host)) cancelHostEnrollment(entry.host);
-        else if (!entry.running && getHostEffectiveStatus(entry.host).status === 'online') runEnrollment(entry);
-      }
+      wakeEnrollments();
+      pursueLinks();
     } finally { refreshingSavedCatalog = false; }
   }
 
   async function deviceRequest(origin, action, id, signal) {
     if (!deviceOriginOK(origin)) throw Error('Invalid relay');
     const owner = localStorage.getItem(ownerPrefix + origin);
-    if (!owner) throw Error('No workspace on this phone');
+    if (!owner) throw Error('Nothing linked from this phone');
     const request = new AbortController();
     const abort = () => request.abort();
     if (signal?.aborted) abort();
@@ -9910,7 +10042,9 @@ const mobileTheme = (() => {
         body:JSON.stringify({action, id}), signal:request.signal,
       });
       if (res.status === 409 && action === 'add') return null;
-      if (!res.ok) throw Error('Workspace unavailable');
+      if (res.status === 404 && action === 'remove') return null; // it already isn't linked
+      if (res.status === 429) throw Error('The relay is busy or full. Trying again later.');
+      if (!res.ok) throw Error('The relay could not do that');
       return await res.json();
     } finally {
       clearTimeout(timeout);
@@ -9928,12 +10062,36 @@ const mobileTheme = (() => {
 
   function requestHostEnrollment(h) {
     const key = hostCatalogKey(h);
-    if (queuedEnrollments.has(key) || !savedLinkIsCurrent(h)) return;
-    const entry = {host:h, controller:new AbortController(), running:false};
-    queuedEnrollments.set(key, entry);
+    if (queuedEnrollments.has(key) || !savedLinkIsCurrent(h) || !deviceOriginOK(hostOrigin(h))) return;
+    queuedEnrollments.set(key, {
+      host:h, controller:new AbortController(), running:false, settled:null,
+      waiting:getHostEffectiveStatus(h).status === 'offline',
+    });
+    if (queuedEnrollments.get(key).waiting) setTimeout(probeSavedHosts, 1500); // perhaps it is only reconnecting
     renderSavedHosts();
-    if (getHostEffectiveStatus(h).status !== 'offline') runEnrollment(entry);
-    else showToast('Waiting for ' + machineName(h));
+    runNextEnrollment();
+  }
+
+  // Those that were waiting for their computer go on once it is seen online.
+  function wakeEnrollments() {
+    for (const entry of Array.from(queuedEnrollments.values())) {
+      if (!savedLinkIsCurrent(entry.host)) cancelHostEnrollment(entry.host);
+      else if (!entry.running && getHostEffectiveStatus(entry.host).status === 'online') entry.waiting = false;
+    }
+    runNextEnrollment();
+  }
+
+  // One at a time: linking makes a computer reconnect, and the relay limits how fast a phone may ask.
+  let enrolling = false;
+  function runNextEnrollment() {
+    if (enrolling) return;
+    const entry = Array.from(queuedEnrollments.values()).find(e => !e.waiting && !e.running);
+    if (!entry) return;
+    enrolling = true;
+    entry.settled = runEnrollment(entry).finally(() => {
+      enrolling = false;
+      runNextEnrollment();
+    });
   }
 
   async function runEnrollment(entry) {
@@ -9942,18 +10100,18 @@ const mobileTheme = (() => {
     const origin = hostOrigin(h);
     entry.running = true;
     renderSavedHosts();
-    let waiting = false;
+    let already = false;
     try {
       await withHostState(h, controller.signal, async (msg, ws) => {
         cacheHostState(h, msg);
         if (msg.device_joined) {
           if (localStorage.getItem(ownerPrefix + origin)) {
-            const data = await deviceRequest(origin, 'list', undefined, controller.signal);
-            if (data.members?.some(member => member.id === h.tunnelId)) return;
+            noteMembers(origin, await deviceRequest(origin, 'list', undefined, controller.signal));
+            if (isLinked(h)) { already = true; return; }
           }
-          throw Error('This host already belongs to another workspace');
+          throw Error('Linked from another phone');
         }
-        if (!msg.device_challenge) throw Error('The host or relay needs a workspace update');
+        if (!msg.device_challenge) throw Error('Linking isn’t available for this computer on this relay');
         const storageKey = ownerPrefix + origin;
         if (!localStorage.getItem(storageKey)) {
           localStorage.setItem(storageKey, bytesToB64URL(crypto.getRandomValues(new Uint8Array(32))));
@@ -9966,30 +10124,40 @@ const mobileTheme = (() => {
         if (controller.signal.aborted || !savedLinkIsCurrent(h)) throw Error('Pairing changed');
         ws.send(JSON.stringify(frame));
         for (let i = 0; i < 12 && !controller.signal.aborted; i++) {
-          if (await deviceRequest(origin, 'add', h.tunnelId, controller.signal)) return;
+          relinked.set(key, Date.now()); // the reconnect can come before the answer
+          const data = await deviceRequest(origin, 'add', h.tunnelId, controller.signal);
+          if (data) { noteRelink(key); noteMembers(origin, data); return; }
           await new Promise(resolve => setTimeout(resolve, 350));
         }
-        throw Error('Could not confirm enrollment');
+        throw Error('The computer did not confirm. Trying again later.');
       });
-      showToast(machineName(h) + ' added to workspace');
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        waiting = error.message === 'Host offline';
-        showToast(waiting ? 'Waiting for ' + machineName(h) : error.message);
+      if (controller.signal.aborted) return; // switched off meanwhile: unlinkComputer finishes that
+      setHostLink(key, 'done');
+      linkTries.delete(key);
+      const others = (workspaceMemberList.get(origin)?.length || 1) - 1;
+      if (justScanned.delete(key) && others > 0 && !already) {
+        const named = loadSavedHosts().find(saved => hostCatalogKey(saved) === key) || h; // its name may be new
+        showToast(machineName(named) + ' is linked with your other computer' + (others > 1 ? 's' : ''), 8000,
+          {label:'Undo', run:() => setReachable(h, false)});
       }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error.message === 'Host offline') {
+        entry.waiting = true;
+        setTimeout(probeSavedHosts, 2000); // perhaps it is only reconnecting
+      }
+      else linkTries.set(key, {at:Date.now(), error:error.message});
     } finally {
-      if (!waiting && queuedEnrollments.get(key) === entry) queuedEnrollments.delete(key);
+      if (!entry.waiting && queuedEnrollments.get(key) === entry) queuedEnrollments.delete(key);
       entry.running = false;
       renderSavedHosts();
       refreshDevices();
     }
   }
 
-  // refreshDevices asks each relay this phone manages a workspace on for its members: the
-  // host cards show who is in it (and offer to remove them), with any member this phone
-  // isn't paired with listed after the cards.
+  // refreshDevices asks each relay which computers this phone has linked there. The host cards
+  // show it, with any this phone isn't paired with listed after them.
   async function refreshDevices() {
-    renderWorkspaceControls();
     let origins;
     try {
       origins = Object.keys(localStorage).filter(k => k.startsWith(ownerPrefix))
@@ -10000,10 +10168,7 @@ const mobileTheme = (() => {
     }
     await Promise.all(origins.map(async origin => {
       try {
-        const data = await deviceRequest(origin, 'list');
-        const members = data.members || [];
-        workspaceMembers.set(origin, new Set(members.map(member => member.id)));
-        workspaceMemberList.set(origin, members);
+        noteMembers(origin, await deviceRequest(origin, 'list'));
       } catch (_) {} // keep what the relay last said
     }));
     renderSavedHosts();
@@ -11323,6 +11488,7 @@ const mobileTheme = (() => {
   $('stickyQMain').onclick = () => {
     if (!elStickyQ) return;
     elStickyQ.classList.toggle('expanded');
+    placeAttnPill();
   };
   if ($('btnStickyTurns')) $('btnStickyTurns').onclick = () => toggleTurnJumpPop();
   $('btnStickyJump').onclick = () => {
@@ -11717,7 +11883,6 @@ const mobileTheme = (() => {
   };
   $('btnDrawerScan').onclick = openQRScanner;
   $('btnConnectScan').onclick = openQRScanner;
-  $('btnPhoneOnlyScan').onclick = () => openQRScanner(true);
   $('btnCloseQR').onclick = closeOverlays;
   $('btnQRCancel').onclick = backFromTool;
   $('btnQRManual').onclick = () => { openConnectSheet(); revealLinkInput(); };
