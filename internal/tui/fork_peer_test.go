@@ -427,6 +427,13 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 	if !m.catalogHostPicker || m.catalogHostChoices()[m.catalogHostCursor] != m.catalogHostFilter {
 		t.Fatal("Back should highlight mini in Hosts")
 	}
+	// Going straight back into mini keeps the folder you were in and doesn't reconnect.
+	m.catalogFolder = remoteDir
+	if _, cmd := m.updateCatalog(tea.KeyMsg{Type: tea.KeyRight}); cmd != nil || m.catalogHostPicker || !m.onRemoteHost() || m.catalogFolder != remoteDir {
+		t.Fatalf("re-entering mini: picker=%v remote=%v folder=%q", m.catalogHostPicker, m.onRemoteHost(), m.catalogFolder)
+	}
+	m.catalogFolder = ""
+	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyUp})
 	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEnter})
 	_, _, rows = m.buildCatalog()

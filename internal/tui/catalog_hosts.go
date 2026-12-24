@@ -474,17 +474,7 @@ func (m *Model) updateCatalogHostPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	selectedID := choices[m.catalogHostCursor]
 	switch key {
 	case "esc", "left":
-		if m.activeTaskID != "" {
-			if _, ok := m.mgr.Snapshot(m.activeTaskID); ok {
-				m.closeCatalogHostPicker()
-				m.mode = modeChat
-				m.scrollFromBottom = 0
-				return m, nil
-			}
-		}
-		if m.hostPicker.explicit || m.catalogHostChosen || len(m.catalogHosts) == 0 {
-			m.closeCatalogHostPicker()
-		}
+		// Hosts is the top level (Hosts › Catalog › chat): there's nothing further back.
 	case "M":
 		if m.catalogHostChosen || m.hostPicker.explicit || len(m.catalogHosts) == 0 {
 			m.closeCatalogHostPicker()
@@ -683,6 +673,11 @@ func (m *Model) startHostPickerRemove(selectedID string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) selectCatalogHost(id string) tea.Cmd {
+	// Going back into the remote host already on screen keeps your place there.
+	if m.catalogHostChosen && id == m.catalogHostFilter && m.onRemoteHost() && catalogPeerKey(m.activeHost) == id {
+		m.cancelPendingHostSwitch(false)
+		return nil
+	}
 	// Selecting a remote host attaches m.mgr directly to that host's live Backend when reachable.
 	if id != "" && id != localCatalogHost {
 		if host, ok := m.catalogHosts[id]; ok && host.online && !host.failed {
@@ -1010,7 +1005,7 @@ func (m *Model) viewCatalogHostPicker() string {
 		canRemove = !h.viaRelay
 	}
 	var parts []string
-	parts = append(parts, hint("↑↓", "Choose host"), hint("Enter", "Open"))
+	parts = append(parts, hint("↑↓", "Choose host"), hint("→/Enter", "Open"))
 	if canUpdate {
 		parts = append(parts, hint("u", "Update"))
 	} else {
@@ -1022,9 +1017,6 @@ func (m *Model) viewCatalogHostPicker() string {
 		parts = append(parts, dimHint("x", "Remove"))
 	}
 	parts = append(parts, hint("a", "Add"), hint("s", "Share"), hint("r", "Refresh"))
-	if m.activeTaskID != "" || m.hostPicker.explicit || m.catalogHostChosen || len(m.catalogHosts) == 0 {
-		parts = append(parts, hint("Esc", "Close"))
-	}
 	out = append(out, "")
 	out = append(out, wrapHostHintLines(parts, m.width)...)
 	return strings.Join(out, "\n")

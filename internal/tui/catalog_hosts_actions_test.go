@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
@@ -87,10 +88,29 @@ func TestHostPickerOpensWithZeroPeersAndCanShareAndAdd(t *testing.T) {
 		t.Fatalf("Esc should cancel Add input")
 	}
 
-	// 4. Esc again closes Hosts page back to Catalog.
-	m.updateCatalog(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.catalogHostPicker {
-		t.Fatalf("Esc on explicitly opened Hosts page should close it")
+	// 4. Hosts is the top level: Esc and ← do nothing, even with a chat to go back to.
+	task, err := m.mgr.CreateTask("open chat", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.setActiveTask(task.ID)
+	for _, k := range []tea.KeyType{tea.KeyEsc, tea.KeyLeft} {
+		m.updateCatalog(tea.KeyMsg{Type: k})
+		if !m.catalogHostPicker || m.mode != modeCatalog {
+			t.Fatalf("%v left the Hosts page (mode %v)", k, m.mode)
+		}
+	}
+	if strings.Contains(stripANSI(m.View()), "Esc") {
+		t.Fatalf("Hosts page still offers Esc:\n%s", stripANSI(m.View()))
+	}
+
+	// 5. → and Enter both go into the selected host's Catalog.
+	for _, k := range []tea.KeyType{tea.KeyRight, tea.KeyEnter} {
+		m.openCatalogHostPickerExplicit()
+		m.updateCatalog(tea.KeyMsg{Type: k})
+		if m.catalogHostPicker || m.mode != modeCatalog {
+			t.Fatalf("%v should open the selected host's Catalog (picker=%v mode=%v)", k, m.catalogHostPicker, m.mode)
+		}
 	}
 }
 

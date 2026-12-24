@@ -115,7 +115,7 @@ func TestHostPickerRefreshKeyAndHint(t *testing.T) {
 	m.catalogHostPicker = true
 	m.hostPicker.explicit = true
 	view := stripANSI(m.viewCatalogHostPicker())
-	for _, want := range []string{"x Remove", "r Refresh", "Esc Close"} {
+	for _, want := range []string{"x Remove", "r Refresh", "→/Enter Open"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q cleanly wrapped (not clipped) in 68-col host picker footer:\n%s", want, view)
 		}
