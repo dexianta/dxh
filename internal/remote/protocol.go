@@ -129,7 +129,9 @@ type ClientEnvelope struct {
 	Action      string              `json:"action,omitempty"` // restart_server: "prompt" | "now" | "when_idle"
 	Decision    *core.InputDecision `json:"decision,omitempty"`
 	Attachments []ImageUpload       `json:"attachments,omitempty"`
-	Audio       []byte              `json:"audio,omitempty"` // transcribe only, recorded container in Kind
+	Chunk       *FileChunk          `json:"chunk,omitempty"`
+	FileLimit   int64               `json:"file_limit,omitempty"` // state_sync, bytes per file
+	Audio       []byte              `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`
@@ -199,20 +201,29 @@ type FileEntryView struct {
 
 // FileContentView carries a read-only file or directory preview for mobile code/doc review.
 type FileContentView struct {
-	Path       string          `json:"path"`
-	RelPath    string          `json:"rel_path,omitempty"`
-	Name       string          `json:"name"`
-	Content    string          `json:"content,omitempty"`
-	StartLine  int             `json:"start_line,omitempty"`
-	FocusStart int             `json:"focus_start,omitempty"`
-	FocusEnd   int             `json:"focus_end,omitempty"`
-	TotalLines int             `json:"total_lines,omitempty"`
-	Size       int64           `json:"size,omitempty"`
-	Truncated  bool            `json:"truncated,omitempty"`
-	IsDir      bool            `json:"is_dir,omitempty"`
-	Entries    []FileEntryView `json:"entries,omitempty"`
-	MimeType   string          `json:"mime_type,omitempty"`
-	ImageData  string          `json:"image_data,omitempty"`
+	DownloadOnly bool            `json:"download_only,omitempty"`
+	Path         string          `json:"path"`
+	RelPath      string          `json:"rel_path,omitempty"`
+	Name         string          `json:"name"`
+	Content      string          `json:"content,omitempty"`
+	StartLine    int             `json:"start_line,omitempty"`
+	FocusStart   int             `json:"focus_start,omitempty"`
+	FocusEnd     int             `json:"focus_end,omitempty"`
+	TotalLines   int             `json:"total_lines,omitempty"`
+	Size         int64           `json:"size,omitempty"`
+	Truncated    bool            `json:"truncated,omitempty"`
+	IsDir        bool            `json:"is_dir,omitempty"`
+	Entries      []FileEntryView `json:"entries,omitempty"`
+	MimeType     string          `json:"mime_type,omitempty"`
+	ImageData    string          `json:"image_data,omitempty"`
+}
+
+// FileChunk is one acknowledged range. Data is omitted in download requests.
+type FileChunk struct {
+	Revision string `json:"revision,omitempty"`
+	Offset   int64  `json:"offset"`
+	Size     int64  `json:"size"`
+	Data     []byte `json:"data,omitempty"`
 }
 
 // ImageUpload carries a client-compressed image uploaded from mobile to the host.

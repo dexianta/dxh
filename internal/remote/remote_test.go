@@ -939,6 +939,7 @@ func TestSessionAttentionRespectsSeenAndAge(t *testing.T) {
 }
 
 func TestSaveUploadedImagesValidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	// Minimal valid 1x1 PNG.
 	const tinyPNGB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
@@ -1205,13 +1206,20 @@ func TestRemoteReadFilePreview(t *testing.T) {
 		t.Fatalf("expected directory entries with dirs first, got %+v", resp3.File)
 	}
 
-	// 4. Binary file rejected cleanly.
+	// 4. Only an explicit download sends binary file contents.
 	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "read_file", ReqID: "f4", TaskID: task.ID, Path: binFile}); err != nil {
 		t.Fatal(err)
 	}
 	resp4 := waitForClientType(t, conn, "file_content", func(e ClientEnvelope) bool { return e.ReqID == "f4" })
-	if resp4.OK || !strings.Contains(resp4.Error, "binary") {
-		t.Fatalf("expected binary rejection, got ok=%v err=%q", resp4.OK, resp4.Error)
+	if !resp4.OK || resp4.File == nil || !resp4.File.DownloadOnly || resp4.File.Content != "" {
+		t.Fatalf("expected download-only metadata, got %+v", resp4)
+	}
+	if err := writeWSJSON(ctx, conn, ClientEnvelope{Type: "download_file", ReqID: "dl", Path: resp4.File.Path, TaskID: task.ID, Chunk: &FileChunk{Size: resp4.File.Size}}); err != nil {
+		t.Fatal(err)
+	}
+	dl := waitForClientType(t, conn, "file_result", func(e ClientEnvelope) bool { return e.ReqID == "dl" })
+	if !dl.OK || dl.Chunk == nil || string(dl.Chunk.Data) != "\x00\x01\x02\x03" {
+		t.Fatalf("download: %+v", dl)
 	}
 
 	// 5. Files outside allowed project roots (absolute, ../ traversal, and symlink escape) must be denied.

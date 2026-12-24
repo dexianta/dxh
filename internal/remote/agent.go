@@ -168,6 +168,7 @@ type Agent struct {
 	directClientCount atomic.Int32
 	directHTTP        *http.Server
 	readFileSem       chan struct{}
+	fileUploads       fileUploads
 	voice             *voiceJob // at most one decoder per host, guarded by connMu
 	lastUsageRefresh  time.Time
 	usageRefreshing   bool
@@ -413,6 +414,7 @@ func (a *Agent) Rotate() (string, error) {
 	if a.voice != nil {
 		a.voice.cancel()
 	}
+	a.fileUploads.cancelAll()
 	a.clientTasks = make(map[string]string)
 	a.e2eClients = make(map[string]bool)
 	a.devices = make(map[string]ConnectedDevice)
@@ -641,6 +643,7 @@ func (a *Agent) Stop() {
 			a.localServer.Close()
 		}
 		a.wg.Wait()
+		a.fileUploads.cancelAll()
 		a.mu.Lock()
 		a.status.Active = false
 		a.status.Connected = false
@@ -1467,6 +1470,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
+		FileLimit:       maxTransferBytes,
 		DeviceChallenge: challenge, DeviceJoined: joined,
 		Voice:         voiceStatus(),
 		HostName:      hostName,
@@ -2261,7 +2265,11 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			})
 		}
 
-	case "read_file":
+	case "upload_file":
+		path, err := a.fileUploads.write(clientID, msg)
+		a.replyTransfer(clientID, msg.ReqID, path, nil, err)
+
+	case "read_file", "download_file":
 		reqPath := strings.TrimSpace(msg.Path)
 		hintCwd := strings.TrimSpace(msg.Cwd)
 		taskID := strings.TrimSpace(msg.TaskID)
@@ -2282,7 +2290,9 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			if taskID != "" {
 				if snap, ok := a.mgr.Snapshot(taskID); ok {
 					taskCwd = snap.Task.Cwd
-					recentPaths = collectRecentTaskPaths(snap)
+					if msg.Type == "read_file" {
+						recentPaths = collectRecentTaskPaths(snap)
+					}
 				}
 			}
 			_, folders := a.buildSessionList()
@@ -2294,6 +2304,11 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 				allowedRoots = append(allowedRoots, a.cfg.DefaultCwd)
 			}
 			allowedRoots = append(allowedRoots, folders...)
+			if msg.Type == "download_file" {
+				part, err := downloadChunk(reqPath, allowedRoots, msg.Chunk)
+				a.replyTransfer(clientID, msg.ReqID, "", part, err)
+				return
+			}
 
 			// Base dir defaults to server-side taskCwd; hintCwd is only honored inside allowedRoots.
 			baseCwd := taskCwd
@@ -2504,6 +2519,7 @@ func (a *Agent) busyServerItems() []string {
 }
 
 func (a *Agent) forgetClientLocked(clientID string) {
+	a.fileUploads.cancel(clientID)
 	if a.voice != nil && a.voice.clientID == clientID {
 		a.voice.cancel()
 	}

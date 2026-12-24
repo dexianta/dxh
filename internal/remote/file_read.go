@@ -399,17 +399,21 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 		return nil, fmt.Errorf("cannot preview non-regular file (%s)", name)
 	}
 
+	downloadOnly := &FileContentView{Path: resolved, RelPath: rel, Name: name, Size: finfo.Size(), DownloadOnly: true}
+	if strings.EqualFold(filepath.Ext(name), ".pdf") {
+		return downloadOnly, nil
+	}
 	// Preview common image files inline on mobile using a bounded LimitReader.
 	if mime := imageMimeForExt(filepath.Ext(resolved)); mime != "" {
 		if finfo.Size() > maxImagePreviewBytes {
-			return nil, fmt.Errorf("image is too large to preview (%d KB)", finfo.Size()/1024)
+			return downloadOnly, nil
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxImagePreviewBytes+1))
 		if err != nil {
 			return nil, err
 		}
 		if len(data) > maxImagePreviewBytes {
-			return nil, fmt.Errorf("image is too large to preview")
+			return downloadOnly, nil
 		}
 		return &FileContentView{
 			Path:      resolved,
@@ -430,9 +434,9 @@ func readFileForRemote(ctx context.Context, rawPath, baseCwd string, allowedRoot
 		raw = raw[:maxFileReadBytes]
 	}
 
-	// Reject binary files cleanly across the entire read buffer (NUL bytes expand 6x in JSON).
+	// Offer the original file instead of rendering binary data as text.
 	if len(raw) > 0 && bytes.IndexByte(raw, 0) >= 0 {
-		return nil, fmt.Errorf("binary file (%s) cannot be previewed as text", name)
+		return downloadOnly, nil
 	}
 	if !utf8.Valid(raw) {
 		raw = bytes.ToValidUTF8(raw, []byte(""))

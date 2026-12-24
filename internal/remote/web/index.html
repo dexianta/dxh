@@ -382,6 +382,7 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .banner-btn:active { opacity: 0.75; }
 .main-area {
+  --chat-width: clamp(820px, 74vw, 920px);
   flex: 1; min-height: 0; display: flex; flex-direction: column;
   position: relative;
 }
@@ -396,7 +397,7 @@ html.kb-compact .composer { padding-block: 4px; }
   contain: layout style paint;
 }
 .load-earlier-bar {
-  width: 100%; max-width: 820px; margin: 0 auto 12px;
+  width: 100%; max-width: var(--chat-width); margin: 0 auto 12px;
   display: flex; justify-content: center;
 }
 .load-earlier-bar[hidden] { display: none; }
@@ -482,6 +483,7 @@ html.kb-compact .composer { padding-block: 4px; }
   border-bottom: 1px solid var(--border);
 }
 .chat-find-bar[hidden] { display: none; }
+.chat-find-bar:not([hidden]) ~ .sticky-q { top: 45px; }
 .chat-find-bar input {
   flex: 1; min-width: 0; height: 32px; padding: 0 10px;
   border-radius: 9px; border: 1px solid var(--border);
@@ -525,7 +527,6 @@ html.kb-compact .composer { padding-block: 4px; }
   flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .turn.turn-find-hit {
-  border-left-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   border-radius: 0 10px 10px 0;
   padding-top: 6px; padding-bottom: 6px; padding-right: 8px;
@@ -565,8 +566,8 @@ html.kb-compact .composer { padding-block: 4px; }
 .diff-ln.hunk { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
 .diff-ln.meta { color: var(--muted); }
 .timeline-inner {
-  width: 100%; max-width: 820px; margin: 0 auto; min-width: 0;
-  display: flex; flex-direction: column; gap: 10px;
+  width: 100%; max-width: var(--chat-width); margin: 0 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: 24px;
 }
 .empty-state {
   text-align: center; padding: 48px 20px; color: var(--muted);
@@ -576,38 +577,27 @@ html.kb-compact .composer { padding-block: 4px; }
 .empty-state h2 { color: var(--bright); font-size: 18px; margin: 0 0 8px; }
 .turn {
   position: relative; min-width: 0; max-width: 100%;
-  border-left: 2px solid var(--border);
-  padding-left: 12px;
   display: flex; flex-direction: column; gap: 8px;
   content-visibility: auto;
   contain-intrinsic-size: auto 220px;
 }
 .turn.active {
-  border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   content-visibility: visible;
 }
 .turn.active.running {
   overflow: hidden;
 }
-.turn.active.running::before {
-  content: "";
-  position: absolute; left: -2px; top: 0; width: 2px; height: 42%;
-  background: linear-gradient(180deg, transparent 0%, var(--accent) 50%, transparent 100%);
-  will-change: transform;
-  animation: rail-sweep 1.9s ease-in-out infinite;
-  pointer-events: none;
-}
 .msg-head {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; gap: 8px; margin-bottom: 5px;
   font-size: 12px; color: var(--muted);
 }
-.msg-head .who { font-weight: 700; }
+.msg-head .who { font-size: 13px; font-weight: 700; }
 .turn-foot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
   font-size: 11.5px; color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.turn-foot .tf-dur { color: var(--amber); font-weight: 600; }
+.turn-foot .tf-dur { font-weight: 600; }
 .turn-foot .tf-sep { opacity: .5; }
 .msg-head .who.you { color: var(--accent); }
 .msg-head .who.agy { color: var(--agy); }
@@ -615,10 +605,10 @@ html.kb-compact .composer { padding-block: 4px; }
 .msg-head .who.claude { color: var(--claude); }
 .user-bubble {
   background: var(--user-bg); color: var(--bright);
-  padding: 9px 12px; border-radius: 9px;
+  padding: 11px 17px; border-radius: 20px;
   white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
   max-width: 100%;
-  font-size: 15px;
+  font-size: 16px;
 }
 .outbox:empty { display: none; }
 .outbox { margin-top: 24px; gap: 24px; }
@@ -634,16 +624,16 @@ html.kb-compact .composer { padding-block: 4px; }
 .prose {
   color: var(--text); word-break: break-word; overflow-wrap: anywhere;
   min-width: 0; max-width: 100%;
-  font-size: 15px; line-height: 1.55;
+  font-size: 16px; line-height: 1.55;
 }
 .prose p { margin: 0 0 8px; }
 .prose p:last-child { margin-bottom: 0; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 {
   color: var(--bright); margin: 12px 0 6px; font-weight: 700; line-height: 1.35;
 }
-.prose h1 { font-size: 17px; }
-.prose h2 { font-size: 15.5px; }
-.prose h3 { font-size: 14.5px; }
+.prose h1 { font-size: 20px; }
+.prose h2 { font-size: 18px; }
+.prose h3 { font-size: 16px; }
 .prose h4, .prose h5, .prose h6 { font-size: 13.5px; }
 .prose ul, .prose ol { margin: 4px 0 8px; padding-left: 22px; }
 .prose ul.sub-list, .prose ol.sub-list { margin: 2px 0 6px 14px; }
@@ -851,9 +841,8 @@ html.kb-compact .composer { padding-block: 4px; }
   border-radius: 8px; padding: 8px 10px; white-space: pre-wrap;
 }
 .working-bar {
-  max-width: 820px; margin: 4px auto 0;
-  padding: 6px 0 4px 12px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  max-width: var(--chat-width); margin: 4px auto 0;
+  padding: 6px 0 4px;
   display: flex; align-items: center; gap: 8px;
   font-size: 13px; color: var(--accent);
 }
@@ -869,14 +858,14 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .turn-body > div { min-width: 0; max-width: 100%; }
 .dock-strip {
-  max-width: 820px; width: 100%; margin: 0 auto;
+  max-width: var(--chat-width); width: 100%; margin: 0 auto;
   min-height: 0; overflow-y: auto;
   padding: 6px 14px; font-size: 12.5px; color: var(--muted);
   border-top: 1px solid var(--border); background: var(--surface);
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
 .steps-strip {
-  max-width: 820px; width: 100%; margin: 0 auto;
+  max-width: var(--chat-width); width: 100%; margin: 0 auto;
   min-height: 0;
   font-size: 12.5px; color: var(--muted);
   border-top: 1px solid var(--border); background: var(--surface);
@@ -994,7 +983,7 @@ html.kb-compact .composer { padding-block: 4px; }
   animation: card-rise 180ms var(--ease-out);
 }
 .input-card-inner {
-  max-width: 820px; margin: 0 auto;
+  max-width: var(--chat-width); margin: 0 auto;
   display: flex; flex-direction: column; gap: 10px;
 }
 .input-card-title {
@@ -1029,15 +1018,14 @@ html.kb-compact .composer { padding-block: 4px; }
 .composer-wrap {
   display: flex; flex-direction: column;
   flex-shrink: 0; max-height: 100%; min-height: 0;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-  padding: 7px 10px calc(7px + env(safe-area-inset-bottom));
+  padding: 4px 10px calc(7px + env(safe-area-inset-bottom));
 }
 .composer {
-  width: 100%; max-width: 820px; margin: 0 auto; flex: none;
+  width: 100%; max-width: var(--chat-width); margin: 0 auto; flex: none;
   display: flex; flex-direction: column; gap: 4px;
-  background: var(--bg); border: 1px solid var(--border);
-  border-radius: 16px; padding: 8px 10px 6px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 22px; padding: 10px 8px 7px;
+  box-shadow: 0 3px 14px #0000000d;
   transition: border-color 140ms ease;
 }
 .composer:focus-within { border-color: var(--accent); }
@@ -1058,7 +1046,7 @@ html.kb-compact .composer { padding-block: 4px; }
   background: color-mix(in srgb, var(--cmd) 12%, var(--surface-2));
 }
 .slash-menu {
-  max-width: 820px; width: 100%; margin: 0 auto 6px;
+  max-width: var(--chat-width); width: 100%; margin: 0 auto 6px;
   min-height: 0; max-height: min(210px, calc(var(--view-h, 100dvh) * .36));
   overflow-y: auto; border-radius: 12px;
   background: var(--surface); border: 1px solid color-mix(in srgb, var(--cmd) 55%, var(--border));
@@ -1098,12 +1086,19 @@ html.kb-compact .composer { padding-block: 4px; }
   border: 1px solid var(--border);
   background: var(--surface-2);
 }
-.attach-chip-preview {
+.attach-chip-preview, .attach-file {
   display: flex; align-items: center; gap: 7px;
   padding: 4px 26px 4px 4px;
   border: 0; border-radius: inherit; background: transparent;
   cursor: zoom-in; text-align: left;
 }
+.attach-file { cursor: default; }
+.attach-file-type {
+  display: grid; place-items: center; width: 40px; height: 40px;
+  color: var(--accent); background: var(--bg); border-radius: 7px;
+  text-transform: uppercase; font: 600 11px var(--mono);
+}
+.composer.file-drop { outline: 2px dashed var(--accent); outline-offset: 3px; }
 .attach-chip-preview:focus-visible { outline-offset: -2px; }
 .attach-chip img {
   width: 40px; height: 40px; object-fit: cover;
@@ -1180,10 +1175,11 @@ html.kb-compact .composer { padding-block: 4px; }
 .composer textarea {
   width: 100%; min-height: 26px; max-height: clamp(48px, calc(var(--view-h, 100dvh) * .23), 140px); resize: none;
   background: transparent; border: none;
-  padding: 1px 2px 3px;
-  color: var(--bright); font-size: 15px; line-height: 1.42;
+  padding: 1px 7px 3px;
+  color: var(--bright); font-size: 16px; line-height: 1.42;
   outline: none;
 }
+.composer textarea::placeholder { color: var(--muted); }
 .composer-bar {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; padding-top: 2px;
@@ -1625,6 +1621,14 @@ html.kb-compact .composer { padding-block: 4px; }
 .file-sheet.fv-html-mode {
   width: min(100vw, 1100px); height: 94dvh; max-height: 94dvh;
 }
+.file-sheet.download-only {
+  width: min(100vw, 560px); height: fit-content; padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+}
+.download-only .file-viewer-body { display: none; }
+.download-only #btnDownload:enabled {
+  background: var(--bright); color: var(--bg); border-color: transparent; padding: 7px 14px; border-radius: 20px;
+}
+#fileSheetName { overflow: hidden; text-overflow: ellipsis; }
 .file-sheet-head {
   display: flex; align-items: center; gap: 8px; flex-shrink: 0;
 }
@@ -1941,12 +1945,6 @@ label.ctl-row { cursor: pointer; }
   0% { transform: translateX(-110%); }
   100% { transform: translateX(260%); }
 }
-@keyframes rail-sweep {
-  0% { transform: translateY(-100%); opacity: 0; }
-  20% { opacity: 1; }
-  80% { opacity: 1; }
-  100% { transform: translateY(250%); opacity: 0; }
-}
 @keyframes cursor-blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.15; }
@@ -1961,8 +1959,74 @@ label.ctl-row { cursor: pointer; }
   flex-shrink: 0;
 }
 
+/* Desktop chat. Keep the controls and messages on one continuous canvas. */
+@media (min-width: 601px) {
+  .file-sheet {
+    max-width: calc(100vw - 40px); border: 1px solid var(--border);
+    border-radius: 18px; transition: none;
+  }
+  .file-sheet.open { inset: 0; margin: auto; transform: none; }
+  .topbar { background: var(--bg); padding-inline: 16px; }
+  .topbar .icon-btn { background: transparent; border: 0; border-radius: 50%; padding: 0; }
+  .topbar .badge-dot { top: -1px; right: -1px; box-shadow: 0 0 0 2px var(--bg); }
+  .attn-bar {
+    padding-inline: 20px;
+    background: color-mix(in srgb, var(--amber) 8%, var(--bg));
+    border-bottom: 1px solid color-mix(in srgb, var(--amber) 20%, var(--bg));
+  }
+  .attn-bar-tag, .attn-bar-jump {
+    color: var(--amber); background: transparent; border: 0; font-size: 12px;
+  }
+  .sticky-q, .chat-find-bar {
+    padding-inline: max(20px, (100% - var(--chat-width)) / 2);
+    background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: none;
+  }
+  .turn-jump-pop { max-width: var(--chat-width); margin-inline: auto; }
+  .dock-strip, .steps-strip, .input-card {
+    width: calc(100% - 40px); max-width: var(--chat-width); margin: 0 auto 6px;
+    border: 1px solid var(--border); border-radius: 16px;
+  }
+  .input-card { border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+  .timeline { padding: 24px 20px; }
+  .turn-body > [data-bkey="user"] {
+    align-self: flex-end; max-width: 80%; margin-bottom: 10px;
+  }
+  [data-bkey="user"] .msg-head { justify-content: flex-end; padding-right: 4px; }
+  .user-bubble { width: fit-content; margin-left: auto; }
+  .turn-foot { justify-content: flex-start; }
+  .turn.turn-find-hit { border-radius: 14px; padding: 12px; }
+  .prose { line-height: 1.65; }
+  .prose p { margin-bottom: 12px; }
+  .prose table.md-table, .prose table.md-table th { font-size: 14px; }
+  .prose table.md-table th, .prose table.md-table td { padding: 9px 12px; }
+
+  .composer-wrap { padding: 8px 20px calc(clamp(8px, 2.4vh, 24px) + env(safe-area-inset-bottom)); }
+  .composer {
+    border-radius: 26px; padding: 14px 10px 10px; gap: 8px;
+    box-shadow: 0 2px 6px #0000000a, 0 8px 26px #00000012;
+  }
+  .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+  .composer textarea { padding-inline: 9px; }
+  .composer-left { gap: 2px; }
+  .composer-bar button { min-width: 36px; height: 36px; border-radius: 18px; }
+  .composer-bar .save-note-btn.ready { color: var(--text); }
+  .composer-bar .save-note-btn { padding-inline: 10px; font-weight: 500; }
+  .composer-bar .send-btn:disabled { background: var(--surface-2); opacity: 1; }
+  .composer-bar button.send-btn:enabled { background: var(--bright); color: var(--bg); }
+  .composer-bar .send-btn:focus-visible { outline-offset: 2px; }
+  .composer-bar .send-btn svg { stroke-width: 2.3; }
+}
+@media (min-width: 601px) and (hover: hover) and (pointer: fine) {
+  .topbar .icon-btn:hover, .sticky-q-btn:hover, .chat-find-btn:hover,
+  .composer-bar:not(.voice-bar) button:enabled:not(.send-btn):hover { background: var(--surface-2); }
+  .composer-bar .send-btn:enabled:hover { background: var(--accent); color: var(--on-fill); }
+}
+
 /* Phone layouts */
 @media (max-width: 600px) {
+  .file-sheet-head { flex-wrap: wrap; }
+  .file-sheet-titles { min-width: 100px; }
+  .file-sheet-actions { flex-wrap: wrap; max-width: 100%; margin-left: auto; }
   .topbar { gap: 0; padding: calc(6px + env(safe-area-inset-top)) 6px 6px; }
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
   .icon-btn:active { background: var(--surface-2); }
@@ -1985,23 +2049,12 @@ label.ctl-row { cursor: pointer; }
   }
 
   .timeline { padding: 18px 16px; }
-  .timeline-inner { gap: 24px; }
-  .turn { padding: 0; border: 0; }
-  .turn.active.running::before { display: none; }
-  .working-bar { border: 0; padding-left: 0; }
   .strip-toggle { min-height: 42px; padding: 8px 14px; }
   .strip-panel { padding: 8px 14px 12px; }
-  .prose h1 { font-size: 20px; }
-  .prose h2 { font-size: 18px; }
-  .prose h3 { font-size: 16px; }
-  .msg-head { margin-bottom: 5px; font-size: 12px; }
-  .msg-head .who { font-size: 13px; }
   .user-bubble {
     background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-    padding: 11px 14px; border-radius: 4px 16px 16px; font-size: 16px;
+    padding: 11px 14px; border-radius: 4px 16px 16px;
   }
-  .prose { font-size: 16px; }
-  .turn-foot .tf-dur { color: var(--muted); }
   .tool-group summary, .think-box summary { min-height: 40px; overflow-wrap: anywhere; }
   .tool-group summary::after, .think-box summary::after {
     content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 3px;
@@ -2009,13 +2062,7 @@ label.ctl-row { cursor: pointer; }
   }
   details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px; }
 
-  .composer-wrap { background: var(--bg); border: 0; padding-top: 4px; }
-  .composer {
-    background: var(--surface); border-radius: 22px; padding: 10px 8px 7px;
-    box-shadow: 0 3px 14px #0000000d;
-  }
-  .composer textarea { padding-inline: 7px; font-size: 16px; }
-  .composer textarea::placeholder, .drawer-tools input::placeholder { color: var(--muted); }
+  .drawer-tools input::placeholder { color: var(--muted); }
   .composer-bar, .composer-left { gap: 2px; }
   .composer-right { gap: 8px; }
   .composer-bar button { min-width: 42px; height: 42px; padding: 0 8px; }
@@ -2055,7 +2102,7 @@ label.ctl-row { cursor: pointer; }
   .voice-status { font-size: 13px; gap: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .topbar.working::after, .turn.active.running::before,
+  .topbar.working::after,
   .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
@@ -2264,7 +2311,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v90';
+const PWA_VERSION = 'v91';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2386,11 +2433,11 @@ const mobileTheme = (() => {
         </div>
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
-        <input id="imgFileInput" type="file" accept="image/*" multiple style="display:none">
+        <input id="imgFileInput" type="file" multiple style="display:none">
         <div class="composer-bar">
           <div class="composer-left">
-            <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Upload picture" aria-label="Upload picture">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 17l5-5 4 4 5-6 4 5M8 8h.1"/></svg>
+            <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Attach files" aria-label="Attach files">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
             </button>
             <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
             <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>
@@ -2404,7 +2451,7 @@ const mobileTheme = (() => {
             <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
               <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg>
             </button>
-            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" title="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (⌘/Ctrl + Enter)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
           </div>
         </div>
         <div class="composer-bar voice-bar">
@@ -2476,6 +2523,10 @@ const mobileTheme = (() => {
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     Find &amp; jump turns
+  </button>
+  <button id="btnBrowseFiles" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
+    Browse files
   </button>
   <button id="btnDiffTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
@@ -2768,7 +2819,8 @@ const mobileTheme = (() => {
       <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
       <div><strong>Microphone</strong> — record up to a minute. Tap <strong>Stop</strong> to send audio to the displayed host and add the text to your draft.</div>
       <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
-      <div><strong>File chips</strong> — tap any file link or path to preview it right here</div>
+      <div><strong>Attach files</strong> — choose + or drop up to four files into chat. Documents upload when you send.</div>
+      <div><strong>Download</strong> — open a file link or choose Browse files in the session menu.</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
     </div>
@@ -2800,6 +2852,7 @@ const mobileTheme = (() => {
       <button class="file-act-btn" id="btnFileViewport" type="button" style="display:none" title="Switch between phone width and scaled desktop width">1280px</button>
       <button class="file-act-btn" id="btnFileMdMode" type="button" style="display:none">Preview</button>
       <button class="file-act-btn" id="btnFileWrap" type="button" title="Toggle line wrap">Wrap</button>
+      <button class="file-act-btn" id="btnDownload" type="button" hidden>Download</button>
       <button class="file-act-btn" id="btnFileCopy" type="button" title="Copy path">Copy</button>
       <button class="icon-btn" id="btnCloseFile" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
     </div>
@@ -3529,7 +3582,9 @@ const mobileTheme = (() => {
     lastSentSeenKey: '',
     sessionMenuTarget: null,
     bgActionReqIds: new Map(),
-    pendingImages: [],
+    pendingAttachments: [],
+    fileLimit: 0,
+    uploading: false,
     renderedNotesSig: '',
     userScrolledUp: false,
     hasNewBelow: false,
@@ -4008,6 +4063,7 @@ const mobileTheme = (() => {
     if (target) {
       if (state.ws === target) {
         state.ws = null;
+        interruptFileTransfers();
       }
       detachAndCloseWS(target);
     }
@@ -4065,6 +4121,8 @@ const mobileTheme = (() => {
     }
     clearTimeout(pongDeadlineTimer);
     const unsent = ws.bufferedAmount;
+    // A pong can wait behind a file chunk. The transfer has its own deadline.
+    if (fileRequests.size) timeoutMs = FILE_CHUNK_TIMEOUT;
     pongDeadlineTimer = setTimeout(() => {
       if (state.ws === ws) {
         if (ws.bufferedAmount !== unsent) { // an image is still going out, so it isn't dead
@@ -4541,6 +4599,7 @@ const mobileTheme = (() => {
       const droppedRoute = state.connRoute;
       const wasConnected = state.connected;
       state.ws = null;
+      interruptFileTransfers();
       state.connected = false;
       state.connRoute = '';
       state.wsDialStartedAt = 0;
@@ -4581,6 +4640,7 @@ const mobileTheme = (() => {
     if (state.ws) {
       const stale = state.ws;
       state.ws = null;
+      interruptFileTransfers();
       detachAndCloseWS(stale);
     }
     state.wsDialStartedAt = Date.now();
@@ -4819,6 +4879,7 @@ const mobileTheme = (() => {
       case 'auth_ok':
         clearRelayConnectTimer();
         state.connected = true;
+        state.fileLimit = 0;
         state.netOffline = false;
         state.e2eEnabled = !!(msg.e2e && state.connRoute === 'relay' && hasWebCrypto());
         state.reconnectAttempt = 0;
@@ -4932,7 +4993,12 @@ const mobileTheme = (() => {
         receiveVoice(msg);
         break;
 
+      case 'file_result':
+        fileRequests.get(msg.req_id)?.(msg);
+        break;
+
       case 'state_sync':
+        state.fileLimit = msg.file_limit || 0;
         state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
@@ -5497,7 +5563,8 @@ const mobileTheme = (() => {
     'sql','graphql','gql','prisma','proto','tf','hcl',
     'sh','bash','zsh','fish','ps1','dockerfile','makefile','mk','cmake','gradle','mod','sum','lock',
     'env','gitignore','editorconfig','prettierrc','eslintrc','npmrc','gitconfig','zshrc',
-    'png','jpg','jpeg','gif','webp','pdf','log',
+    'png','jpg','jpeg','gif','webp','pdf','log','doc','docx','xls','xlsx','ppt','pptx',
+    'zip','gz','tar','7z','epub','mp3','mp4','wav','mov','webm','parquet',
   ]);
   const KNOWN_BARE_FILES = new Set([
     'Makefile','Dockerfile','Containerfile','Justfile','Gemfile','Rakefile','Procfile','README','LICENSE','CHANGELOG','go.mod','go.sum',
@@ -5587,8 +5654,14 @@ const mobileTheme = (() => {
     return h;
   }
 
+  // Uploaded documents reach the agent as host paths. Show only their names.
+  function displayPrompt(text) {
+    return String(text || '').replace(
+      /^Attached file: .*[/\\](?:\.dxh[/\\]|dxh-)remote-uploads[/\\]file-\d+-(.+)$/gm, 'Attached file: $1');
+  }
+
   function formatUserPromptHTML(text) {
-    const raw = String(text || '');
+    const raw = displayPrompt(text);
     const m = raw.match(/^(\/[a-zA-Z0-9_-]+)([\s\S]*)$/);
     if (m) {
       return `<span class="cmd-tok">${esc(m[1])}</span>${esc(m[2])}`;
@@ -6101,7 +6174,7 @@ const mobileTheme = (() => {
       turnEl.classList.toggle('running', turnRunning);
       if (turn.user && turn.user.text && turn.user.text.trim()) {
         userTurnNum++;
-        turnEl.dataset.prompt = turn.user.text.trim();
+        turnEl.dataset.prompt = displayPrompt(turn.user.text).trim();
         turnEl.dataset.tnum = String(userTurnNum);
         nextPromptEls.push(turnEl);
       } else {
@@ -8333,16 +8406,16 @@ const mobileTheme = (() => {
   function updateComposerState() {
     const trimmed = elInput.value.trim();
     const hasText = trimmed.length > 0;
-    const hasImages = state.pendingImages.length > 0;
-    const isLocalCmd = !hasImages && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh|find)\b/i.test(trimmed);
+    const hasAttachments = state.pendingAttachments.length > 0;
+    const isLocalCmd = !hasAttachments && /^\/(help|sessions|controls|theme|host|scan|reload|new|sticky|unread|note|park|refresh|find)\b/i.test(trimmed);
     const onlineTask = state.connected && state.hostOnline && !!state.task;
     const canWrite = !!state.task && !!tunnelId && !state.revoked; // offline too: it goes out on reconnect
     $('btnDismissQuestion').style.display = onlineTask && state.task.needs_reply ? '' : 'none';
-    elSend.disabled = !((canWrite && (hasText || hasImages)) || isLocalCmd);
+    elSend.disabled = state.uploading || !((canWrite && (hasText || hasAttachments)) || isLocalCmd);
     elSaveComposerNote.disabled = !(onlineTask && hasText);
     elSaveComposerNote.classList.toggle('ready', onlineTask && hasText);
     const btnImg = $('btnAttachImage');
-    if (btnImg) btnImg.classList.toggle('active', hasImages);
+    if (btnImg) btnImg.classList.toggle('active', hasAttachments);
     const isRunning = state.task && state.task.state === 'running';
     const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
     const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
@@ -8404,7 +8477,7 @@ const mobileTheme = (() => {
     if (elServerRestart) elServerRestart.classList.remove('open');
     state.pendingServerRestart = null;
     if (elFileSheet) {
-      elFileSheet.classList.remove('open', 'fv-html-mode');
+      elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only');
       const fvBody = $('fileViewerBody');
       if (fvBody) {
         fvBody.style.overflow = '';
@@ -8437,6 +8510,7 @@ const mobileTheme = (() => {
     state.diffReqId = reqId;
     state.fileHistory = [];
     state.fileView = null;
+    $('btnDownload').hidden = true;
     $('fileSheetName').textContent = 'Git diff';
     $('fileSheetPath').textContent = state.task.cwd || '';
     $('fileSheetRange').style.display = 'none';
@@ -8622,7 +8696,7 @@ const mobileTheme = (() => {
     const rows = [];
     let num = 0;
     for (let i = 0; i < turns.length; i++) {
-      const txt = turns[i].user && turns[i].user.text ? turns[i].user.text.trim() : '';
+      const txt = displayPrompt(turns[i].user?.text).trim();
       if (!txt) continue;
       num++;
       rows.push({ idx: i, num, text: txt.replace(/\s+/g, ' ').slice(0, 120) });
@@ -8649,13 +8723,74 @@ const mobileTheme = (() => {
   }
 
   function formatFileSize(bytes) {
-    if (!bytes || bytes < 0) return '';
+    if (bytes == null || bytes < 0) return '';
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
   }
 
   const HTML_DESKTOP_WIDTH = 1280;
+
+  // Keep only one chunk per transfer in flight, including on encrypted relays.
+  const fileRequests = new Map();
+  const FILE_CHUNK_BYTES = 256 * 1024;
+  const FILE_CHUNK_TIMEOUT = 30000;
+  let downloadId = '';
+  function interruptFileTransfers() {
+    for (const finish of fileRequests.values()) finish({error: 'File transfer interrupted'});
+  }
+  function transferChunk(ws, request) {
+    return new Promise((resolve, reject) => {
+      const req_id = nextReqId();
+      const timer = setTimeout(() => finish({error: 'File transfer timed out'}), FILE_CHUNK_TIMEOUT);
+      function finish(msg) {
+        clearTimeout(timer);
+        fileRequests.delete(req_id);
+        if (state.ws !== ws || !msg.ok) reject(new Error(msg.error || 'File transfer interrupted'));
+        else resolve(msg);
+      }
+      fileRequests.set(req_id, finish);
+      if (state.ws !== ws || !sendWS({...request, req_id})) finish({error: 'Host disconnected'});
+    });
+  }
+
+  $('btnDownload').onclick = async function () {
+    const f = state.fileView, id = state.fileReqId, ws = state.ws;
+    if (!f || !id || f.is_dir || f.size > state.fileLimit) return;
+    const size = f.size || 0, parts = [];
+    downloadId = id;
+    this.disabled = true;
+    try {
+      let offset = 0, revision;
+      do {
+        this.textContent = 'Saving ' + Math.floor(offset * 100 / (size || 1)) + '%';
+        const {chunk} = await transferChunk(ws, {
+          type: 'download_file', task_id: state.selectedTaskId, path: f.path, chunk: {size, offset, revision}
+        });
+        if (state.fileReqId !== id) return;
+        const data = b64ToBytes(chunk.data || '');
+        if (chunk.size !== size || chunk.offset !== offset || offset + data.length > size || (size && !data.length)) {
+          throw new Error('Incomplete file download');
+        }
+        revision = chunk.revision;
+        parts.push(data);
+        offset += data.length;
+      } while (offset < size);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(parts, {type: 'application/octet-stream'}));
+      link.download = f.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (downloadId === id) downloadId = '';
+      if (state.fileReqId === id) {
+        this.disabled = false;
+        this.textContent = 'Download';
+      }
+    }
+  };
 
   function filePreviewKind(name) {
     const n = String(name || '');
@@ -8702,6 +8837,7 @@ const mobileTheme = (() => {
     const reqId = nextReqId();
     state.fileReqId = reqId;
     state.fileView = null;
+    $('btnDownload').hidden = true;
     state.fileCopyPath = target;
     state.filePendingRestore = (opts && opts.restore) ? opts.restore : null;
     state.fileMdPreview = false;
@@ -8710,6 +8846,7 @@ const mobileTheme = (() => {
     const cleanTarget = target.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
     const guessName = cleanTarget.split('/').pop() || cleanTarget;
     $('fileSheetName').textContent = guessName;
+    elFileSheet.classList.remove('download-only');
     $('fileSheetPath').textContent = target;
     $('fileSheetRange').style.display = 'none';
     $('fileSheetMeta').style.display = 'none';
@@ -8794,6 +8931,20 @@ const mobileTheme = (() => {
     elFileSheet.classList.remove('fv-html-mode');
     bodyEl.style.overflow = '';
 
+    const download = $('btnDownload');
+    download.hidden = f.is_dir || !state.fileLimit || f.path.startsWith('dxh-artifact://');
+    // Raw, Preview and Wrap redraw the viewer. Keep an active download's progress.
+    if (downloadId !== state.fileReqId) {
+      download.disabled = f.size > state.fileLimit;
+      download.textContent = download.disabled ? 'Over ' + fmtBytes(state.fileLimit) : 'Download';
+    }
+    if (f.download_only) {
+      metaEl.style.display = 'none';
+      elFileSheet.classList.add('download-only');
+      $('fileSheetPath').textContent = formatFileSize(f.size || 0) + (relDisplay !== f.name ? ' · ' + relDisplay : '');
+      bodyEl.replaceChildren();
+      return;
+    }
     if (f.is_dir) {
       vpBtn.style.display = 'none';
       mdBtn.style.display = 'none';
@@ -10264,6 +10415,7 @@ const mobileTheme = (() => {
   }
 
   function fmtBytes(n) {
+    if (n < 1024) return n + ' B';
     if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
     return Math.max(1, Math.round(n / 1024)) + ' KB';
   }
@@ -10271,28 +10423,25 @@ const mobileTheme = (() => {
   function renderAttachStrip() {
     const strip = $('attachStrip');
     if (!strip) return;
-    if (state.pendingImages.length === 0) {
+    if (state.pendingAttachments.length === 0) {
       strip.style.display = 'none';
       strip.innerHTML = '';
       updateComposerState();
       return;
     }
     strip.style.display = 'flex';
-    strip.innerHTML = state.pendingImages.map((img, i) =>
-      `<div class="attach-chip">` +
-        `<button class="attach-chip-preview" type="button" data-idx="${i}" aria-label="Preview ${esc(img.name)}" aria-haspopup="dialog" aria-controls="attachmentPreview">` +
-          `<img src="${esc(img.previewUrl)}" alt="">` +
-          `<span class="attach-chip-meta">` +
-            `<span class="attach-chip-name">${esc(img.name)}</span>` +
-            `<span class="attach-chip-size">${esc(fmtBytes(img.bytes))}</span>` +
-          `</span>` +
-        `</button>` +
-        `<button class="attach-chip-del" type="button" data-idx="${i}" aria-label="Remove ${esc(img.name)}">✕</button>` +
-      `</div>`
-    ).join('');
+    strip.innerHTML = state.pendingAttachments.map((item, i) => {
+      const meta = '<span class="attach-chip-meta"><span class="attach-chip-name">' + esc(item.name) +
+        '</span><span class="attach-chip-size">' + esc(fmtBytes(item.bytes)) + '</span></span>';
+      const kind = item.name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || 'file';
+      const preview = item.file
+        ? `<div class="attach-file"><span class="attach-file-type">${kind}</span>${meta}</div>`
+        : `<button class="attach-chip-preview" type="button" data-idx="${i}" aria-label="Preview ${esc(item.name)}" aria-haspopup="dialog" aria-controls="attachmentPreview"><img src="${esc(item.previewUrl)}" alt="">${meta}</button>`;
+      return `<div class="attach-chip" title="${esc(item.name)}">${preview}<button class="attach-chip-del" type="button" data-idx="${i}" aria-label="Remove ${esc(item.name)}">✕</button></div>`;
+    }).join('');
     strip.querySelectorAll('.attach-chip-preview').forEach(btn => {
       btn.onclick = () => {
-        const img = state.pendingImages[Number(btn.dataset.idx)];
+        const img = state.pendingAttachments[Number(btn.dataset.idx)];
         if (!img) return;
         $('attachmentPreviewTitle').textContent = img.name;
         elAttachmentImage.src = img.previewUrl;
@@ -10303,8 +10452,8 @@ const mobileTheme = (() => {
     strip.querySelectorAll('.attach-chip-del').forEach(btn => {
       btn.onclick = () => {
         const idx = Number(btn.dataset.idx);
-        if (!Number.isNaN(idx) && idx >= 0 && idx < state.pendingImages.length) {
-          state.pendingImages.splice(idx, 1);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < state.pendingAttachments.length) {
+          state.pendingAttachments.splice(idx, 1);
           renderAttachStrip();
         }
       };
@@ -10366,32 +10515,44 @@ const mobileTheme = (() => {
     });
   }
 
-  async function addImageFiles(fileList) {
-    const files = Array.from(fileList || []).filter(f => f && (!f.type || f.type.startsWith('image/')));
+  async function addFiles(fileList) {
+    const files = Array.from(fileList || []);
     if (files.length === 0) return;
-    const images = state.pendingImages;
+    const draft = state.pendingAttachments;
     const maxCount = 4;
     const maxTotalBytes = 1350 * 1024;
+    const addDocument = file => {
+      if (!state.fileLimit) return showToast('Connect to an updated host to attach files');
+      if (file.size > state.fileLimit) return showToast(file.name + ' is too large · limit ' + fmtBytes(state.fileLimit));
+      draft.push({name: file.name, bytes: file.size, file});
+      renderAttachStrip();
+    };
     for (const file of files) {
-      if (state.pendingImages.length >= maxCount) {
-        showToast(`Max ${maxCount} pictures per message`);
+      if (state.pendingAttachments.length >= maxCount) {
+        showToast(`Max ${maxCount} files per message`);
         break;
       }
-      const usedBytes = state.pendingImages.reduce((acc, it) => acc + it.bytes, 0);
-      const remSlots = Math.max(1, maxCount - state.pendingImages.length);
-      const budget = Math.min(450 * 1024, Math.max(120 * 1024, Math.floor((maxTotalBytes - usedBytes) / remSlots)));
-      try {
-        const compressed = await compressImageFile(file, budget);
-        if (images !== state.pendingImages) return;
-        if (usedBytes + compressed.bytes > maxTotalBytes) {
-          showToast('Image too large — remove one or send separately');
-          break;
-        }
-        state.pendingImages.push(compressed);
-        renderAttachStrip();
-      } catch (err) {
-        showToast('Could not read picture');
+      if (!/^image\/(jpeg|png|gif|webp|heic|heif|avif|bmp)$/i.test(file.type)) {
+        addDocument(file);
+        continue;
       }
+      const usedBytes = draft.reduce((acc, it) => acc + (it.file ? 0 : it.bytes), 0);
+      const remSlots = Math.max(1, maxCount - state.pendingAttachments.length);
+      const budget = Math.min(450 * 1024, Math.max(120 * 1024, Math.floor((maxTotalBytes - usedBytes) / remSlots)));
+      // Some browsers cannot decode formats such as HEIC. Send the original instead.
+      const compressed = await compressImageFile(file, budget).catch(() => null);
+      if (draft !== state.pendingAttachments || draft.length >= maxCount) return;
+      if (!compressed) {
+        if (state.fileLimit) addDocument(file);
+        else showToast('Could not read picture');
+        continue;
+      }
+      if (usedBytes + compressed.bytes > maxTotalBytes) {
+        showToast('Image too large — remove one or send separately');
+        break;
+      }
+      draft.push(compressed);
+      renderAttachStrip();
     }
   }
 
@@ -10432,10 +10593,10 @@ const mobileTheme = (() => {
   }
 
   function stashDraft() {
-    if (state.task?.id && (elInput.value || state.pendingImages.length)) {
+    if (state.task?.id && (elInput.value || state.pendingAttachments.length)) {
       const key = JSON.stringify([tunnelId, state.task.id]);
       drafts.set(key, {
-        host: tunnelId, secret, text: elInput.value, images: state.pendingImages,
+        host: tunnelId, secret, text: elInput.value, attachments: state.pendingAttachments,
         start: elInput.selectionStart, end: elInput.selectionEnd,
       });
       // Bound retained image memory when visiting many tasks.
@@ -10461,12 +10622,12 @@ const mobileTheme = (() => {
     state.task = task;
     const key = JSON.stringify([tunnelId, task.id]);
     const draft = drafts.get(key);
-    if (!draft || elInput.value || state.pendingImages.length) return;
+    if (!draft || elInput.value || state.pendingAttachments.length) return;
     drafts.delete(key);
     if (draft.secret !== secret) return;
     elInput.value = draft.text;
     elInput.setSelectionRange(draft.start, draft.end);
-    state.pendingImages = draft.images;
+    state.pendingAttachments = draft.attachments;
     renderAttachStrip();
     resizeComposerInput();
   }
@@ -10477,7 +10638,7 @@ const mobileTheme = (() => {
     elInput.style.height = 'auto';
     state.slashForced = false;
     state.slashOpen = false;
-    state.pendingImages = [];
+    state.pendingAttachments = [];
     renderAttachStrip();
     updateComposerState();
   }
@@ -10723,7 +10884,7 @@ const mobileTheme = (() => {
       const actions = failed
         ? '<button class="opt-btn primary" type="button" data-ob="retry">Retry</button><button class="opt-btn" type="button" data-ob="edit">Edit</button><button class="opt-btn" type="button" data-ob="drop">Discard</button>'
         : e.status === 'waiting' && !e.everSent ? '<button class="opt-btn" type="button" data-ob="edit">Edit</button>' : '';
-      return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div>` +
+      return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div data-bkey="user">` +
         `<div class="msg-head"><span class="who you">You</span><span class="ob-state">${spin}${esc(label)}</span></div>` +
         `<div class="user-bubble">${formatUserPromptHTML(img + e.text)}</div>` +
         (actions ? `<div class="ob-actions">${actions}</div>` : '') + '</div></div></div>';
@@ -10744,7 +10905,7 @@ const mobileTheme = (() => {
       dropMessage(e);
       if (btn.dataset.ob === 'edit') {
         elInput.value = e.text + (elInput.value.trim() ? '\n' + elInput.value : '');
-        state.pendingImages = e.images.concat(state.pendingImages);
+        state.pendingAttachments = e.images.concat(state.pendingAttachments);
         renderAttachStrip();
         resizeComposerInput();
         updateComposerState();
@@ -10755,13 +10916,56 @@ const mobileTheme = (() => {
     renderOutbox();
   });
 
-  function sendPrompt() {
-    if (state.voice) return;
+  async function uploadFiles(items) {
+    const ws = state.ws, task = state.task.id, draft = state.pendingAttachments;
+    const paths = [];
+    const checkDraft = () => {
+      if (ws !== state.ws || task !== state.task?.id || draft !== state.pendingAttachments ||
+          draft.length !== items.length || items.some((item, i) => draft[i] !== item)) {
+        throw new Error('Upload stopped because the session or attachments changed');
+      }
+    };
+    for (const [i, item] of items.entries()) {
+      if (!item.file) continue;
+      const file = item.file, item_id = nextReqId();
+      // A retry only needs the files this host has not received yet.
+      if (item.uploaded?.host === tunnelId) {
+        paths.push(item.uploaded.path);
+        continue;
+      }
+      let offset = 0;
+      do {
+        const part = await file.slice(offset, offset + FILE_CHUNK_BYTES).arrayBuffer().catch(() => {
+          throw new Error('Could not read ' + file.name + ' · remove it and attach it again');
+        });
+        const bytes = new Uint8Array(part);
+        checkDraft();
+        const label = $('attachStrip').children[i].querySelector('.attach-chip-size');
+        label.textContent = 'Uploading ' + Math.floor(offset * 100 / (file.size || 1)) + '%';
+        const reply = await transferChunk(ws, {
+          type: 'upload_file', item_id, name: file.name, task_id: task,
+          chunk: {size: file.size, offset, data: bytesToB64(bytes)}
+        });
+        checkDraft();
+        offset += bytes.length;
+        if (offset === file.size) {
+          if (!reply.path) throw new Error('Upload incomplete');
+          item.uploaded = {host: tunnelId, path: reply.path};
+          paths.push(reply.path);
+          label.textContent = 'Uploaded';
+        }
+      } while (offset < file.size);
+    }
+    return paths;
+  }
+
+  async function sendPrompt() {
+    if (state.voice || state.uploading) return;
     const text = elInput.value.trim();
-    const hasImages = state.pendingImages.length > 0;
-    if (!text && !hasImages) return;
+    const hasAttachments = state.pendingAttachments.length > 0;
+    if (!text && !hasAttachments) return;
     const slashM = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
-    if (slashM && (!hasImages || slashM[1].toLowerCase() === 'sub')) {
+    if (slashM && (!hasAttachments || slashM[1].toLowerCase() === 'sub')) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
       if (HOST_COMMANDS.has(cmd) && !(state.connected && state.hostOnline)) {
@@ -10771,19 +10975,8 @@ const mobileTheme = (() => {
       switch (cmd) {
         case 'sub': {
           if (!state.task) { openDrawer(); return; }
-          if (!arg && !hasImages) { showToast('Usage: /sub [agy|codex|claude] <prompt>'); return; }
-          const subPayload = { type: 'sub', req_id: nextReqId(), task_id: state.task.id, text: arg };
-          if (hasImages) {
-            subPayload.attachments = state.pendingImages.map(img => ({
-              name: img.name, mime_type: img.mime_type, data: img.data,
-            }));
-          }
-          clearComposerInput();
-          state.pendingImages = [];
-          renderAttachStrip();
-          sendWS(subPayload);
-          showToast('Spawning side sub-agent…');
-          return;
+          if (!arg && !hasAttachments) { showToast('Usage: /sub [agy|codex|claude] <prompt>'); return; }
+          break;
         }
         case 'diff':
           clearComposerInput();
@@ -10982,9 +11175,36 @@ const mobileTheme = (() => {
     }
     if (!state.task) return;
     if (state.manualUnreadTaskId === state.task.id) state.manualUnreadTaskId = '';
-    const images = state.pendingImages.slice();
+    const sub = slashM?.[1].toLowerCase() === 'sub';
+    let message = sub ? (slashM[2] || '').trim() : text;
+    const attachments = state.pendingAttachments.slice();
+    const images = attachments.filter(item => !item.file);
+    if (attachments.length > images.length) {
+      if (!state.connected || !state.hostOnline) return showToast('Reconnect to upload files');
+      state.uploading = true;
+      updateComposerState();
+      try {
+        const paths = await uploadFiles(attachments);
+        if (elInput.value.trim() !== text) return showToast('Draft changed · send again when ready');
+        message = [message, ...paths.map(path => 'Attached file: ' + path)].filter(Boolean).join('\n');
+      } catch (err) {
+        showToast(err.message);
+        return;
+      } finally {
+        state.uploading = false;
+        renderAttachStrip();
+      }
+    }
+    if (sub) {
+      const payload = { type: 'sub', req_id: nextReqId(), task_id: state.task.id, text: message };
+      if (images.length) payload.attachments = images.map(({name, mime_type, data}) => ({name, mime_type, data}));
+      if (!sendWS(payload)) return;
+      clearComposerInput();
+      showToast('Spawning side sub-agent…');
+      return;
+    }
     clearComposerInput();
-    queueMessage(text, images);
+    queueMessage(message, images);
     scrollTimelineToBottom(true);
   }
 
@@ -11002,7 +11222,13 @@ const mobileTheme = (() => {
     updateJumpBottomUI();
   }
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(syncTimelineHeight).observe(elTimeline);
+    // Wrapping, late images and expanded steps can move turns without a scroll.
+    const observer = new ResizeObserver(() => {
+      syncTimelineHeight();
+      updateStickyPrompt();
+    });
+    observer.observe(elTimeline);
+    observer.observe(elTimelineInner);
   }
   let scrollRafId = 0;
   elTimeline.addEventListener('scroll', () => {
@@ -11063,6 +11289,11 @@ const mobileTheme = (() => {
   if ($('btnFindTurns')) $('btnFindTurns').onclick = () => toggleTurnJumpPop();
   if ($('btnFindClose')) $('btnFindClose').onclick = () => closeChatFind();
   if ($('btnFindTop')) $('btnFindTop').onclick = () => { elHeaderActions.close(); openChatFind(); };
+  $('btnBrowseFiles').onclick = () => {
+    elHeaderActions.close();
+    if (!state.task?.cwd) return showToast('Open a session first');
+    openFileViewer(state.task.cwd);
+  };
   if ($('btnDiffTop')) $('btnDiffTop').onclick = () => { elHeaderActions.close(); openDiffSheet(); };
   $('btnStickyHide').onclick = () => {
     state.stickyPromptOn = false;
@@ -11152,7 +11383,7 @@ const mobileTheme = (() => {
     };
     elImgInput.onchange = () => {
       if (elImgInput.files && elImgInput.files.length > 0) {
-        addImageFiles(elImgInput.files);
+        addFiles(elImgInput.files);
       }
       elImgInput.value = '';
     };
@@ -11161,19 +11392,29 @@ const mobileTheme = (() => {
     if (!elAttachmentPreview.open) elAttachmentImage.removeAttribute('src');
   });
   elInput.addEventListener('paste', ev => {
-    const items = ev.clipboardData && ev.clipboardData.items;
-    if (!items) return;
-    const imgFiles = [];
-    for (const item of items) {
-      if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
-        const f = item.getAsFile();
-        if (f) imgFiles.push(f);
-      }
-    }
-    if (imgFiles.length > 0) {
-      ev.preventDefault();
-      addImageFiles(imgFiles);
-    }
+    if (!ev.clipboardData?.files.length) return;
+    // Office apps include a picture of copied text or cells. Paste the text.
+    if (ev.clipboardData.getData('text/plain') && ev.clipboardData.getData('text/html')) return;
+    ev.preventDefault();
+    addFiles(ev.clipboardData.files);
+  });
+  document.addEventListener('dragover', ev => {
+    if (!ev.dataTransfer.types.includes('Files')) return;
+    ev.preventDefault();
+    elComposerBox.classList.add('file-drop');
+  });
+  document.addEventListener('dragleave', ev => {
+    if (!ev.relatedTarget) elComposerBox.classList.remove('file-drop');
+  });
+  document.addEventListener('drop', ev => {
+    elComposerBox.classList.remove('file-drop');
+    if (!ev.dataTransfer.types.includes('Files')) return;
+    ev.preventDefault();
+    if (elBackdrop.classList.contains('open') || document.querySelector('dialog[open]')) return;
+    const items = Array.from(ev.dataTransfer.items).filter(item => item.kind === 'file');
+    const files = items.filter(item => !item.webkitGetAsEntry?.()?.isDirectory).map(item => item.getAsFile()).filter(Boolean);
+    if (files.length < items.length) showToast('Folders can’t be attached');
+    addFiles(files);
   });
   $('headerTitle').onclick = openDrawer;
   $('btnCloseDrawer').onclick = closeOverlays;
