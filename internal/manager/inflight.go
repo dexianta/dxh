@@ -45,6 +45,7 @@ func (m *Manager) inflightLocked() map[string]InterruptedWork {
 // worker (so writes are serialized and always carry the newest state) and only in the
 // process that claimed the journal (see RecoverInFlightWork).
 func (m *Manager) syncInflight() {
+	m.syncAgentMessages()
 	m.mu.RLock()
 	if !m.journalOwner || m.shuttingDown {
 		m.mu.RUnlock()
@@ -94,6 +95,7 @@ func (m *Manager) queueInflightSync() {
 // for a crash). Returns how many sessions it recovered.
 func (m *Manager) RecoverInFlightWork() int {
 	raw, _ := m.store.GetSetting(inflightWorkSettingKey)
+	messages, _ := m.store.GetSetting(agentMessagesSettingKey)
 	var recs map[string]InterruptedWork
 	if strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &recs)
@@ -123,6 +125,7 @@ func (m *Manager) RecoverInFlightWork() int {
 		w.At = now
 		notes = append(notes, m.recordInterruptedLocked(id, mt, w))
 	}
+	m.restoreAgentMessagesLocked(messages)
 	m.mu.Unlock()
 
 	// Queued after the recovered records, so a kill in between can't lose them.

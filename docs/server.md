@@ -117,6 +117,9 @@ Unexpected disconnects trigger redial. Cached reads can show the last known stat
 offline. New commands fail with `ErrReconnecting`. A fresh link clears caches and restores
 the open session and focus. A deliberate stop ends the windows. The manager's restart journal
 tracks interrupted work independently of socket receipts.
+Messages between sessions that are still open (a request without an outcome, a reply not yet
+taken) are saved alongside it: a restart, an update or a crash carries on with them, and after
+a deliberate stop they wait in the session's queue for the user.
 
 ### 8.4 Upgrades
 

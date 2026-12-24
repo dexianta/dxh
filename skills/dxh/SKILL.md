@@ -120,6 +120,9 @@ When **a session** (not the user) calls the bridge, it is recognised by `DXH_TAS
 - **Sync vs. async reply routing**:
   - With `--wait` (default for `dxh send`), the target is told you are waiting synchronously and `dxh` waits for that exact turn (including queued turns and background tasks). If your `--wait` times out, `dxh` automatically delivers the target's final reply back to you once it finishes.
   - With `--no-wait` (or `dxh spawn` without `--wait`), the target gets your session ID to reply via `dxh send <id> "..." --no-wait` — and if it finishes without messaging you back, `dxh` automatically forwards its final reply once as `[Reply from <target>]` (which never bounces back in a loop).
+  - **You always hear how it ended.** If the target fails, is cancelled or closed, or exits, you get `[Reply from <target>]: (dxh) Didn't finish: <why>` (as the error with `--wait`) with what it had written so far. If the user cancelled it, don't start it again unless they ask.
+  - **If the target is waiting on the user** (a permission or question) for more than about 20 seconds, you are told once: `(dxh) Not finished yet: …`. `--wait` returns with that instead of blocking. The result still arrives as a message, so tell the user and don't send the request again.
+  - Open requests and replies survive a dxh restart; no need to poll or resend.
 - **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
 - **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.
 - `unknown DXH_TASK_TOKEN` means your session was killed or dxh restarted.

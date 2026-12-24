@@ -59,6 +59,12 @@ func (m *Manager) modelFallbackLocked(mt *managedTask, errText string) *modelFal
 	fb := &modelFallback{harness: mt.task.ActiveHarness, rejected: rejected}
 	if q := mt.lastSentPrompt; strings.TrimSpace(q.text) != "" || len(q.attachments) > 0 {
 		fb.resend = &q
+		// The other session's request goes out again with it: its answer is what comes next,
+		// not this refusal.
+		mt.fallingBack = true
+		for _, d := range mt.activeDeliveries {
+			d.startIdx, d.since, d.handed = len(mt.timeline), time.Now(), false
+		}
 	}
 	return fb
 }
@@ -107,10 +113,12 @@ func (m *Manager) applyModelFallback(taskID string, fb *modelFallback) {
 			// Codex keeps a thread's model unless a turn names another, so clearing it
 			// wouldn't help; agy likewise keeps the session's model.
 			m.appendSystemNote(taskID, head+" dxh couldn't find another model "+string(h)+" offers this account — pick one with /model and send your message again.")
+			m.settleTask(taskID, failedWith(head))
 			return
 		}
 		if err := m.SetTaskModelEffort(taskID, model, effort); err != nil {
 			m.appendSystemNote(taskID, fmt.Sprintf("%s dxh couldn't switch this session to another model (%v) — pick one with /model and send your message again.", head, err))
+			m.settleTask(taskID, failedWith(head))
 			return
 		}
 		var note string
@@ -126,7 +134,9 @@ func (m *Manager) applyModelFallback(taskID string, fb *modelFallback) {
 		}
 		m.appendSystemNote(taskID, note+" Choose another with /model.")
 		if fb.resend != nil {
-			_ = m.sendPromptCore(taskID, fb.resend.text, fb.resend.attachments, true, true)
+			if err := m.sendPromptCore(taskID, fb.resend.text, fb.resend.attachments, true, true); err != nil {
+				m.settleTask(taskID, failedWith(err.Error()))
+			}
 		}
 	}()
 }

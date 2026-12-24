@@ -92,6 +92,8 @@ func (m *Manager) busyReasonLocked() string {
 			why = "working"
 		case mt.liveAdapter != nil && hasBackgroundWorkLocked(mt):
 			why = "background work"
+		case len(mt.deferredDeliveries) > 0:
+			why = "sending its reply"
 		default:
 			continue
 		}
@@ -100,6 +102,11 @@ func (m *Manager) busyReasonLocked() string {
 			label = mt.task.ID
 		}
 		busy = append(busy, label+" ("+why+")")
+	}
+	for _, d := range m.outboxLocked() {
+		if !d.blocked { // one held up by a session's own CLI is saved, and can wait days
+			busy = append(busy, d.fromName+" (sending its reply)")
+		}
 	}
 	switch len(busy) {
 	case 0:

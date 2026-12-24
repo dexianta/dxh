@@ -527,7 +527,7 @@ func (m *Manager) MoveQueuedPromptToSubagent(taskID, promptID string) (child cor
 		for i, item := range mt.queuedPrompts {
 			if item.id == promptID {
 				if accepted {
-					m.removeQueuedLocked(mt, i, "queued prompt moved to side sub-agent")
+					m.removeQueuedLocked(mt, i)
 				} else {
 					mt.queuedPrompts[i].moving = false
 				}
