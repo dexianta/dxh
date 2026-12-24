@@ -307,6 +307,10 @@ type Model struct {
 	hqFolderBadgeX        int              // top-divider hitbox for opening HQ folders drawer
 	hqFolderBadgeEndX     int
 	hqFolderBadgeY        int
+	hqCatalogPillX        int // row-0 hitbox in HQ header for switching to Catalog
+	hqCatalogPillEndX     int
+	catalogHQPillX        int // row-0 hitbox in Catalog header for switching to HQ
+	catalogHQPillEndX     int
 
 	tipIdx           int  // active random tip shown below the top-right floating window
 	tipTicks         int  // tick counter for gentle automatic tip rotation
@@ -2103,6 +2107,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
+			// Click on the top-bar ◈ HQ mode pill (row Y == 0) switches directly to HQ mode.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y == 0 &&
+				m.catalogHQPillEndX >= m.catalogHQPillX && msg.X >= m.catalogHQPillX && msg.X <= m.catalogHQPillEndX {
+				_, _, flat := m.buildCatalog()
+				return m, m.openHQFromCatalog(flat)
+			}
 			// Click on top-level project folder tab (row Y == 1): left-click selects, right-click toggles pin.
 			if msg.Action == tea.MouseActionPress && msg.Y == 1 && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
 				for _, hit := range m.folderTabHits {
@@ -2713,6 +2723,12 @@ func (m *Model) catalogEntries() []catalogEntry {
 		}
 		if p, ok := subagentParent[s.Task.ID]; ok {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.Name, p.RootCwd
+		}
+		if !remote && m.hqRootID(s.Task.ID) != "" {
+			// HQ coordinators and their delegated workers live in HQ mode rather than
+			// mixing into Catalog's regular session list; Catalog surfaces HQ status
+			// via its top-bar ◈ HQ mode pill.
+			continue
 		}
 		if hqRoot := m.hqRootID(s.Task.ID); hqRoot != "" {
 			e.HQRootID = hqRoot
@@ -3327,10 +3343,25 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.catalogFolderQuery = nil
 	_, _, flat := m.buildCatalog()
 	m.catalogCursor = 0
+	found := false
 	for i, e := range flat {
 		if e.TaskID != "" && e.TaskID == m.activeTaskID {
 			m.catalogCursor = i
+			found = true
 			break
+		}
+	}
+	if !found {
+		if rootID := m.activeHQRootID(); rootID != "" {
+			if rootSnap, ok := m.mgr.SnapshotMeta(rootID); ok && rootSnap.Task.Cwd != "" {
+				hqDir := hqProjectRoot(rootSnap.Task.Cwd)
+				for i, e := range flat {
+					if !e.isToggleRow() && e.RemoteTaskID == "" && e.Cwd != "" && hqProjectRoot(e.Cwd) == hqDir {
+						m.catalogCursor = i
+						break
+					}
+				}
+			}
 		}
 	}
 	var cmds []tea.Cmd
@@ -4535,6 +4566,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.inHQWorker() {
 			return m, m.returnToHQCoordinator()
+		}
+		if m.inHQChat() {
+			m.focusHQFolders()
+			return m, nil
 		}
 		return m, m.returnToCatalog()
 	}
@@ -6913,6 +6948,7 @@ func (m *Model) viewCatalog() string {
 		rightParts = append(rightParts, headerPart{full: styleMuted.Render(meta), short: styleMuted.Render(short)})
 	}
 
+	m.catalogHQPillX, m.catalogHQPillEndX = 0, -1
 	leftHead := " " + m.brandTitle()
 	if len(m.catalogHosts) > 0 {
 		status := ""
@@ -6921,8 +6957,29 @@ func (m *Model) viewCatalog() string {
 		}
 		leftHead = " " + styleBold.Render("Catalog › "+m.catalogHostLabel()) + styleMuted.Render(status+"  Esc Hosts")
 	}
+	if !m.browsingPeerHost() {
+		hqBlocked, hqWorking, hqUnread, _ := m.hqFleetCounts()
+		hqPill := stylePromptCaret.Render("◈ HQ")
+		switch {
+		case hqBlocked > 0:
+			hqPill += " " + styleWarnBadge.Render(fmt.Sprintf("▲%d", hqBlocked))
+		case hqWorking > 0:
+			hqPill += " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, hqWorking))
+		case hqUnread > 0:
+			hqPill += " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", hqUnread))
+		default:
+			hqPill += styleDim.Render(" (Q)")
+		}
+		sep := styleDim.Render("  │  ")
+		if lipgloss.Width(leftHead)+lipgloss.Width(sep)+lipgloss.Width(hqPill) <= m.width-10 {
+			m.catalogHQPillX = lipgloss.Width(leftHead) + lipgloss.Width(sep)
+			leftHead += sep + hqPill
+			m.catalogHQPillEndX = lipgloss.Width(leftHead) - 1
+		}
+	}
 	if lipgloss.Width(leftHead) > m.width-8 {
 		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
+		m.catalogHQPillX, m.catalogHQPillEndX = 0, -1
 	}
 	rightHead := fitHeaderRight(rightParts, m.width-lipgloss.Width(leftHead)-4) + " "
 	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
@@ -9252,7 +9309,7 @@ func (m *Model) renderHeader(width int) string {
 				back = "← Esc coord"
 			}
 		} else if inHQ {
-			back = "Esc catalog"
+			back = "Ctrl+P catalog"
 		}
 		if rb := m.remoteHeaderBadge(); rb != "" {
 			badges = append(badges, rb)
@@ -9308,6 +9365,12 @@ func (m *Model) renderHeader(width int) string {
 	gap := width - lipgloss.Width(left) - rightW
 	if gap < 1 {
 		return truncateDisplay(right, width)
+	}
+	if inHQ && !inHQWorker {
+		backW := lipgloss.Width(styleMuted.Render(back))
+		endX := m.chatPaneXOffset() + width - 2
+		m.hqCatalogPillX = max(m.chatPaneXOffset(), endX-backW+1)
+		m.hqCatalogPillEndX = endX
 	}
 	return left + strings.Repeat(" ", gap) + right
 }

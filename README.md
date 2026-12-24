@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.11 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.12 --dir /usr/local/bin
 
 # Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -113,13 +113,13 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 ### HQ
 
-Select a local session in Catalog and press `Q` to open HQ for that folder. In chat, type `/hq`. Each folder has one HQ coordinator, created on first visit using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
+Select a local folder or session in Catalog and press `Q` (or click the top-bar **`◈ HQ`** pill) to switch into HQ mode. In chat, type `/hq`. Each project root has one HQ coordinator shared across the repo and its git worktrees, created on first visit using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
 
 Give the coordinator a goal, for example “Review the backend and frontend changes in parallel, then summarize the release risks.” Its first prompt includes instructions to delegate substantial work through `dxh spawn` and review the replies. Each HQ agent is a regular session with its own harness and permissions. Delegation depends on the coordinator following those instructions.
 
-HQ uses a three-section layout on wide terminals (`≥ 124` cols): **Folders** on the left (one row per local project folder with rolled-up HQ badges, no individual sessions or sub-agents), the active **dialog** in the middle, and lightweight **session metadata + Coordinator & HQ Agents** on the right (folder path, git branch, harness/model, permission mode, notes count, and live workers newest message first). On narrower terminals, press `←` (in the coordinator) to open the Folders drawer and `→` to open the HQ agents drawer.
+HQ uses a three-section layout on wide terminals (`≥ 124` cols): **Folders** on the left (one row per local project root with rolled-up HQ badges, no individual sessions or sub-agents), the active **dialog** in the middle, and lightweight **session metadata + Coordinator & HQ Agents** on the right (folder path, git branch, harness/model, permission mode, notes count, and live workers newest message first). On narrower terminals, press `←` or `Esc` (in the coordinator) to open the Folders drawer and `→` to open the HQ agents drawer.
 
-With an empty composer, press `←` in the coordinator to pick another project folder (`↑`/`↓`, `Enter` to switch HQ, `b` for the next blocked folder), or `→` to focus the right pane (`↑`/`↓` to inspect work, `Enter` to open an agent, `Esc` or `←` inside an agent to return to the coordinator). Press `Ctrl+P` anytime (or `Esc` from the coordinator) to return to Catalog. Catalog lists HQ agents alongside other **Sub-Agents**, and blocked sessions appear once in **Needs You**. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
+With an empty composer, press `←` or `Esc` in the coordinator to focus **Folders** and switch projects (`↑`/`↓`, `Enter` to open HQ, `b` for the next blocked folder), or `→` to focus the right pane (`↑`/`↓` to inspect work, `Enter` to open an agent, `Esc` or `←` inside an agent to return to the coordinator). Press `Ctrl+P` (or click `Ctrl+P catalog`) to switch back to Catalog mode. Catalog stays focused on regular sessions—hiding HQ coordinators and HQ agents from session lists while showing live HQ status (`◈ HQ ▲N`) in the top bar. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
 
 In the coordinator, `/clear` or `/hq clear` hides the completed conversation and idle agents in this window. The coordinator keeps its context. Running work and pending decisions stay visible. A new message brings a hidden agent back. Use `/hq restore` to show everything again.
 

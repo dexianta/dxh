@@ -56,26 +56,58 @@ func Roots(keys []string, snaps []manager.TaskSnapshot, parents map[string]manag
 // Serialize concurrent opens from paired devices sharing this host.
 var openMu sync.Mutex
 
+// ProjectRoot maps worktrees and scratch folders to their logical project root
+// when that root exists on disk, so a repo and its worktrees share one HQ.
+func ProjectRoot(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return clean
+	}
+	root := manager.ResolveProjectRootForCwd(clean)
+	if root != "" && root != manager.CatalogTabRemoteForks {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return filepath.Clean(root)
+		}
+	}
+	return clean
+}
+
 func Open(m Sessions, dir string, installed func() []core.Harness) (string, error) {
 	openMu.Lock()
 	defer openMu.Unlock()
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("HQ folder unavailable: %s", dir)
 	}
+	target := ProjectRoot(dir)
 	marked := map[string]bool{}
 	for _, key := range m.SettingKeysWithPrefix(RootPrefix) {
 		marked[strings.TrimPrefix(key, RootPrefix)] = true
 	}
-	for _, s := range m.SortedSnapshots() {
-		if !s.Task.Archived && s.Task.Cwd == dir && marked[s.Task.ID] {
+	snaps := m.SortedSnapshots()
+	// Prefer a coordinator already anchored at the exact project root; otherwise
+	// reuse an existing coordinator belonging to the same project root (e.g. from
+	// an earlier worktree HQ) rather than creating a second HQ for the same repo.
+	var fallbackID string
+	for _, s := range snaps {
+		if s.Task.Archived || !marked[s.Task.ID] {
+			continue
+		}
+		scwd := filepath.Clean(s.Task.Cwd)
+		if scwd == target {
 			return s.Task.ID, nil
 		}
+		if fallbackID == "" && ProjectRoot(scwd) == target {
+			fallbackID = s.Task.ID
+		}
+	}
+	if fallbackID != "" {
+		return fallbackID, nil
 	}
 	hs := installed()
 	if len(hs) == 0 {
 		return "", fmt.Errorf("install agy, codex or claude to use HQ")
 	}
-	task, err := m.SpawnSession(manager.SpawnRequest{Name: "HQ · " + filepath.Base(dir), Harness: hs[0], Cwd: dir})
+	task, err := m.SpawnSession(manager.SpawnRequest{Name: "HQ · " + filepath.Base(target), Harness: hs[0], Cwd: target})
 	if err != nil {
 		return "", fmt.Errorf("create HQ: %w", err)
 	}

@@ -45,6 +45,12 @@ func (m *Model) openHQ(cwd string) tea.Cmd {
 		m.setErrorToast("Choose a folder in this window")
 		return nil
 	}
+	// Resolve worktrees to their project root unless this window is scoped to a
+	// narrower subfolder that wouldn't contain the parent root.
+	target := hq.ProjectRoot(dir)
+	if m.scopeDir == "" || m.matchesScopeDir(target) {
+		dir = target
+	}
 	id, err := hq.Open(m.mgr, dir, m.mgr.InstalledHarnesses)
 	if err != nil {
 		m.setErrorToast(err.Error())

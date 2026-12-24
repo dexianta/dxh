@@ -76,6 +76,10 @@ func (m *Model) activeHQRootID() string {
 	return m.hqRootID(m.activeTaskID)
 }
 
+func hqProjectRoot(dir string) string {
+	return hq.ProjectRoot(dir)
+}
+
 func (m *Model) inHQChat() bool {
 	return m.activeHQRootID() != ""
 }
@@ -170,6 +174,47 @@ func (m *Model) clearHQHitboxes() {
 	m.hqFoldersTopY, m.hqFoldersEndY = 0, -1
 	m.hqFoldersRows = nil
 	m.hqFolderBadgeX, m.hqFolderBadgeEndX, m.hqFolderBadgeY = 0, -1, -1
+	m.hqCatalogPillX, m.hqCatalogPillEndX = 0, -1
+}
+
+// hqFleetCounts aggregates blocked, working, unread and coordinator counts across
+// all local non-archived HQ trees in scope (used by Catalog's top-bar ◈ HQ pill).
+func (m *Model) hqFleetCounts() (blocked, working, unread, roots int) {
+	if m.mgr == nil || m.onRemoteHost() {
+		return 0, 0, 0, 0
+	}
+	snaps := m.mgr.SortedSnapshots()
+	metaFor := m.sessionMetaLookup()
+	for _, s := range snaps {
+		if s.Task.Archived || s.Task.ID == "" {
+			continue
+		}
+		root := m.hqRootID(s.Task.ID)
+		if root == "" {
+			continue
+		}
+		if m.scopeDir != "" && s.Task.Cwd != "" && !m.matchesScopeDir(s.Task.Cwd) {
+			continue
+		}
+		if root == s.Task.ID {
+			roots++
+		}
+		isWorking := s.Task.State == core.StateRunning || countRunningSubagents(s.Subagents) > 0 || len(s.BgTasks) > 0
+		isUnread, needsReply := false, false
+		if !isWorking && !s.IsEmpty() && s.Task.State != core.StateNeedsInput {
+			isUnread, needsReply = m.sessionUnreadOrQuestionWithMeta(s, metaFor)
+		}
+		isBlocked := s.Task.State == core.StateNeedsInput || s.Task.State == core.StateError || needsReply
+		switch {
+		case isBlocked:
+			blocked++
+		case isWorking:
+			working++
+		case isUnread:
+			unread++
+		}
+	}
+	return blocked, working, unread, roots
 }
 
 func (m *Model) inHQSideRect(x, y int) bool {
@@ -197,7 +242,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 	activeCwd := ""
 	if activeRootID != "" {
 		if s, ok := m.mgr.SnapshotMeta(activeRootID); ok && s.Task.Cwd != "" {
-			activeCwd = filepath.Clean(s.Task.Cwd)
+			activeCwd = hq.ProjectRoot(s.Task.Cwd)
 		}
 	}
 
@@ -207,7 +252,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		if dir == "" || isVirtualFolderTab(dir) || isPeerCatalogFolder(dir) {
 			return nil
 		}
-		dir = filepath.Clean(dir)
+		dir = hq.ProjectRoot(dir)
 		if m.scopeDir != "" && !m.matchesScopeDir(dir) {
 			return nil
 		}
@@ -230,7 +275,8 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		return it
 	}
 
-	// 1. Always include the active HQ folder and every existing non-archived HQ coordinator folder.
+	// 1. Always include the active HQ folder and every existing non-archived HQ coordinator folder,
+	// normalized to project root so a repo and its worktrees appear once.
 	if activeCwd != "" {
 		if it := ensure(activeCwd); it != nil {
 			it.rootID = activeRootID
@@ -243,12 +289,14 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 			continue
 		}
 		if m.hqRootID(s.Task.ID) == s.Task.ID && s.Task.Cwd != "" {
-			cwd := filepath.Clean(s.Task.Cwd)
+			cwd := hq.ProjectRoot(s.Task.Cwd)
 			if cwd != activeCwd && inArchivedFolder(cwd, archived) {
 				continue
 			}
 			if it := ensure(cwd); it != nil {
-				it.rootID = s.Task.ID
+				if it.rootID == "" || filepath.Clean(s.Task.Cwd) == cwd {
+					it.rootID = s.Task.ID
+				}
 				rootToCwd[s.Task.ID] = cwd
 			}
 		}
@@ -602,7 +650,7 @@ func (m *Model) focusHQFolders() {
 		m.hqFoldersDrawerOpen = true
 	}
 	if s, ok := m.mgr.SnapshotMeta(rootID); ok && s.Task.Cwd != "" {
-		m.hqFoldersSelectionCwd = filepath.Clean(s.Task.Cwd)
+		m.hqFoldersSelectionCwd = hq.ProjectRoot(s.Task.Cwd)
 	}
 	m.syncHQFoldersCursor(folders)
 }
@@ -918,6 +966,11 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
+	// Clicking "Ctrl+P catalog" in the center header switches cleanly from HQ to Catalog.
+	if msg.Y == 0 && m.hqCatalogPillEndX >= m.hqCatalogPillX && msg.X >= m.hqCatalogPillX && msg.X <= m.hqCatalogPillEndX {
+		return true, m.returnToCatalog()
+	}
+
 	// Medium/narrow mode: clicking the folder badge toggles the HQ folders drawer.
 	if m.hqFolderBadgeY >= 0 && msg.Y == m.hqFolderBadgeY && msg.X >= m.hqFolderBadgeX && msg.X <= m.hqFolderBadgeEndX {
 		if m.hqFoldersDrawerOpen {
@@ -980,14 +1033,16 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 
 // --- Catalog integration helpers for HQ ---
 
-// openHQFromCatalog resolves the selected project's folder in Catalog and calls openHQ(cwd).
+// openHQFromCatalog switches from Catalog mode into HQ mode for the selected project
+// (normalizing worktrees to their project root, or jumping to a blocked/active HQ).
 func (m *Model) openHQFromCatalog(flat []catalogEntry) tea.Cmd {
 	if m.browsingPeerHost() || isPeerCatalogFolder(m.catalogFolder) {
 		m.setToast("Choose This host to open a local project HQ")
 		return nil
 	}
-	// Use the actual working directory. A project tab may fold several
-	// isolated worktrees under the same name.
+	if m.catalogFolder != "" && !isVirtualFolderTab(m.catalogFolder) {
+		return m.openHQ(hq.ProjectRoot(m.catalogFolder))
+	}
 	if m.catalogCursor >= 0 && m.catalogCursor < len(flat) {
 		sel := flat[m.catalogCursor]
 		if sel.RemoteTaskID != "" {
@@ -998,14 +1053,24 @@ func (m *Model) openHQFromCatalog(flat []catalogEntry) tea.Cmd {
 			return m.jumpToHQTask(id)
 		}
 		if !sel.isToggleRow() && sel.Cwd != "" {
-			return m.openHQ(sel.Cwd)
+			return m.openHQ(hq.ProjectRoot(sel.Cwd))
 		}
 	}
 	if m.scopeDir != "" {
 		return m.openHQ(m.scopeDir)
 	}
-	if m.catalogFolder != "" && !isVirtualFolderTab(m.catalogFolder) {
-		return m.openHQ(m.catalogFolder)
+	// If no regular session is highlighted (e.g. only HQ sessions exist), jump to
+	// the first blocked HQ or the most recent active HQ coordinator.
+	folders := m.hqFolderItems("")
+	for _, f := range folders {
+		if f.blocked > 0 && f.rootID != "" {
+			return m.jumpToHQTask(f.rootID)
+		}
+	}
+	for _, f := range folders {
+		if f.rootID != "" {
+			return m.jumpToHQTask(f.rootID)
+		}
 	}
 	return m.openHQ("")
 }

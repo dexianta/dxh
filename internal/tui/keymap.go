@@ -153,11 +153,11 @@ func chatKeymap() []keySection {
 			{Keys: "q", Desc: "Hide the box"},
 		}},
 		{"HQ (folders · dialog · metadata & agents)", []keyBinding{
-			{Keys: "←", Desc: "Focus HQ folders (in coordinator) · return to coordinator (in agent)"},
+			{Keys: "← Esc", Desc: "Focus HQ folders (in coordinator) · return to coordinator (in agent)"},
 			{Keys: "→", Desc: "Focus HQ right pane (metadata & agents; opens drawer when narrow)"},
 			{Keys: "↑/↓ j/k Enter", Desc: "Pick folder or inspect / open an HQ agent"},
 			{Keys: "b  c  0..9", Desc: "Next blocker · return to coordinator · open agent 1–9"},
-			{Keys: "Esc Alt+0", Desc: "Return from agent to coordinator · Catalog from coordinator (Ctrl+P anytime)"},
+			{Keys: "Ctrl+P  Alt+0", Desc: "Switch to Catalog mode · return to coordinator"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Cycle HQ sessions / open agent directly"},
 			{Keys: "Ctrl+\\", Desc: "Show / hide HQ side panes (or narrow drawer)"},
 			{Keys: "/clear", Desc: "Hide completed work in this window"},

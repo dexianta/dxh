@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,8 +191,12 @@ func TestHQCatalogRoundTrip(t *testing.T) {
 	}
 	m.width = 128
 	pressKey(m, "esc")
+	if m.mode != modeChat || !m.hqFoldersFocused {
+		t.Fatal("Esc in HQ coordinator should focus HQ folders rather than leaving HQ mode")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
-		t.Fatal("Esc should return to Catalog")
+		t.Fatal("Ctrl+P should switch to Catalog")
 	}
 	assertLayoutFits(t, "HQ in Catalog", m.View(), m.width, m.height)
 	pressKey(m, "D")
@@ -247,16 +252,21 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 		t.Fatalf("missing blocker on narrow screen:\n%s", frame)
 	}
 	m.width = 128
-	pressKey(m, "esc")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if m.mode != modeCatalog {
+		t.Fatal("Ctrl+P should switch to Catalog")
+	}
 	_, _, all := m.buildCatalog()
-	count := 0
 	for _, e := range all {
-		if e.TaskID == blocked && e.YourTurn {
-			count++
+		if e.TaskID == blocked || e.TaskID == root {
+			t.Fatalf("Catalog rows should hide HQ session %s", e.TaskID)
 		}
 	}
-	if count != 1 {
-		t.Fatalf("expected one visible blocked worker, got %d", count)
+	if hqBlocked, _, _, _ := m.hqFleetCounts(); hqBlocked != 1 {
+		t.Fatalf("expected 1 blocked HQ session in fleet counts, got %d", hqBlocked)
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "◈ HQ") || !strings.Contains(view, "▲1") {
+		t.Fatalf("Catalog header should surface blocked HQ count via ◈ HQ ▲1:\n%s", view)
 	}
 }
 
@@ -287,5 +297,31 @@ func TestHQReopensDeskPreview(t *testing.T) {
 			t.Fatalf("/%s did not find saved history", cmd)
 		}
 		pressKey(m, "esc")
+	}
+}
+
+func TestHQWorktreesShareProjectRootHQ(t *testing.T) {
+	m := newSearchTestModel(t)
+	repoDir := filepath.Join(t.TempDir(), "dxh")
+	wtDir := filepath.Join(repoDir, ".dxh", "worktrees", "roadmap-2")
+	if err := os.MkdirAll(wtDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Opening HQ from a worktree creates one coordinator anchored at the project root.
+	m.openHQ(wtDir)
+	first := m.activeTaskID
+	snap, ok := m.mgr.SnapshotMeta(first)
+	if !ok || snap.Task.Cwd != repoDir || snap.Task.Name != "HQ · dxh" {
+		t.Fatalf("expected HQ anchored at project root %s, got %+v", repoDir, snap.Task)
+	}
+	// Opening HQ from the main checkout reuses the exact same coordinator.
+	m.openHQ(repoDir)
+	if m.activeTaskID != first {
+		t.Fatalf("expected repo checkout to reuse worktree HQ %s, got %s", first, m.activeTaskID)
+	}
+	// Left HQ folders rail shows the project once, not duplicated per worktree.
+	folders := m.hqFolderItems(first)
+	if len(folders) != 1 || folders[0].cwd != repoDir {
+		t.Fatalf("expected 1 folder entry at %s, got %+v", repoDir, folders)
 	}
 }

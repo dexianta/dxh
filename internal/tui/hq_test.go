@@ -327,11 +327,20 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("Ctrl+P from HQ worker should return to Catalog, got mode=%v", m.mode)
 	}
 
-	// Return to coordinator and verify Esc goes to Catalog.
+	// Return to coordinator and verify Esc stays in HQ mode (focusing Left Folders),
+	// while Ctrl+P switches explicitly back to Catalog.
 	m.jumpToHQTask(f.coordID)
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeChat || !m.hqFoldersFocused {
+		t.Fatalf("Esc from HQ coordinator should focus HQ folders (stay in HQ mode), got mode=%v foldersFocused=%v", m.mode, m.hqFoldersFocused)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.hqFoldersFocused || m.mode != modeChat {
+		t.Fatalf("Esc from focused HQ folders should return to HQ dialog, got mode=%v foldersFocused=%v", m.mode, m.hqFoldersFocused)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
-		t.Fatalf("Esc from HQ coordinator should return to Catalog, got mode=%v", m.mode)
+		t.Fatalf("Ctrl+P from HQ coordinator should switch to Catalog, got mode=%v", m.mode)
 	}
 }
 
@@ -442,23 +451,23 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 	m.mode = modeCatalog
 	m.catalogGroupIdx = 0 // default inbox
 
-	// HQ and ordinary agents share the same list, with blockers promoted once.
+	// Catalog stays focused on regular sessions & ordinary sub-agents, hiding HQ
+	// coordinators and HQ workers from the session list while surfacing HQ status
+	// in the top-bar ◈ HQ switcher pill.
 	if _, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: f.regularID, Name: "ordinary-agent", Harness: core.HarnessClaude}); err != nil {
 		t.Fatal(err)
 	}
 	_, groups, _ := m.buildCatalog()
 	got := groupKinds(groups)
-	names := strings.Join(got["subagents"], ",")
-	if len(got["subagents"]) != 3 || !strings.Contains(names, "ordinary-agent") || !strings.Contains(names, "test-runner") || !strings.Contains(names, "docs-polish") {
-		t.Fatalf("combined sub-agents: %v", got)
+	if strings.Join(got["subagents"], ",") != "ordinary-agent" {
+		t.Fatalf("Catalog sub-agents should include only ordinary sub-agents (not HQ workers), got: %v", got)
 	}
-	attention := strings.Join(got["your_turn"], ",")
-	if !strings.Contains(attention, "deploy-release") || !strings.Contains(attention, "db-migrate") {
-		t.Fatalf("expected blockers in Needs You: %v", got)
-	}
-	for _, g := range groups {
-		if g.Kind == "hq" || g.Kind == "desk" {
-			t.Fatal("unexpected separate HQ section")
+	for kind, titles := range got {
+		joined := strings.Join(titles, ",")
+		for _, hqName := range []string{"project-hq", "deploy-release", "db-migrate", "test-runner", "docs-polish"} {
+			if strings.Contains(joined, hqName) {
+				t.Fatalf("Catalog %s should hide HQ session %q, got: %v", kind, hqName, got)
+			}
 		}
 	}
 	for _, sz := range [][2]int{{60, 20}, {80, 24}, {120, 30}, {160, 40}} {
@@ -466,35 +475,41 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 		view := m.View()
 		assertLayoutFits(t, fmt.Sprintf("catalog-hq-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
 		plain := stripANSI(view)
-		if sz[0] == 160 && (strings.Count(plain, "SUB-AGENTS (3)") != 1 || !strings.Contains(plain, "HQ agent · project-hq")) {
-			t.Fatalf("expected one combined section with HQ attribution:\n%s", plain)
+		if !strings.Contains(plain, "◈ HQ") || !strings.Contains(plain, "▲2") {
+			t.Fatalf("%dx%d: Catalog header missing ◈ HQ mode pill with blocked count (▲2):\n%s", sz[0], sz[1], plain)
 		}
-		if strings.Contains(plain, "◈ HQ AGENTS") {
-			t.Fatal("duplicate HQ group")
-		}
-		if !strings.Contains(plain, "▲") {
-			t.Fatalf("%dx%d: Catalog missing visible HQ attention (▲):\n%s", sz[0], sz[1], plain)
+		if strings.Contains(plain, "HQ agent ·") || strings.Contains(plain, "HQ coordinator") {
+			t.Fatalf("%dx%d: Catalog rows should not leak HQ coordinators/agents:\n%s", sz[0], sz[1], plain)
 		}
 	}
 
-	// Searching still finds matching HQ sessions normally.
-	m.catalogQuery = []rune("deploy-release")
-	_, searchGroups, _ := m.buildCatalog()
-	searchGot := groupKinds(searchGroups)
-	if len(searchGot["hq"]) != 0 || strings.Join(searchGot["your_turn"], ",") != "deploy-release" {
-		t.Fatalf("search should surface matching blocked HQ worker in results, got %v", searchGot)
+	// Clicking the top-bar ◈ HQ pill enters HQ mode cleanly.
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	_ = m.View()
+	if m.catalogHQPillEndX < m.catalogHQPillX {
+		t.Fatalf("expected clickable top-bar ◈ HQ pill hitbox, got [%d..%d]", m.catalogHQPillX, m.catalogHQPillEndX)
 	}
-	m.catalogQuery = nil
+	m.Update(tea.MouseMsg{X: m.catalogHQPillX + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.mode != modeChat || m.activeTaskID != f.coordID {
+		t.Fatalf("clicking top-bar ◈ HQ pill should open HQ coordinator %s, got mode=%v active=%s", f.coordID, m.mode, m.activeTaskID)
+	}
 
-	// Legacy Catalog is untouched when hqRootID returns empty for all sessions.
+	// Clicking "Ctrl+P catalog" in HQ mode switches cleanly back to Catalog.
+	_ = m.View()
+	if m.hqCatalogPillEndX < m.hqCatalogPillX {
+		t.Fatalf("expected clickable HQ header catalog pill hitbox, got [%d..%d]", m.hqCatalogPillX, m.hqCatalogPillEndX)
+	}
+	m.Update(tea.MouseMsg{X: m.hqCatalogPillX + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.mode != modeCatalog {
+		t.Fatalf("clicking HQ header catalog pill should return to Catalog, got mode=%v", m.mode)
+	}
+
+	// Legacy Catalog behavior returns when a task is no longer marked as HQ.
 	if err := m.mgr.SaveSetting(hqRootPrefix+f.coordID, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, legacyGroups, _ := m.buildCatalog()
 	legacyGot := groupKinds(legacyGroups)
-	if len(legacyGot["hq"]) != 0 {
-		t.Fatalf("legacy Catalog should have no hq group when hqRootID is empty, got %v", legacyGot)
-	}
 	if !strings.Contains(strings.Join(legacyGot["your_turn"], ","), "deploy-release") {
 		t.Fatalf("legacy Catalog should route blocked non-HQ session to your_turn, got %v", legacyGot)
 	}

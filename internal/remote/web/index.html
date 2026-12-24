@@ -2348,7 +2348,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v96';
+const PWA_VERSION = 'v97';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -8661,7 +8661,7 @@ const mobileTheme = (() => {
   function hqFolderEntries(activeCoord) {
     const pinnedSet = new Set(state.pinnedFolders || []);
     const byCwd = new Map();
-    const activeCwd = activeCoord?.cwd || '';
+    const activeCwd = (activeCoord?.project_root || activeCoord?.cwd || '').replace(/\/+$/, '');
     const ensure = (cwd, labelHint = '') => {
       const clean = String(cwd || '').replace(/\/+$/, '') || '/';
       if (!cwd || clean === REMOTE_FORKS_TAB) return null;
@@ -8671,7 +8671,7 @@ const mobileTheme = (() => {
           cwd: clean,
           label: labelHint || clean.split('/').pop() || clean,
           rootId: '',
-          active: clean === activeCwd.replace(/\/+$/, ''),
+          active: clean === activeCwd,
           pinned: pinnedSet.has(clean),
           blocked: 0,
           working: 0,
@@ -8683,17 +8683,18 @@ const mobileTheme = (() => {
       return item;
     };
 
-    if (activeCoord?.cwd) {
-      const it = ensure(activeCoord.cwd, activeCoord.folder);
+    if (activeCwd) {
+      const it = ensure(activeCwd, activeCoord.folder);
       if (it) { it.rootId = activeCoord.task_id; it.active = true; }
     }
 
     const rootToCwd = new Map();
     for (const s of state.sessions) {
-      if (s.hq_root && s.hq_root === s.task_id && s.cwd) {
-        const it = ensure(s.cwd, s.folder);
+      if (s.hq_root && s.hq_root === s.task_id && (s.project_root || s.cwd)) {
+        const dir = s.project_root || s.cwd;
+        const it = ensure(dir, s.folder);
         if (it) {
-          it.rootId = s.task_id;
+          if (!it.rootId || String(s.cwd || '').replace(/\/+$/, '') === it.cwd) it.rootId = s.task_id;
           rootToCwd.set(s.task_id, it.cwd);
         }
       }
