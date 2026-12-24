@@ -395,6 +395,11 @@ func (m *Model) maybeHandlePeerReload() tea.Cmd {
 	if m.mgr == nil {
 		return nil
 	}
+	now := m.currentNow()
+	if !m.lastReloadPoll.IsZero() && now.Sub(m.lastReloadPoll) < time.Second {
+		return nil
+	}
+	m.lastReloadPoll = now
 	req, ok := m.local().TakeReloadRequest()
 	if !ok {
 		return nil

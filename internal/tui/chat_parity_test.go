@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
@@ -983,5 +985,143 @@ func TestUnifiedHost_TransactionalSwitchCancelAndStaleAsync(t *testing.T) {
 	lateKey := remoteDraftKey(hostRef, secondTask.ID)
 	if string(m.hostDrafts[lateKey]) != "late failed upload" || len(m.hostDraftAtts[lateKey]) != 1 {
 		t.Fatalf("late failed remote upload was not preserved under %q: text=%q atts=%d", lateKey, string(m.hostDrafts[lateKey]), len(m.hostDraftAtts[lateKey]))
+	}
+}
+
+// TestUnifiedRemoteHost_ZeroNPlusOneRPCsOnStreamAndEsc verifies that over a remote /api/peer/window
+// connection with dozens of tasks and 100+ discovered native sessions:
+//   - Streaming updates in Chat do NOT trigger N+1 SessionMeta/ListParked/Counts/InterruptedWork RPCs.
+//   - Pressing Esc from Chat to Catalog (openCatalog + View) does NOT trigger per-session N+1 RPCs.
+//   - Navigating and ticking in Catalog hits cache with zero wire RPCs.
+func TestUnifiedRemoteHost_ZeroNPlusOneRPCsOnStreamAndEsc(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
+	m := f.m
+	client, ok := m.mgr.(*backend.Client)
+	if !ok {
+		t.Fatalf("expected remote backend.Client, got %T", m.mgr)
+	}
+
+	// Seed 30 additional managed tasks across 10 different folders + 5 parked notes + 100 discovered sessions.
+	for i := 0; i < 30; i++ {
+		dir := filepath.Join(t.TempDir(), fmt.Sprintf("proj-%d", i%10))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.remoteMgr.CreateTask(fmt.Sprintf("extra-task-%d", i), core.HarnessClaude, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := f.remoteMgr.SaveNote(f.remoteTask.ID, fmt.Sprintf("note %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	discovered := make([]discover.Session, 0, 100)
+	now := time.Now()
+	for i := 0; i < 100; i++ {
+		discovered = append(discovered, discover.Session{
+			Harness:   core.HarnessClaude,
+			SessionID: fmt.Sprintf("disc-%03d", i),
+			Title:     fmt.Sprintf("Discovered Session %d", i),
+			Cwd:       f.remoteDir,
+			UpdatedAt: now.Add(-time.Duration(i) * time.Minute),
+		})
+	}
+	m.provSessions[core.HarnessClaude] = discovered
+	m.rebuildDiscoveredMerged()
+
+	// Ensure initial chat view + catalog caches are warmed after seeding the extra tasks.
+	_ = m.View()
+
+	wireMisses := func(before, after map[string]backend.CallStats) map[string]int {
+		diff := map[string]int{}
+		for method, s := range after {
+			b := before[method]
+			d := (s.Calls - s.Hits) - (b.Calls - b.Hits)
+			if d > 0 {
+				diff[method] = d
+			}
+		}
+		return diff
+	}
+
+	// A. Streaming 8 text deltas in Chat + rendering View() on every single delta.
+	f.remoteAgent.mu.Lock()
+	f.remoteAgent.hold = true
+	f.remoteAgent.mu.Unlock()
+	if err := f.remoteMgr.SendPrompt(f.remoteTask.ID, "stream test"); err != nil {
+		t.Fatal(err)
+	}
+	f.remoteAgent.waitPrompts(t, 1)
+	// Drain initial state transition and render once so steady-state streaming is measured.
+	_ = m.View()
+	beforeStream := client.Stats()
+	for i := 0; i < 8; i++ {
+		f.remoteAgent.events <- core.Event{
+			Type:      core.EventTextDelta,
+			Text:      fmt.Sprintf("chunk %d ", i),
+			Timestamp: time.Now(),
+		}
+		time.Sleep(15 * time.Millisecond)
+		m.Update(remoteHostUpdateMsg{seq: m.hostSwitchSeq, update: manager.Update{TaskID: f.remoteTask.ID, Kind: "event"}})
+		_ = m.View()
+	}
+	streamMisses := wireMisses(beforeStream, client.Stats())
+	for _, forbidden := range []string{
+		"SessionMeta", "AllSessionMeta", "IsKilledNative", "KilledNative",
+		"InterruptedWork", "AllInterruptedWork", "ListParked",
+		"ProviderPermissions", "Counts", "PinnedFolders", "ArchivedFolders", "AllLinkedNativeKeys",
+	} {
+		if n := streamMisses[forbidden]; n > 0 {
+			t.Fatalf("streaming in Chat caused %d wire misses on %s (all misses: %+v)", n, forbidden, streamMisses)
+		}
+	}
+
+	// B. MarkSessionSeen followed by Esc from Chat -> Catalog (without manually pre-warming
+	// bulk reads right before Esc) must NOT invalidate SortedSnapshots/KilledNative/Folders/Parked!
+	m.hostReturnAllHosts = false
+	m.hostReturnMode = modeCatalog
+	m.hostReturnCatalogKey = "remote:mini"
+	// Let any prior task-creation updates settle via one Catalog pass, then simulate returning
+	// to Chat, marking seen, streaming, and pressing Esc back to Catalog.
+	pressUnifiedKey(m, tea.KeyEsc)
+	_ = m.View()
+	m.mode = modeChat
+	m.activeTaskID = f.remoteTask.ID
+	m.mgr.MarkSessionSeen("task:"+f.remoteTask.ID, time.Now())
+	beforeEsc := client.Stats()
+	pressUnifiedKey(m, tea.KeyEsc)
+	_ = m.View()
+	escMisses := wireMisses(beforeEsc, client.Stats())
+	if m.mode != modeCatalog {
+		t.Fatalf("expected Esc to enter remote Catalog, got mode=%v", m.mode)
+	}
+	totalEscMisses := 0
+	for _, n := range escMisses {
+		totalEscMisses += n
+	}
+	if totalEscMisses > 2 {
+		t.Fatalf("Esc to Catalog after MarkSessionSeen with 31 tasks + 100 discovered sessions triggered %d wire misses (want <=2): %+v", totalEscMisses, escMisses)
+	}
+	for _, forbidden := range []string{"SessionMeta", "IsKilledNative", "InterruptedWork", "SortedSnapshots", "KilledNative", "AllInterruptedWork", "PinnedFolders", "ArchivedFolders", "ListParked"} {
+		if n := escMisses[forbidden]; n > 0 {
+			t.Fatalf("Esc to Catalog ran unexpected RPC %s (%d misses): %+v", forbidden, n, escMisses)
+		}
+	}
+
+	// C. Navigating Catalog (5 Down presses + 5 View() renders + 3 tickMsgs) must have ZERO wire misses.
+	beforeNav := client.Stats()
+	for i := 0; i < 5; i++ {
+		pressUnifiedKey(m, tea.KeyDown)
+		_ = m.View()
+	}
+	for i := 0; i < 3; i++ {
+		m.Update(tickMsg(time.Now()))
+		_ = m.View()
+	}
+	navMisses := wireMisses(beforeNav, client.Stats())
+	if len(navMisses) > 0 {
+		t.Fatalf("Catalog navigation + ticks triggered unexpected wire misses: %+v", navMisses)
 	}
 }

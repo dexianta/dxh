@@ -294,6 +294,9 @@ type Manager struct {
 	// killedNative maps "<harness>:<native_id>" of killed (archived) tasks to when they were
 	// killed; discovery hides those native sessions unless they show newer activity.
 	killedNative map[string]time.Time
+	// archivedPeerNative preserves "<harness>:<native_id>" -> archived peer-owned task so
+	// killing another peer's fork never leaks its native session or metadata to other peers.
+	archivedPeerNative map[string]core.Task
 	// interrupted holds work lost when dxh stopped a session's subprocess (quit, /reload
 	// force, crash) keyed by task ID, until a /reload picks it back up.
 	interrupted        map[string]InterruptedWork
@@ -501,6 +504,21 @@ func (m *Manager) SessionMeta(key string) core.SessionMeta {
 	return m.sessionMeta[key]
 }
 
+// AllSessionMeta returns a snapshot of all persisted session inbox metadata (excluding folder
+// pin/archive entries) so catalog and sidebar renders avoid per-session RPC loops.
+func (m *Manager) AllSessionMeta() map[string]core.SessionMeta {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]core.SessionMeta, len(m.sessionMeta))
+	for k, v := range m.sessionMeta {
+		if strings.HasPrefix(k, folderMetaPrefix) {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 // Theme returns the persisted TUI color theme ID (empty means default "midnight").
 func (m *Manager) Theme() string {
 	m.mu.RLock()
@@ -626,6 +644,7 @@ func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error
 	norm.UpdatedAt = time.Now()
 
 	var toClose []adapter.Adapter
+	var restartedIDs []string
 	m.mu.Lock()
 	prev := m.providerPermissionsLocked(norm.Harness)
 	if m.providerPerms == nil {
@@ -641,6 +660,7 @@ func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error
 			if mt.liveAdapter != nil && mt.task.State == core.StateIdle && mt.pendingInput == nil && !hasBackgroundWorkLocked(mt) {
 				toClose = append(toClose, mt.liveAdapter)
 				mt.liveAdapter = nil
+				restartedIDs = append(restartedIDs, mt.task.ID)
 				continue
 			}
 			// Busy (turn running, waiting on you, background work, or still starting): never
@@ -658,6 +678,9 @@ func (m *Manager) SetProviderPermissions(p core.ProviderPermissions) (int, error
 	}
 	for _, ad := range toClose {
 		go func(a adapter.Adapter) { _ = a.Close() }(ad)
+	}
+	for _, id := range restartedIDs {
+		m.notify(id, "state")
 	}
 	m.notify("", "permissions")
 	return len(toClose), nil
@@ -834,7 +857,7 @@ func (m *Manager) markSessionSeen(key string, at, dismissedAt time.Time) {
 	m.mu.Unlock()
 	_ = m.store.UpsertSessionMeta(cur)
 	if changed {
-		m.notify("", "tasks")
+		m.notify("", "session_meta")
 	}
 }
 
@@ -853,7 +876,7 @@ func (m *Manager) MarkSessionUnread(key string) {
 	m.mu.Unlock()
 	_ = m.store.UpsertSessionMeta(cur)
 	if changed {
-		m.notify("", "tasks")
+		m.notify("", "session_meta")
 	}
 }
 
@@ -884,7 +907,7 @@ func (m *Manager) ToggleSessionPin(key string) bool {
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	m.saveLatestSessionMeta(key)
-	m.notify("", "tasks")
+	m.notify("", "session_meta")
 	return cur.Pinned
 }
 
@@ -909,7 +932,7 @@ func (m *Manager) ToggleFolderPin(cwd string) bool {
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	m.saveLatestSessionMeta(key)
-	m.notify("", "tasks")
+	m.notify("", "folders")
 	return cur.Pinned
 }
 
@@ -934,7 +957,7 @@ func (m *Manager) ToggleFolderArchive(cwd string) bool {
 	m.sessionMeta[key] = cur
 	m.mu.Unlock()
 	m.saveLatestSessionMeta(key)
-	m.notify("", "tasks")
+	m.notify("", "folders")
 	return !cur.ArchivedAt.IsZero()
 }
 
@@ -1105,6 +1128,22 @@ func (m *Manager) loadFromStore() error {
 	}
 	if killed, err := m.store.ListArchivedNativeSessions(); err == nil {
 		m.killedNative = killed
+	}
+	if allTasks, err := m.store.ListTasks(true); err == nil {
+		for _, t := range allTasks {
+			if !t.Archived || t.ForkedFrom == nil || t.ForkedFrom.SourcePeerID == "" {
+				continue
+			}
+			runs, _ := m.store.ListRunsForTask(t.ID)
+			if m.archivedPeerNative == nil {
+				m.archivedPeerNative = make(map[string]core.Task)
+			}
+			for _, r := range runs {
+				if r.NativeSessionID != "" {
+					m.archivedPeerNative[string(r.Harness)+":"+r.NativeSessionID] = t
+				}
+			}
+		}
 	}
 	for _, t := range tasks {
 		// Any previously running task is dormant on fresh startup until prompted.
@@ -1442,6 +1481,27 @@ func (m *Manager) IsKilledNative(h core.Harness, sessionID string, updatedAt tim
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.isKilledNativeLocked(h, sessionID, updatedAt)
+}
+
+// KilledNative returns the full map of killed native session keys ("harness:sessionID") to
+// their kill timestamps so catalog scans can check all discovered sessions in one read.
+func (m *Manager) KilledNative() map[string]time.Time {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]time.Time, len(m.killedNative))
+	for k, v := range m.killedNative {
+		out[k] = v
+	}
+	return out
+}
+
+// IsNativeKilledAt evaluates the killed-native rule against a map returned by KilledNative.
+func IsNativeKilledAt(killed map[string]time.Time, h core.Harness, sessionID string, updatedAt time.Time) bool {
+	if len(killed) == 0 {
+		return false
+	}
+	killedAt, ok := killed[string(h)+":"+sessionID]
+	return ok && !updatedAt.After(killedAt.Add(killedSlack))
 }
 
 func (m *Manager) isKilledNativeLocked(h core.Harness, sessionID string, updatedAt time.Time) bool {
@@ -2376,6 +2436,19 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 		}
 	}
 	t := mt.task
+	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" {
+		if m.archivedPeerNative == nil {
+			m.archivedPeerNative = make(map[string]core.Task)
+		}
+		if mt.nativeID != "" {
+			m.archivedPeerNative[string(t.ActiveHarness)+":"+mt.nativeID] = t
+		}
+		for _, r := range mt.runs {
+			if r.NativeSessionID != "" {
+				m.archivedPeerNative[string(r.Harness)+":"+r.NativeSessionID] = t
+			}
+		}
+	}
 	m.failDeliveriesLocked(mt, errors.New("target session closed"), true, false)
 	delete(m.tasks, taskID)
 	m.clearInterruptedLocked(taskID)
@@ -3496,8 +3569,11 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 					// The harness kept the turn running across the restart (Codex's shared
 					// app-server) and we re-attached to it: it was never stopped.
 					m.mu.Lock()
-					m.clearInterruptedTurnLocked(taskID)
+					interruptedChanged := m.clearInterruptedTurnLocked(taskID)
 					m.mu.Unlock()
+					if interruptedChanged {
+						m.notify(taskID, "state")
+					}
 				}
 				break
 			} else {
@@ -3785,6 +3861,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 		if cleared {
 			m.notify(taskID, "event")
+			if lostNote != nil {
+				m.notify(taskID, "state")
+			}
 		}
 	}()
 
@@ -3904,6 +3983,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		shouldSteerQueued := false
 		var agyBgScanNeeded bool
 		var agyBgTrPath, agyBgNativeID string
+		var interruptedChanged bool
+		var parkedNotifyID string
 		mt.lastAdapterEventAt = ev.Timestamp
 		switch ev.Type {
 		case core.EventBackground:
@@ -3911,7 +3992,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			if len(ev.Subagents) > 0 || len(ev.BgTasks) > 0 {
 				// The harness has background work running again (it restarted it itself, or
 				// a reload did): any pending "stopped" record is no longer actionable.
-				m.clearInterruptedLocked(taskID)
+				if m.clearInterruptedLocked(taskID) {
+					interruptedChanged = true
+				}
 			}
 			mt.subagents = append([]core.SubagentInfo(nil), ev.Subagents...)
 			mt.bgTasks = append([]core.BgTaskInfo(nil), ev.BgTasks...)
@@ -4219,7 +4302,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			mt.cancelRequestedAt = time.Time{}
 			if mt.pendingPark != nil {
 				if ev.Error == "" && ev.Text == "" && !wasInterruptedForQueue {
-					m.finalizePendingParkLocked(mt, ev.Timestamp)
+					if item := m.finalizePendingParkLocked(mt, ev.Timestamp); item != nil {
+						parkedNotifyID = item.ID
+					}
 				} else {
 					mt.pendingPark = nil
 				}
@@ -4519,6 +4604,15 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			m.scheduleDeferredDeliveryFlush(taskID, flushDeferredIDs)
 		}
 		m.flushSideParentCommit(sideCommit)
+		if parkedNotifyID != "" {
+			m.notify(parkedNotifyID, "parked")
+		}
+		if runSessionToSave != "" {
+			m.notify(taskID, "tasks")
+		}
+		if interruptedChanged {
+			m.notify(taskID, "state")
+		}
 		m.notify(taskID, "event")
 	}
 

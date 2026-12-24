@@ -489,7 +489,7 @@ func (s *Server) greet(ws *websocket.Conn, id Identity, open func(Hello) (Backen
 	draining := s.opts.Draining != nil && s.opts.Draining()
 	features := Capabilities{}
 	if f.Features != nil {
-		features = Capabilities{QueueIDs: f.Features.QueueIDs, Receipts: f.Features.Receipts}
+		features = Capabilities{QueueIDs: f.Features.QueueIDs, Receipts: f.Features.Receipts, BulkReads: f.Features.BulkReads}
 	}
 	if err := writeFrame(ws, frame{Type: frameWelcome, Features: &features, Protocol: ProtocolVersion, DxhVersion: s.opts.DxhVersion, ServerID: s.serverID, Identity: &id, Draining: draining}); err != nil {
 		updates.stop()

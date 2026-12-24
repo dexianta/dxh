@@ -1025,11 +1025,15 @@ func (m *Manager) Store() *store.Store {
 }
 
 // AllLinkedNativeTasks returns every "<harness>:<native_session_id>" linked to any run
-// (current or historical, including after /switch or /compact) mapped to its owning task.
+// (current or historical, including after /switch or /compact, as well as archived peer-owned
+// tasks so killed foreign peer sessions remain invisible to other peers) mapped to its task.
 func (m *Manager) AllLinkedNativeTasks() map[string]core.Task {
 	out := make(map[string]core.Task)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	for k, t := range m.archivedPeerNative {
+		out[k] = t
+	}
 	for _, mt := range m.tasks {
 		if mt.nativeID != "" {
 			out[string(mt.task.ActiveHarness)+":"+mt.nativeID] = mt.task

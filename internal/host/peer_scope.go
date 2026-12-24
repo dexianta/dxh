@@ -64,6 +64,9 @@ type peerScopedBackend struct {
 	discoverCache  map[core.Harness]cachedDiscovery
 	seenTasks      map[string]struct{}
 	seenParked     map[string]struct{}
+	peerCache      store.PeerRecord
+	peerCacheAt    time.Time
+	peerCacheOK    bool
 
 	filterOnce      sync.Once
 	closeFilterOnce sync.Once
@@ -133,8 +136,14 @@ func (b *peerScopedBackend) consumeSeenParked(id string) bool {
 }
 
 func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
+	if u.Kind == manager.UpdatePeers {
+		b.mu.Lock()
+		b.peerCacheOK = false
+		b.mu.Unlock()
+		return false
+	}
 	switch u.Kind {
-	case manager.UpdateRemote, manager.UpdatePeers:
+	case manager.UpdateRemote:
 		return false
 	case "usage", "permissions", manager.UpdateSettings, manager.UpdateDraining, "subagent_gc":
 		return true
@@ -142,7 +151,7 @@ func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
 		if u.TaskID == "" {
 			return true
 		}
-		p, err := b.currentPeer()
+		p, err := b.currentPeerCached()
 		if err != nil {
 			return false
 		}
@@ -165,7 +174,7 @@ func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
 	if u.TaskID == "" {
 		return true
 	}
-	p, err := b.currentPeer()
+	p, err := b.currentPeerCached()
 	if err != nil {
 		return false
 	}
@@ -217,12 +226,33 @@ func (b *peerScopedBackend) currentPeer() (store.PeerRecord, error) {
 		if !strings.HasPrefix(b.initPeer.ID, "relay:") {
 			rec, err := b.l.network.st.GetPeerByID(b.initPeer.ID)
 			if err != nil || rec == nil {
+				b.mu.Lock()
+				b.peerCacheOK = false
+				b.mu.Unlock()
 				return store.PeerRecord{}, errors.New("peer access revoked")
 			}
+			b.mu.Lock()
+			b.peerCache = *rec
+			b.peerCacheAt = time.Now()
+			b.peerCacheOK = true
+			b.mu.Unlock()
 			return *rec, nil
 		}
 	}
 	return b.initPeer, nil
+}
+
+// currentPeerCached avoids hitting SQLite on every high-frequency streaming update on the
+// writer goroutine; PeerDelete still terminates the connection immediately via revokePeerWindows.
+func (b *peerScopedBackend) currentPeerCached() (store.PeerRecord, error) {
+	b.mu.Lock()
+	if b.peerCacheOK && time.Since(b.peerCacheAt) < 500*time.Millisecond {
+		p := b.peerCache
+		b.mu.Unlock()
+		return p, nil
+	}
+	b.mu.Unlock()
+	return b.currentPeer()
 }
 
 func (b *peerScopedBackend) checkViewTask(taskID string) (manager.TaskSnapshot, store.PeerRecord, error) {
@@ -272,18 +302,25 @@ func (b *peerScopedBackend) capNewTaskPerm(p store.PeerRecord, t core.Task) (cor
 }
 
 const (
-	peerRepoRootTTL  = 15 * time.Second
-	peerDiscoverTTL  = 10 * time.Second
-	peerGitProbeWait = 500 * time.Millisecond
+	peerRepoRootTTL     = 5 * time.Minute
+	peerRepoRootFailTTL = 5 * time.Second
+	peerDiscoverTTL     = 10 * time.Second
+	peerGitProbeWait    = 500 * time.Millisecond
 )
 
 func (b *peerScopedBackend) cachedRepoTopLevel(ctx context.Context, dir string) string {
 	clean := filepath.Clean(dir)
 	now := time.Now()
 	b.mu.Lock()
-	if ent, ok := b.repoRootCache[clean]; ok && now.Sub(ent.at) < peerRepoRootTTL {
-		b.mu.Unlock()
-		return ent.top
+	if ent, ok := b.repoRootCache[clean]; ok {
+		ttl := peerRepoRootTTL
+		if ent.top == "" {
+			ttl = peerRepoRootFailTTL
+		}
+		if now.Sub(ent.at) < ttl {
+			b.mu.Unlock()
+			return ent.top
+		}
 	}
 	b.mu.Unlock()
 
@@ -294,6 +331,9 @@ func (b *peerScopedBackend) cachedRepoTopLevel(ctx context.Context, dir string) 
 	top, err := workspace.RepoTopLevel(tctx, clean)
 	cancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "" // caller cancelled: do not poison cache
+		}
 		top = ""
 	}
 	b.mu.Lock()
@@ -517,16 +557,16 @@ func scrubParkedForPeer(it core.ParkedItem) core.ParkedItem {
 	return it
 }
 
-// isForeignNativeWithMap checks whether (harness, nativeID) is linked to ANY run (current or
-// historical, including after /switch or /compact) of a task this peer cannot access, using a
-// pre-fetched map so callers scanning many sessions stay O(tasks + sessions).
+// isForeignNativeWithMap checks whether (harness, nativeID) is linked to ANY run (current,
+// historical, or archived peer-owned) of a task this peer cannot access, using a pre-fetched
+// map so callers scanning many sessions stay O(tasks + sessions).
 func isForeignNativeWithMap(p store.PeerRecord, linked map[string]core.Task, harness core.Harness, nativeID string) bool {
 	if nativeID == "" {
 		return false
 	}
 	key := string(harness) + ":" + nativeID
 	if task, ok := linked[key]; ok {
-		return task.Archived || !peer.CanAccessTask(p, task)
+		return !peer.CanAccessTask(p, task)
 	}
 	return false
 }
@@ -674,11 +714,15 @@ func (b *peerScopedBackend) FindTaskByNameOrID(query string) (core.Task, bool) {
 func (b *peerScopedBackend) Counts() (needsInput, running, total int) {
 	for _, sn := range b.SortedSnapshots() {
 		total++
-		if sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil {
+		switch sn.Task.State {
+		case core.StateNeedsInput:
 			needsInput++
-		}
-		if sn.Task.State == core.StateRunning {
+		case core.StateRunning:
 			running++
+		default:
+			if n, _ := discover.FormatSubagentsOneLine(sn.Subagents); n > 0 || len(sn.BgTasks) > 0 {
+				running++
+			}
 		}
 	}
 	return needsInput, running, total
@@ -709,6 +753,34 @@ func (b *peerScopedBackend) SessionMeta(sessionKey string) core.SessionMeta {
 	return b.conn.SessionMeta(sessionKey)
 }
 
+func (b *peerScopedBackend) AllSessionMeta() map[string]core.SessionMeta {
+	p, err := b.currentPeer()
+	if err != nil {
+		return map[string]core.SessionMeta{}
+	}
+	all := b.conn.AllSessionMeta()
+	if len(all) == 0 {
+		return map[string]core.SessionMeta{}
+	}
+	linked := b.l.Manager.AllLinkedNativeTasks()
+	out := make(map[string]core.SessionMeta, len(all))
+	for key, meta := range all {
+		if strings.HasPrefix(key, "task:") {
+			id := strings.TrimPrefix(key, "task:")
+			if sn, ok := b.conn.SnapshotMeta(id); ok && !sn.Task.Archived && peer.CanAccessTask(p, sn.Task) {
+				out[key] = meta
+			}
+			continue
+		}
+		if hStr, nativeID, ok := strings.Cut(key, ":"); ok && nativeID != "" {
+			if h, valid := core.ParseHarness(hStr); valid && !isForeignNativeWithMap(p, linked, h, nativeID) {
+				out[key] = meta
+			}
+		}
+	}
+	return out
+}
+
 func (b *peerScopedBackend) AllLinkedNativeKeys() map[string]bool {
 	p, err := b.currentPeer()
 	if err != nil {
@@ -724,12 +796,51 @@ func (b *peerScopedBackend) AllLinkedNativeKeys() map[string]bool {
 	return out
 }
 
+func (b *peerScopedBackend) KilledNative() map[string]time.Time {
+	p, err := b.currentPeer()
+	if err != nil {
+		return map[string]time.Time{}
+	}
+	all := b.conn.KilledNative()
+	if len(all) == 0 {
+		return map[string]time.Time{}
+	}
+	linked := b.l.Manager.AllLinkedNativeTasks()
+	out := make(map[string]time.Time, len(all))
+	for key, ts := range all {
+		if hStr, nativeID, ok := strings.Cut(key, ":"); ok && nativeID != "" {
+			if h, valid := core.ParseHarness(hStr); valid && !isForeignNativeWithMap(p, linked, h, nativeID) {
+				out[key] = ts
+			}
+		}
+	}
+	return out
+}
+
 func (b *peerScopedBackend) IsKilledNative(harness core.Harness, nativeID string, updatedAt time.Time) bool {
 	p, err := b.currentPeer()
 	if err != nil || b.isForeignNative(p, harness, nativeID) {
 		return true
 	}
 	return b.conn.IsKilledNative(harness, nativeID, updatedAt)
+}
+
+func (b *peerScopedBackend) AllInterruptedWork() map[string]manager.InterruptedWork {
+	p, err := b.currentPeer()
+	if err != nil {
+		return map[string]manager.InterruptedWork{}
+	}
+	all := b.conn.AllInterruptedWork()
+	if len(all) == 0 {
+		return map[string]manager.InterruptedWork{}
+	}
+	out := make(map[string]manager.InterruptedWork, len(all))
+	for taskID, w := range all {
+		if sn, ok := b.conn.SnapshotMeta(taskID); ok && !sn.Task.Archived && peer.CanAccessTask(p, sn.Task) {
+			out[taskID] = w
+		}
+	}
+	return out
 }
 
 func (b *peerScopedBackend) PinnedFolders() map[string]time.Time {
@@ -779,7 +890,15 @@ func (b *peerScopedBackend) ListParked() []core.ParkedItem {
 	if len(all) == 0 {
 		return nil
 	}
-	roots := b.resolvedAccessibleDirs(context.Background(), p)
+	// Only resolve accessible directory roots when at least one parked item has no SourceTaskID
+	// (most notes/parked discussions are task-linked and verify in O(1) without touching disk).
+	var roots []string
+	for _, it := range all {
+		if it.SourceTaskID == "" {
+			roots = b.resolvedAccessibleDirs(context.Background(), p)
+			break
+		}
+	}
 	out := make([]core.ParkedItem, 0, len(all))
 	for _, it := range all {
 		if !b.canSeeParkedWithRoots(p, it, roots) {
@@ -1078,11 +1197,13 @@ func (b *peerScopedBackend) ImportSession(ctx context.Context, session discover.
 	if err != nil {
 		return core.Task{}, err
 	}
-	// If this native session is linked to ANY run of a managed task (current or historical),
-	// verify access & mutation rights and NEVER mutate its permission mode.
+	// If this native session is linked to ANY run of a live managed task (current or historical),
+	// verify access & mutation rights and NEVER mutate its permission mode. Archived tasks fall
+	// through to lookupHostNativeSession so the owning peer can re-import its own killed fork
+	// if resumed later, while other peers' killed forks stay blocked by isForeignNative.
 	if session.SessionID != "" {
 		key := string(session.Harness) + ":" + session.SessionID
-		if existing, linked := b.l.Manager.AllLinkedNativeTasks()[key]; linked {
+		if existing, linked := b.l.Manager.AllLinkedNativeTasks()[key]; linked && !existing.Archived {
 			if _, _, err := b.checkMutateTask(existing.ID); err != nil {
 				return core.Task{}, err
 			}
@@ -1925,7 +2046,7 @@ func (l *Local) ProxyPeerWindow(w http.ResponseWriter, r *http.Request) {
 	defer remoteWS.CloseNow()
 
 	localWS, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		CompressionMode: websocket.CompressionContextTakeover,
+		CompressionMode: websocket.CompressionDisabled, // local Unix socket: WAN leg compresses instead
 	})
 	if err != nil {
 		return

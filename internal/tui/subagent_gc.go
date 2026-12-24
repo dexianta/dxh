@@ -15,6 +15,10 @@ func (m *Model) reportOpenSession() {
 		return
 	}
 	m.reportedOpenTask = m.activeTaskID
+	if m.onRemoteHost() {
+		m.setRemoteOpenTask(m.activeTaskID)
+		return
+	}
 	m.mgr.SetOpenTask(m.activeTaskID)
 }
 

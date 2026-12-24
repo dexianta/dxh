@@ -499,6 +499,7 @@ type Model struct {
 	hostDialCancel       context.CancelFunc
 	hostUpdateCtx        context.Context
 	hostUpdateCancel     context.CancelFunc
+	hostBg               *remoteAsyncWorker // serialized remote mutations + coalescing cache re-warm
 	hostConnecting       string
 	hostPendingTaskID    string
 	hostReturnMode       viewMode
@@ -631,7 +632,8 @@ type Model struct {
 	onBeforeReloadQuit   func() // optional hook called right before tea.Quit for a reload (keeps alt-screen)
 	reloadConfirmPending bool   // waiting on y/w/n confirmation for /reload or /update while server is busy
 	reloadConfirmItems   []string
-	reloadWhenIdle       bool // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
+	lastReloadPoll       time.Time // rate-limits TakeReloadRequest polling on the 120ms tick
+	reloadWhenIdle       bool      // user chose [w] Wait until idle; reloads automatically once ongoing work finishes
 	pendingReloadPath    string
 	pendingReloadVer     string // version installed on disk but not yet running (shown in the header)
 	pendingReloadNote    string // toast note carried from a busy /update until reload confirms
@@ -913,6 +915,28 @@ func waitForManagerUpdate(ch <-chan manager.Update) tea.Cmd {
 		u, ok := <-ch
 		if !ok {
 			return nil
+		}
+		// Coalesce bursty streaming updates already queued in the channel so Bubble Tea
+		// renders once per burst instead of redrawing back-to-back frames. Never drop
+		// special control/side-channel update kinds.
+		isOrdinary := func(k string) bool {
+			return k == "event" || k == "state" || k == "tasks" || k == "task"
+		}
+		if isOrdinary(u.Kind) {
+			for i := 0; i < 64; i++ {
+				select {
+				case next, ok := <-ch:
+					if !ok {
+						return managerUpdateMsg(u)
+					}
+					u = next
+					if !isOrdinary(next.Kind) {
+						return managerUpdateMsg(u)
+					}
+				default:
+					return managerUpdateMsg(u)
+				}
+			}
 		}
 		return managerUpdateMsg(u)
 	}
@@ -1611,6 +1635,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case managerUpdateMsg:
+		// Always check local task alerts first, even if a control update coalesced behind an
+		// ordinary task update.
+		m.checkTaskAlerts()
 		switch msg.Kind {
 		case "usage":
 			if !m.onRemoteHost() {
@@ -1647,9 +1674,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, waitForManagerUpdate(m.local().Updates())
 		}
-		m.checkTaskAlerts()
 		if !m.onRemoteHost() {
-			m.showSubagentGCNotice()
+			if msg.Kind == "subagent_gc" {
+				m.showSubagentGCNotice()
+			}
 			if m.activeTaskID == "" {
 				if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
 					m.activeTaskID = snaps[0].Task.ID
@@ -2318,9 +2346,27 @@ func (m *Model) ensureSelectedPeekCmd() tea.Cmd {
 	return m.ensurePeekCmd(flat[cur])
 }
 
+func (m *Model) hasBulkReads() bool {
+	if c, ok := m.mgr.(*backend.Client); ok {
+		return c.HasBulkReads()
+	}
+	return true
+}
+
 func (m *Model) catalogEntries() []catalogEntry {
 	snaps := m.mgr.SortedSnapshots()
 	sessions := m.catalogNativeSessions()
+	bulk := m.hasBulkReads()
+	var (
+		allMeta        map[string]core.SessionMeta
+		killedNative   map[string]time.Time
+		interruptedMap map[string]manager.InterruptedWork
+	)
+	if bulk {
+		allMeta = m.mgr.AllSessionMeta()
+		killedNative = m.mgr.KilledNative()
+		interruptedMap = m.mgr.AllInterruptedWork()
+	}
 
 	// Index discovered native sessions so imported dxh tasks inherit the authoritative
 	// native last-message timestamp, title, subagents, and summary.
@@ -2357,7 +2403,12 @@ func (m *Model) catalogEntries() []catalogEntry {
 			}
 		}
 
-		meta := m.mgr.SessionMeta(e.SessionKey)
+		var meta core.SessionMeta
+		if bulk {
+			meta = allMeta[e.SessionKey]
+		} else {
+			meta = m.mgr.SessionMeta(e.SessionKey)
+		}
 		e.Pinned = meta.Pinned
 		e.Working = e.Status == core.StateRunning || e.RunningSubagents > 0
 		if e.Working && e.RunningSubagents > 0 && e.Summary == "" {
@@ -2490,7 +2541,13 @@ func (m *Model) catalogEntries() []catalogEntry {
 		}
 		classifyInbox(&e)
 		if !e.Working && e.Status != core.StateNeedsInput {
-			if _, stopped := m.mgr.InterruptedWork(s.Task.ID); stopped {
+			var stopped bool
+			if bulk {
+				_, stopped = interruptedMap[s.Task.ID]
+			} else {
+				_, stopped = m.mgr.InterruptedWork(s.Task.ID)
+			}
+			if stopped {
 				// A restart/crash stopped work here: surface it under YOUR TURN until resumed.
 				e.Stopped = true
 				e.YourTurn = entryAttention(e).blocked()
@@ -2502,7 +2559,13 @@ func (m *Model) catalogEntries() []catalogEntry {
 
 	for _, ds := range sessions {
 		key := string(ds.Harness) + ":" + ds.SessionID
-		if seenNative[key] || m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt) || expiredCatalogScratch(ds.Cwd) {
+		var killed bool
+		if bulk {
+			killed = manager.IsNativeKilledAt(killedNative, ds.Harness, ds.SessionID, ds.UpdatedAt)
+		} else {
+			killed = m.mgr.IsKilledNative(ds.Harness, ds.SessionID, ds.UpdatedAt)
+		}
+		if seenNative[key] || killed || expiredCatalogScratch(ds.Cwd) {
 			continue
 		}
 		if m.scopeDir != "" && !m.matchesScopeDir(ds.Cwd) {
@@ -3466,17 +3529,32 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if sel.NeedsReply {
-				m.mgr.DismissSessionQuestion(sel.SessionKey, sel.UpdatedAt)
+				if m.onRemoteHost() {
+					mgr, key, at := m.mgr, sel.SessionKey, sel.UpdatedAt
+					m.enqueueRemoteAsync(func() { mgr.DismissSessionQuestion(key, at) })
+				} else {
+					m.mgr.DismissSessionQuestion(sel.SessionKey, sel.UpdatedAt)
+				}
 				m.setToast("Dismissed question: " + truncateDisplay(sel.Title, 28))
 			} else if sel.Unread || sel.Failed {
 				seenAt := time.Now()
 				if sel.UpdatedAt.After(seenAt) {
 					seenAt = sel.UpdatedAt
 				}
-				m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+				if m.onRemoteHost() {
+					mgr, key := m.mgr, sel.SessionKey
+					m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+				} else {
+					m.mgr.MarkSessionSeen(sel.SessionKey, seenAt)
+				}
 				m.setToast("Marked seen: " + truncateDisplay(sel.Title, 28))
 			} else {
-				m.mgr.MarkSessionUnread(sel.SessionKey)
+				if m.onRemoteHost() {
+					mgr, key := m.mgr, sel.SessionKey
+					m.enqueueRemoteAsync(func() { mgr.MarkSessionUnread(key) })
+				} else {
+					m.mgr.MarkSessionUnread(sel.SessionKey)
+				}
 				m.setToast("Marked unread: " + truncateDisplay(sel.Title, 28))
 			}
 		}
@@ -3830,6 +3908,11 @@ func (m *Model) maybeTrimTimelineWindow() {
 	if m.activeTaskID == "" || m.mgr == nil || m.scrollFromBottom > 0 {
 		return
 	}
+	if m.onRemoteHost() {
+		mgr, id := m.mgr, m.activeTaskID
+		m.enqueueRemoteAsync(func() { mgr.TrimTimelineWindow(id) })
+		return
+	}
 	m.mgr.TrimTimelineWindow(m.activeTaskID)
 }
 
@@ -3869,7 +3952,12 @@ func (m *Model) openCatalogSession(e catalogEntry) tea.Cmd {
 	if e.UpdatedAt.After(seenAt) {
 		seenAt = e.UpdatedAt
 	}
-	m.mgr.MarkSessionSeen(e.SessionKey, seenAt)
+	if m.onRemoteHost() {
+		mgr, key := m.mgr, e.SessionKey
+		m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+	} else {
+		m.mgr.MarkSessionSeen(e.SessionKey, seenAt)
+	}
 	if e.TaskID == "" {
 		return m.importEntryCmd(e, false)
 	}
@@ -7198,12 +7286,21 @@ func (m *Model) cycleActiveSession(delta int) {
 	if nextSnap.LastMessageAt.After(seenAt) {
 		seenAt = nextSnap.LastMessageAt
 	}
-	m.mgr.MarkSessionSeen(key, seenAt)
+	if m.onRemoteHost() {
+		mgr := m.mgr
+		m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+	} else {
+		m.mgr.MarkSessionSeen(key, seenAt)
+	}
 }
 
 // sessionUnreadOrQuestion reports whether an idle non-active session finished with an
 // unread reply (●) or asked a question waiting for the user (?), matching Catalog's inbox rules.
 func (m *Model) sessionUnreadOrQuestion(s manager.TaskSnapshot) (unread bool, needsReply bool) {
+	return m.sessionUnreadOrQuestionWithMeta(s, nil)
+}
+
+func (m *Model) sessionUnreadOrQuestionWithMeta(s manager.TaskSnapshot, allMeta map[string]core.SessionMeta) (unread bool, needsReply bool) {
 	if s.Task.ID == m.activeTaskID || s.Task.State != core.StateIdle {
 		return false, false
 	}
@@ -7222,7 +7319,12 @@ func (m *Model) sessionUnreadOrQuestion(s manager.TaskSnapshot) (unread bool, ne
 		return false, false
 	}
 	key := sessionKeyFor(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
-	meta := m.mgr.SessionMeta(key)
+	var meta core.SessionMeta
+	if allMeta != nil {
+		meta = allMeta[key]
+	} else {
+		meta = m.mgr.SessionMeta(key)
+	}
 	needsReply = s.NeedsReply
 	if cached, ok := m.peekCache[key]; ok && s.LastUser == "" && s.LastAssistant == "" && !ts.After(cached.UpdatedAt) && cached.NeedsReply {
 		needsReply = true
@@ -7247,6 +7349,10 @@ type sidebarItem struct {
 // so live cross-repo work never disappears while you chat.
 func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 	allSnaps := m.mgr.SortedSnapshots()
+	var allMeta map[string]core.SessionMeta
+	if m.hasBulkReads() {
+		allMeta = m.mgr.AllSessionMeta()
+	}
 	activeRoot := ""
 	for _, s := range allSnaps {
 		if s.Task.ID == m.activeTaskID {
@@ -7271,7 +7377,7 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 				countRunningSubagents(s.Subagents) > 0 ||
 				len(s.BgTasks) > 0
 			if !isLiveOrWaiting {
-				if u, q := m.sessionUnreadOrQuestion(s); u || q {
+				if u, q := m.sessionUnreadOrQuestionWithMeta(s, allMeta); u || q {
 					isLiveOrWaiting = true
 				}
 			}
@@ -8668,11 +8774,30 @@ func (m *Model) renderInlineRenamePanel(width int) []string {
 	}
 }
 
+func countsFromSnapshots(snaps []manager.TaskSnapshot) (needsInput, running, total int) {
+	total = len(snaps)
+	for _, s := range snaps {
+		switch s.Task.State {
+		case core.StateNeedsInput:
+			needsInput++
+		case core.StateRunning:
+			running++
+		default:
+			if countRunningSubagents(s.Subagents) > 0 || len(s.BgTasks) > 0 {
+				running++
+			}
+		}
+	}
+	return needsInput, running, total
+}
+
 // renderHeader shows the calm global fleet status bar at the top of Chat
 // (while session name, folder, harness, and model sit directly below the composer).
 func (m *Model) renderHeader(width int) string {
 	var badges []string
-	needs, running, total := m.mgr.Counts()
+	// Derive header counts from the incrementally cached session list instead of firing a
+	// separate Counts RPC on every streaming event.
+	needs, running, total := countsFromSnapshots(m.mgr.SortedSnapshots())
 	back := "← catalog"
 	remote := m.onRemoteHost()
 	if remote {

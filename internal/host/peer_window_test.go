@@ -139,6 +139,33 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Seed an archived task owned by laptop (pre-loaded into archivedPeerNative on startup)
+	// so we verify owning peer can fall through ImportSession cleanly (not blocked as live task).
+	ownKilledTask := core.Task{
+		ID:             "t_own_killed_fork",
+		Name:           "laptop-own-killed",
+		ActiveHarness:  core.HarnessClaude,
+		Cwd:            remoteDir,
+		State:          core.StateIdle,
+		Archived:       true,
+		PermissionMode: core.PermAsk,
+		ForkedFrom:     &core.ForkedFrom{SourcePeerID: "p_laptop_archived_test", SourcePeer: "laptop"},
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	}
+	if err := remoteSt.CreateTask(ownKilledTask); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteSt.CreateRun(core.Run{
+		ID:              "r_own_killed",
+		TaskID:          ownKilledTask.ID,
+		Harness:         core.HarnessClaude,
+		NativeSessionID: "native-own-killed-1",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	remoteMgr, err := manager.New(remoteSt, "")
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +328,17 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 	if linked := client.AllLinkedNativeKeys(); linked["claude:native-foreign-1"] {
 		t.Fatalf("AllLinkedNativeKeys exposed foreign task's pre-switch native session")
 	}
+	remoteMgr.MarkSessionSeen("task:"+foreignTask.ID, time.Now())
+	remoteMgr.MarkSessionSeen("claude:native-foreign-1", time.Now())
+	if meta := client.AllSessionMeta(); meta["task:"+foreignTask.ID] != (core.SessionMeta{}) || meta["claude:native-foreign-1"] != (core.SessionMeta{}) {
+		t.Fatalf("AllSessionMeta exposed foreign task/native metadata: %+v", meta)
+	}
+	if _, leaked := client.AllInterruptedWork()[foreignTask.ID]; leaked {
+		t.Fatalf("AllInterruptedWork exposed foreign task %s", foreignTask.ID)
+	}
+	if _, leaked := client.KilledNative()["claude:native-foreign-1"]; leaked {
+		t.Fatalf("KilledNative exposed foreign native session")
+	}
 	if _, err := client.ImportSession(ctx, discover.Session{Harness: core.HarnessClaude, SessionID: "native-foreign-1", Cwd: foreignDir}, ""); err == nil {
 		t.Fatalf("ImportSession must reject foreign task's pre-switch native session")
 	}
@@ -334,6 +372,26 @@ func TestPeerWindowEndToEndAndSecurity(t *testing.T) {
 		case <-deadline:
 			t.Fatal("timed out waiting for accessible task update over peer window")
 		}
+	}
+
+	// Killing a foreign peer's task must STILL keep its native ID and metadata invisible,
+	// and importing it must fail with "native session not found on host" (not leak task IDs).
+	if err := remoteMgr.KillTask(foreignTask.ID); err != nil {
+		t.Fatalf("kill foreign task: %v", err)
+	}
+	if meta := client.AllSessionMeta(); meta["task:"+foreignTask.ID] != (core.SessionMeta{}) || meta["claude:native-foreign-1"] != (core.SessionMeta{}) {
+		t.Fatalf("AllSessionMeta exposed killed foreign task/native metadata: %+v", meta)
+	}
+	if _, leaked := client.KilledNative()["claude:native-foreign-1"]; leaked {
+		t.Fatalf("KilledNative exposed killed foreign native session")
+	}
+	if _, err := client.ImportSession(ctx, discover.Session{Harness: core.HarnessClaude, SessionID: "native-foreign-1", Cwd: foreignDir}, ""); err == nil || strings.Contains(err.Error(), foreignTask.ID) {
+		t.Fatalf("ImportSession after killing foreign task should reject without leaking task ID, got %v", err)
+	}
+	// Archived peer-owned task loaded into archivedPeerNative on startup must fall through
+	// live-task lookup to host discovery (never fail with live-task "not accessible" error).
+	if _, err := client.ImportSession(ctx, discover.Session{Harness: core.HarnessClaude, SessionID: "native-own-killed-1", Cwd: remoteDir}, ""); err == nil || strings.Contains(err.Error(), "t_own_killed_fork") {
+		t.Fatalf("expected archived peer-owned session to fall through to discovery lookup without leaking task ID, got %v", err)
 	}
 
 	// B. Ask-capped peer CANNOT modify auto task, expand workspace via CreateTask/ForkRequest{},

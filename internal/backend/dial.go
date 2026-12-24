@@ -171,7 +171,7 @@ func DialPeerProxy(ctx context.Context, socketPath string, target PeerRef, hello
 		hc := &http.Client{Transport: tr}
 		ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{
 			HTTPClient:      hc,
-			CompressionMode: websocket.CompressionContextTakeover,
+			CompressionMode: websocket.CompressionDisabled, // local Unix socket: WAN leg compresses instead
 		})
 		if err != nil {
 			tr.CloseIdleConnections()
@@ -277,7 +277,7 @@ func connect(ctx context.Context, dialFn DialWSFunc, hello Hello) (*link, Welcom
 	if err != nil {
 		return nil, Welcome{}, err
 	}
-	if err := writeFrame(ws, frame{Type: frameHello, Features: &Capabilities{QueueIDs: true, Receipts: true}, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env, DB: hello.DB}); err != nil {
+	if err := writeFrame(ws, frame{Type: frameHello, Features: &Capabilities{QueueIDs: true, Receipts: true, BulkReads: true}, Protocol: ProtocolVersion, Client: hello.Client, DxhVersion: hello.DxhVersion, Scope: hello.Scope, Env: hello.Env, DB: hello.DB}); err != nil {
 		_ = ws.CloseNow()
 		return nil, Welcome{}, fmt.Errorf("%w (hello: %v)", errServerBusy, err) // it went as the window came
 	}
@@ -812,7 +812,13 @@ func (t *socketTransport) Close() error {
 	t.mu.Unlock()
 	var err error
 	if l != nil {
-		err = l.ws.Close(websocket.StatusNormalClosure, "")
+		if t.remote {
+			// Closing a remote/proxied WebSocket with StatusNormalClosure waits up to 5s for
+			// the peer's close handshake, which can freeze Esc/detach on a slow or dead link.
+			err = l.ws.CloseNow()
+		} else {
+			err = l.ws.Close(websocket.StatusNormalClosure, "")
+		}
 	}
 	t.end(ErrDisconnected)
 	return err

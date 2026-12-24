@@ -51,7 +51,12 @@ func (m *Model) setActiveTask(nextID string) {
 		} else {
 			delete(m.sessionScrolls, m.activeTaskID)
 			if m.mgr != nil {
-				m.mgr.TrimTimelineWindow(m.activeTaskID)
+				if m.onRemoteHost() {
+					mgr, prevID := m.mgr, m.activeTaskID
+					m.enqueueRemoteAsync(func() { mgr.TrimTimelineWindow(prevID) })
+				} else {
+					m.mgr.TrimTimelineWindow(m.activeTaskID)
+				}
 			}
 		}
 	}

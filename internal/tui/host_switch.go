@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -209,6 +210,19 @@ func (m *Model) attachRemoteHost(target backend.PeerRef, taskID, catalogKey stri
 				err:     dialCtx.Err(),
 			}
 		}
+		if err == nil && b != nil {
+			warmRemoteBackendCache(dialCtx, b, taskID)
+			if dialCtx.Err() != nil {
+				if closeFn != nil {
+					closeFn()
+				}
+				return remoteHostConnectedMsg{
+					dialSeq: dialSeq,
+					target:  target,
+					err:     dialCtx.Err(),
+				}
+			}
+		}
 		return remoteHostConnectedMsg{
 			dialSeq:        dialSeq,
 			target:         target,
@@ -280,6 +294,7 @@ func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model
 	uCtx, uCancel := context.WithCancel(context.Background())
 	m.hostUpdateCtx = uCtx
 	m.hostUpdateCancel = uCancel
+	m.hostBg = newRemoteAsyncWorker(uCtx, m.mgr)
 
 	var cmds []tea.Cmd
 	cmds = append(cmds, waitForRemoteHostUpdate(uCtx, seq, m.mgr), m.fetchModelsCmd(), m.fetchUsageCmd())
@@ -335,6 +350,61 @@ func (m *Model) handleRemoteHostConnected(msg remoteHostConnectedMsg) (tea.Model
 	return m, tea.Batch(cmds...)
 }
 
+// warmRemoteBackendCache populates the remote client's read cache in parallel over the
+// multiplexed WebSocket (one single RTT instead of sequential stalls when entering chat or
+// pressing Esc to Catalog).
+func warmRemoteBackendCache(ctx context.Context, b backend.Backend, taskID string) {
+	if b == nil || ctx.Err() != nil {
+		return
+	}
+	bulk := true
+	if c, ok := b.(*backend.Client); ok {
+		bulk = c.HasBulkReads()
+	}
+	calls := []func(){
+		func() { _ = b.SortedSnapshots() },
+		func() { _ = b.AllLinkedNativeKeys() },
+		func() { _ = b.ListParked() },
+		func() { _ = b.PinnedFolders() },
+		func() { _ = b.ArchivedFolders() },
+		func() { _ = b.ProviderUsageSnapshot() },
+		func() { _ = b.InstalledHarnesses() },
+		func() { _ = b.Draining() },
+	}
+	if bulk {
+		calls = append(calls,
+			func() { _ = b.AllSessionMeta() },
+			func() { _ = b.KilledNative() },
+			func() { _ = b.AllInterruptedWork() },
+		)
+	}
+	for _, h := range allHarnesses {
+		harness := h
+		calls = append(calls, func() { _ = b.ProviderPermissions(harness) })
+	}
+	if taskID != "" {
+		calls = append(calls, func() { _, _ = b.Snapshot(taskID) })
+	}
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for _, fn := range calls {
+		wg.Add(1)
+		go func(f func()) {
+			defer wg.Done()
+			f()
+		}(fn)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+	}
+}
+
 func waitForRemoteHostUpdate(ctx context.Context, seq int, b backend.Backend) tea.Cmd {
 	if b == nil {
 		return nil
@@ -356,6 +426,31 @@ func waitForRemoteHostUpdate(ctx context.Context, seq int, b backend.Backend) te
 		case u, ok := <-ch:
 			if !ok {
 				return remoteHostUpdateMsg{seq: seq, closed: true}
+			}
+			// Coalesce bursty ordinary updates already buffered in the channel so Bubble Tea
+			// redraws once per streaming burst instead of stalling behind back-to-back renders.
+			isOrdinary := func(k string) bool {
+				return k == "event" || k == "state" || k == "task"
+			}
+			if isOrdinary(u.Kind) {
+				for i := 0; i < 64; i++ {
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-doneCh:
+						return remoteHostUpdateMsg{seq: seq, closed: true}
+					case next, ok := <-ch:
+						if !ok {
+							return remoteHostUpdateMsg{seq: seq, closed: true}
+						}
+						u = next
+						if !isOrdinary(next.Kind) {
+							return remoteHostUpdateMsg{seq: seq, update: u}
+						}
+					default:
+						return remoteHostUpdateMsg{seq: seq, update: u}
+					}
+				}
 			}
 			return remoteHostUpdateMsg{seq: seq, update: u}
 		}
@@ -381,6 +476,22 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 		}
 	case manager.UpdateDraining:
 		m.draining = m.mgr.Draining()
+	case "session_meta":
+		if m.hasBulkReads() && m.hostBg != nil {
+			m.hostBg.scheduleRewarm(rewarmSessionMeta)
+		}
+	case "folders":
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarm(rewarmFolders)
+		}
+	case "parked":
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarm(rewarmParked)
+		}
+	case "tasks":
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarm(rewarmAll)
+		}
 	}
 	m.checkRemoteTaskAlerts()
 	if m.hostUpdateCancel == nil {
@@ -389,6 +500,156 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 	// Reuse a non-nil context tied to the current attachment via a fresh child? No: keep the
 	// attachment's context directly on m.hostUpdateCtx so Close/detach cancels every waiter.
 	return m, waitForRemoteHostUpdate(m.hostUpdateCtx, msg.seq, m.mgr)
+}
+
+const (
+	rewarmSessionMeta uint8 = 1 << iota
+	rewarmFolders
+	rewarmParked
+	rewarmAll
+)
+
+// remoteAsyncWorker serializes remote fire-and-forget mutations (SetOpenTask, MarkSessionSeen,
+// TrimTimelineWindow) without ever stalling the UI thread or dropping the latest SetOpenTask,
+// while running cache re-warms independently so a slow re-warm never delays mutations.
+type remoteAsyncWorker struct {
+	mu          sync.Mutex
+	hasOpenTask bool
+	openTaskID  string
+	ops         []func()
+	opWake      chan struct{}
+	rewarmBits  uint8
+	rewarmWake  chan struct{}
+}
+
+func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsyncWorker {
+	w := &remoteAsyncWorker{
+		opWake:     make(chan struct{}, 1),
+		rewarmWake: make(chan struct{}, 1),
+	}
+	// Goroutine 1: strictly FIFO mutations + latest-wins SetOpenTask (never blocked by re-warm).
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.opWake:
+			}
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				w.mu.Lock()
+				var fn func()
+				var sendOpen bool
+				var openID string
+				if len(w.ops) > 0 {
+					fn = w.ops[0]
+					w.ops = w.ops[1:]
+				} else if w.hasOpenTask {
+					sendOpen = true
+					openID = w.openTaskID
+					w.hasOpenTask = false
+				}
+				w.mu.Unlock()
+				if fn != nil {
+					fn()
+					continue
+				}
+				if sendOpen {
+					mgr.SetOpenTask(openID)
+					continue
+				}
+				break
+			}
+		}
+	}()
+	// Goroutine 2: coalescing background cache re-warm (isolated from mutations).
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.rewarmWake:
+			}
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				w.mu.Lock()
+				bits := w.rewarmBits
+				w.rewarmBits = 0
+				w.mu.Unlock()
+				if bits == 0 {
+					break
+				}
+				switch {
+				case bits&rewarmAll != 0:
+					warmRemoteBackendCache(ctx, mgr, "")
+				default:
+					if bits&rewarmSessionMeta != 0 {
+						_ = mgr.AllSessionMeta()
+					}
+					if bits&rewarmFolders != 0 {
+						_ = mgr.PinnedFolders()
+						_ = mgr.ArchivedFolders()
+					}
+					if bits&rewarmParked != 0 {
+						_ = mgr.ListParked()
+					}
+				}
+			}
+		}
+	}()
+	return w
+}
+
+func (w *remoteAsyncWorker) setOpenTask(id string) {
+	w.mu.Lock()
+	w.openTaskID = id
+	w.hasOpenTask = true
+	w.mu.Unlock()
+	select {
+	case w.opWake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *remoteAsyncWorker) enqueue(fn func()) {
+	if fn == nil {
+		return
+	}
+	w.mu.Lock()
+	w.ops = append(w.ops, fn)
+	w.mu.Unlock()
+	select {
+	case w.opWake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *remoteAsyncWorker) scheduleRewarm(bits uint8) {
+	w.mu.Lock()
+	w.rewarmBits |= bits
+	w.mu.Unlock()
+	select {
+	case w.rewarmWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Model) enqueueRemoteAsync(fn func()) {
+	if m.hostBg == nil || fn == nil {
+		return
+	}
+	m.hostBg.enqueue(fn)
+}
+
+func (m *Model) setRemoteOpenTask(id string) {
+	if m.hostBg == nil {
+		return
+	}
+	m.hostBg.setOpenTask(id)
 }
 
 func (m *Model) saveRemoteDraft() {
@@ -522,6 +783,7 @@ func (m *Model) closeRemoteHost() {
 		m.hostUpdateCancel = nil
 	}
 	m.hostUpdateCtx = nil
+	m.hostBg = nil
 	if m.remoteHostClose != nil {
 		m.remoteHostClose()
 		m.remoteHostClose = nil

@@ -22,6 +22,7 @@ var paramNames = map[string][]string{
 	"SortedSnapshots":                {},
 	"SnapshotRows":                   {"taskIDs"},
 	"SessionMeta":                    {"key"},
+	"AllSessionMeta":                 {},
 	"Counts":                         {},
 	"FindTaskByNameOrID":             {"ref"},
 	"BackgroundWork":                 {"taskID"},
@@ -40,7 +41,9 @@ var paramNames = map[string][]string{
 	"PinnedFolders":                  {},
 	"ArchivedFolders":                {},
 	"AllLinkedNativeKeys":            {},
+	"KilledNative":                   {},
 	"IsKilledNative":                 {"h", "sessionID", "updatedAt"},
+	"AllInterruptedWork":             {},
 	"Draining":                       {},
 	"CreateTask":                     {"name", "harness", "cwd"},
 	"CreateTaskWithOptions":          {"name", "harness", "cwd", "model", "effort"},
@@ -204,6 +207,14 @@ func (c *Client) SessionMeta(key string) core.SessionMeta {
 	return r0
 }
 
+func (c *Client) AllSessionMeta() map[string]core.SessionMeta {
+	var r0 map[string]core.SessionMeta
+	if err := c.call(context.Background(), "AllSessionMeta", nil, &r0); err != nil {
+		c.report("AllSessionMeta", err)
+	}
+	return r0
+}
+
 func (c *Client) Counts() (int, int, int) {
 	var r0 int
 	var r1 int
@@ -354,10 +365,26 @@ func (c *Client) AllLinkedNativeKeys() map[string]bool {
 	return r0
 }
 
+func (c *Client) KilledNative() map[string]time.Time {
+	var r0 map[string]time.Time
+	if err := c.call(context.Background(), "KilledNative", nil, &r0); err != nil {
+		c.report("KilledNative", err)
+	}
+	return r0
+}
+
 func (c *Client) IsKilledNative(h core.Harness, sessionID string, updatedAt time.Time) bool {
 	var r0 bool
 	if err := c.call(context.Background(), "IsKilledNative", []any{h, sessionID, updatedAt}, &r0); err != nil {
 		c.report("IsKilledNative", err)
+	}
+	return r0
+}
+
+func (c *Client) AllInterruptedWork() map[string]manager.InterruptedWork {
+	var r0 map[string]manager.InterruptedWork
+	if err := c.call(context.Background(), "AllInterruptedWork", nil, &r0); err != nil {
+		c.report("AllInterruptedWork", err)
 	}
 	return r0
 }

@@ -250,6 +250,18 @@ func (m *Manager) InterruptedWork(taskID string) (InterruptedWork, bool) {
 	return w, ok
 }
 
+// AllInterruptedWork returns a snapshot of all pending interrupted-work records keyed by
+// task ID so catalog renders avoid per-task RPCs.
+func (m *Manager) AllInterruptedWork() map[string]InterruptedWork {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]InterruptedWork, len(m.interrupted))
+	for k, v := range m.interrupted {
+		out[k] = v
+	}
+	return out
+}
+
 // InterruptedSessions counts sessions with stopped work waiting for a /reload (work a reload
 // already paused is picked back up automatically and isn't counted).
 func (m *Manager) InterruptedSessions() int {
@@ -375,19 +387,21 @@ func (m *Manager) ResumeInterrupted(taskID string) (InterruptedWork, error) {
 }
 
 // clearInterruptedLocked drops a task's record (e.g. the harness restarted the work itself).
-func (m *Manager) clearInterruptedLocked(taskID string) {
+func (m *Manager) clearInterruptedLocked(taskID string) bool {
 	if _, ok := m.interrupted[taskID]; ok {
 		delete(m.interrupted, taskID)
 		m.saveInterruptedWorkLocked()
+		return true
 	}
+	return false
 }
 
 // clearInterruptedTurnLocked drops the "turn was stopped" part of a task's record once the
 // harness turns out to still be running that turn; background work stays listed.
-func (m *Manager) clearInterruptedTurnLocked(taskID string) {
+func (m *Manager) clearInterruptedTurnLocked(taskID string) bool {
 	w, ok := m.interrupted[taskID]
 	if !ok || !w.Turn {
-		return
+		return false
 	}
 	w.Turn = false
 	if w.empty() {
@@ -396,4 +410,5 @@ func (m *Manager) clearInterruptedTurnLocked(taskID string) {
 		m.interrupted[taskID] = w
 	}
 	m.saveInterruptedWorkLocked()
+	return true
 }

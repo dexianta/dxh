@@ -472,6 +472,84 @@ func TestCacheKeepsOtherSessions(t *testing.T) {
 	}
 }
 
+// TestCacheDomainInvalidationKeepsUnrelatedGlobalsHot verifies that high-frequency streaming
+// events on one task never wipe unrelated catalog/chat global reads (ListParked, AllSessionMeta,
+// KilledNative, PinnedFolders, ArchivedFolders, ProviderPermissions, AllLinkedNativeKeys,
+// AllInterruptedWork, Draining, InstalledHarnesses) or abort their in-flight cache puts.
+func TestCacheDomainInvalidationKeepsUnrelatedGlobalsHot(t *testing.T) {
+	rc := newReadCache()
+	keys := []string{
+		"ListParked",
+		"AllSessionMeta",
+		"KilledNative",
+		"AllLinkedNativeKeys",
+		"AllInterruptedWork",
+		"PinnedFolders",
+		"ArchivedFolders",
+		"ProviderPermissions\x00\"claude\"",
+		"ProviderUsageSnapshot",
+		"Draining",
+		"InstalledHarnesses",
+	}
+	for _, k := range keys {
+		rc.put(k, "", nil, rc.generationFor(k, ""))
+	}
+	inFlightGen := rc.generationFor("AllSessionMeta", "")
+	// Streaming token on task "a" must keep every unrelated domain hot AND allow in-flight put.
+	rc.invalidate(manager.Update{TaskID: "a", Kind: "event"})
+	for _, k := range keys {
+		if _, ok := rc.get(k); !ok {
+			t.Fatalf("streaming event wrongly invalidated %q", k)
+		}
+	}
+	rc.put("AllSessionMeta", "", nil, inFlightGen)
+	if _, ok := rc.get("AllSessionMeta"); !ok {
+		t.Fatal("streaming event wrongly aborted in-flight AllSessionMeta put")
+	}
+	// Parked update drops ONLY ListParked, leaving AllSessionMeta/PinnedFolders/etc. hot.
+	rc.invalidate(manager.Update{TaskID: "pk_1", Kind: "parked"})
+	if _, ok := rc.get("ListParked"); ok {
+		t.Fatal("parked update must drop ListParked")
+	}
+	if _, ok := rc.get("AllSessionMeta"); !ok {
+		t.Fatal("parked update must not drop AllSessionMeta")
+	}
+	// session_meta update drops ONLY AllSessionMeta, keeping KilledNative/PinnedFolders/ListParked hot.
+	rc.put("ListParked", "", nil, rc.generationFor("ListParked", ""))
+	rc.invalidate(manager.Update{TaskID: "", Kind: "session_meta"})
+	if _, ok := rc.get("AllSessionMeta"); ok {
+		t.Fatal("session_meta update must drop AllSessionMeta")
+	}
+	for _, kept := range []string{"KilledNative", "PinnedFolders", "ArchivedFolders", "ListParked"} {
+		if _, ok := rc.get(kept); !ok {
+			t.Fatalf("session_meta update must not drop %q", kept)
+		}
+	}
+	// folders update drops ONLY PinnedFolders and ArchivedFolders.
+	rc.invalidate(manager.Update{TaskID: "", Kind: "folders"})
+	for _, dropped := range []string{"PinnedFolders", "ArchivedFolders"} {
+		if _, ok := rc.get(dropped); ok {
+			t.Fatalf("folders update must drop %q", dropped)
+		}
+	}
+	if _, ok := rc.get("KilledNative"); !ok {
+		t.Fatal("folders update must not drop KilledNative")
+	}
+	// Task lifecycle update drops AllSessionMeta, KilledNative, AllLinkedNativeKeys, AllInterruptedWork, PinnedFolders, ArchivedFolders, ListParked.
+	rc.put("AllSessionMeta", "", nil, rc.generationFor("AllSessionMeta", ""))
+	rc.put("PinnedFolders", "", nil, rc.generationFor("PinnedFolders", ""))
+	rc.put("ArchivedFolders", "", nil, rc.generationFor("ArchivedFolders", ""))
+	rc.invalidate(manager.Update{TaskID: "t_1", Kind: "tasks"})
+	for _, dropped := range []string{"AllSessionMeta", "KilledNative", "AllLinkedNativeKeys", "AllInterruptedWork", "PinnedFolders", "ArchivedFolders", "ListParked"} {
+		if _, ok := rc.get(dropped); ok {
+			t.Fatalf("tasks update must drop %q", dropped)
+		}
+	}
+	if _, ok := rc.get("ProviderPermissions\x00\"claude\""); !ok {
+		t.Fatal("tasks update must not drop ProviderPermissions")
+	}
+}
+
 // TestResultFollowsItsUpdates: with an update and a result both waiting, the writer always sends
 // the update first.
 func TestResultFollowsItsUpdates(t *testing.T) {

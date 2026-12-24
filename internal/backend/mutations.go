@@ -9,8 +9,9 @@ import (
 
 // Capabilities are offered in hello and confirmed in welcome. Absent flags are false.
 type Capabilities struct {
-	QueueIDs bool `json:"queue_ids,omitempty"`
-	Receipts bool `json:"receipts,omitempty"`
+	QueueIDs  bool `json:"queue_ids,omitempty"`
+	Receipts  bool `json:"receipts,omitempty"`
+	BulkReads bool `json:"bulk_reads,omitempty"`
 }
 
 // MutationRef names one submission independently of the link's call ID.

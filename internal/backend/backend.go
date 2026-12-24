@@ -35,6 +35,7 @@ type Reads interface {
 	SortedSnapshots() []manager.TaskSnapshot
 	SnapshotRows(taskIDs []string) []manager.TaskSnapshot
 	SessionMeta(key string) core.SessionMeta
+	AllSessionMeta() map[string]core.SessionMeta
 	Counts() (needsInput, running, total int)
 	FindTaskByNameOrID(ref string) (core.Task, bool)
 	BackgroundWork(taskID string) (bgTasks, subagents int)
@@ -55,7 +56,9 @@ type Reads interface {
 	PinnedFolders() map[string]time.Time
 	ArchivedFolders() map[string]time.Time
 	AllLinkedNativeKeys() map[string]bool
+	KilledNative() map[string]time.Time
 	IsKilledNative(h core.Harness, sessionID string, updatedAt time.Time) bool
+	AllInterruptedWork() map[string]manager.InterruptedWork
 
 	// Draining says why the owner refuses new prompts (manager.DrainStopping, ...), or "".
 	Draining() string

@@ -193,7 +193,7 @@ func (c *Client) call(ctx context.Context, method string, args []any, results ..
 			return nil
 		}
 	}
-	gen := c.cache.generation()
+	gen := c.cache.generationFor(key, taskID)
 	res, err := c.roundTrip(ctx, call, size)
 	if err != nil {
 		if last, ok := c.cache.lastAnswer(key); ok && IsConnectionError(err) {
@@ -237,6 +237,15 @@ func (c *Client) Welcome() (w Welcome, ok bool) {
 		return t.Welcome(), true
 	}
 	return Welcome{}, false
+}
+
+// HasBulkReads reports whether the connected server supports bulk catalog reads
+// (AllSessionMeta, KilledNative, AllInterruptedWork). Loopback/in-process backends always do.
+func (c *Client) HasBulkReads() bool {
+	if w, ok := c.Welcome(); ok {
+		return w.Features.BulkReads
+	}
+	return true
 }
 
 // UpgradeWaiting implements Upgrading: never for the loopback.

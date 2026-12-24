@@ -60,11 +60,109 @@ var readMethods = func() map[string]bool {
 	return m
 }()
 
+type cacheDomain uint8
+
+const (
+	domGeneral      cacheDomain = iota // fail-safe default: Counts, OpenSessions, FindTaskByNameOrID, unknown keys
+	domTask                            // per-task reads (SnapshotMeta without view, BackgroundWork, ReadArtifact)
+	domParked                          // ListParked, GetParked
+	domUsage                           // ProviderUsageSnapshot
+	domPerms                           // ProviderPermissions
+	domSettings                        // Theme, Setting, SettingKeysWithPrefix, BackgroundFirst, SubagentGCHours, RemoteConfig
+	domFolders                         // PinnedFolders, ArchivedFolders
+	domSessionMeta                     // AllSessionMeta, SessionMeta
+	domKilledNative                    // KilledNative, IsKilledNative
+	domLinkedNative                    // AllLinkedNativeKeys, AllInterruptedWork
+	domDraining                        // Draining
+	domStatic                          // InstalledHarnesses (TTL-bound)
+	numCacheDomains
+)
+
+func domainForKey(key, taskID string) cacheDomain {
+	if taskID != "" {
+		return domTask
+	}
+	method := key
+	if i := strings.IndexByte(key, 0); i >= 0 {
+		method = key[:i]
+	}
+	switch method {
+	case "ListParked", "GetParked":
+		return domParked
+	case "ProviderUsageSnapshot":
+		return domUsage
+	case "ProviderPermissions":
+		return domPerms
+	case "Theme", "Setting", "SettingKeysWithPrefix", "BackgroundFirst", "SubagentGCHours", "RemoteConfig":
+		return domSettings
+	case "PinnedFolders", "ArchivedFolders":
+		return domFolders
+	case "AllSessionMeta", "SessionMeta":
+		return domSessionMeta
+	case "KilledNative", "IsKilledNative":
+		return domKilledNative
+	case "AllLinkedNativeKeys", "AllInterruptedWork":
+		return domLinkedNative
+	case "Draining":
+		return domDraining
+	case "InstalledHarnesses":
+		return domStatic
+	default:
+		return domGeneral
+	}
+}
+
+func isTaskUpdateKind(kind string) bool {
+	switch kind {
+	case "", "event", "state", "tasks", "task":
+		return true
+	default:
+		return false
+	}
+}
+
+func domainAffected(dom cacheDomain, taskID string, u manager.Update) bool {
+	if u.Kind == "" {
+		return true
+	}
+	switch dom {
+	case domGeneral:
+		return true
+	case domTask:
+		if u.TaskID == "" && (isTaskUpdateKind(u.Kind) || u.Kind == manager.UpdateSettings) {
+			return true
+		}
+		return isTaskUpdateKind(u.Kind) && u.TaskID == taskID
+	case domParked:
+		return u.Kind == "parked" || u.Kind == "tasks"
+	case domUsage:
+		return u.Kind == "usage"
+	case domPerms:
+		return u.Kind == "permissions"
+	case domSettings:
+		return u.Kind == manager.UpdateSettings || u.Kind == "subagent_gc" || u.Kind == manager.UpdateRemote
+	case domFolders:
+		return u.Kind == "folders" || u.Kind == "tasks" || u.Kind == manager.UpdateSettings
+	case domSessionMeta:
+		return u.Kind == "session_meta" || u.Kind == "tasks"
+	case domKilledNative:
+		return u.Kind == "tasks"
+	case domLinkedNative:
+		return u.Kind == "tasks" || u.Kind == "state"
+	case domDraining:
+		return u.Kind == manager.UpdateDraining
+	case domStatic:
+		return false
+	default:
+		return true
+	}
+}
+
 type readCache struct {
 	mu         sync.Mutex
 	maxAge     time.Duration
 	listMaxAge time.Duration
-	gen        uint64 // bumped by every invalidation
+	gen        [numCacheDomains]uint64 // per-domain invalidation counters
 	entries    map[string]*cacheEntry
 
 	offline bool                         // cut off from the server: reads answer from what was last seen
@@ -80,6 +178,7 @@ type readCache struct {
 type cacheEntry struct {
 	results []json.RawMessage
 	taskID  string // the session this read is about; "" for any other read
+	domain  cacheDomain
 	at      time.Time
 	dropped bool // an update invalidated it (guarded by readCache.mu)
 }
@@ -163,9 +262,17 @@ func (rc *readCache) get(key string) (*cacheEntry, bool) {
 }
 
 func (rc *readCache) generation() uint64 {
+	return rc.generationFor("", "")
+}
+
+func (rc *readCache) generationFor(key, taskID string) uint64 {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	return rc.gen
+	dom := domainForKey(key, taskID)
+	if dom == domTask {
+		return rc.seq
+	}
+	return rc.gen[dom]
 }
 
 // wasDropped reports whether an update invalidated e.
@@ -175,7 +282,8 @@ func (rc *readCache) wasDropped(e *cacheEntry) bool {
 	return e.dropped
 }
 
-// put stores a read's results, unless something was invalidated since it was sent (gen).
+// put stores a read's results, unless something affecting its domain/session was invalidated
+// since it was sent (gen).
 func (rc *readCache) put(key, taskID string, results []json.RawMessage, gen uint64) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
@@ -189,10 +297,15 @@ func (rc *readCache) put(key, taskID string, results []json.RawMessage, gen uint
 		}
 	}
 	rc.last[key] = results
-	if rc.gen != gen {
+	dom := domainForKey(key, taskID)
+	if dom == domTask {
+		if rc.changedSince(taskID, gen) {
+			return
+		}
+	} else if rc.gen[dom] != gen {
 		return
 	}
-	rc.entries[key] = &cacheEntry{results: results, taskID: taskID, at: time.Now()}
+	rc.entries[key] = &cacheEntry{results: results, taskID: taskID, domain: dom, at: time.Now()}
 }
 
 // goOffline makes reads answer from what the window last saw, until clear: the connection
@@ -215,12 +328,22 @@ func (rc *readCache) lastAnswer(key string) ([]json.RawMessage, bool) {
 func (rc *readCache) invalidate(u manager.Update) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	rc.gen++
+	for d := cacheDomain(0); d < numCacheDomains; d++ {
+		if d == domTask {
+			continue
+		}
+		if domainAffected(d, "", u) {
+			rc.gen[d]++
+		}
+	}
 	for k, e := range rc.entries {
-		if u.TaskID == "" || e.taskID == "" || e.taskID == u.TaskID {
+		if domainAffected(e.domain, e.taskID, u) {
 			e.dropped = true
 			delete(rc.entries, k)
 		}
+	}
+	if !isTaskUpdateKind(u.Kind) {
+		return
 	}
 	rc.seq++
 	if u.TaskID == "" {
@@ -241,7 +364,9 @@ func (rc *readCache) invalidate(u manager.Update) {
 func (rc *readCache) clear() {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	rc.gen++
+	for d := cacheDomain(0); d < numCacheDomains; d++ {
+		rc.gen[d]++
+	}
 	for _, e := range rc.entries {
 		e.dropped = true
 	}

@@ -145,7 +145,12 @@ func (m *Model) jumpToTask(taskID string) tea.Cmd {
 			if s.LastMessageAt.After(seenAt) {
 				seenAt = s.LastMessageAt
 			}
-			m.mgr.MarkSessionSeen(key, seenAt)
+			if m.onRemoteHost() {
+				mgr := m.mgr
+				m.enqueueRemoteAsync(func() { mgr.MarkSessionSeen(key, seenAt) })
+			} else {
+				m.mgr.MarkSessionSeen(key, seenAt)
+			}
 			return tea.Batch(m.syncHistoryCmd(taskID, false, false), m.ensureGitStatusCmd(s.Task.Cwd))
 		}
 	}
