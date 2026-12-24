@@ -119,6 +119,14 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+S", Desc: "Save the composer as a note"},
 			{Keys: "/  !  @", Desc: "Commands · run a shell command · mention file/session"},
 		}},
+		{"SHELL  !cmd", []keyBinding{
+			{Keys: "!cmd Enter", Desc: "Run in this folder on a real terminal: its card below takes your keys (passwords, y/n)"},
+			{Keys: "Ctrl+C", Desc: "Interrupt it, while it has the keys"},
+			{Keys: "Esc", Desc: "Back to the chat (it keeps running) · Esc again stops it"},
+			{Keys: "! Enter", Desc: "Type into the running command again (or click its card)"},
+			{Keys: "Ctrl+↑/↓ wheel", Desc: "Scroll its output · /copy ! copies it"},
+			{Keys: "/term", Desc: "A full-screen shell for this session that keeps running · Ctrl+] back to the chat"},
+		}},
 		{"PROMPTS", []keyBinding{
 			{Keys: "y / n", Desc: "Allow once / deny a permission request"},
 			{Keys: "a a", Desc: "Always allow (press a twice)"},

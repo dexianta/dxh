@@ -373,6 +373,9 @@ func (m *Model) autoUpdateIdle() bool {
 			return false
 		}
 	}
+	if len(m.termByTask) > 0 {
+		return false
+	}
 	for _, question := range m.btwByTask {
 		if question.Loading {
 			return false
@@ -393,6 +396,9 @@ func (m *Model) ongoingReloadItems() []string {
 			out = append(out, "inline shell")
 			break
 		}
+	}
+	if len(m.termByTask) > 0 {
+		out = append(out, "/term terminal")
 	}
 	for _, q := range m.btwByTask {
 		if q.Loading {

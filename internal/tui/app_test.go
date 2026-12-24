@@ -2428,7 +2428,7 @@ func TestBtwSideQuestionNonBlockingEphemeralDrawer(t *testing.T) {
 	// Loading view renders cleanly and fits terminal dimensions.
 	loadingView := m.View()
 	assertLayoutFits(t, "chat-btw-loading-100x28", loadingView, 100, 28)
-	if !strings.Contains(stripANSI(loadingView), "❯ /btw") || !strings.Contains(stripANSI(loadingView), "thinking…") {
+	if !strings.Contains(stripANSI(loadingView), "/btw · agy") || !strings.Contains(stripANSI(loadingView), "thinking…") {
 		t.Fatalf("expected /btw loading drawer:\n%s", stripANSI(loadingView))
 	}
 

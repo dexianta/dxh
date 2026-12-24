@@ -58,6 +58,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/thinking` | — | Toggle compact vs. full thinking prose (`Ctrl+T`). |
 | `/history` | — | Reload conversation history from the native harness store (`Ctrl+R`). |
 | `/native` | — | Pop out to the native harness CLI (`Ctrl+O`); auto-syncs history on return. |
+| `/term` | — | Full-screen shell for this session, in its folder; `Ctrl+]` returns to the chat while it keeps running (a `▸ terminal` row shows below the input), `/term` goes back. Ends with the session. |
 | `/cancel` | — | Cancel the currently running turn (`Ctrl+C`). |
 | `/kill` | — | Kill & archive the current session. |
 | `/update` | `[check\|vX.Y.Z\|force\|reload]` | Install a verified GitHub Release and reload `dxh` right away; work in progress is paused and picked back up after the reload. |

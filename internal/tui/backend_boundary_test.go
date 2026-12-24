@@ -35,7 +35,7 @@ var ownerSideImports = map[string][]string{
 
 // execFiles run processes. Clipboard, opening links and the native-CLI hand-off stay in the
 // window; git, shell commands and notifications move to the server (docs/server.md §5.1).
-var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notify.go", "review_cmd.go", "shell_cmd.go", "update_cmd.go"}
+var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notify.go", "review_cmd.go", "shell_live_unix.go", "update_cmd.go"}
 
 // managerFuncs are package-level manager functions the window calls, by file. Pure helpers
 // (parsing, names, path predicates) can stay; the ones that read the disk —

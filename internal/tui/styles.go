@@ -95,11 +95,6 @@ var (
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(colorAmber).
 			Padding(0, 1)
-
-	styleBtwBox = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorCmd).
-			Padding(0, 1)
 )
 
 // rebuildStyles refreshes all derived lipgloss styles after a theme palette switch.
@@ -165,11 +160,6 @@ func rebuildStyles() {
 	styleInputBox = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colorAmber).
-		Padding(0, 1)
-
-	styleBtwBox = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(colorCmd).
 		Padding(0, 1)
 }
 

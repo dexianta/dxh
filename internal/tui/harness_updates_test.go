@@ -148,8 +148,8 @@ func TestUpdateHarnessRunRechecksTheVersion(t *testing.T) {
 		m.Update(recheck())
 	}
 	run()
-	if deadline < 5*time.Minute {
-		t.Fatalf("an npm download needs more than the usual 60s, got %v", deadline)
+	if deadline != 0 && deadline < 5*time.Minute {
+		t.Fatalf("an npm download must not be cut off (no deadline, or a long one), got %v", deadline)
 	}
 	if !strings.Contains(m.toast, "✓ codex is now 0.175.0") || m.updateNoticeLabel(100) != "" {
 		t.Fatalf("want a success toast and no notice, got %q / %q", m.toast, m.updateNoticeLabel(100))

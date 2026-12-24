@@ -181,15 +181,22 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 	q := strings.ToLower(strings.TrimSpace(args))
 	if q == "!" || q == "shell" || q == "cmd" {
 		st := m.activeShell()
-		if st == nil || strings.TrimSpace(st.Output) == "" {
+		var out string
+		if st != nil {
+			out = st.Output
+			if st.Running && st.term != nil {
+				out = st.term.Text() // what it printed so far
+			}
+		}
+		if strings.TrimSpace(out) == "" {
 			m.setToast("No shell output to copy (run !<cmd> first)")
 			return
 		}
-		if err := clipboardWriter(st.Output); err != nil {
+		if err := clipboardWriter(out); err != nil {
 			m.setErrorToast("Copy failed: " + err.Error())
 			return
 		}
-		m.setToast(fmt.Sprintf("Copied shell output (%d chars)", len(st.Output)))
+		m.setToast(fmt.Sprintf("Copied shell output (%d chars)", len(out)))
 		return
 	}
 	if q == "" {

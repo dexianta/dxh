@@ -435,6 +435,14 @@ type Model struct {
 	shellBoxEndY int
 	shellRunner  shellRunnerFunc
 
+	// lastBelowCard is the card most recently opened below the composer ("shell" or "btw"):
+	// it wins the slot when both are open. belowCardShown is the card the last frame drew.
+	lastBelowCard  string
+	belowCardShown string
+
+	// Per-session `/term` shells, alive until they exit or the session is killed
+	termByTask map[string]*liveShell
+
 	// Below-composer background task & subagent inspector drawer (`↓` from empty composer)
 	dockTopY         int
 	dockEndY         int
@@ -1030,6 +1038,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.resizeShells()
 		return m, nil
 
 	case remoteServerProbeMsg:
@@ -1789,6 +1798,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleShellResult(msg)
 		return m, recheck
 
+	case shellOutputMsg:
+		return m, m.handleShellOutput(msg)
+
+	case termDetachedMsg:
+		return m, m.handleTermDetached(msg)
+
+	case termExitedMsg:
+		m.handleTermExited(msg)
+		return m, nil
+
 	case harnessVersionsMsg:
 		m.handleHarnessVersions(msg)
 		return m, nil
@@ -2162,6 +2181,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+			// A click on a running !cmd card gives it the keyboard.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY && m.focusShellCard() {
+				return m, nil
+			}
 			// Direct single-click on any Markdown link (dxh-artifact://, https://, file paths) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
@@ -2181,8 +2204,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.dockScroll += 3
 				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
-				} else if m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
-					m.activeShell().Scroll = max(0, m.activeShell().Scroll-3)
+				} else if m.activeShell() != nil && m.activeShell().Visible && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					m.activeShell().ScrollBack += 3
 				} else if m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					m.activeBtw().Scroll = max(0, m.activeBtw().Scroll-3)
 				} else {
@@ -2193,8 +2216,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.dockScroll = max(0, m.dockScroll-3)
 				} else if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading && m.peerCardTopY >= 0 && msg.Y >= m.peerCardTopY && msg.Y <= m.peerCardEndY {
 					m.peerCard.Scroll += 3
-				} else if m.activeShell() != nil && m.activeShell().Visible && !m.activeShell().Running && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
-					m.activeShell().Scroll += 3
+				} else if m.activeShell() != nil && m.activeShell().Visible && m.shellBoxTopY >= 0 && msg.Y >= m.shellBoxTopY && msg.Y <= m.shellBoxEndY {
+					m.activeShell().ScrollBack = max(0, m.activeShell().ScrollBack-3)
 				} else if m.activeBtw() != nil && m.activeBtw().Visible && !m.activeBtw().Loading && m.btwBoxTopY >= 0 && msg.Y >= m.btwBoxTopY && msg.Y <= m.btwBoxEndY {
 					m.activeBtw().Scroll += 3
 				} else {
@@ -4042,6 +4065,11 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.returnToCatalog()
 	}
 
+	// A focused !cmd card takes every key, as a terminal would (Esc hands them back).
+	if handled, cmd := m.shellKey(msg); handled {
+		return m, cmd
+	}
+
 	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
 	if m.sidebarFocused {
 		if !m.sidebarActive() {
@@ -4268,17 +4296,24 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.cancelPendingHostSwitch(true) {
 			return m, nil
 		}
+		// Esc puts away the card you can see first.
+		switch m.belowCardShown {
+		case "shell":
+			m.dismissShellCard()
+			return m, nil
+		case "btw":
+			if st := m.activeBtw(); st != nil {
+				st.Visible = false
+			}
+			return m, nil
+		}
 		if m.peerCard != nil && m.peerCard.Visible {
 			m.peerCard.Visible = false
 			m.peerCardSeq++
 			return m, nil
 		}
 		if st := m.activeShell(); st != nil && st.Visible {
-			if st.Running && st.cancel != nil {
-				st.cancel()
-				m.setToast("Cancelled shell command")
-			}
-			st.Visible = false
+			m.dismissShellCard()
 			return m, nil
 		}
 		if st := m.activeBtw(); st != nil && st.Visible {
@@ -4292,8 +4327,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.peerCard.Scroll = max(0, m.peerCard.Scroll-3)
 			return m, nil
 		}
-		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
-			st.Scroll = max(0, st.Scroll-3)
+		if st := m.activeShell(); st != nil && st.Visible && m.belowCardShown == "shell" {
+			st.ScrollBack += 3
 			return m, nil
 		}
 		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
@@ -4306,8 +4341,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.peerCard.Scroll += 3
 			return m, nil
 		}
-		if st := m.activeShell(); st != nil && st.Visible && !st.Running {
-			st.Scroll += 3
+		if st := m.activeShell(); st != nil && st.Visible && m.belowCardShown == "shell" {
+			st.ScrollBack = max(0, st.ScrollBack-3)
 			return m, nil
 		}
 		if st := m.activeBtw(); st != nil && st.Visible && !st.Loading {
@@ -4955,6 +4990,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 				st.Visible = !st.Visible
 				if st.Visible {
 					m.hidePeerCard()
+					m.btwOpened()
 				}
 				return m, nil
 			}
@@ -5246,6 +5282,9 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 			return m, nil
 		}
 		return m, m.launchNativeCLI(m.activeTaskID)
+
+	case "term":
+		return m, m.openSessionTerm(snap)
 
 	case "cancel":
 		_ = m.mgr.CancelTurn(m.activeTaskID)
@@ -6311,6 +6350,7 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.mode = m.prevMode
 			return m, nil
 		}
+		m.stopSessionTerm(m.killTaskID)
 		if m.activeTaskID == m.killTaskID {
 			if snaps := m.mgr.SortedSnapshots(); len(snaps) > 0 {
 				m.activeTaskID = snaps[0].Task.ID
@@ -7896,13 +7936,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.peerCardTopY = -1
 	m.peerCardEndY = -1
 
-	var shellBoxLines []string
 	m.shellBoxTopY = -1
 	m.shellBoxEndY = -1
-	if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible {
-		maxShellBody := min(12, max(3, m.height/3))
-		shellBoxLines = renderShellBox(st, paneWidth, maxShellBody, spin)
-	}
 
 	var reloadBoxLines []string
 	if m.reloadConfirmPending {
@@ -7922,7 +7957,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	// Rows an inline panel or result card below the composer may use without pushing the header off-screen.
-	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(shellBoxLines) + len(queuedLines) + attachRows + 1 + len(composerLines) + 1
+	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(queuedLines) + attachRows + 1 + len(composerLines) + 1
 	m.dockPanelRowHits = nil
 	m.inlinePanelMaxRows = m.height - (aboveComposerRows + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
@@ -7941,6 +7976,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
+		} else if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible && (st.Focused || m.lastBelowCard != "btw" || !m.btwCardOpen()) {
+			availBelow := m.height - aboveComposerRows - 4
+			maxShellBody := max(2, min(m.shellBodyRows(), availBelow-1))
+			belowComposerLines = renderShellCard(st, paneWidth, maxShellBody, spin)
+			belowCardKind = "shell"
 		} else if m.peerCard != nil && m.peerCard.Visible {
 			availBelow := m.height - aboveComposerRows - 4
 			maxPeerBody := max(2, min(14, availBelow-2))
@@ -7948,18 +7988,19 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			belowCardKind = "peer"
 		} else if st := m.activeBtw(); st != nil && st.Visible {
 			availBelow := m.height - aboveComposerRows - 4
-			maxBtwBody := max(2, min(12, availBelow-6))
+			maxBtwBody := max(2, min(12, availBelow-3))
 			belowComposerLines = renderBtwBox(st, paneWidth, maxBtwBody, spin)
 			belowCardKind = "btw"
 		}
 	}
+	m.belowCardShown = belowCardKind
 
 	footer := m.renderChatFooter(snap, paneWidth, spin)
 	// Keep the 1-line status footer visible beneath persistent /peer and /btw cards too.
 	showFooter := len(belowComposerLines) == 0 || (belowCardKind != "" && m.height >= 14)
 	footerPadBottom := len(belowComposerLines) == 0 && m.height >= 12
 
-	// 2 (header + topDivider) + inputBox + reloadBox + shellBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
+	// 2 (header + topDivider) + inputBox + reloadBox + queued + attach + 1 (composerTopRule, which carries the toast) + composer + 1 (composerBottomRule) + belowComposer + subagents + footer (+ bottom padding)
 	fixedHeight := aboveComposerRows + len(belowComposerLines)
 	if showFooter {
 		fixedHeight++
@@ -7981,6 +8022,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			availDock = m.height - fixedHeight - 3 - 1
 		}
 		if availDock >= 1 {
+			if ls := m.sessionTerm(snap.Task.ID); ls != nil {
+				dockLines = append(dockLines, renderTermDockRow(ls, paneWidth))
+			}
 			hasSubagents := shouldShowSubagentsDock(snap.Subagents, childTasks)
 			hasBgTasks := len(snap.BgTasks) > 0
 			// Only fall back to the bottom composer dock on truly narrow terminals where the
@@ -8186,11 +8230,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if len(reloadBoxLines) > 0 {
 		out = append(out, reloadBoxLines...)
 	}
-	if len(shellBoxLines) > 0 {
-		m.shellBoxTopY = len(out)
-		out = append(out, shellBoxLines...)
-		m.shellBoxEndY = len(out) - 1
-	}
 	if len(queuedLines) > 0 {
 		out = append(out, queuedLines...)
 	}
@@ -8208,6 +8247,10 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.dockRowHits = nil
 	if len(belowComposerLines) > 0 {
 		switch belowCardKind {
+		case "shell":
+			m.shellBoxTopY = len(out)
+			out = append(out, belowComposerLines...)
+			m.shellBoxEndY = len(out) - 1
 		case "btw":
 			m.btwBoxTopY = len(out)
 			out = append(out, belowComposerLines...)
@@ -9229,7 +9272,7 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 }
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
-	composerCursor := m.mode == modeChat
+	composerCursor := m.mode == modeChat && !m.shellHasKeys()
 	isShellBang := len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
@@ -9619,6 +9662,13 @@ func (m *Model) requestQuit(keyLabel string) (tea.Model, tea.Cmd) {
 		if _, running, _ := m.mgr.Counts(); running > 0 {
 			msg = fmt.Sprintf("%s running — press %s again to quit and stop them", pluralize(running, "session", "sessions"), keyLabel)
 		}
+	}
+	if n := len(m.termByTask); n > 0 && !strings.Contains(msg, "running") {
+		them := "it"
+		if n > 1 {
+			them = "them"
+		}
+		msg = fmt.Sprintf("%s open — press %s again to quit and close %s", pluralize(n, "/term terminal", "/term terminals"), keyLabel, them)
 	}
 	m.setToastFor(msg, quitConfirmWindow)
 	return m, nil

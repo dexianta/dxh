@@ -314,6 +314,7 @@ var slashCommands = []slashCommand{
 	{Name: "thinking", Desc: "Toggle compact vs. full thinking prose", Details: "Shows full reasoning traces inline instead of a compact summary."},
 	{Name: "history", Desc: "Reload this chat's history from the native store (Ctrl+R; not /reload)", Details: "Re-syncs transcript events from disk without restarting dxh."},
 	{Name: "native", Desc: "Pop out to the native harness CLI (Ctrl+O)", Details: "Hands control to the underlying agy / codex / claude CLI in this terminal."},
+	{Name: "term", Desc: "A terminal for this session that keeps running (Ctrl+] back to the chat)", Details: "Your shell in this session's folder, full screen. Ctrl+] returns to the chat while it keeps running; /term goes back to it. Ends with the session."},
 	{Name: "cancel", Desc: "Cancel the currently running turn", Details: "Interrupts the active agent turn cleanly."},
 	{Name: "kill", Desc: "Kill & archive the current session", Details: "Stops any running process and removes this session from the active list."},
 	{

@@ -21,8 +21,6 @@ const (
 	// versions are probed each time; newest releases come from a cache refreshed every few hours.
 	harnessCheckDelay = 2 * time.Minute
 	harnessCheckEvery = time.Hour
-	// harnessUpdateTimeout: npm and brew downloads outlast the usual limit for a `!` command.
-	harnessUpdateTimeout = 10 * time.Minute
 )
 
 // HarnessUpdateChecker reports installed harness CLIs against their newest releases

@@ -166,7 +166,8 @@ func TestTrimmedFrameStillMapsRowsToTheirLines(t *testing.T) {
 		reply = append(reply, "Line "+string(rune('A'+i%26))+string(rune('a'+i/26))+" of the answer.")
 	}
 	trimmed := 0
-	for height := 20; height >= 12; height-- {
+	// The frameless /btw card is short, so the frame overflows only in small windows.
+	for height := 20; height >= 8; height-- {
 		m := selectChatModel(t, 100, height, "status?", strings.Join(reply, "\n"))
 		m.pixelArtOff = true
 		snap, _ := m.mgr.Snapshot(m.activeTaskID)

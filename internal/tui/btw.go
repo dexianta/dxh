@@ -7,7 +7,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
@@ -34,6 +33,20 @@ type btwResultMsg struct {
 	seq    int
 	answer string
 	err    error
+}
+
+// btwOpened makes the /btw card the one shown below the composer, ahead of a !cmd card,
+// which hands back the keyboard.
+func (m *Model) btwOpened() {
+	m.lastBelowCard = "btw"
+	if sh := m.activeShell(); sh != nil {
+		sh.Focused = false
+	}
+}
+
+func (m *Model) btwCardOpen() bool {
+	st := m.activeBtw()
+	return st != nil && st.Visible
 }
 
 func (m *Model) activeBtw() *btwState {
@@ -147,6 +160,7 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 		st.Harness = harness
 	}
 	m.hidePeerCard()
+	m.btwOpened()
 	m.btwByTask[snap.Task.ID] = st
 
 	prompt := buildBtwPrompt(snap, question)
@@ -333,6 +347,7 @@ func (m *Model) startSessionBriefCmd(snap manager.TaskSnapshot, focus string) te
 		st.Harness = harness
 	}
 	m.hidePeerCard()
+	m.btwOpened()
 	m.btwByTask[snap.Task.ID] = st
 
 	btwCwd := snap.Task.Cwd
@@ -377,8 +392,8 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	if st == nil || !st.Visible {
 		return nil
 	}
-	boxW := max(14, width-2)
-	innerW := max(10, boxW-2)
+	headW := max(12, width-2)
+	innerW := max(10, width-4)
 	if maxBodyLines < 2 {
 		maxBodyLines = 2
 	}
@@ -436,12 +451,9 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 		bodyLines = allLines
 	}
 
-	titleLeft := styleBrand.Render("❯ "+cmdLabel) + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
+	titleLeft := styleSectionHead.Render(cmdLabel) + styleDim.Render(" · ") + harnessStyle(st.Harness).Render(string(st.Harness))
 	if st.Connection != "" {
-		titleLeft = styleBrand.Render("❯ "+cmdLabel) + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
-	}
-	if lipgloss.Width(titleLeft) > innerW {
-		titleLeft = truncateDisplay(titleLeft, innerW)
+		titleLeft = styleSectionHead.Render(cmdLabel) + styleDim.Render(" · ") + styleText.Render(catalogInsightLine(st.Connection, 40))
 	}
 	var titleHint string
 	if st.Loading {
@@ -455,16 +467,10 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	} else {
 		titleHint = styleDim.Render("Esc dismiss · " + cmdLabel + " copy")
 	}
-	headerRow := titleLeft
-	if gap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleHint); gap >= 2 {
-		headerRow = titleLeft + strings.Repeat(" ", gap) + titleHint
-	} else if shortHint := styleDim.Render("Esc close"); innerW-lipgloss.Width(titleLeft)-lipgloss.Width(shortHint) >= 2 {
-		gap2 := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(shortHint)
-		headerRow = titleLeft + strings.Repeat(" ", gap2) + shortHint
-	}
+	headerRow := cardHeaderRow(titleLeft, []string{titleHint, styleDim.Render("Esc close")}, headW)
 
+	// No frame: a quiet title row, then the content indented under it.
 	var rows []string
-	rows = append(rows, headerRow)
 	if !isBrief || st.Question != "" {
 		prefix := "Q: "
 		if isBrief {
@@ -479,12 +485,14 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 			rows = append(rows, styleMuted.Render(ql))
 		}
 	}
-	rows = append(rows, styleDivider.Render(strings.Repeat("─", innerW)))
 	rows = append(rows, bodyLines...)
 	if scrollNote != "" {
 		rows = append(rows, styleDim.Render(truncateDisplay(scrollNote, innerW)))
 	}
-
-	box := styleBtwBox.Width(boxW).Render(strings.Join(rows, "\n"))
-	return strings.Split(box, "\n")
+	out := make([]string, 0, len(rows)+1)
+	out = append(out, " "+headerRow)
+	for _, r := range rows {
+		out = append(out, "   "+r)
+	}
+	return out
 }
