@@ -75,32 +75,38 @@ func newServerControl(owner controlOwner, srv *backend.Server, dbPath string, id
 
 // whenIdle arranges for the server to leave as k at its first moment with no work in flight,
 // refusing nothing meanwhile. A second request while one waits changes nothing.
-func (sc *serverControl) whenIdle(k leaveKind, forWhat string) {
+func (sc *serverControl) whenIdle(k leaveKind, forWhat string) { sc.arrangeWhenIdle(k, forWhat)() }
+
+// arrangeWhenIdle is whenIdle in two steps: the status says so at once, and the server starts
+// looking for the moment when the caller runs start. A control request runs it once its answer
+// is out, as an idle server would otherwise be gone before answering.
+func (sc *serverControl) arrangeWhenIdle(k leaveKind, forWhat string) (start func()) {
 	sc.mu.Lock()
+	defer sc.mu.Unlock()
 	if sc.pending != 0 {
-		sc.mu.Unlock()
-		return
+		return func() {}
 	}
 	sc.pending, sc.pendFor = k, forWhat
-	sc.mu.Unlock()
-	go func() {
-		tick := time.NewTicker(sc.poll)
-		defer tick.Stop()
-		for {
-			// The drain gate closes with the last check, so no turn starts on the way out. A stop
-			// or restart someone asked for leaves its own way: a restart pending here mustn't
-			// turn `dxh server stop` into one.
-			if !sc.requested() && sc.owner.DrainIfNoWork() == "" {
-				sc.askToLeave(k)
-				return
-			}
-			select {
-			case <-sc.quit:
-				return
-			case <-tick.C:
-			}
+	return func() { go sc.leaveWhenIdle(k) }
+}
+
+func (sc *serverControl) leaveWhenIdle(k leaveKind) {
+	tick := time.NewTicker(sc.poll)
+	defer tick.Stop()
+	for {
+		// The drain gate closes with the last check, so no turn starts on the way out. A stop
+		// or restart someone asked for leaves its own way: a restart pending here mustn't
+		// turn `dxh server stop` into one.
+		if !sc.requested() && sc.owner.DrainIfNoWork() == "" {
+			sc.askToLeave(k)
+			return
 		}
-	}()
+		select {
+		case <-sc.quit:
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // restartNow asks the server to restart immediately, pausing work in flight for automatic
@@ -191,9 +197,9 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 		kind, now, drain = leaveRestart, leaveRestartNow, manager.DrainRestarting
 		if req.WhenIdle {
 			sc.logf("asked to restart once its work is done")
-			sc.whenIdle(leaveRestart, "the dxh on disk")
+			start := sc.arrangeWhenIdle(leaveRestart, "the dxh on disk")
 			st := sc.status()
-			return backend.ControlEvent{Status: &st}, nil, nil
+			return backend.ControlEvent{Status: &st}, start, nil
 		}
 	case backend.ControlUpgrade:
 		// Never for an older dxh: the window that asks has already checked, so this guards
@@ -202,9 +208,9 @@ func (sc *serverControl) handle(ctx context.Context, req backend.ControlRequest,
 			return backend.ControlEvent{}, nil, fmt.Errorf("dxh %q isn't newer than this server's %s", req.Version, core.Version)
 		}
 		sc.logf("a window of dxh %s asked this server (%s) to leave for it once its work is done", req.Version, core.Version)
-		sc.whenIdle(leaveUpgrade, "dxh "+req.Version)
+		start := sc.arrangeWhenIdle(leaveUpgrade, "dxh "+req.Version)
 		st := sc.status()
-		return backend.ControlEvent{Status: &st}, nil, nil
+		return backend.ControlEvent{Status: &st}, start, nil
 	default:
 		return backend.ControlEvent{}, nil, fmt.Errorf("unknown control command %q", req.Command)
 	}

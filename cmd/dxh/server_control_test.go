@@ -307,10 +307,11 @@ func TestUpgradeWaitsForTheFirstIdleMoment(t *testing.T) {
 	if _, _, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlUpgrade, Version: "0.0.1"}, nil); err == nil {
 		t.Fatal("agreed to leave for an older dxh")
 	}
-	ev, _, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlUpgrade, Version: "99.0.0"}, nil)
-	if err != nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "dxh 99.0.0") {
+	ev, then, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlUpgrade, Version: "99.0.0"}, nil)
+	if err != nil || then == nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "dxh 99.0.0") {
 		t.Fatalf("upgrade: %+v, %v", ev.Status, err)
 	}
+	then()
 	time.Sleep(50 * time.Millisecond)
 	select {
 	case k := <-sc.leave:
@@ -390,9 +391,10 @@ func TestRestartWhenIdle(t *testing.T) {
 	sc.poll = 10 * time.Millisecond
 	defer close(sc.quit)
 	ev, then, err := sc.handle(context.Background(), backend.ControlRequest{Command: backend.ControlRestart, WhenIdle: true}, nil)
-	if err != nil || then != nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "restarts") {
+	if err != nil || then == nil || ev.Status == nil || !strings.Contains(ev.Status.Leaving, "restarts") {
 		t.Fatalf("restart when idle: %+v, %v", ev.Status, err)
 	}
+	then()
 	time.Sleep(50 * time.Millisecond)
 	if owner.Draining() != "" {
 		t.Fatal("refusing prompts while waiting")
@@ -410,6 +412,35 @@ func TestRestartWhenIdle(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("never restarted once idle")
+	}
+}
+
+// TestIdleServerAnswersBeforeItLeaves: asked by a newer window or an install, a server with
+// nothing going on leaves only once its answer is out, or the asker sees a dropped connection.
+func TestIdleServerAnswersBeforeItLeaves(t *testing.T) {
+	for _, req := range []backend.ControlRequest{
+		{Command: backend.ControlUpgrade, Version: "99.0.0"},
+		{Command: backend.ControlRestart, WhenIdle: true},
+	} {
+		sc := newServerControl(&drainOwner{}, nil, "/tmp/x/dxh.db", time.Minute, t.Logf)
+		sc.poll = 5 * time.Millisecond
+		t.Cleanup(func() { close(sc.quit) })
+		_, then, err := sc.handle(context.Background(), req, nil)
+		if err != nil || then == nil {
+			t.Fatalf("%s: then set %v, %v", req.Command, then != nil, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		select {
+		case k := <-sc.leave:
+			t.Fatalf("%s: left (%v) before its answer was out", req.Command, k)
+		default:
+		}
+		then()
+		select {
+		case <-sc.leave:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: never left", req.Command)
+		}
 	}
 }
 
