@@ -241,7 +241,7 @@ async function check(browser) {
   assert.deepEqual(sessionLabels.map(row => row.host).sort(), ['MacBook', 'Office Mac mini']);
   assert.ok(sessionLabels.every(row => row.stacked));
   assert.notEqual(sessionLabels[0].color, sessionLabels[1].color);
-  // Running stays alphabetical as output streams; Needs you and Recent sort newest first.
+  // Needs you comes first, then running, alphabetical as output streams, then newest first.
   const baseMs = Date.now();
   const rows = [
     ['z', 'Zulu', 'running', -60000], ['b', 'alpha', 'running', -30000], ['c', 'alpha', 'running', -10000],
@@ -250,19 +250,20 @@ async function check(browser) {
   ].map(([id, name, state, delta]) => ({
     ...hosts[0].sessions[0], id, task_id: id, name, state, updated_at: new Date(baseMs + delta).toISOString(),
   }));
-  const names = section => el(`[data-sec="${section}"] .sess-name`).allTextContents();
   for (const [i, order] of [rows, [...rows].reverse()].entries()) {
     const stamp = new Date(baseMs + (i + 1) * 10000).toISOString();
     updateSessions([...hosts[0].sessions, {...order[0], updated_at: stamp}, ...order.slice(1)]);
+    await el('.sess-name').getByText('Deploy').waitFor();
+    if (i === 0) await tap('.folder-more');
     await el(`.sess-item .sess-time[data-rel-ts="${stamp}"]`).waitFor();
-    assert.deepEqual(await names('waiting'), ['Deploy', 'backup']);
-    assert.deepEqual(await names('working'), ['alpha', 'alpha', 'Zulu']);
-    assert.deepEqual((await names('recent')).slice(0, 2), i === 0 ? ['Zoom', 'archive'] : ['archive', 'Zoom']);
-    const ids = await el('[data-sec="working"] .sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
-    assert.deepEqual(ids, ['b', 'c', 'z']);
+    const names = await el('.sess-name').allTextContents();
+    assert.deepEqual(names.slice(0, 5), ['Deploy', 'backup', 'alpha', 'alpha', 'Zulu']);
+    assert.deepEqual(names.slice(5, 7), i === 0 ? ['Zoom', 'archive'] : ['archive', 'Zoom']);
+    const ids = await el('.sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
+    assert.deepEqual(ids.slice(2, 5), ['b', 'c', 'z']);
   }
   updateSessions(hosts[0].sessions);
-  await el('[data-sec="working"]').waitFor({state: 'detached'});
+  await el('.sess-name').getByText('Zulu').waitFor({state: 'detached'});
   await tap('#btnBrowseCatalogHosts');
   await tap('[data-machine=machine2]');
   await page.getByText('Studio is offline.').waitFor();

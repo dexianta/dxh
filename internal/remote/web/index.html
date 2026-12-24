@@ -262,10 +262,6 @@ html.kb-compact .composer { padding-block: 4px; }
 .sub-harness.codex { color: var(--codex); }
 .sub-harness.claude { color: var(--claude); }
 .sess-state { display: inline-flex; align-items: center; flex-shrink: 0; }
-.sess-state.idle .idle-dot {
-  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-  border: 1.5px solid var(--dim);
-}
 .sess-state.needs_input, .sess-state.error {
   padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 700; line-height: 16px;
 }
@@ -434,7 +430,7 @@ html.kb-compact .composer { padding-block: 4px; }
   color: var(--accent);
 }
 .jump-bottom-btn .jump-dot { display: none; }
-.jump-bottom-btn.has-new .jump-dot { display: inline-block; }
+.jump-bottom-btn.has-new .jump-dot { display: inline-flex; }
 .sticky-q {
   position: absolute; top: 0; left: 0; right: 0; z-index: 16;
   display: flex; align-items: flex-start; gap: 6px;
@@ -760,30 +756,14 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .tool-group summary::-webkit-details-marker,
 .think-box summary::-webkit-details-marker { display: none; }
-.dot { position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.dot.ok { background: var(--green); }
-.dot.run { background: var(--accent); }
-.dot.run::after {
-  content: "";
-  position: absolute; inset: 0; border-radius: 50%;
-  background: var(--accent);
-  will-change: transform, opacity;
-  animation: live-ring 1.35s var(--ease-out) infinite;
-}
-.dot.err { background: var(--red); }
-.live-dot {
-  position: relative; display: inline-block; width: 7px; height: 7px;
-  border-radius: 50%; background: var(--accent); flex-shrink: 0;
-}
-.live-dot::after {
-  content: "";
-  position: absolute; inset: -1px; border-radius: 50%;
-  background: var(--accent);
-  will-change: transform, opacity;
-  animation: live-ring 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-.live-dot.amber { background: var(--amber); }
-.live-dot.amber::after { background: var(--amber); }
+/* Status is drawn on a 3×3 pixel grid: each state has its own shape, not just a colour. */
+.px-status { display: block; flex: none; width: 13px; height: 13px; fill: currentColor; color: var(--dim); }
+.px-status.running, .px-status.unread { color: var(--accent); }
+.px-status.needs_input { color: var(--amber); animation: px-breathe 1.8s ease-in-out infinite; }
+.px-status.error { color: var(--red); }
+.px-status.ok { color: var(--green); }
+.px-status .lo { opacity: .18; }
+.px-status .walk { animation: px-walk .96s linear infinite; }
 .sess-status {
   display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; flex-shrink: 0;
@@ -924,7 +904,7 @@ html.kb-compact .composer { padding-block: 4px; }
 .strip-dot.ok { color: var(--green); }
 .strip-dot.err { color: var(--red); }
 .strip-dot.muted { color: var(--dim); }
-.strip-dot.live { animation: pulse 1.6s ease-in-out infinite; }
+.strip-dot .px-status { width: 13px; height: 13px; color: inherit; }
 .strip-row-body {
   min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px;
 }
@@ -1300,52 +1280,6 @@ html.kb-compact .composer { padding-block: 4px; }
   border-radius: 9px; border: 1px solid var(--border);
   background: var(--bg); font-size: 14px; outline: none;
 }
-.folder-tabs {
-  display: flex; gap: 6px; padding: 0 12px 10px;
-  overflow-x: auto; -webkit-overflow-scrolling: touch;
-  border-bottom: 1px solid var(--border);
-  scrollbar-width: none;
-}
-.folder-tabs::-webkit-scrollbar { display: none; }
-.folder-pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 4px 10px; border-radius: 99px; flex-shrink: 0;
-  border: 1px solid var(--border); background: var(--bg);
-  color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.folder-pill.active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
-  border-color: var(--accent); color: var(--bright);
-}
-.folder-pill.pinned {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
-  color: var(--text);
-}
-.folder-pill.pinned.active {
-  border-color: var(--accent); color: var(--bright);
-}
-.folder-pill .pin-star {
-  display: inline-flex; align-items: center; color: var(--amber); font-size: 11px; line-height: 1;
-}
-.folder-pill .fc { font-size: 11px; opacity: 0.75; }
-.folder-pill-group {
-  display: inline-flex; align-items: stretch; flex-shrink: 0;
-  border-radius: 99px; overflow: hidden;
-  border: 1px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
-}
-.folder-pill-group .folder-pill {
-  border: none; border-radius: 0; background: transparent;
-  color: var(--bright); padding-right: 7px;
-}
-.folder-pill-pin {
-  display: inline-flex; align-items: center; justify-content: center;
-  border: none; border-left: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: transparent; color: var(--muted);
-  padding: 0 9px 0 7px; font-size: 12px; line-height: 1; cursor: pointer;
-}
-.folder-pill-pin.pinned { color: var(--amber); }
-.folder-pill-pin:active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .drawer-list {
   flex: 1; overflow-y: auto; padding: 8px;
   display: flex; flex-direction: column; gap: 6px;
@@ -1977,11 +1911,11 @@ label.ctl-row { cursor: pointer; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes live-ring {
-  0% { transform: scale(0.95); opacity: 0.65; }
-  75% { transform: scale(2.3); opacity: 0; }
-  100% { transform: scale(2.3); opacity: 0; }
+@keyframes px-walk {
+  0% { opacity: .18; } 1% { opacity: 1; } 13% { opacity: .8; } 26% { opacity: .52; }
+  40% { opacity: .3; } 55%, 100% { opacity: .18; }
 }
+@keyframes px-breathe { 50% { opacity: .72; } }
 @keyframes text-shimmer {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
@@ -2121,12 +2055,8 @@ label.ctl-row { cursor: pointer; }
 
   .drawer-tools input, .sheet input, .sheet textarea, .sheet select { font-size: 16px; }
   .drawer-tools input:focus { border-color: var(--accent); }
-  .folder-pill, .jump-bottom-btn, .banner-btn { min-height: 40px; }
+  .jump-bottom-btn, .banner-btn { min-height: 40px; }
   .banner-btn { padding-inline: 7px; }
-  .sess-name {
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-    white-space: normal; overflow-wrap: anywhere;
-  }
   .sess-item.active {
     background: color-mix(in srgb, var(--accent) 10%, var(--surface));
     border-color: transparent;
@@ -2148,7 +2078,7 @@ label.ctl-row { cursor: pointer; }
 }
 @media (prefers-reduced-motion: reduce) {
   .topbar.working::after,
-  .dot.run::after, .live-dot::after, .host-dot.connecting, .spinner,
+  .px-status, .px-status .walk, .host-dot.connecting, .spinner,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;
   }
@@ -2201,7 +2131,7 @@ label.ctl-row { cursor: pointer; }
 .drawer-tools { position: relative; flex: none; padding: 10px 12px; }
 .drawer-tools svg { position: absolute; left: 25px; color: var(--muted); pointer-events: none; }
 .drawer-tools input { border-radius: 12px; padding: 9px 10px 9px 38px; line-height: 22px; }
-#newMachineField[hidden], #folderTabs[hidden], #connectNewSection[hidden] { display: none; }
+#newMachineField[hidden], #connectNewSection[hidden] { display: none; }
 #machineFilters:not([hidden]) {
   display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column;
   overflow-y: auto; overscroll-behavior: contain; gap: 6px; padding: 10px 12px 14px;
@@ -2228,21 +2158,14 @@ label.ctl-row { cursor: pointer; }
 #catalogScope { margin: 12px 16px 4px; font-size: 24px; }
 #catalogScope { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bright); }
 #btnBrowseCatalogHosts { flex: none; min-height: 44px; }
-.drawer.choosing-host :is(.drawer-tools, #folderTabs, #sessList, #btnNewDrawer) { display: none; }
+.drawer.choosing-host :is(.drawer-tools, #sessList, #btnNewDrawer) { display: none; }
 #workspaceNotice {
   flex: none; margin: 8px 14px 0; color: var(--amber); font-size: 12px;
 }
-.folder-tabs { flex: none; padding-bottom: 8px; align-items: center; gap: 5px; }
-.folder-pill { border: 0; border-radius: 9px; background: transparent; gap: 6px; min-height: 38px; font-size: 12.5px; }
-.folder-pill .fc { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .85; }
-.folder-pill.active { color: var(--accent); }
-.folder-pill .fc.attention { color: var(--amber); opacity: 1; }
-.folder-pill .fc.unread, .folder-pill .fc.running { color: var(--accent); opacity: 1; }
-.folder-pill .fc:is(.attention,.unread,.running)::before { content: ""; display: inline-block; vertical-align: 2px; margin-right: 3px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .drawer-list { overscroll-behavior: contain; padding: 6px 8px 14px; gap: 4px; }
 .sess-sec-head { text-transform: uppercase; letter-spacing: .8px; padding: 10px 10px 4px; font-size: 10.5px; }
 .sess-sec-body { display: flex; flex-direction: column; gap: 3px; }
-.sess-item { min-width: 0; gap: 5px; padding: 11px; border-radius: 12px; }
+.sess-item { min-width: 0; gap: 2px; padding: 9px 10px; border-radius: 12px; }
 .sess-item:active { background: var(--surface-2); }
 .folder-result {
   width: 100%; min-width: 0; min-height: 44px; padding: 9px 11px;
@@ -2267,46 +2190,77 @@ label.ctl-row { cursor: pointer; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .folder-result-meta { flex: none; display: inline-flex; align-items: center; gap: 6px; }
-.folder-result .fc { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
-.folder-result .fc.attention { color: var(--amber); }
-.folder-result .fc.unread, .folder-result .fc.running { color: var(--accent); }
-.folder-result .fc:is(.attention,.unread,.running)::before {
-  content: ""; display: inline-block; vertical-align: 2px; margin-right: 4px;
-  width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+.folder-row {
+  position: sticky; top: -6px; z-index: 1; /* the open folder stays in reach while its sessions scroll */
+  width: 100%; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 12px;
+  background: var(--surface); color: var(--muted); text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 9px;
+}
+.folder-row:active { background: var(--surface-2); }
+.folder-row > svg, .folder-row-icon { flex: none; display: inline-flex; }
+.folder-row > svg { transition: transform 160ms var(--ease-out); }
+.folder-row[aria-expanded=true] > svg { transform: rotate(90deg); }
+.folder-row[aria-expanded=true] .folder-row-icon { color: var(--accent); }
+.folder-row-name {
+  min-width: 0; font-size: 15px; font-weight: 600; color: var(--bright);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.folder-row-pin { flex: none; display: inline-flex; color: var(--amber); }
+.folder-row-pin[hidden] { display: none; }
+.folder-badges { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.folder-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.45; white-space: nowrap;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.folder-badge.attention { color: var(--amber); background: color-mix(in srgb, var(--amber) 18%, transparent); }
+.folder-badge.running { padding-inline: 0; background: none; }
+.folder-count { flex: none; min-width: 18px; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.folder-kids { margin: 0 0 6px 16px; padding-left: 5px; border-left: 1px solid var(--border); }
+.folder-kids[hidden] { display: none; }
+.folder-empty { padding: 8px 12px; font-size: 13px; color: var(--muted); }
+.folder-empty[hidden], .folder-foot > [hidden] { display: none; }
+.folder-foot { display: flex; align-items: center; gap: 4px; }
+.folder-foot button {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 11px;
+  border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 550; cursor: pointer;
+}
+.folder-foot button:active { opacity: .7; }
+.folder-foot .folder-pin { margin-left: auto; color: var(--muted); }
+.folder-foot .folder-pin.pinned svg { color: var(--amber); }
+@media (max-width: 359px) {
+  .folder-badge + .folder-badge { display: none; }
 }
 .folder-result-go { font-size: 16px; line-height: 1; color: var(--dim); }
 @media (hover: hover) and (pointer: fine) {
-  .sess-item:hover, .folder-result:hover, #machineFilters button:hover, .host-row:hover { background: var(--bg); }
+  .sess-item:hover, .folder-row:hover, .folder-result:hover, #machineFilters button:hover, .host-row:hover { background: var(--bg); }
 }
-.sess-top { align-items: baseline; gap: 7px; }
+.sess-top { align-items: center; gap: 7px; }
 .sess-top.with-host {
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
-  grid-template-areas: ". host time" "status name name";
+  grid-template-columns: 13px minmax(0, 1fr) auto;
+  grid-template-areas: ". host time" "status name pill";
   row-gap: 2px;
 }
 .with-host .sess-status { grid-area: status; }
 .with-host .sess-name { grid-area: name; }
 .with-host .sess-time { grid-area: time; }
+.with-host .pill { grid-area: pill; justify-self: end; }
 .sess-host {
   grid-area: host; font-size: 12px; font-weight: 650;
   color: var(--host-color, var(--accent));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sess-name { min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.35; }
-.sess-status { width: 10px; height: 10px; align-self: flex-start; margin-top: 5px; }
-.sess-status[data-state=error] { color: var(--red); }
-.sess-status[data-state=idle]::before, .sess-status[data-state=unread]::before {
-  content: ""; display: block; width: 8px; height: 8px; box-sizing: border-box;
-  border-radius: 50%; border: 1.5px solid var(--dim);
-}
-.sess-status[data-state=unread]::before { background: var(--accent); border: 0; }
-.sess-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.sess-meta, .sess-snip { padding-left: 17px; }
+.sess-name { flex: 0 1 auto; min-width: 0; font-size: 14.5px; line-height: 1.35; }
+.sess-status { width: 13px; height: 13px; }
+.sess-time { flex: none; margin-left: auto; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.sess-meta, .sess-snip { padding-left: 20px; }
+.sess-meta[hidden] { display: none; }
 .sess-meta { font-size: 12px; min-width: 0; gap: 5px; }
 .sess-meta .project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sess-meta .pill { margin-left: auto; background: transparent; padding: 0; border: 0; font-size: 11.5px; }
-.sess-snip { font-size: 13px; overflow-wrap: anywhere; }
+.sess-top .pill { flex: none; background: transparent; padding: 0; border: 0; font-size: 11.5px; }
+.sess-snip { font-size: 13px; overflow-wrap: anywhere; -webkit-line-clamp: 1; }
+.sess-snip.attn { -webkit-line-clamp: 2; }
 .drawer-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 12px; font-size: 14px; color: var(--muted); text-align: center; overflow-wrap: anywhere; }
 .drawer-empty button { color: var(--accent); min-height: 44px; }
 @media (max-height: 560px) {
@@ -2320,9 +2274,6 @@ label.ctl-row { cursor: pointer; }
   .sess-sec-head { padding-top: 4px; }
   .sess-item { padding-block: 8px; }
   .folder-result { padding-block: 7px; min-height: 40px; }
-}
-@media (max-width: 375px) {
-  .folder-pill { padding-inline: 7px; }
 }
 /* Blur precedes the result click on touch devices. Keep the list in place
    until the keyboard actually closes and the viewport expands. */
@@ -2356,7 +2307,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v92';
+const PWA_VERSION = 'v93';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2452,7 +2403,7 @@ const mobileTheme = (() => {
           </div>
         </div>
         <div class="working-bar" id="workingBar" style="display:none">
-          <span class="spinner" aria-hidden="true"></span>
+          <span id="workIcon" aria-hidden="true"></span>
           <span class="shimmer-text" id="workVerb"></span>
           <span class="work-elapsed" id="workElapsed"></span>
           <span class="work-detail" id="workDetail"></span>
@@ -2460,7 +2411,7 @@ const mobileTheme = (() => {
         <div class="timeline-inner outbox" id="outbox" aria-live="polite"></div>
       </div>
       <button class="jump-bottom-btn" id="jumpBottomBtn" type="button">
-        <span class="live-dot jump-dot" aria-hidden="true"></span>
+        <span class="jump-dot" id="jumpDot" aria-hidden="true"></span>
         <span id="jumpBottomLabel">↓ Jump to bottom</span>
       </button>
     </div>
@@ -2552,14 +2503,13 @@ const mobileTheme = (() => {
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
       <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search folders or sessions">
     </div>
-    <div class="folder-tabs" id="folderTabs"></div>
     <div class="drawer-list" id="sessList"></div>
     <div class="drawer-foot">
       <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
       <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
       <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
       <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
-      <button class="drawer-foot-btn" id="btnSwitchHost" aria-controls="connectSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg> Manage hosts</button>
+      <button class="drawer-foot-btn" id="btnSwitchHost" aria-controls="connectSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg><span id="switchHostLabel">Hosts</span></button>
       <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
       <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
     </div>
@@ -3242,6 +3192,7 @@ const mobileTheme = (() => {
     const choosing = multi && drawerHostLevel;
     bar.hidden = !choosing;
     elDrawer.classList.toggle('choosing-host', choosing);
+    $('switchHostLabel').textContent = choosing ? 'Manage hosts' : 'Hosts'; // that page is titled Hosts already
     elDrawer.classList.toggle('catalog-host-sessions', multi && !choosing);
     // One host's sessions: its folder tabs, as with a single host; the foot keeps only New
     // session (the rest act on the connected host, not the one browsed).
@@ -3338,6 +3289,8 @@ const mobileTheme = (() => {
       state.selectedFolder = '';
       state.keepEmptyFolder = '';
       state.drawerFolderOrder = null;
+      state.foldersClosed = false;
+      state.folderShowAll = '';
       $('sessFilter').value = '';
       catalogScroll = 0;
     }
@@ -3609,6 +3562,8 @@ const mobileTheme = (() => {
     pendingSelectTaskId: initialView.taskId,
     selectedFolder: initialView.folder,
     keepEmptyFolder: '',
+    foldersClosed: false, // the open folder was closed by hand
+    folderShowAll: '',
     drawerFolderOrder: null,
     pendingKillIds: new Map(),
     pendingServerRestart: null,
@@ -3631,7 +3586,6 @@ const mobileTheme = (() => {
     findIdx: -1,
     renderedInputKey: '',
     renderedSessionsSig: '',
-    renderedFolderTabsSig: '',
     renderedDrawerMode: '',
     manualUnreadTaskId: '',
     lastSentSeenKey: '',
@@ -3662,6 +3616,26 @@ const mobileTheme = (() => {
   };
 
   const $ = id => document.getElementById(id);
+  const pxCell = (c, r, attrs = '') => `<rect x="${c * 4 + 1}" y="${r * 4 + 1}" width="3" height="3"${attrs}/>`;
+  const PX_SHAPES = {
+    // One light walks around the edge.
+    running: pxCell(1, 1, ' class="lo"') + [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]]
+      .map(([c, r], i) => pxCell(c, r, ` class="walk" style="animation-delay:${(i * 0.12 - 0.96).toFixed(2)}s"`)).join(''),
+    needs_input: '<path fill-rule="evenodd" d="M1 1h11v11H1zM5 3v4h3V3zM5 8v2h3V8z"/>',
+    unread: pxCell(1, 0) + pxCell(0, 1) + pxCell(1, 1) + pxCell(2, 1) + pxCell(1, 2),
+    error: pxCell(0, 0) + pxCell(2, 0) + pxCell(1, 1) + pxCell(0, 2) + pxCell(2, 2),
+    idle: pxCell(1, 1),
+    ok: pxCell(1, 1),
+  };
+  function statusIcon(status) {
+    const kind = PX_SHAPES[status] ? status : 'idle';
+    return `<svg class="px-status ${kind}" viewBox="0 0 13 13" shape-rendering="crispEdges" aria-hidden="true">${PX_SHAPES[kind]}</svg>`;
+  }
+  // Every light walks to the same clock, so redrawing part of the page never makes one jump.
+  document.addEventListener('animationstart', ev => {
+    if (!/^px-/.test(ev.animationName) || !ev.target.getAnimations) return;
+    for (const a of ev.target.getAnimations()) if (a.startTime !== 0) a.startTime = 0;
+  });
   const elTimeline = $('timeline');
   const elTimelineInner = $('timelineInner');
   const elLoadEarlierBar = $('loadEarlierBar');
@@ -4572,7 +4546,6 @@ const mobileTheme = (() => {
     state.renderedTurnSigs = [];
     state.renderedInputKey = '';
     state.renderedSessionsSig = '';
-    state.renderedFolderTabsSig = '';
     state.renderedDrawerMode = '';
     state.renderedNotesSig = '';
     state.userScrolledUp = false;
@@ -5765,7 +5738,7 @@ const mobileTheme = (() => {
         i--;
         const anyRun = burst.some(x => x.tool && (x.tool.status === 'running' || x.tool.status === 'pending'));
         const anyErr = burst.some(x => x.tool && x.tool.status === 'failed');
-        const dotCls = anyRun ? 'run' : (anyErr ? 'err' : 'ok');
+        const dotCls = anyRun ? 'running' : (anyErr ? 'error' : 'ok');
         const label = burst.length === 1 && burst[0].tool
           ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
           : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`);
@@ -5778,7 +5751,7 @@ const mobileTheme = (() => {
         blocks.push({
           key: `tool:${startIdx}`,
           sig: JSON.stringify([dotCls, label, rows]),
-          html: `<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary><span class="dot ${dotCls}"></span><span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`,
+          html: `<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary>${statusIcon(dotCls)}<span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`,
         });
       } else if (it.kind === 'thinking') {
         const dk = `${t.id}:t${ti}:th${i}`;
@@ -5893,6 +5866,9 @@ const mobileTheme = (() => {
       }
     });
   }
+
+  $('workIcon').innerHTML = statusIcon('running');
+  $('jumpDot').innerHTML = statusIcon('running');
 
   function renderWorkingBar() {
     const t = state.task;
@@ -6483,7 +6459,7 @@ const mobileTheme = (() => {
     if (sEl.dataset.state !== effState) {
       sEl.dataset.state = effState;
       if (effState === 'running') {
-        sEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
+        sEl.innerHTML = statusIcon('running');
         sEl.title = 'Running';
       } else if (effState === 'needs_input') {
         sEl.textContent = '▲ Needs you';
@@ -6492,7 +6468,7 @@ const mobileTheme = (() => {
         sEl.textContent = '✕ error';
         sEl.title = '';
       } else {
-        sEl.innerHTML = '<span class="idle-dot" aria-hidden="true"></span>';
+        sEl.innerHTML = statusIcon('idle');
         sEl.title = 'Idle';
       }
       sEl.setAttribute('aria-label', effState === 'needs_input' ? 'Needs you' : effState);
@@ -6590,7 +6566,7 @@ const mobileTheme = (() => {
               const age = relTime(s.updated_at);
               let dotCls = 'muted', dotGlyph = '○', rowCls = 'strip-row done';
               if (active) {
-                dotCls = 'sub live'; dotGlyph = '●'; rowCls = 'strip-row';
+                dotCls = 'sub'; dotGlyph = statusIcon('running'); rowCls = 'strip-row';
               } else if (s.status === 'done' || s.status === 'completed') {
                 dotCls = 'ok'; dotGlyph = '✓';
               } else if (s.status === 'error' || s.status === 'failed') {
@@ -6614,7 +6590,7 @@ const mobileTheme = (() => {
               const showCmd = cmd && cmd !== title;
               const age = relTime(bt.updated_at);
               return `<div class="strip-row">` +
-                `<span class="strip-dot bg live" aria-hidden="true">●</span>` +
+                `<span class="strip-dot bg" aria-hidden="true">${statusIcon('running')}</span>` +
                 `<div class="strip-row-body">` +
                   `<div class="strip-row-head"><span class="strip-row-title">${esc(title)}</span>${age ? `<span class="strip-row-age">${esc(age)}</span>` : ''}</div>` +
                   (showCmd ? `<div class="strip-row-sub mono">${esc(cmd)}</div>` : '') +
@@ -6628,7 +6604,7 @@ const mobileTheme = (() => {
               if (sp.status === 'done' || sp.status === 'completed') {
                 dotCls = 'ok'; dotGlyph = '✓'; rowCls = 'strip-row done';
               } else if (sp.status === 'in_progress') {
-                dotCls = 'step-run live'; dotGlyph = '●';
+                dotCls = 'step-run'; dotGlyph = statusIcon('running');
               } else if (sp.status === 'failed' || sp.status === 'error') {
                 dotCls = 'err'; dotGlyph = '✕';
               } else if (sp.status === 'skipped') {
@@ -6892,13 +6868,14 @@ const mobileTheme = (() => {
   }
 
   const REMOTE_FORKS_TAB = '__remote_forks__';
+  const OTHER_FOLDER = '__other__'; // sessions without a folder
 
   // Mirror desktop Catalog's projectRootForTab so ephemeral git worktrees & Codex scratch dirs
   // roll into their logical project root pill (matching desktop's pinned folders 1:1).
   function projectRootForCwd(cwd) {
     const dir = normFolderCwd(cwd);
     if (!dir) return '';
-    if (dir === REMOTE_FORKS_TAB) return REMOTE_FORKS_TAB;
+    if (dir === REMOTE_FORKS_TAB || dir === OTHER_FOLDER) return dir;
     const claudeIdx = dir.indexOf('/.claude/worktrees');
     if (claudeIdx > 0) return normFolderCwd(dir.slice(0, claudeIdx));
     const dxhIdx = dir.indexOf('/.dxh/worktrees');
@@ -6923,7 +6900,7 @@ const mobileTheme = (() => {
 
   function folderBaseLabel(cwd) {
     const norm = projectRootForCwd(cwd);
-    if (!norm) return '(other)';
+    if (!norm || norm === OTHER_FOLDER) return '(other)';
     if (norm === REMOTE_FORKS_TAB) return '⑂ Remote';
     if (norm === '/' || norm === '~') return norm;
     const idx = norm.lastIndexOf('/');
@@ -7295,8 +7272,8 @@ const mobileTheme = (() => {
       el.type = 'button';
       el.className = 'sess-item';
       el.innerHTML =
-        '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"></span><span class="sess-time"></span></div>' +
-        '<div class="sess-meta"><span class="project"></span><span class="pill"></span></div>' +
+        '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"></span><span class="pill"></span><span class="sess-time"></span></div>' +
+        '<div class="sess-meta"><span class="project"></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       bindSessionItemGestures(el);
     }
@@ -7310,13 +7287,7 @@ const mobileTheme = (() => {
     const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (isWorkingSession(s) ? 'running' : (s.state || 'idle')));
     if (stEl.dataset.state !== stKey) {
       stEl.dataset.state = stKey;
-      if (stKey === 'running') {
-        stEl.innerHTML = '<span class="live-dot" aria-hidden="true"></span>';
-      } else if (stKey === 'needs_input') {
-        stEl.innerHTML = '<span class="live-dot amber" aria-hidden="true"></span>';
-      } else {
-        stEl.textContent = stKey === 'error' ? '✕' : '';
-      }
+      stEl.innerHTML = statusIcon(stKey);
     }
     const selected = el.classList.contains('active');
     el.setAttribute('aria-current', selected ? 'true' : 'false');
@@ -7335,14 +7306,14 @@ const mobileTheme = (() => {
     if (pillEl.className !== pillCls) pillEl.className = pillCls;
 
     const host = el.querySelector('.sess-host');
-    host.hidden = !s.machineName || (!!machineFilter && !s.hostOffline);
+    host.hidden = !s.machineName || ((!!machineFilter || availableHosts().length < 2) && !s.hostOffline);
     host.parentElement.classList.toggle('with-host', !host.hidden);
     host.textContent = [s.machineName, s.hostOffline ? 'Offline' : ''].filter(Boolean).join(' · ');
     host.style.setProperty('--host-color', sessionHostColor(s.machine || ''));
     const project = el.querySelector('.project');
     const folder = hideFolder ? '' : (s.folder || s.cwd || '');
     project.textContent = folder;
-    project.hidden = !folder;
+    project.parentElement.hidden = !folder;
     const snipEl = el.querySelector('.sess-snip');
     const isGenericAct = a => {
       const low = String(a || '').trim().toLowerCase();
@@ -7408,23 +7379,18 @@ const mobileTheme = (() => {
     });
   }
 
+  const PIN_ICON_FILLED = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  const PIN_ICON_OUTLINE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
   const FOLDER_RESULT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>';
 
   function selectSearchFolder(cwd) {
-    state.selectedFolder = projectRootForCwd(cwd || '');
-    state.keepEmptyFolder = state.selectedFolder;
+    openFolder(cwd);
     const filter = $('sessFilter');
     if (filter.value) filter.value = '';
     if (document.activeElement === filter) filter.blur();
     elDrawer.classList.remove('searching');
-    saveCurrentViewState();
     renderSessions();
-    const listEl = $('sessList');
-    if (listEl) listEl.scrollTop = 0;
-    requestAnimationFrame(() => {
-      const pill = $('folderTabs')?.querySelector('.folder-pill.active');
-      pill?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
-    });
+    revealFolder(state.selectedFolder);
   }
 
   function syncFolderResultButton(el, f, isActive) {
@@ -7435,16 +7401,14 @@ const mobileTheme = (() => {
       el.innerHTML =
         '<span class="folder-result-icon" aria-hidden="true">' + FOLDER_RESULT_ICON + '</span>' +
         '<span class="folder-result-main"><span class="folder-result-title"><span class="folder-result-name"></span><span class="folder-result-pin" aria-hidden="true" hidden>' + PIN_ICON_FILLED + '</span></span><span class="folder-result-path"></span></span>' +
-        '<span class="folder-result-meta"><span class="fc"></span><span class="folder-result-go" aria-hidden="true">›</span></span>';
+        '<span class="folder-result-meta"><span class="folder-badges"></span><span class="folder-count"></span><span class="folder-result-go" aria-hidden="true">›</span></span>';
       el.onclick = () => selectSearchFolder(el.dataset.folderRes || '');
     }
     el.dataset.folderRes = f.cwd;
     el.className = 'folder-result' + (isActive ? ' active' : '');
-    const activity = f.attn ? 'attention' : f.unread ? 'unread' : f.running ? 'running' : 'plain';
-    const detail = f.attn ? ', ' + f.attn + ' need input' : f.unread ? ', ' + f.unread + ' unread' : f.running ? ', ' + f.running + ' running' : '';
     const pathText = compactFolderPath(f.cwd);
     el.title = f.cwd === REMOTE_FORKS_TAB ? 'Remote worktrees' : f.cwd;
-    el.setAttribute('aria-label', `${f.name}, folder, ${f.count}${detail}`);
+    el.setAttribute('aria-label', folderAriaLabel(f));
     const nameEl = el.querySelector('.folder-result-name');
     if (nameEl.textContent !== f.name) nameEl.textContent = f.name;
     const pinEl = el.querySelector('.folder-result-pin');
@@ -7453,11 +7417,7 @@ const mobileTheme = (() => {
     const showPath = !!pathText && pathText !== f.name;
     pathEl.hidden = !showPath;
     if (showPath && pathEl.textContent !== pathText) pathEl.textContent = pathText;
-    const fcEl = el.querySelector('.fc');
-    const fcCls = 'fc ' + activity;
-    if (fcEl.className !== fcCls) fcEl.className = fcCls;
-    const countStr = String(f.count);
-    if (fcEl.textContent !== countStr) fcEl.textContent = countStr;
+    syncFolderBadges(el, f);
     return el;
   }
 
@@ -7477,73 +7437,18 @@ const mobileTheme = (() => {
     });
   }
 
-  function makeFolderPillButton(cwd, name, count, activity, isActive, isPinned, detail) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.dataset.folder = cwd;
-    btn.onclick = () => {
-      state.selectedFolder = projectRootForCwd(btn.dataset.folder || '');
-      state.keepEmptyFolder = state.selectedFolder;
-      const filter = $('sessFilter');
-      if (filter.value) {
-        filter.value = '';
-        if (document.activeElement === filter) filter.blur();
-        elDrawer.classList.remove('searching');
-      }
-      saveCurrentViewState();
-      renderSessions();
-    };
-    syncFolderPillButton(btn, cwd, name, count, activity, isActive, isPinned, detail);
-    return btn;
-  }
-
-  function syncFolderPillButton(btn, cwd, name, count, activity, isActive, isPinned, detail) {
-    btn.dataset.folder = cwd;
-    btn.className = 'folder-pill' + (isActive ? ' active' : '') + (isPinned ? ' pinned' : '');
-    if (cwd) {
-      btn.title = cwd;
-      btn.setAttribute('aria-label', `${name}, ${count}${detail}`);
-    } else {
-      btn.removeAttribute('title');
-      btn.removeAttribute('aria-label');
-    }
-    const showStar = isPinned && !isActive;
-    let starEl = btn.querySelector('.pin-star');
-    if (showStar && !starEl) {
-      starEl = document.createElement('span');
-      starEl.className = 'pin-star';
-      starEl.setAttribute('aria-hidden', 'true');
-      starEl.innerHTML = PIN_ICON_FILLED;
-      btn.insertBefore(starEl, btn.firstChild);
-    } else if (!showStar && starEl) {
-      starEl.remove();
-    }
-    let labelEl = btn.querySelector('.fl');
-    if (!labelEl) {
-      labelEl = document.createElement('span');
-      labelEl.className = 'fl';
-      btn.appendChild(labelEl);
-    }
-    if (labelEl.textContent !== name) labelEl.textContent = name;
-    let fcEl = btn.querySelector('.fc');
-    if (!fcEl) {
-      fcEl = document.createElement('span');
-      btn.appendChild(fcEl);
-    }
-    const fcCls = activity ? ('fc ' + activity) : 'fc';
-    if (fcEl.className !== fcCls) fcEl.className = fcCls;
-    const countStr = String(count);
-    if (fcEl.textContent !== countStr) fcEl.textContent = countStr;
-  }
-
-  const PIN_ICON_FILLED = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
-  const PIN_ICON_OUTLINE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
-
-  function renderFolderTabs(sessions, searching) {
-    const tabsEl = $('folderTabs');
+  // The folders to list, with the open one checked: pinned first, then the most active.
+  function listFolders(sessions) {
     // Pins are the connected host's: none on another host's folders.
     const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
     const folders = folderSummaryStats(sessions, canPin);
+    for (const f of folders) f.cwd = f.cwd || OTHER_FOLDER;
+    if (!state.selectedFolder && !state.foldersClosed) {
+      // Start with the folder of the session on screen open.
+      const cur = sessions.find(x => x.task_id && x.task_id === state.selectedTaskId && (!x.machine || x.machine === tunnelId));
+      if (cur) state.selectedFolder = folderKey(cur);
+      else if (folders.length === 1) state.selectedFolder = folders[0].cwd;
+    }
     const selFolder = projectRootForCwd(state.selectedFolder);
     if (selFolder && !folders.some(f => f.cwd === selFolder)) {
       const keepActive = elDrawer.classList.contains('open') || (state.keepEmptyFolder && state.keepEmptyFolder === selFolder);
@@ -7570,7 +7475,7 @@ const mobileTheme = (() => {
     }
 
     // Keep unpinned folder order steady while the drawer stays open so killing or
-    // marking sessions seen never makes the active folder tab jump horizontally.
+    // marking sessions seen never makes a folder jump away under the finger.
     if (elDrawer.classList.contains('open')) {
       if (!state.drawerFolderOrder) {
         state.drawerFolderOrder = new Map(folders.map((f, i) => [f.cwd, i]));
@@ -7591,93 +7496,124 @@ const mobileTheme = (() => {
       }
     }
 
-    tabsEl.hidden = !!searching || !folders.length || (!canPin && folders.length === 1 && !state.selectedFolder);
-    const tabSig = JSON.stringify([canPin, state.selectedFolder, state.pinnedFolders, sessions.length, folders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned])]);
-    if (tabSig === state.renderedFolderTabsSig) return;
-    state.renderedFolderTabsSig = tabSig;
+    return { folders, canPin };
+  }
 
-    const specs = [
-      { key: '', mode: 'all', name: 'All folders', count: sessions.length, activity: '', isActive: state.selectedFolder === '', isPinned: false, detail: '' },
-      ...folders.map(f => {
-        const activity = f.attn ? 'attention' : f.unread ? 'unread' : f.running ? 'running' : 'plain';
-        const detail = f.attn ? ', ' + f.attn + ' need input' : f.unread ? ', ' + f.unread + ' unread' : f.running ? ', ' + f.running + ' running' : '';
-        const isActive = state.selectedFolder === f.cwd;
-        const mode = (canPin && isActive && f.cwd && f.cwd !== REMOTE_FORKS_TAB) ? 'group' : 'pill';
-        return { key: f.cwd, mode, name: f.name, count: f.count, activity, isActive, isPinned: f.pinned, detail };
-      }),
-    ];
+  function folderKey(s) { return sessionProjectRoot(s) || OTHER_FOLDER; }
 
-    const existing = new Map();
-    Array.from(tabsEl.children).forEach(ch => {
-      if (ch.dataset && 'tabKey' in ch.dataset) existing.set(ch.dataset.tabKey, ch);
-    });
-    const wanted = new Set(specs.map(s => s.key));
-    Array.from(tabsEl.children).forEach(ch => {
-      if (!ch.dataset || !wanted.has(ch.dataset.tabKey)) ch.remove();
-    });
+  // What is going on in a folder, in words, the most pressing two.
+  function folderNews(f) {
+    const news = [];
+    if (f.attn) news.push(['attention', f.attn === 1 ? '1 needs you' : f.attn + ' need you']);
+    if (f.unread) news.push(['unread', f.unread + ' new']);
+    if (f.running) news.push(['running', f.running + ' running']);
+    return news.slice(0, 2);
+  }
+  function folderAriaLabel(f) {
+    return [f.name + ' folder', f.count + (f.count === 1 ? ' session' : ' sessions'), ...folderNews(f).map(n => n[1])].join(', ');
+  }
+  function syncFolderBadges(el, f) {
+    const news = folderNews(f);
+    const badges = el.querySelector('.folder-badges');
+    const sig = JSON.stringify(news);
+    if (badges.dataset.sig !== sig) {
+      badges.dataset.sig = sig;
+      badges.innerHTML = news.map(([kind, text]) =>
+        `<span class="folder-badge ${kind}">${kind === 'running' ? statusIcon('running') : ''}${text}</span>`).join('');
+    }
+    el.querySelector('.folder-count').textContent = f.count;
+  }
 
-    specs.forEach((sp, idx) => {
-      let node = existing.get(sp.key);
-      if (node && node.dataset.tabMode !== sp.mode) {
-        node.remove();
-        node = null;
-      }
-      if (!node) {
-        if (sp.mode === 'group') {
-          node = document.createElement('div');
-          node.className = 'folder-pill-group';
-          const pill = makeFolderPillButton(sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
-          const pinBtn = document.createElement('button');
-          pinBtn.type = 'button';
-          pinBtn.className = 'folder-pill-pin' + (sp.isPinned ? ' pinned' : '');
-          pinBtn.dataset.pinFolder = sp.key;
-          const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
-          pinBtn.title = pinLabel;
-          pinBtn.setAttribute('aria-label', pinLabel);
-          pinBtn.innerHTML = sp.isPinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE;
-          pinBtn.onclick = ev => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            toggleFolderPin(pinBtn.dataset.pinFolder || '');
-          };
-          node.append(pill, pinBtn);
-        } else {
-          node = makeFolderPillButton(sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
-        }
-        node.dataset.tabKey = sp.key;
-        node.dataset.tabMode = sp.mode;
-      } else if (sp.mode === 'group') {
-        const pill = node.querySelector('.folder-pill');
-        if (pill) syncFolderPillButton(pill, sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
-        const pinBtn = node.querySelector('.folder-pill-pin');
-        if (pinBtn) {
-          pinBtn.dataset.pinFolder = sp.key;
-          pinBtn.className = 'folder-pill-pin' + (sp.isPinned ? ' pinned' : '');
-          const pinLabel = sp.isPinned ? 'Unpin folder' : 'Pin folder';
-          pinBtn.title = pinLabel;
-          pinBtn.setAttribute('aria-label', pinLabel);
-          pinBtn.innerHTML = sp.isPinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE;
-        }
-      } else {
-        syncFolderPillButton(node, sp.key, sp.name, sp.count, sp.activity, sp.isActive, sp.isPinned, sp.detail);
-      }
-      const cur = tabsEl.children[idx];
-      if (cur !== node) tabsEl.insertBefore(node, cur || null);
-    });
+  const FOLDER_ROWS = 5;
+  const FOLDER_CHEVRON = '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>';
+
+  function openFolder(cwd) {
+    state.selectedFolder = projectRootForCwd(cwd || '');
+    state.keepEmptyFolder = state.selectedFolder;
+    state.foldersClosed = !state.selectedFolder;
+    state.folderShowAll = '';
+    saveCurrentViewState();
+  }
+
+  // Opening a folder closes the one before, which may be above it: keep the tapped row under
+  // the finger, then bring in as many of its sessions as fit.
+  function toggleFolder(section) {
+    const listEl = $('sessList');
+    const top = section.getBoundingClientRect().top;
+    openFolder(state.selectedFolder === section.dataset.sec ? '' : section.dataset.sec);
+    renderSessions();
+    listEl.scrollTop += section.getBoundingClientRect().top - top;
+    revealFolder(state.selectedFolder);
+  }
+  function revealFolder(cwd) {
+    const listEl = $('sessList');
+    const section = cwd && Array.from(listEl.children).find(el => el.dataset.sec === cwd);
+    if (!section) return;
+    const list = listEl.getBoundingClientRect();
+    const box = section.getBoundingClientRect();
+    if (box.top < list.top) listEl.scrollTop += box.top - list.top;
+    else if (box.bottom > list.bottom) listEl.scrollTop += Math.min(box.bottom - list.bottom, box.top - list.top);
+  }
+
+  function syncFolderSection(section, f, rows, canPin) {
+    if (!section) {
+      section = document.createElement('section');
+      section.dataset.sec = f.cwd;
+      section.innerHTML = '<button type="button" class="folder-row">' + FOLDER_CHEVRON +
+        '<span class="folder-row-icon" aria-hidden="true">' + FOLDER_RESULT_ICON + '</span><span class="folder-row-name"></span>' +
+        '<span class="folder-row-pin" aria-hidden="true">' + PIN_ICON_FILLED + '</span><span class="folder-badges"></span><span class="folder-count"></span></button>' +
+        '<div class="folder-kids"><div class="sess-sec-body"></div><div class="folder-empty">No sessions here yet</div>' +
+        '<div class="folder-foot"><button type="button" class="folder-more"></button><button type="button" class="folder-new">New session</button><button type="button" class="folder-pin"></button></div></div>';
+      section.querySelector('.folder-row').onclick = () => toggleFolder(section);
+      section.querySelector('.folder-more').onclick = () => {
+        state.folderShowAll = state.folderShowAll === section.dataset.sec ? '' : section.dataset.sec;
+        renderSessions();
+      };
+      section.querySelector('.folder-new').onclick = () => openNewSheet(section.dataset.sec);
+      section.querySelector('.folder-pin').onclick = () => toggleFolderPin(section.dataset.sec);
+    }
+    const special = f.cwd === REMOTE_FORKS_TAB || f.cwd === OTHER_FOLDER;
+    const open = f.cwd === state.selectedFolder;
+    const head = section.querySelector('.folder-row');
+    head.setAttribute('aria-expanded', String(open));
+    head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : ''));
+    head.title = special ? '' : f.cwd;
+    section.querySelector('.folder-row-name').textContent = f.name;
+    section.querySelector('.folder-row-pin').hidden = !f.pinned;
+    syncFolderBadges(head, f);
+    const kids = section.querySelector('.folder-kids');
+    kids.hidden = !open;
+    const all = state.folderShowAll === f.cwd;
+    let shown = [];
+    if (open) {
+      // Whatever needs you or is running always shows, and so does the session on screen.
+      const busy = rows.filter(x => isYourTurnSession(x) || isWorkingSession(x)).length;
+      shown = all ? rows : rows.filter((x, i) => i < Math.max(FOLDER_ROWS, busy) || (x.task_id && x.task_id === state.selectedTaskId));
+      if (rows.length - shown.length === 1) shown = rows;
+    }
+    patchSessionList(section.querySelector('.sess-sec-body'), shown, true);
+    if (!open) return section;
+    section.querySelector('.folder-empty').hidden = rows.length > 0;
+    const more = section.querySelector('.folder-more');
+    more.hidden = rows.length === shown.length && !all;
+    more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
+    section.querySelector('.folder-new').hidden = rows.length > 0 || special;
+    const pin = section.querySelector('.folder-pin');
+    pin.hidden = !canPin || special;
+    pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : 'Pin folder');
+    return section;
   }
 
   function renderSessions() {
-    // Always keep folder tabs & badges fresh first (and validate selectedFolder before filtering).
     if (renderMachines()) return;
     const sessions = workspaceSessions(machineFilter);
     const rawQ = ($('sessFilter').value || '').trim();
     const q = rawQ.toLowerCase();
-    renderFolderTabs(sessions, !!q);
+    const { folders, canPin } = listFolders(sessions);
     const selFolder = projectRootForCwd(state.selectedFolder);
-    const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
     const matchedFolders = q ? matchFoldersForSearch(sessions, q, canPin) : [];
     const list = sessions.filter(s => {
-      if (!q && selFolder && sessionProjectRoot(s) !== selFolder) return false;
       if (!q) return true;
       return (s.machineName || '').toLowerCase().includes(q)
         || (s.name || '').toLowerCase().includes(q)
@@ -7692,8 +7628,8 @@ const mobileTheme = (() => {
     const recent = rest.filter(s => !isWorkingSession(s)).sort(compareSessionRecency);
     const ordered = [...waiting, ...working, ...recent];
     const sessSig = JSON.stringify([
-      selFolder,
-      state.pinnedFolders,
+      selFolder, state.folderShowAll, canPin, availableHosts().length > 1,
+      folders.map(f => [f.cwd, f.pinned]),
       rawQ,
       state.selectedTaskId,
       machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId,
@@ -7706,14 +7642,15 @@ const mobileTheme = (() => {
     state.renderedSessionsSig = sessSig;
 
     const listEl = $('sessList');
-    if (matchedFolders.length === 0 && list.length === 0) {
+    const filtered = availableHosts().find(host => host.tunnelId === machineFilter);
+    const filteredStatus = filtered && getHostEffectiveStatus(filtered).status;
+    const unreachable = !!filtered && filteredStatus !== 'online';
+    if (!list.length && (q ? !matchedFolders.length : !folders.length || unreachable)) {
       state.renderedDrawerMode = 'empty';
-      const filtered = availableHosts().find(host => host.tunnelId === machineFilter);
-      const filteredStatus = filtered && getHostEffectiveStatus(filtered).status;
       let label = 'No sessions yet';
       let action = 'New session';
       let run = () => openNewSheet(selFolder);
-      if (filtered && filteredStatus !== 'online') {
+      if (unreachable) {
         label = machineName(filtered) + (filteredStatus === 'offline' ? ' is offline.' : ' status unavailable.');
         action = 'Choose a host';
         run = availableHosts().length > 1 ? browseDrawerHosts : openConnectSheet;
@@ -7726,8 +7663,6 @@ const mobileTheme = (() => {
           action = 'Clear search';
           run = () => { $('sessFilter').value = ''; renderSessions(); };
         }
-      } else if (selFolder) {
-        label = 'No sessions in ' + folderBaseLabel(selFolder);
       } else if (workspaceKey && !Array.from(machines.values()).some(h => workspaceStatus(h) === 'online')) {
         label = directoryError || state.netOffline ? 'Host status unavailable' : 'No hosts online';
         action = 'View hosts';
@@ -7774,33 +7709,16 @@ const mobileTheme = (() => {
       return;
     }
 
-    const groups = [
-      ['waiting', 'Needs you', waiting],
-      ['working', 'Running', working],
-      ['recent', 'Recent', recent],
-    ];
-    if (state.renderedDrawerMode !== 'groups') {
+    if (state.renderedDrawerMode !== 'folders') {
       listEl.replaceChildren();
-      state.renderedDrawerMode = 'groups';
+      state.renderedDrawerMode = 'folders';
     }
     const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
-    let position = 0;
-    for (const [id, label, rows] of groups) {
-      let section = sections.get(id);
-      sections.delete(id);
-      if (!rows.length) { section?.remove(); continue; }
-      if (!section) {
-        section = document.createElement('section');
-        section.dataset.sec = id;
-        section.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body"></div>';
-      }
-      if (listEl.children[position] !== section) listEl.insertBefore(section, listEl.children[position] || null);
-      const heading = section.firstElementChild;
-      heading.classList.toggle('attn', id === 'waiting');
-      heading.textContent = label + ' · ' + rows.length;
-      patchSessionList(section.lastElementChild, rows, !!state.selectedFolder);
-      position++;
-    }
+    folders.forEach((f, i) => {
+      const section = syncFolderSection(sections.get(f.cwd), f, ordered.filter(x => folderKey(x) === f.cwd), canPin);
+      sections.delete(f.cwd);
+      if (listEl.children[i] !== section) listEl.insertBefore(section, listEl.children[i] || null);
+    });
     for (const section of sections.values()) section.remove();
   }
 
@@ -10139,6 +10057,7 @@ const mobileTheme = (() => {
   function openDrawer() {
     closeOverlays();
     state.drawerFolderOrder = null;
+    state.foldersClosed = false;
     elDrawer.classList.add('open');
     elBackdrop.classList.add('open');
     renderSessions();
@@ -10520,6 +10439,8 @@ const mobileTheme = (() => {
   };
 
   function openNewSheet(preferredCwd, form, switchedHost = false) {
+    const real = cwd => cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB ? '' : cwd;
+    preferredCwd = real(preferredCwd);
     const inDrawer = elDrawer.classList.contains('open');
     if (inDrawer && !switchedHost && machineFilter && machineFilter !== tunnelId) {
       visitMachine(machineFilter, {create: true, cwd: preferredCwd});
@@ -10535,7 +10456,7 @@ const mobileTheme = (() => {
     populateFolderSelect();
     const sel = $('newFolderSelect');
     const explicit = String(preferredCwd || '').trim();
-    const pick = explicit || (inDrawer ? state.selectedFolder : '');
+    const pick = explicit || (inDrawer ? real(state.selectedFolder) : '');
     const optExists = pick && Array.from(sel.options).some(o => o.value === pick);
     if (optExists) {
       sel.value = pick;
