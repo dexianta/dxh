@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.10 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.11 --dir /usr/local/bin
 
 # Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -113,19 +113,19 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 ### HQ
 
-Select a local session in Catalog and press `Q` to open HQ for that folder. In chat, type `/hq`. The first visit creates a coordinator using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
+Select a local session in Catalog and press `Q` to open HQ for that folder. In chat, type `/hq`. Each folder has one HQ coordinator, created on first visit using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
 
 Give the coordinator a goal, for example “Review the backend and frontend changes in parallel, then summarize the release risks.” Its first prompt includes instructions to delegate substantial work through `dxh spawn` and review the replies. Each HQ agent is a regular session with its own harness and permissions. Delegation depends on the coordinator following those instructions.
 
-With an empty composer, press `→` to focus the agent list. On a narrow terminal this opens a drawer. Use `↑` and `↓` to inspect work, `Enter` to open an agent, and `Esc` to go back one level. The coordinator stays at the top and agents appear newest message first. Catalog lists HQ agents alongside other **Sub-Agents**. Blocked sessions appear once in **Needs You**.
+HQ uses a three-section layout on wide terminals (`≥ 124` cols): **Folders** on the left (one row per local project folder with rolled-up HQ badges, no individual sessions or sub-agents), the active **dialog** in the middle, and lightweight **session metadata + Coordinator & HQ Agents** on the right (folder path, git branch, harness/model, permission mode, notes count, and live workers newest message first). On narrower terminals, press `←` (in the coordinator) to open the Folders drawer and `→` to open the HQ agents drawer.
 
-Use `/hq` in an HQ agent to return to its coordinator. Press `Ctrl+P` to go back to Catalog. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
+With an empty composer, press `←` in the coordinator to pick another project folder (`↑`/`↓`, `Enter` to switch HQ, `b` for the next blocked folder), or `→` to focus the right pane (`↑`/`↓` to inspect work, `Enter` to open an agent, `Esc` or `←` inside an agent to return to the coordinator). Press `Ctrl+P` anytime (or `Esc` from the coordinator) to return to Catalog. Catalog lists HQ agents alongside other **Sub-Agents**, and blocked sessions appear once in **Needs You**. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
 
 In the coordinator, `/clear` or `/hq clear` hides the completed conversation and idle agents in this window. The coordinator keeps its context. Running work and pending decisions stay visible. A new message brings a hidden agent back. Use `/hq restore` to show everything again.
 
 Each clear saves short request and reply excerpts in the local DXH database. Use `/hq history [text]` to search them, even after an agent has been archived. Press `Enter` to open an available session or `Esc` to return. Use `/find` to search the current conversation, including hidden messages.
 
-**On the web and mobile PWA**, open a session and choose **⋯ → Open HQ** or type `/hq`. You can also choose a local folder in the connected host’s Sessions drawer and tap **HQ**. On a phone, tap the agent count to see the list. On screens at least 980 pixels wide, agents appear beside the chat. Select an agent to open its conversation and handle approvals. Tap **← HQ** on a phone or **Coordinator** in the sidebar to return.
+**On the web and mobile PWA**, open a session and choose **⋯ → Open HQ** or type `/hq`. You can also choose a local folder in the connected host’s Sessions drawer and tap **HQ**. On wide screens (`≥ 1120px`), HQ renders all three panes: a **Folders** rail on the left (with rolled-up HQ status badges and a **Catalog** button), the active dialog in the middle, and lightweight metadata + **Coordinator & Agents** on the right (`≥ 980px`). On narrower screens, tap **Folders** or the agent count to switch project HQs or inspect agents. Tap **← HQ** on a phone or **Coordinator** in the sidebar to return.
 
 The PWA and terminal share coordinators and saved history on the same host. **Clear view** affects only the current window. **History** searches all saved excerpts and shows the newest 100 matches. Use **Restore** to bring back cleared work. HQ requires the updated host and PWA. The relay can stay on its current version.
 

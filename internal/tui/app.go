@@ -278,22 +278,35 @@ type Model struct {
 	notesFloatCursor    int                // selected index inside Parked & Notes section of floating window
 	notesFloatRows      []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
 
-	hqCleared     map[string]time.Time
-	hqSearch      hqSearch
-	hqSelectionID string
-	hqRoots       map[string]string // task ID -> HQ coordinator ID
-	hqSideFocused bool              // true when keyboard focus is on the HQ worker side list
-	hqSideCursor  int               // cursor index inside hqItems(rootID)
-	hqSideScroll  int               // scroll offset for HQ worker side list
-	hqDrawerOpen  bool              // narrow-terminal fallback: toggleable HQ worker drawer
-	hqSideX       int               // left X of HQ side pane (split or narrow drawer)
-	hqSideEndX    int               // right X (inclusive); < hqSideX when hidden
-	hqSideTopY    int               // top Y row of HQ side pane
-	hqSideEndY    int               // bottom Y row (inclusive)
-	hqSideRows    []hqHitRow        // mouse hitboxes for HQ coordinator & worker rows
-	hqBadgeX      int               // narrow-mode top-divider hitbox for opening HQ drawer
-	hqBadgeEndX   int
-	hqBadgeY      int
+	hqCleared             map[string]time.Time
+	hqSearch              hqSearch
+	hqSelectionID         string
+	hqRoots               map[string]string // task ID -> HQ coordinator ID
+	hqSideFocused         bool              // true when keyboard focus is on the HQ right pane (metadata & agents)
+	hqSideCursor          int               // cursor index inside hqItems(rootID)
+	hqSideScroll          int               // scroll offset for HQ worker side list
+	hqDrawerOpen          bool              // narrow-terminal fallback: toggleable HQ worker drawer
+	hqSideX               int               // left X of HQ side pane (split or narrow drawer)
+	hqSideEndX            int               // right X (inclusive); < hqSideX when hidden
+	hqSideTopY            int               // top Y row of HQ side pane
+	hqSideEndY            int               // bottom Y row (inclusive)
+	hqSideRows            []hqHitRow        // mouse hitboxes for HQ coordinator & worker rows
+	hqBadgeX              int               // narrow-mode top-divider hitbox for opening HQ drawer
+	hqBadgeEndX           int
+	hqBadgeY              int
+	hqFoldersFocused      bool             // true when keyboard focus is on the HQ left folders pane/drawer
+	hqFoldersCursor       int              // cursor index inside hqFolderItems(rootID)
+	hqFoldersScroll       int              // scroll offset for HQ folders list
+	hqFoldersDrawerOpen   bool             // medium/narrow fallback: toggleable HQ folders drawer
+	hqFoldersSelectionCwd string           // selected folder cwd in HQ folders list
+	hqFoldersX            int              // left X of HQ folders pane (split or drawer)
+	hqFoldersEndX         int              // right X (inclusive); < hqFoldersX when hidden
+	hqFoldersTopY         int              // top Y row of HQ folders pane
+	hqFoldersEndY         int              // bottom Y row (inclusive)
+	hqFoldersRows         []hqFolderHitRow // mouse hitboxes for HQ folder rows
+	hqFolderBadgeX        int              // top-divider hitbox for opening HQ folders drawer
+	hqFolderBadgeEndX     int
+	hqFolderBadgeY        int
 
 	tipIdx           int  // active random tip shown below the top-right floating window
 	tipTicks         int  // tick counter for gentle automatic tip rotation
@@ -2274,15 +2287,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// Direct single-click on the sticky question header jumps to the prompt or hides it via [✕].
-			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.stickyPromptY >= 0 && msg.Y == m.stickyPromptY {
-				if msg.X >= m.stickyPromptHideX && msg.X <= m.stickyPromptHideEndX {
+			chatX := msg.X - m.chatPaneXOffset()
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.stickyPromptY >= 0 && msg.Y == m.stickyPromptY && chatX >= 0 && chatX < m.chatPaneWidth() {
+				if chatX >= m.stickyPromptHideX && chatX <= m.stickyPromptHideEndX {
 					m.hideStickyPrompt = true
 					m.stickyPromptY = -1
 					m.olderHistoryBannerY = -1
 					m.setToast("Sticky question hidden — run /sticky to re-enable")
 					return m, nil
 				}
-				if msg.X >= m.stickyPromptStartX && msg.X <= m.stickyPromptEndX {
+				if chatX >= m.stickyPromptStartX && chatX <= m.stickyPromptEndX {
 					m.scrollFromBottom = max(0, m.stickyPromptTotalLn-m.stickyPromptViewH-m.stickyPromptTargetLn)
 					return m, nil
 				}
@@ -2303,9 +2317,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			// A click on a reply's ⧉ copies the reply as written.
-			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && chatX >= 0 && chatX < m.chatPaneWidth() {
 				for _, hit := range m.replyCopyHits {
-					if msg.Y == hit.y && msg.X >= hit.xStart && msg.X <= hit.xEnd {
+					if msg.Y == hit.y && chatX >= hit.xStart && chatX <= hit.xEnd {
 						m.copyReply(hit.text)
 						return m, nil
 					}
@@ -3300,6 +3314,8 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.sidebarSection = sidebarSessions
 	m.hqSideFocused = false
 	m.hqDrawerOpen = false
+	m.hqFoldersFocused = false
+	m.hqFoldersDrawerOpen = false
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
 	var clearSearch tea.Cmd
@@ -4225,6 +4241,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// A focused !cmd card takes every key, as a terminal would (Esc hands them back).
 	if handled, cmd := m.shellKey(msg); handled {
 		return m, cmd
+	}
+
+	// If keyboard focus is currently on the HQ folders left pane, handle its navigation.
+	if m.hqFoldersFocused {
+		if !m.inHQChat() {
+			m.hqFoldersFocused = false
+			m.hqFoldersDrawerOpen = false
+		} else {
+			return m.updateHQFoldersFocus(msg)
+		}
 	}
 
 	// If keyboard focus is currently on the HQ side list, handle its navigation.
@@ -9220,11 +9246,13 @@ func (m *Model) renderHeader(width int) string {
 		}
 	} else {
 		if inHQWorker {
-			if width >= 76 {
+			if width >= 68 {
 				back = "Esc · coordinator"
 			} else {
 				back = "← Esc coord"
 			}
+		} else if inHQ {
+			back = "Esc catalog"
 		}
 		if rb := m.remoteHeaderBadge(); rb != "" {
 			badges = append(badges, rb)
@@ -9571,7 +9599,7 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 }
 
 func (m *Model) cursorVisible() bool {
-	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused)) {
+	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused || m.hqFoldersFocused)) {
 		return false
 	}
 	// ~480ms on, ~480ms off (tick is 120ms); resets to solid on every keypress.
@@ -10401,4 +10429,8 @@ func timelineUserPrompt(it manager.TimelineItem) string {
 		return ""
 	}
 	return discover.CleanUserPrompt(it.Text)
+}
+
+func displayModelEffort(h core.Harness, model, effort string) (string, string) {
+	return discover.ProfileFor(h).DisplayModelEffort(model, effort)
 }

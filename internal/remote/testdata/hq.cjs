@@ -49,6 +49,12 @@ const { [engine]: playwright } = require('playwright');
     await msg(desktop).waitFor();
     await row(desktop,'Build').waitFor();
     assert.equal(await desktop.locator('#hqStrip').isVisible(),false);
+    // 3-pane desktop layout (1280px >= 1120px): Left Folders rail + Center dialog + Right Metadata & Agents rail.
+    await desktop.locator('#hqFoldersRail').waitFor();
+    await desktop.locator('#hqFoldersList button', {hasText:'atlas'}).waitFor();
+    const folderRows = await desktop.locator('#hqFoldersList button').allTextContents();
+    assert.equal(folderRows.some(t => t.includes('Build') || t.includes('Docs') || t.includes('Project chat')), false, 'left folders rail must not leak sessions: ' + folderRows);
+    await desktop.locator('#hqMeta', {hasText:'codex'}).waitFor();
     await page.tap('#hqAgents');
     if (process.env.DXH_HQ_SHOTS) {
       await page.screenshot({path:process.env.DXH_HQ_SHOTS+'-phone.png'});
@@ -99,13 +105,16 @@ const { [engine]: playwright } = require('playwright');
     await page.locator('#hqResults button',{hasText:'Coordinator'}).tap();
     await msg(page).waitFor();
     console.log('Restore, approval, active agent return, drawer and history navigation');
-    for (const width of [320,390,768,979,980,1024,1440]) {
+    for (const width of [320,390,768,979,980,1024,1120,1280,1440]) {
       await desktop.setViewportSize({width,height:800});
       await desktop.locator(width<980?'#hqStrip':'#hqRail').waitFor();
+      if (width>=1120) await desktop.locator('#hqFoldersRail').waitFor();
+      else assert.equal(await desktop.locator('#hqFoldersRail').isVisible(),false);
       if (width<980) await desktop.click('#hqAgents');
       await row(desktop,'Build').waitFor();
-      const clipped = await desktop.evaluate(() => ['#hqPanel','#hqList','.main-area','#promptInput','#hqCount','#hqAgents'].filter(sel=>{
+      const clipped = await desktop.evaluate(() => ['#hqPanel','#hqList','#hqMeta','#hqFoldersPanel','#hqFoldersList','.main-area','#promptInput','#hqCount','#hqAgents'].filter(sel=>{
         const el=document.querySelector(sel);
+        if (!el || el.offsetParent === null) return false;
         const box=el.getBoundingClientRect();
         return box.right > innerWidth+1 || box.left < -1 || el.scrollWidth>el.clientWidth+1;
       }));

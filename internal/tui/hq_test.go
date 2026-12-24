@@ -592,3 +592,161 @@ func TestHQSelectionVisibleInShortDrawer(t *testing.T) {
 		}
 	}
 }
+
+func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+
+	// Create a second project folder with an ordinary session (no HQ yet) and a third pinned folder.
+	secondDir := t.TempDir()
+	thirdDir := t.TempDir()
+	if _, err := f.mgr.CreateTask("second-regular-chat", core.HarnessCodex, secondDir); err != nil {
+		t.Fatalf("CreateTask second: %v", err)
+	}
+	if _, err := f.mgr.CreateTask("third-regular-chat", core.HarnessAgy, thirdDir); err != nil {
+		t.Fatalf("CreateTask third: %v", err)
+	}
+	if !f.mgr.ToggleFolderPin(thirdDir) {
+		t.Fatal("expected thirdDir to be pinned")
+	}
+
+	// Populate cached git status and a folder note so right-pane metadata has rich context.
+	m.gitCache = map[string]gitStatusInfo{
+		f.cwd: {Branch: "feat/hq-3pane", Dirty: true},
+	}
+	if _, err := f.mgr.SaveNote(f.coordID, "Release checklist note"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+
+	// 1. Wide (>=124) renders all 3 panes: Left (folders only) | Center | Right (metadata + agents).
+	for _, sz := range [][2]int{{124, 28}, {140, 32}, {160, 40}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		if !m.hqFoldersSplitActive() || !m.hqSplitActive() {
+			t.Fatalf("%dx%d: expected 3-pane HQ split active", sz[0], sz[1])
+		}
+		if m.chatPaneXOffset() <= 0 {
+			t.Fatalf("%dx%d: expected positive chatPaneXOffset in 3-pane mode", sz[0], sz[1])
+		}
+		view := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-3pane-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
+		plain := stripANSI(view)
+
+		// Verify Left folders header, Right lightweight metadata (git branch + notes), and agents.
+		for _, want := range []string{"FOLDERS", "feat/hq-3pane*", "1 note", "COORDINATOR", "HQ AGENTS (4)"} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("%dx%d: 3-pane HQ view missing %q:\n%s", sz[0], sz[1], want, plain)
+			}
+		}
+
+		// Left pane must contain ONLY folders (never sub-agent or regular session names).
+		leftLines := make([]string, 0, sz[1])
+		for _, line := range strings.Split(plain, "\n") {
+			if len(line) >= m.hqFoldersEndX+1 {
+				leftLines = append(leftLines, line[:m.hqFoldersEndX+1])
+			}
+		}
+		leftText := strings.Join(leftLines, "\n")
+		for _, forbidden := range []string{"deploy-release", "test-runner", "docs-polish", "second-regular-chat", "ad-hoc-chat"} {
+			if strings.Contains(leftText, forbidden) {
+				t.Errorf("%dx%d: left folders pane must not leak session/sub-agent %q:\n%s", sz[0], sz[1], forbidden, leftText)
+			}
+		}
+	}
+
+	// Verify pinned folder ranks first and active folder rolls up its 2 blockers.
+	folders := m.hqFolderItems(f.coordID)
+	if len(folders) != 3 {
+		t.Fatalf("expected 3 local folders in HQ list, got %d: %+v", len(folders), folders)
+	}
+	if folders[0].cwd != thirdDir || !folders[0].pinned {
+		t.Fatalf("expected pinned folder %s first, got %+v", thirdDir, folders[0])
+	}
+	var activeFolder *hqFolderItem
+	for i := range folders {
+		if folders[i].cwd == f.cwd {
+			activeFolder = &folders[i]
+		}
+	}
+	if activeFolder == nil || !activeFolder.active || activeFolder.blocked != 2 || activeFolder.workers != 4 {
+		t.Fatalf("expected active folder with rolled-up blocked=2 workers=4, got %+v", activeFolder)
+	}
+
+	// 2. Keyboard navigation: ← on empty coordinator composer focuses Left Folders, Enter switches HQ.
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
+	_ = m.View()
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if !m.hqFoldersFocused {
+		t.Fatal("← on empty coordinator composer should focus HQ folders pane")
+	}
+	targetIdx := -1
+	for i, it := range folders {
+		if it.cwd == secondDir {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		t.Fatal("secondDir missing from HQ folders list")
+	}
+	m.hqFoldersCursor = targetIdx
+	m.hqFoldersSelectionCwd = secondDir
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.hqFoldersFocused {
+		t.Fatal("Enter in HQ folders pane should unfocus back to chat")
+	}
+	secondRoot := m.activeTaskID
+	if secondRoot == "" || secondRoot == f.coordID || m.hqRootID(secondRoot) != secondRoot {
+		t.Fatalf("expected new HQ coordinator for secondDir, got %s", secondRoot)
+	}
+	if snap, ok := f.mgr.SnapshotMeta(secondRoot); !ok || snap.Task.Cwd != secondDir {
+		t.Fatalf("expected secondDir HQ cwd=%s, got %+v", secondDir, snap.Task.Cwd)
+	}
+
+	// 3. Mouse click on the original folder row in Left pane switches directly back to f.cwd's existing HQ.
+	_ = m.View()
+	var origHit *hqFolderHitRow
+	for i := range m.hqFoldersRows {
+		if m.hqFoldersRows[i].cwd == f.cwd {
+			origHit = &m.hqFoldersRows[i]
+			break
+		}
+	}
+	if origHit == nil {
+		t.Fatalf("missing mouse hitbox for %s in %+v", f.cwd, m.hqFoldersRows)
+	}
+	m.Update(tea.MouseMsg{X: m.hqFoldersX + 2, Y: origHit.yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.activeTaskID != f.coordID {
+		t.Fatalf("clicking original folder in left pane should reopen %s, got %s", f.coordID, m.activeTaskID)
+	}
+
+	// 4. Medium (100x26) & narrow (76x22) show folder drawer on ← and fit cleanly.
+	for _, sz := range [][2]int{{100, 26}, {76, 22}} {
+		m.hqFoldersFocused = false
+		m.hqFoldersDrawerOpen = false
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		if m.hqFoldersSplitActive() {
+			t.Fatalf("%dx%d: expected folders drawer fallback rather than 3-pane split", sz[0], sz[1])
+		}
+		view := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-folders-closed-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
+		if m.hqFolderBadgeY != 1 || m.hqFolderBadgeEndX < m.hqFolderBadgeX {
+			t.Fatalf("%dx%d: expected clickable folder badge on row 1, got y=%d x=[%d..%d]", sz[0], sz[1], m.hqFolderBadgeY, m.hqFolderBadgeX, m.hqFolderBadgeEndX)
+		}
+
+		// Open folders drawer via ←
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		if !m.hqFoldersDrawerOpen || !m.hqFoldersFocused {
+			t.Fatalf("%dx%d: ← should open & focus HQ folders drawer", sz[0], sz[1])
+		}
+		drawerView := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-folders-drawer-%dx%d", sz[0], sz[1]), drawerView, sz[0], sz[1])
+		if !strings.Contains(stripANSI(drawerView), "◈ HQ FOLDERS") {
+			t.Fatalf("%dx%d: folders drawer missing title:\n%s", sz[0], sz[1], stripANSI(drawerView))
+		}
+		// Close via Esc
+		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		if m.hqFoldersDrawerOpen || m.hqFoldersFocused {
+			t.Fatalf("%dx%d: Esc should close folders drawer", sz[0], sz[1])
+		}
+	}
+}

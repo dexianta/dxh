@@ -2288,43 +2288,59 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 
 .chat-layout { display: flex; flex: 1; min-height: 0; }
 .chat-layout .main-area { min-width: 0; }
-#btnHQTop[hidden], #btnHQDrawer[hidden], #hqPanel [hidden], #hqStrip[hidden], #hqRail[hidden] { display: none; }
+#btnHQTop[hidden], #btnHQDrawer[hidden], #hqPanel [hidden], #hqFoldersPanel [hidden], #hqStrip[hidden], #hqRail[hidden], #hqFoldersRail[hidden] { display: none; }
 #btnHQDrawer { color: var(--accent); font-weight: 650; font-size: 14px; }
 #hqStrip { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
-#hqStrip button, #hqPanel button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
+#hqStrip button, #hqPanel button, #hqFoldersPanel button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
 #hqAgents { display: flex; flex: 1; gap: 8px; justify-content: flex-end; align-items: center; min-width: 0; }
 #hqBack { padding: 0; }
-#hqRail { width: clamp(288px, 26vw, 372px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); }
-#hqDialog { border: 1px solid var(--border); border-radius: 20px; margin: auto; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); background: var(--surface); color: var(--text); }
-#hqDialog::backdrop { background: rgb(0 0 0 / 45%); }
-#hqPanel { display: flex; flex-direction: column; height: 100%; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
+#hqFoldersRail { width: clamp(192px, 18vw, 240px); flex-shrink: 0; border-right: 1px solid var(--border); background: var(--surface); }
+#hqRail { width: clamp(264px, 24vw, 356px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); }
+#hqDialog, #hqFoldersDialog { border: 1px solid var(--border); border-radius: 20px; margin: auto; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); background: var(--surface); color: var(--text); }
+#hqDialog::backdrop, #hqFoldersDialog::backdrop { background: rgb(0 0 0 / 45%); }
+#hqPanel, #hqFoldersPanel { display: flex; flex-direction: column; height: 100%; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
 .hq-head, .hq-actions, .hq-title { display: flex; align-items: center; gap: 8px; }
 .hq-head { min-height: 46px; padding: 0 6px; }
 .hq-head strong { color: var(--bright); font-size: 16px; }
-.hq-head span, .hq-title strong, #hqWaiting { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hq-head span, .hq-title strong, #hqWaiting, .hq-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hq-head span { color: var(--muted); font-size: 14px; }
-#hqClose { margin-left: auto; }
-#hqList, #hqResults { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-#hqPanel .hq-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
-#hqPanel .hq-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); }
-#hqPanel .hq-row:is(:hover, :focus-visible) { background: var(--surface-2); }
+#hqClose, #hqFoldersClose { margin-left: auto; }
+#hqFoldersBtn { margin-left: auto; }
+#hqList, #hqResults, #hqFoldersList { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+#hqPanel .hq-row, #hqFoldersPanel .hq-folder-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
+#hqFoldersPanel .hq-folder-row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 10px; }
+#hqPanel .hq-row[aria-current="true"], #hqFoldersPanel .hq-folder-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
+#hqPanel .hq-row:is(:hover, :focus-visible), #hqFoldersPanel .hq-folder-row:is(:hover, :focus-visible) { background: var(--surface-2); }
+.hq-folder-name { flex: 1; min-width: 0; font-size: 14px; }
+.hq-folder-badge { font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.hq-meta { padding: 8px 10px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.hq-meta-path { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hq-meta-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hq-meta-pill { font-size: 11.5px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hq-meta-pill.warn { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--border)); }
 .hq-title small { margin-left: auto; white-space: nowrap; }
 .hq-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px; }
-#hqPanel small, .hq-summary, #hqPanel p { font-size: 13px; color: var(--muted); }
-#hqPanel p { padding: 0 10px; }
+#hqPanel small, .hq-summary, #hqPanel p, #hqFoldersPanel p { font-size: 13px; color: var(--muted); }
+#hqPanel p, #hqFoldersPanel p { padding: 0 10px; }
 .hq-kicker { padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-#hqWaiting, #hqPanel .hq-wait { color: var(--amber); }
-#hqPanel .hq-live { color: var(--green); }
-#hqPanel .hq-error { color: var(--red); }
-#hqPanel .hq-unread { color: var(--accent); }
+#hqWaiting, #hqPanel .hq-wait, #hqFoldersPanel .hq-wait { color: var(--amber); }
+#hqPanel .hq-live, #hqFoldersPanel .hq-live { color: var(--green); }
+#hqPanel .hq-error, #hqFoldersPanel .hq-error { color: var(--red); }
+#hqPanel .hq-unread, #hqFoldersPanel .hq-unread { color: var(--accent); }
 .hq-actions { justify-content: space-between; border-top: 1px solid var(--border); }
 #hqQuery { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-size: 16px; margin-bottom: 6px; }
+@media (min-width: 1120px) {
+  #hqFoldersBtn, #hqFoldersClose { display: none; }
+}
+@media (max-width: 1119px) {
+  #hqFoldersRail { display: none; }
+}
 @media (min-width: 980px) {
   #hqStrip, #hqClose { display: none; }
 }
 @media (max-width: 979px) {
   #hqRail { display: none; }
-  #hqDialog { margin-bottom: 0; border-radius: 20px 20px 0 0; max-width: 100%; }
+  #hqDialog, #hqFoldersDialog { margin-bottom: 0; border-radius: 20px 20px 0 0; max-width: 100%; }
 }
 </style>
 <script>
@@ -2332,7 +2348,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v95';
+const PWA_VERSION = 'v96';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2403,6 +2419,15 @@ const mobileTheme = (() => {
     </button>
   </div>
   <div class="chat-layout">
+  <aside id="hqFoldersRail" aria-label="HQ folders" hidden>
+    <div id="hqFoldersPanel">
+      <div class="hq-head"><strong id="hqFoldersHeading">Folders</strong><span id="hqFoldersCount"></span><button type="button" id="hqFoldersClose">Done</button></div>
+      <div id="hqFoldersList"></div>
+      <div class="hq-actions">
+        <button id="hqOpenCatalog" type="button">Catalog</button>
+      </div>
+    </div>
+  </aside>
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
@@ -2502,7 +2527,8 @@ const mobileTheme = (() => {
   </main>
   <aside id="hqRail" aria-label="HQ agents" hidden>
     <div id="hqPanel">
-      <div class="hq-head"><strong id="hqHeading">HQ</strong><span id="hqFolder"></span><button type="button" id="hqClose">Done</button></div>
+      <div class="hq-head"><strong id="hqHeading">HQ</strong><span id="hqFolder"></span><button type="button" id="hqFoldersBtn">Folders</button><button type="button" id="hqClose">Done</button></div>
+      <div class="hq-meta" id="hqMeta" hidden></div>
       <div id="hqList"></div>
       <input id="hqQuery" type="search" placeholder="Search requests and replies" aria-label="Search HQ history" hidden>
       <div id="hqResults" hidden></div>
@@ -2516,6 +2542,7 @@ const mobileTheme = (() => {
   </div>
 </div>
 <dialog id="hqDialog" aria-labelledby="hqHeading"></dialog>
+<dialog id="hqFoldersDialog" aria-labelledby="hqFoldersHeading"></dialog>
 
 <div class="backdrop" id="backdrop"></div>
 
@@ -8493,9 +8520,11 @@ const mobileTheme = (() => {
 
   // HQ uses ordinary sessions. Only visibility and selection belong to this window.
   const hqWide = matchMedia('(min-width: 980px)');
+  const hqFoldersWide = matchMedia('(min-width: 1120px)');
   const hqDialog = $('hqDialog');
+  const hqFoldersDialog = $('hqFoldersDialog');
   const hqHidden = new Map();
-  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '';
+  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqFoldersSig = '', hqMetaSig = '';
   const hqRequests = new Map();
 
   function hqSession(id) {
@@ -8629,13 +8658,149 @@ const mobileTheme = (() => {
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
+  function hqFolderEntries(activeCoord) {
+    const pinnedSet = new Set(state.pinnedFolders || []);
+    const byCwd = new Map();
+    const activeCwd = activeCoord?.cwd || '';
+    const ensure = (cwd, labelHint = '') => {
+      const clean = String(cwd || '').replace(/\/+$/, '') || '/';
+      if (!cwd || clean === REMOTE_FORKS_TAB) return null;
+      let item = byCwd.get(clean);
+      if (!item) {
+        item = {
+          cwd: clean,
+          label: labelHint || clean.split('/').pop() || clean,
+          rootId: '',
+          active: clean === activeCwd.replace(/\/+$/, ''),
+          pinned: pinnedSet.has(clean),
+          blocked: 0,
+          working: 0,
+          unread: 0,
+          latest: 0,
+        };
+        byCwd.set(clean, item);
+      }
+      return item;
+    };
+
+    if (activeCoord?.cwd) {
+      const it = ensure(activeCoord.cwd, activeCoord.folder);
+      if (it) { it.rootId = activeCoord.task_id; it.active = true; }
+    }
+
+    const rootToCwd = new Map();
+    for (const s of state.sessions) {
+      if (s.hq_root && s.hq_root === s.task_id && s.cwd) {
+        const it = ensure(s.cwd, s.folder);
+        if (it) {
+          it.rootId = s.task_id;
+          rootToCwd.set(s.task_id, it.cwd);
+        }
+      }
+    }
+
+    for (const s of state.sessions) {
+      if (s.hq_root) {
+        const cwd = rootToCwd.get(s.hq_root);
+        const it = cwd && byCwd.get(cwd);
+        if (!it) continue;
+        if (isYourTurnSession(s) || s.state === 'error') it.blocked++;
+        else if (isWorkingSession(s)) it.working++;
+        else if (s.unread) it.unread++;
+        it.latest = Math.max(it.latest, tsMs(s.hq_message_at || s.updated_at));
+        continue;
+      }
+      const dir = s.project_root || s.cwd;
+      if (!dir || dir === REMOTE_FORKS_TAB) continue;
+      const it = ensure(dir, s.folder);
+      if (it) it.latest = Math.max(it.latest, tsMs(s.updated_at));
+    }
+
+    const items = Array.from(byCwd.values());
+    const counts = new Map();
+    for (const it of items) counts.set(it.label, (counts.get(it.label) || 0) + 1);
+    for (const it of items) {
+      if ((counts.get(it.label) || 0) > 1) {
+        const parts = it.cwd.split('/').filter(Boolean);
+        if (parts.length >= 2) it.label = parts[parts.length - 2] + '/' + it.label;
+      }
+    }
+    items.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (b.latest !== a.latest) return b.latest - a.latest;
+      if (!!a.rootId !== !!b.rootId) return a.rootId ? -1 : 1;
+      return a.label.localeCompare(b.label);
+    });
+    return items;
+  }
+
+  function renderHQFolders(coord) {
+    const container = hqFoldersWide.matches ? $('hqFoldersRail') : hqFoldersDialog;
+    if ($('hqFoldersPanel').parentNode !== container) {
+      if (hqFoldersDialog.open) hqFoldersDialog.close();
+      container.append($('hqFoldersPanel'));
+    }
+    const folders = hqFolderEntries(coord);
+    $('hqFoldersCount').textContent = folders.length ? String(folders.length) : '';
+    const html = folders.map(f => {
+      const badge = f.blocked ? `<span class="hq-folder-badge hq-wait">▲${f.blocked}</span>`
+        : f.working ? `<span class="hq-folder-badge hq-live">●${f.working}</span>`
+        : f.unread ? `<span class="hq-folder-badge hq-unread">●</span>` : '';
+      return `<button type="button" class="hq-folder-row" aria-current="${f.active}" data-hq-folder="${esc(f.cwd)}">` +
+        `<span class="hq-folder-name">${f.pinned ? '★ ' : ''}${esc(f.label)}</span>${badge}</button>`;
+    }).join('') || '<p>No local folders</p>';
+    if (html !== hqFoldersSig) {
+      hqFoldersSig = html;
+      $('hqFoldersList').innerHTML = html;
+    }
+  }
+
+  function renderHQMeta(coord, hidden) {
+    const metaEl = $('hqMeta');
+    if (hqHistoryOpen || !state.task) {
+      metaEl.hidden = true;
+      return;
+    }
+    const t = state.task;
+    const cwd = t.cwd || coord.cwd || '';
+    const pills = [];
+    if (t.harness) pills.push(`<span class="hq-meta-pill">${esc(t.harness)}</span>`);
+    if (t.model) {
+      const mText = t.effort ? `${t.model} (${t.effort})` : t.model;
+      pills.push(`<span class="hq-meta-pill">${esc(mText)}</span>`);
+    }
+    if (t.permission_mode) {
+      pills.push(`<span class="hq-meta-pill${t.permission_mode === 'ask' ? ' warn' : ''}">${esc(t.permission_mode)}</span>`);
+    }
+    const cleanCwd = cwd.replace(/\/+$/, '');
+    const projRoot = (t.project_root || coord.project_root || cleanCwd).replace(/\/+$/, '');
+    const notesCount = (state.parked || []).filter(p => {
+      const pc = String(p.cwd || '').replace(/\/+$/, '');
+      return pc && (pc === cleanCwd || pc === projRoot);
+    }).length;
+    if (notesCount) pills.push(`<span class="hq-meta-pill">${notesCount} ${notesCount === 1 ? 'note' : 'notes'}</span>`);
+    if (hidden?.size) pills.push(`<span class="hq-meta-pill">${hidden.size} in history</span>`);
+
+    const html = (cwd ? `<div class="hq-meta-path" title="${esc(cwd)}">${esc(cwd)}</div>` : '') +
+      (pills.length ? `<div class="hq-meta-pills">${pills.join('')}</div>` : '');
+    metaEl.hidden = !html;
+    if (html !== hqMetaSig) {
+      hqMetaSig = html;
+      metaEl.innerHTML = html;
+    }
+  }
+
+  function showHQFoldersPanel() {
+    if (!hqFoldersWide.matches && !hqFoldersDialog.open) hqFoldersDialog.showModal();
+  }
+
   function renderHQ() {
     const root = hqSession(state.task?.id)?.hq_root || '';
     const coord = root && hqSession(root);
     const id = coord ? root : '';
     $('btnHQTop').hidden = !state.hqEnabled || !state.task;
     $('btnHQTop').textContent = id && state.task.id !== id ? '← HQ coordinator' : id ? 'HQ agents' : 'Open HQ';
-    $('hqRail').hidden = $('hqStrip').hidden = !id;
+    $('hqRail').hidden = $('hqStrip').hidden = $('hqFoldersRail').hidden = !id;
     const container = hqWide.matches ? $('hqRail') : hqDialog;
     if ($('hqPanel').parentNode !== container) {
       if (hqDialog.open) hqDialog.close();
@@ -8644,7 +8809,10 @@ const mobileTheme = (() => {
     if (id !== hqRoot) {
       hqRoot = id;
       hqSignature = '';
+      hqFoldersSig = '';
+      hqMetaSig = '';
       if (hqDialog.open) hqDialog.close();
+      if (hqFoldersDialog.open) hqFoldersDialog.close();
       if (hqHistoryOpen) return showHQHistory(false);
       $('hqList').replaceChildren();
     }
@@ -8655,6 +8823,8 @@ const mobileTheme = (() => {
     $('hqRestore').hidden = !inCoordinator || hqHistoryOpen || !hidden?.size;
     $('hqFolder').textContent = coord.folder || coord.cwd;
     $('hqBack').textContent = inCoordinator ? '← Sessions' : '← HQ';
+    renderHQFolders(coord);
+    renderHQMeta(coord, hidden);
     const agents = state.sessions.filter(s => s.hq_root === id && s.task_id !== id &&
       (s.task_id === state.task.id || !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id))))
       .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
@@ -8678,6 +8848,7 @@ const mobileTheme = (() => {
   }
 
   hqWide.addEventListener('change', renderHQ);
+  hqFoldersWide.addEventListener('change', renderHQ);
   $('btnHQTop').onclick = () => { elHeaderActions.close(); hqCommand(''); };
   $('btnHQDrawer').onclick = () => {
     // An agent may run in a different checkout from the project it belongs to.
@@ -8685,6 +8856,14 @@ const mobileTheme = (() => {
     else openHQ(state.selectedFolder || state.task?.cwd);
   };
   $('hqAgents').onclick = showHQPanel;
+  $('hqFoldersBtn').onclick = () => { if (hqDialog.open) hqDialog.close(); showHQFoldersPanel(); };
+  $('hqFoldersClose').onclick = () => hqFoldersDialog.close();
+  $('hqOpenCatalog').onclick = () => { if (hqFoldersDialog.open) hqFoldersDialog.close(); openDrawer(); };
+  hqFoldersDialog.onclick = ev => { if (ev.target === hqFoldersDialog) hqFoldersDialog.close(); };
+  $('hqFoldersPanel').onclick = ev => {
+    const row = ev.target.closest('[data-hq-folder]');
+    if (row) openHQ(row.dataset.hqFolder);
+  };
   $('hqBack').onclick = () => state.task.id === hqRoot ? openDrawer() : selectHQ(hqRoot);
   $('hqClear').onclick = () => hqCommand('clear');
   $('hqRestore').onclick = () => hqCommand('restore');
@@ -8806,6 +8985,7 @@ const mobileTheme = (() => {
 
   function closeOverlays() {
     if (hqDialog.open) hqDialog.close();
+    if (hqFoldersDialog.open) hqFoldersDialog.close();
     catalogOpenAttempt++;
     if (workspaceTarget?.fromDrawer) workspaceTarget = null;
     elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);

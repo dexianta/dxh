@@ -44,9 +44,11 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 		}
 	case "ctrl+\\":
 		if m.inHQChat() && m.width < hqSplitMinWidth {
-			if m.hqDrawerOpen {
+			if m.hqDrawerOpen || m.hqFoldersDrawerOpen {
 				m.hqDrawerOpen = false
 				m.hqSideFocused = false
+				m.hqFoldersDrawerOpen = false
+				m.hqFoldersFocused = false
 			} else {
 				m.focusHQSide()
 			}
@@ -55,6 +57,8 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 		m.showSidebar = !m.showSidebar
 		if !m.showSidebar {
 			m.hqSideFocused = false
+			m.hqFoldersFocused = false
+			m.hqFoldersDrawerOpen = false
 		}
 		return true, nil
 	case "ctrl+v", "alt+v", "√":
@@ -102,6 +106,10 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	case "left":
 		if m.inHQWorker() {
 			return true, m.returnToHQCoordinator()
+		}
+		if m.inHQChat() {
+			m.focusHQFolders()
+			return true, nil
 		}
 		return true, m.returnToCatalog()
 	case "right":
