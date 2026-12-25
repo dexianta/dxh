@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -38,6 +39,7 @@ type hqFolderItem struct {
 	label    string
 	rootID   string // existing HQ coordinator ID for this folder, or "" if not yet opened
 	active   bool
+	archived bool
 	pinned   bool
 	pinnedAt time.Time
 	blocked  int
@@ -259,15 +261,19 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		if it, ok := byCwd[dir]; ok {
 			return it
 		}
+		root := projectRootForTab(dir)
+		_, isArchived := archived[root]
+		if isArchived && !m.hqFoldersShowArchived {
+			return nil
+		}
 		pinAt, isPin := pinned[dir]
 		if !isPin {
-			if root := projectRootForTab(dir); root == dir {
-				pinAt, isPin = pinned[root]
-			}
+			pinAt, isPin = pinned[root]
 		}
 		it := &hqFolderItem{
 			cwd:      dir,
 			active:   dir == activeCwd,
+			archived: isArchived,
 			pinned:   isPin,
 			pinnedAt: pinAt,
 		}
@@ -275,12 +281,11 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		return it
 	}
 
-	// 1. Always include the active HQ folder and every existing non-archived HQ coordinator folder,
-	// normalized to project root so a repo and its worktrees appear once.
+	// 1. Include HQ coordinator folders, normalized to project root so a repo and
+	// its worktrees appear once.
 	if activeCwd != "" {
 		if it := ensure(activeCwd); it != nil {
 			it.rootID = activeRootID
-			it.active = true
 		}
 	}
 	rootToCwd := make(map[string]string)
@@ -290,9 +295,6 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		}
 		if m.hqRootID(s.Task.ID) == s.Task.ID && s.Task.Cwd != "" {
 			cwd := hq.ProjectRoot(s.Task.Cwd)
-			if cwd != activeCwd && inArchivedFolder(cwd, archived) {
-				continue
-			}
 			if it := ensure(cwd); it != nil {
 				if it.rootID == "" || filepath.Clean(s.Task.Cwd) == cwd {
 					it.rootID = s.Task.ID
@@ -354,7 +356,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		if s.Task.Archived || s.Task.Cwd == "" || m.hqRootID(s.Task.ID) != "" {
 			continue
 		}
-		if expiredCatalogScratch(s.Task.Cwd) || inArchivedFolder(s.Task.Cwd, archived) {
+		if expiredCatalogScratch(s.Task.Cwd) {
 			continue
 		}
 		dir := projectRootForTab(s.Task.Cwd)
@@ -368,7 +370,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		}
 	}
 	for _, ds := range nativeSessions {
-		if ds.Cwd == "" || expiredCatalogScratch(ds.Cwd) || inArchivedFolder(ds.Cwd, archived) {
+		if ds.Cwd == "" || expiredCatalogScratch(ds.Cwd) {
 			continue
 		}
 		dir := projectRootForTab(ds.Cwd)
@@ -376,6 +378,11 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 			if ds.UpdatedAt.After(it.latest) {
 				it.latest = ds.UpdatedAt
 			}
+		}
+	}
+	if m.hqFoldersShowArchived {
+		for dir := range archived {
+			ensure(dir)
 		}
 	}
 
@@ -413,6 +420,9 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		if a.archived != b.archived {
+			return !a.archived
+		}
 		if a.pinned != b.pinned {
 			return a.pinned
 		}
@@ -627,8 +637,7 @@ func (m *Model) focusHQSide() {
 		return
 	}
 	items := m.hqItems(rootID)
-	m.hqFoldersFocused = false
-	m.hqFoldersDrawerOpen = false
+	m.closeHQFolders()
 	m.hqSideFocused = true
 	if !m.hqSplitActive() {
 		m.hqDrawerOpen = true
@@ -655,21 +664,35 @@ func (m *Model) focusHQFolders() {
 	m.syncHQFoldersCursor(folders)
 }
 
+func (m *Model) closeHQFolders() {
+	m.hqFoldersFocused = false
+	m.hqFoldersDrawerOpen = false
+	m.hqFolderNewMode, m.hqFolderNewBuf = false, nil
+}
+
+func (m *Model) selectHQFolder(items []hqFolderItem, index int) {
+	if len(items) == 0 {
+		m.hqFoldersCursor, m.hqFoldersSelectionCwd = 0, ""
+		return
+	}
+	m.hqFoldersCursor = min(max(0, index), len(items)-1)
+	m.hqFoldersSelectionCwd = items[m.hqFoldersCursor].cwd
+}
+
 func (m *Model) syncHQFoldersCursor(items []hqFolderItem) {
-	m.hqFoldersCursor = 0
 	for i, it := range items {
 		if it.cwd == m.hqFoldersSelectionCwd {
-			m.hqFoldersCursor = i
+			m.selectHQFolder(items, i)
 			return
 		}
 	}
 	for i, it := range items {
 		if it.active {
-			m.hqFoldersCursor = i
-			m.hqFoldersSelectionCwd = it.cwd
+			m.selectHQFolder(items, i)
 			return
 		}
 	}
+	m.selectHQFolder(items, 0)
 }
 
 // Track focus by ID when a change of state moves the selected row.
@@ -686,8 +709,7 @@ func (m *Model) syncHQCursor(items []hqSessionItem) {
 func (m *Model) jumpToHQTask(taskID string) tea.Cmd {
 	m.hqSideFocused = false
 	m.hqDrawerOpen = false
-	m.hqFoldersFocused = false
-	m.hqFoldersDrawerOpen = false
+	m.closeHQFolders()
 	if taskID == "" {
 		return nil
 	}
@@ -841,81 +863,68 @@ func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) updateHQFoldersFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rootID := m.activeHQRootID()
 	if rootID == "" {
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
 		return m, nil
 	}
-	items := m.hqFolderItems(rootID)
-	if len(items) == 0 {
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
-		return m, nil
+	if m.hqFolderNewMode {
+		return m, m.updateHQFolderNew(msg)
 	}
-	m.syncHQFoldersCursor(items)
-	defer func() {
-		if m.hqFoldersCursor >= 0 && m.hqFoldersCursor < len(items) {
-			m.hqFoldersSelectionCwd = items[m.hqFoldersCursor].cwd
-		}
-	}()
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		return m.onChatCtrlCIdle()
 	case "esc", "right", "l", "tab", "shift+tab":
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
 		return m, nil
-	case "ctrl+\\":
-		m.hqFoldersFocused = false
-		if !m.hqFoldersSplitActive() {
-			m.hqFoldersDrawerOpen = false
-		} else {
-			m.showSidebar = false
-		}
-		return m, nil
-	case "q":
-		m.hqFoldersFocused = false
+	case "ctrl+\\", "q":
 		if m.hqFoldersSplitActive() {
 			m.showSidebar = false
-		} else {
-			m.hqFoldersDrawerOpen = false
 		}
+		m.closeHQFolders()
 		return m, nil
 	case "ctrl+p":
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
 		return m, m.returnToCatalog()
 	case "?":
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
 		m.openHelp(modeChat)
 		return m, nil
+	case "+", "ctrl+n":
+		m.hqFolderNewMode = true
+		m.hqFolderNewBuf = []rune(m.resolveNewFolderCandidate(""))
+		return m, nil
+	case "a":
+		m.hqFoldersShowArchived = !m.hqFoldersShowArchived
+		m.syncHQFoldersCursor(m.hqFolderItems(rootID))
+		return m, nil
+	}
+
+	items := m.hqFolderItems(rootID)
+	m.syncHQFoldersCursor(items)
+	if len(items) == 0 {
+		return m, nil
+	}
+	cursor := m.hqFoldersCursor
+	target := items[cursor]
+	switch key {
 	case "up", "k":
-		if m.hqFoldersCursor > 0 {
-			m.hqFoldersCursor--
-		}
-		return m, nil
+		m.selectHQFolder(items, cursor-1)
 	case "down", "j":
-		if m.hqFoldersCursor < len(items)-1 {
-			m.hqFoldersCursor++
-		}
-		return m, nil
+		m.selectHQFolder(items, cursor+1)
 	case "home", "g":
-		m.hqFoldersCursor = 0
-		return m, nil
+		m.selectHQFolder(items, 0)
 	case "end", "G":
-		m.hqFoldersCursor = len(items) - 1
-		return m, nil
+		m.selectHQFolder(items, len(items)-1)
 	case "enter", "o", " ":
-		target := items[m.hqFoldersCursor]
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
-		return m, m.openHQ(target.cwd)
+		return m, m.openHQFolder(target.cwd)
+	case "*", "P":
+		m.toggleHQFolderPin(target.cwd)
+	case "-", "H":
+		return m, m.toggleHQFolderArchive(rootID, target, cursor)
 	case "b":
 		for step := 1; step <= len(items); step++ {
-			idx := (m.hqFoldersCursor + step) % len(items)
-			if items[idx].blocked > 0 {
-				m.hqFoldersCursor = idx
+			idx := (cursor + step) % len(items)
+			if !items[idx].archived && items[idx].blocked > 0 {
+				m.selectHQFolder(items, idx)
 				return m, nil
 			}
 		}
@@ -923,6 +932,65 @@ func (m *Model) updateHQFoldersFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *Model) toggleHQFolderPin(cwd string) {
+	m.toggleFolderPin(cwd)
+	m.hqFoldersSelectionCwd = cwd
+	m.syncHQFoldersCursor(m.hqFolderItems(m.activeHQRootID()))
+}
+
+func (m *Model) toggleHQFolderArchive(rootID string, target hqFolderItem, cursor int) tea.Cmd {
+	archived := m.toggleFolderArchive(target.cwd)
+	items := m.hqFolderItems(rootID)
+	if !archived || m.hqFoldersShowArchived {
+		m.syncHQFoldersCursor(items)
+		return nil
+	}
+	if target.active {
+		for _, folder := range items {
+			if info, err := os.Stat(folder.cwd); err == nil && info.IsDir() {
+				return m.openHQFolder(folder.cwd)
+			}
+		}
+	}
+	m.selectHQFolder(items, cursor)
+	return nil
+}
+
+func (m *Model) openHQFolder(cwd string) tea.Cmd {
+	if inArchivedFolder(cwd, m.mgr.ArchivedFolders()) {
+		m.toggleFolderArchive(cwd)
+	}
+	m.hqFoldersSelectionCwd = cwd
+	m.closeHQFolders()
+	return m.openHQ(cwd)
+}
+
+func (m *Model) updateHQFolderNew(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		m.hqFolderNewMode, m.hqFolderNewBuf = false, nil
+	case "enter":
+		path := strings.TrimSpace(string(m.hqFolderNewBuf))
+		if path == "" {
+			m.setErrorToast("Enter a folder path")
+			return nil
+		}
+		dir, err := filepath.Abs(core.ExpandHome(m.resolveNewFolderCandidate(path)))
+		if err != nil || !m.matchesScopeDir(dir) {
+			m.setErrorToast("Choose a folder in this window")
+			return nil
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			m.setErrorToast("Create folder error: " + err.Error())
+			return nil
+		}
+		return m.openHQFolder(dir)
+	default:
+		m.hqFolderNewBuf = editLineBuf(m.hqFolderNewBuf, msg)
+	}
+	return nil
 }
 
 func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
@@ -936,12 +1004,11 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 			items := m.hqFolderItems(rootID)
 			if len(items) > 0 {
 				m.syncHQFoldersCursor(items)
+				delta := 1
 				if msg.Button == tea.MouseButtonWheelUp {
-					m.hqFoldersCursor = max(0, m.hqFoldersCursor-1)
-				} else {
-					m.hqFoldersCursor = min(len(items)-1, m.hqFoldersCursor+1)
+					delta = -1
 				}
-				m.hqFoldersSelectionCwd = items[m.hqFoldersCursor].cwd
+				m.selectHQFolder(items, m.hqFoldersCursor+delta)
 			}
 			return true, nil
 		}
@@ -962,7 +1029,18 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
-	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+	if msg.Action != tea.MouseActionPress {
+		return false, nil
+	}
+	if msg.Button == tea.MouseButtonRight && m.inHQFoldersRect(msg.X, msg.Y) {
+		for _, hit := range m.hqFoldersRows {
+			if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
+				m.toggleHQFolderPin(hit.cwd)
+				return true, nil
+			}
+		}
+	}
+	if msg.Button != tea.MouseButtonLeft {
 		return false, nil
 	}
 
@@ -973,9 +1051,8 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 
 	// Medium/narrow mode: clicking the folder badge toggles the HQ folders drawer.
 	if m.hqFolderBadgeY >= 0 && msg.Y == m.hqFolderBadgeY && msg.X >= m.hqFolderBadgeX && msg.X <= m.hqFolderBadgeEndX {
-		if m.hqFoldersDrawerOpen {
-			m.hqFoldersDrawerOpen = false
-			m.hqFoldersFocused = false
+		if m.hqFoldersDrawerOpen || m.hqFoldersFocused {
+			m.closeHQFolders()
 		} else {
 			m.focusHQFolders()
 		}
@@ -993,14 +1070,10 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return true, nil
 	}
 
-	// Clicking inside the HQ folders pane or drawer opens that folder's HQ.
 	if m.inHQFoldersRect(msg.X, msg.Y) {
 		for _, hit := range m.hqFoldersRows {
 			if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-				m.hqFoldersSelectionCwd = hit.cwd
-				m.hqFoldersFocused = false
-				m.hqFoldersDrawerOpen = false
-				return true, m.openHQ(hit.cwd)
+				return true, m.openHQFolder(hit.cwd)
 			}
 		}
 		m.hqFoldersFocused = true
@@ -1017,7 +1090,7 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 			}
 		}
 		m.hqSideFocused = true
-		m.hqFoldersFocused = false
+		m.closeHQFolders()
 		return true, nil
 	}
 
@@ -1025,8 +1098,7 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 	if m.hqSideFocused || m.hqDrawerOpen || m.hqFoldersFocused || m.hqFoldersDrawerOpen {
 		m.hqSideFocused = false
 		m.hqDrawerOpen = false
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
 	}
 	return false, nil
 }

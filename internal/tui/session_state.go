@@ -65,8 +65,9 @@ func (m *Model) setActiveTask(nextID string) {
 	if m.hqRootID(nextID) == "" {
 		m.hqSideFocused = false
 		m.hqDrawerOpen = false
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
+	} else if m.hqFolderNewMode {
+		m.closeHQFolders()
 	}
 	if buf, ok := m.sessionComposers[nextID]; ok {
 		m.inputRunes = append([]rune(nil), buf.runes...)
