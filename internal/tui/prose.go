@@ -232,23 +232,23 @@ func computeTurnMarginalia(snap manager.TaskSnapshot, now time.Time, gutterW int
 		startTS := items[sIdx].Timestamp
 		endTS := startTS
 		var (
-			turnHarness  core.Harness
-			editFiles    []string
-			seenEdit     = make(map[string]bool)
-			editCount    int
-			readCount    int
-			cmdCount     int
-			subCount     int
-			otherTools   int
-			errCount     int
-			hasTest      bool
-			testFailed   bool
-			testDone     bool
-			hasBuild     bool
-			buildFailed  bool
-			buildDone    bool
-			hasCommit    bool
-			hasPush      bool
+			turnHarness core.Harness
+			editFiles   []string
+			seenEdit    = make(map[string]bool)
+			editCount   int
+			readCount   int
+			cmdCount    int
+			subCount    int
+			otherTools  int
+			errCount    int
+			hasTest     bool
+			testFailed  bool
+			testDone    bool
+			hasBuild    bool
+			buildFailed bool
+			buildDone   bool
+			hasCommit   bool
+			hasPush     bool
 		)
 		for k := sIdx + 1; k < eIdx; k++ {
 			it := &items[k]
@@ -971,7 +971,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 		if lipgloss.Width(label)+2 > proseWidth {
 			label = "Working…"
 		}
-		workBody := styleRunBadge.Render(spinnerChar) + " " + styleThinking.Render(label)
+		workBody := brailleSpinStyle(spinnerChar).Render(spinnerChar) + " " + styleThinking.Render(label)
 		if gutterW == 0 && elapsed != "" && lipgloss.Width(workBody)+1+lipgloss.Width(elapsed) <= proseWidth {
 			workBody += " " + styleRunBadge.Render(elapsed)
 		}
@@ -1547,7 +1547,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 	var lead, title string
 	var titleStyle lipgloss.Style
 	if runningTotal > 0 {
-		lead = styleRunBadge.Render(spinnerChar)
+		lead = brailleSpinStyle(spinnerChar).Render(spinnerChar)
 		titleStyle = styleRunBadge
 		switch {
 		case needsInputTotal > 0 && doneCount > 0:
@@ -1592,7 +1592,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 		if !r.isChild {
 			s := r.sub
 			roleText := truncateDisplay(strings.Join(strings.Fields(s.Role), " "), roleMax)
-			glyph := styleRunBadge.Render(spinnerChar)
+			glyph := brailleSpinStyle(spinnerChar).Render(spinnerChar)
 			roleStyled := styleText.Render(roleText)
 
 			row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
@@ -1682,7 +1682,7 @@ func renderBgTasksTree(tasks []core.BgTaskInfo, width int, spinnerChar string, m
 		noun = "task"
 	}
 	title := fmt.Sprintf("%d background %s running", len(tasks), noun)
-	headLine := fmt.Sprintf("  %s %s", styleRunBadge.Render(spinnerChar), styleRunBadge.Render(truncateDisplay(title, max(8, width-5))))
+	headLine := fmt.Sprintf("  %s %s", brailleSpinStyle(spinnerChar).Render(spinnerChar), styleRunBadge.Render(truncateDisplay(title, max(8, width-5))))
 	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
 		headLine += hint
 	}
@@ -1720,7 +1720,7 @@ func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning 
 	}
 	lead := styleDim.Render("○")
 	if isRunning {
-		lead = styleRunBadge.Render(spinnerChar)
+		lead = brailleSpinStyle(spinnerChar).Render(spinnerChar)
 	}
 	header := fmt.Sprintf("  %s %s", lead, styleMuted.Render(fmt.Sprintf("%d/%d steps", doneCount, len(steps))))
 	if isRunning && elapsed != "" {

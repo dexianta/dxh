@@ -212,3 +212,30 @@ func TestLogShowsRecentToastsNewestFirst(t *testing.T) {
 		t.Fatalf("/log and /tips must be built-in commands")
 	}
 }
+
+func TestHQKeymapAndSlashOptions(t *testing.T) {
+	if !keymapHas(catalogKeymap(), "Q") {
+		t.Fatal("Catalog shortcuts should document Q")
+	}
+	for _, token := range []string{"Tab", "←", "Esc", "Alt+0", "Ctrl+P", "/hq", "new", "clear", "--fresh", "history", "restore"} {
+		if !keymapHas(chatKeymap(), token) {
+			t.Errorf("HQ shortcuts should document %q", token)
+		}
+	}
+	for _, command := range slashCommands {
+		if command.Name != "hq" {
+			continue
+		}
+		values := make(map[string]bool)
+		for _, option := range command.Options {
+			values[option.Value] = true
+		}
+		for _, want := range []string{"new", "clear", "clear --fresh", "history", "restore"} {
+			if !values[want] {
+				t.Errorf("/hq options should include %q", want)
+			}
+		}
+		return
+	}
+	t.Fatal("/hq missing from slash commands")
+}

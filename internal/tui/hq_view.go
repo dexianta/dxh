@@ -11,242 +11,90 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// renderHQChat adapts HQ folders, dialog, and the topic pane to the available width.
-// - Wide (>=124 cols): Left (folders only) | Center (dialog) | Right (metadata & agents)
-// - Medium (92-123 cols): Center (dialog) | Right (metadata & agents) + toggleable Left folders drawer
-// - Narrow (<92 cols): Full-width dialog + persistent top strip + toggleable folders / agents drawers
+// renderHQChat adapts HQ dialog and the tabbed HQ | Notes panel to the available width.
+// - Wide (>=92 cols): Center (dialog) | Right (tabbed HQ | Notes panel) + floating detail card
+// - Narrow (<92 cols): Full-width dialog + persistent top strip + toggleable overlay drawer
 func (m *Model) renderHQChat(snap manager.TaskSnapshot) string {
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 	rootID := m.activeHQRootID()
 	m.clearHQHitboxes()
-	m.sidebarRows = nil
+	m.sidebarRows, m.notesFloatRows = nil, nil
 	m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-	m.notesFloatRows = nil
 	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
 	m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY = 0, -1, 0, -1
 	m.noteDelYesY, m.noteDelNoY = -1, -1
 
-	leftW := m.hqFoldersWidth()
-	sideW := m.hqSideWidth()
+	chatW, sideW := m.chatPaneWidth(), m.hqSideWidth()
+	chat := m.renderChatMainPane(snap, chatW, spin)
+
 	if sideW > 0 {
 		m.hqDrawerOpen = false
-		if leftW > 0 {
-			m.hqFoldersDrawerOpen = false
-		}
-		chatW := m.chatPaneWidth()
-		chatLines := m.renderChatMainPane(snap, chatW, spin)
-
-		// In 2-pane mode (92..123 cols), place a compact clickable folders chip on the center divider.
-		if leftW == 0 && len(chatLines) > 1 {
-			line, x0, x1 := m.renderHQMediumFolderDivider(rootID, chatW, spin)
-			chatLines[1] = line
-			if x1 >= x0 {
-				m.hqFolderBadgeX, m.hqFolderBadgeEndX, m.hqFolderBadgeY = x0, x1, 1
-			}
+		nodes, notes := m.hqSideNodes(rootID), m.hqProjectNotes(snap.Task.Cwd)
+		m.hqSideX, m.hqSideEndX = chatW+1, chatW+sideW
+		m.hqSideTopY, m.hqSideEndY = 0, m.height-1
+		floating := chatW >= 34
+		side := m.renderHQSidePane(rootID, snap, nodes, notes, sideW, m.height, m.hqSideX, 0, spin, floating)
+		if floating {
+			m.overlayHQDetailCard(chat, nodes, notes, chatW, spin)
 		}
 
-		// If the user opened the Folders drawer in 2-pane mode, overlay it over the center chat pane.
-		if leftW == 0 && (m.hqFoldersDrawerOpen || m.hqFoldersFocused) {
-			m.overlayHQFoldersDrawer(chatLines, rootID, chatW, 0, spin)
-		}
-
-		var leftLines []string
-		if leftW > 0 {
-			leftLines = m.renderHQFoldersPane(rootID, leftW, m.height, spin)
-			m.hqFoldersX = 0
-			m.hqFoldersEndX = leftW - 1
-			m.hqFoldersTopY = 0
-			m.hqFoldersEndY = m.height - 1
-		}
-
-		sideX := chatW + 1
-		if leftW > 0 {
-			sideX = leftW + 1 + chatW + 1
-		}
-		sideLines := m.renderHQSidePane(rootID, snap, sideW, m.height, spin)
-		m.hqSideX = sideX
-		m.hqSideEndX = sideX + sideW - 1
-		m.hqSideTopY = 0
-		m.hqSideEndY = m.height - 1
-
-		// When hovering a row in the right HQ pane, float an untruncated peek card
-		// beside the right divider without shifting any rows under the pointer.
-		if m.hqHoverKey != "" && !m.hqFoldersDrawerOpen && !m.hqFoldersFocused {
-			m.overlayHQHoverCard(chatLines, rootID, chatW, spin)
-		}
-
-		leftStyle := styleDivider
-		if m.hqFoldersFocused {
-			leftStyle = stylePromptCaret
-		}
-		rightStyle := styleDivider
+		divider := styleDivider
 		if m.hqSideFocused {
-			rightStyle = stylePromptCaret
+			divider = stylePromptCaret
 		}
-		lBar, lCross := leftStyle.Render("│"), leftStyle.Render("┼")
-		rBar, rCross := rightStyle.Render("│"), rightStyle.Render("┼")
-
 		out := make([]string, m.height)
-		for y := 0; y < m.height; y++ {
-			mid := ""
-			if y < len(chatLines) {
-				mid = clipANSIWidth(chatLines[y], chatW)
+		for y := range out {
+			var line string
+			if y < len(chat) {
+				line = chat[y]
 			}
-			right := ""
-			if y < len(sideLines) {
-				right = clipANSIWidth(sideLines[y], sideW)
-			}
-			rSep := rBar
+			sep := "│"
 			if y == 1 {
-				rSep = rCross
+				sep = "┼"
 			}
-			if leftW > 0 {
-				left := ""
-				if y < len(leftLines) {
-					left = clipANSIWidth(leftLines[y], leftW)
-				}
-				lSep := lBar
-				if y == 1 {
-					lSep = lCross
-				}
-				out[y] = padStyledWidth(left, leftW) + lSep + padStyledWidth(mid, chatW) + rSep + padStyledWidth(right, sideW)
-			} else {
-				out[y] = padStyledWidth(mid, chatW) + rSep + padStyledWidth(right, sideW)
-			}
+			out[y] = padStyledWidth(clipANSIWidth(line, chatW), chatW) + divider.Render(sep) + side[y]
 		}
 		return strings.Join(out, "\n")
 	}
 
-	// Narrow fallback (or user hid side panes via Ctrl+\): full-width chat + persistent HQ strip in row 1.
-	mainLines := m.renderChatMainPane(snap, m.width, spin)
-	if len(mainLines) > 1 {
-		line, fx0, fx1, ax0, ax1 := m.renderHQNarrowDivider(rootID, snap, m.width, spin)
-		mainLines[1] = line
-		if fx1 >= fx0 {
-			m.hqFolderBadgeX, m.hqFolderBadgeEndX, m.hqFolderBadgeY = fx0, fx1, 1
+	if len(chat) > 1 {
+		line, x0, x1 := m.renderHQNarrowDivider(rootID, snap, m.width, spin)
+		chat[1] = line
+		if x1 >= x0 {
+			m.hqBadgeX, m.hqBadgeEndX, m.hqBadgeY = x0, x1, 1
 		}
-		if ax1 >= ax0 {
-			m.hqBadgeX, m.hqBadgeEndX, m.hqBadgeY = ax0, ax1, 1
-		}
+	}
+	if !m.showSidebar || (!m.hqDrawerOpen && !m.hqSideFocused) {
+		return strings.Join(chat, "\n")
 	}
 
-	if m.hqFoldersDrawerOpen || m.hqFoldersFocused {
-		m.overlayHQFoldersDrawer(mainLines, rootID, m.width, 0, spin)
-	} else if m.hqDrawerOpen || m.hqSideFocused {
-		const topY = 2
-		overlayLimitY := m.chatComposerTopY - 1
-		if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-3 {
-			overlayLimitY = len(mainLines) - 3
+	const top = 2
+	end := min(m.chatComposerTopY-1, len(chat)-3)
+	if m.chatProseEndY >= top {
+		end = min(end, m.chatProseEndY)
+	}
+	height := end - top + 1
+	width := min(m.width-2, 76)
+	if height >= 5 && width >= 22 {
+		m.hqDrawerOpen = true
+		x := m.width - width - 1
+		m.hqSideX, m.hqSideEndX = x, x+width-1
+		m.hqSideTopY, m.hqSideEndY = top, end
+		nodes, notes := m.hqSideNodes(rootID), m.hqProjectNotes(snap.Task.Cwd)
+		rows := m.renderHQSidePane(rootID, snap, nodes, notes, width-2, height-2, x+1, top+1, spin, false)
+		border := stylePromptCaret
+		rule := strings.Repeat("─", width-2)
+		chat[top] = overlayCenteredBox(chat[top], x, border.Render("╭"+rule+"╮"), m.width)
+		for i, row := range rows {
+			y := top + 1 + i
+			bar := border.Render("│")
+			chat[y] = overlayCenteredBox(chat[y], x, bar+row+bar, m.width)
 		}
-		if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
-			overlayLimitY = m.chatProseEndY
-		}
-		availH := overlayLimitY - topY + 1
-		if availH >= 4 {
-			drawerW := min(m.width-2, 76)
-			if drawerW < 28 {
-				drawerW = max(16, m.width)
-			}
-			drawerX := max(0, (m.width-drawerW)/2)
-			drawerLines := m.renderHQNarrowDrawer(rootID, snap, drawerW, availH, spin, topY)
-			if len(drawerLines) > 0 {
-				m.hqSideX = drawerX
-				m.hqSideEndX = drawerX + drawerW - 1
-				m.hqSideTopY = topY
-				rendered := 0
-				for i, dLine := range drawerLines {
-					y := topY + i
-					if y > overlayLimitY || y >= len(mainLines) {
-						break
-					}
-					if drawerX == 0 {
-						mainLines[y] = padStyledWidth(clipANSIWidth(dLine, m.width), m.width)
-					} else {
-						mainLines[y] = overlayCenteredBox(mainLines[y], drawerX, dLine, m.width)
-					}
-					rendered++
-				}
-				m.hqSideEndY = topY + rendered - 1
-			}
-		} else {
-			m.hqSideFocused = false
-			m.hqDrawerOpen = false
-		}
+		chat[end] = overlayCenteredBox(chat[end], x, border.Render("╰"+rule+"╯"), m.width)
+	} else {
+		m.blurHQSide()
 	}
-
-	return strings.Join(mainLines, "\n")
-}
-
-func (m *Model) overlayHQFoldersDrawer(mainLines []string, rootID string, paneW, paneX int, spin string) {
-	const topY = 2
-	overlayLimitY := m.chatComposerTopY - 1
-	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-3 {
-		overlayLimitY = len(mainLines) - 3
-	}
-	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
-		overlayLimitY = m.chatProseEndY
-	}
-	availH := overlayLimitY - topY + 1
-	if availH < 4 {
-		m.closeHQFolders()
-		return
-	}
-	drawerW := min(paneW-2, 52)
-	if drawerW < 26 {
-		drawerW = max(16, paneW)
-	}
-	drawerX := max(0, (paneW-drawerW)/2)
-	drawerLines := m.renderHQFoldersDrawer(rootID, drawerW, availH, spin, topY)
-	if len(drawerLines) == 0 {
-		return
-	}
-	m.hqFoldersX = paneX + drawerX
-	m.hqFoldersEndX = paneX + drawerX + drawerW - 1
-	m.hqFoldersTopY = topY
-	rendered := 0
-	for i, dLine := range drawerLines {
-		y := topY + i
-		if y > overlayLimitY || y >= len(mainLines) {
-			break
-		}
-		if drawerX == 0 {
-			mainLines[y] = padStyledWidth(clipANSIWidth(dLine, paneW), paneW)
-		} else {
-			mainLines[y] = overlayCenteredBox(mainLines[y], drawerX, dLine, paneW)
-		}
-		rendered++
-	}
-	m.hqFoldersEndY = topY + rendered - 1
-}
-
-func (m *Model) renderHQMediumFolderDivider(rootID string, width int, spin string) (string, int, int) {
-	folders := m.hqFolderItems(rootID)
-	proj := m.hqProjectLabel(rootID)
-	if proj == "" {
-		proj = "folders"
-	}
-	otherBlocked := 0
-	for _, f := range folders {
-		if !f.archived && !f.active && f.blocked > 0 {
-			otherBlocked += f.blocked
-		}
-	}
-	parts := []string{styleDim.Render("←") + " " + styleMuted.Render(truncateDisplay(proj, max(8, width/3)))}
-	if len(folders) > 1 {
-		parts = append(parts, styleDim.Render(fmt.Sprintf("%d folders", len(folders))))
-	}
-	if otherBlocked > 0 {
-		parts = append(parts, styleWarnBadge.Render(fmt.Sprintf("▲%d", otherBlocked)))
-	}
-	label := " " + strings.Join(parts, styleDim.Render(" · ")) + " "
-	labelW := lipgloss.Width(label)
-	if labelW+2 > width {
-		return styleDivider.Render(strings.Repeat("─", width)), 0, -1
-	}
-	leftW := 1
-	rightW := max(0, width-leftW-labelW)
-	line := styleDivider.Render(strings.Repeat("─", leftW)) + label + styleDivider.Render(strings.Repeat("─", rightW))
-	return line, leftW, leftW + labelW - 1
+	return strings.Join(chat, "\n")
 }
 
 func overlayCenteredBox(baseLine string, boxX int, boxLine string, totalWidth int) string {
@@ -264,362 +112,35 @@ func overlayCenteredBox(baseLine string, boxX int, boxLine string, totalWidth in
 	return clipANSIWidth(combined, totalWidth)
 }
 
-func (m *Model) renderHQNarrowDivider(rootID string, snap manager.TaskSnapshot, width int, spin string) (string, int, int, int, int) {
-	items := m.hqItems(rootID)
-	blocked, working, unread, workers := hqWorkerCounts(items)
-
-	// Optional left folder-switcher chip in narrow mode when space allows.
-	folderLabel := ""
-	if proj := m.hqProjectLabel(rootID); proj != "" && !m.inHQWorker() {
-		folderLabel = " " + styleDim.Render("←") + " " + styleMuted.Render(truncateDisplay(proj, max(6, width/4))) + " "
-	}
-
-	var parts []string
+func (m *Model) renderHQNarrowDivider(rootID string, snap manager.TaskSnapshot, width int, spin string) (string, int, int) {
+	blocked, working, unread, workers := hqWorkerCounts(m.hqItems(rootID))
+	parts := []string{stylePromptCaret.Render("◈ HQ")}
 	if m.inHQWorker() {
-		name := strings.Join(strings.Fields(snap.Task.Name), " ")
-		if name == "" {
-			name = snap.Task.ID
-		}
-		parts = append(parts, stylePromptCaret.Render("◈ HQ")+" "+styleDim.Render("›")+" "+styleBold.Render(truncateDisplay(name, max(8, width/4))))
-		if blocked > 0 {
-			parts = append(parts, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
-		}
-		if working > 0 {
-			parts = append(parts, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, working)))
-		}
-		if width >= 58 {
-			parts = append(parts, styleMuted.Render("Esc HQ · → list"))
-		} else {
-			parts = append(parts, styleMuted.Render("Esc · →"))
-		}
+		parts = append(parts, styleBold.Render(truncateDisplay(hqOneLine(snap.Task.Name), max(8, width/4))))
 	} else {
-		parts = append(parts, stylePromptCaret.Render("◈ HQ"))
-		if workers > 0 {
-			parts = append(parts, styleMuted.Render(pluralize(workers, "agent", "agents")))
-		} else {
-			parts = append(parts, styleDim.Render("0 agents"))
-		}
-		if blocked > 0 {
-			parts = append(parts, styleWarnBadge.Render(fmt.Sprintf("▲%d blocked", blocked)))
-		}
-		if working > 0 {
-			parts = append(parts, styleRunBadge.Render(fmt.Sprintf("%s%d live", spin, working)))
-		} else if unread > 0 {
-			parts = append(parts, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
-		}
-		parts = append(parts, styleDim.Render("→ list"))
+		parts = append(parts, styleMuted.Render(pluralize(workers, "agent", "agents")))
 	}
-
-	buildLabel := func(ps []string) string {
-		return " " + strings.Join(ps, styleDim.Render(" · ")) + " "
+	if blocked > 0 {
+		parts = append(parts, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
 	}
-	label := buildLabel(parts)
-	folderW := lipgloss.Width(folderLabel)
-	if folderW > 0 && folderW+lipgloss.Width(label)+4 > width {
-		folderLabel = ""
-		folderW = 0
+	if working > 0 {
+		parts = append(parts, brailleSpinStyle(spin).Render(fmt.Sprintf("%s%d", spin, working)))
+	} else if unread > 0 {
+		parts = append(parts, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
 	}
-	if lipgloss.Width(label)+4 > width {
-		// Compact narrow fallback label that still preserves blockers and the → cue.
-		var compact []string
-		compact = append(compact, stylePromptCaret.Render("◈ HQ"))
-		if blocked > 0 {
-			compact = append(compact, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
-		} else if working > 0 {
-			compact = append(compact, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, working)))
-		} else if workers > 0 {
-			compact = append(compact, styleMuted.Render(fmt.Sprintf("%d agents", workers)))
-		}
-		if m.inHQWorker() {
-			compact = append(compact, styleDim.Render("Esc·→"))
-		} else {
-			compact = append(compact, styleDim.Render("→"))
-		}
-		label = buildLabel(compact)
+	parts = append(parts, styleDim.Render("→ panel"))
+	label := " " + strings.Join(parts, styleDim.Render(" · ")) + " "
+	if lipgloss.Width(label)+2 > width {
+		label = " " + stylePromptCaret.Render("◈ HQ") + styleDim.Render(" → ")
 	}
-	labelW := lipgloss.Width(label)
-	if labelW+2 > width {
-		return styleDivider.Render(strings.Repeat("─", width)), 0, -1, 0, -1
+	if lipgloss.Width(label)+2 > width {
+		return styleDivider.Render(strings.Repeat("─", width)), 0, -1
 	}
-	if folderW > 0 && folderW+labelW+3 <= width {
-		fx0 := 1
-		fx1 := fx0 + folderW - 1
-		midW := max(1, width-1-folderW-labelW-1)
-		ax0 := 1 + folderW + midW
-		ax1 := ax0 + labelW - 1
-		rightW := max(0, width-ax1-1)
-		line := styleDivider.Render("─") + folderLabel + styleDivider.Render(strings.Repeat("─", midW)) + label + styleDivider.Render(strings.Repeat("─", rightW))
-		return line, fx0, fx1, ax0, ax1
-	}
-	leftW := max(1, width-labelW-1)
-	rightW := max(0, width-leftW-labelW)
-	line := styleDivider.Render(strings.Repeat("─", leftW)) + label + styleDivider.Render(strings.Repeat("─", rightW))
-	return line, 0, -1, leftW, leftW + labelW - 1
+	start := width - lipgloss.Width(label) - 1
+	return styleDivider.Render(strings.Repeat("─", start)) + label + styleDivider.Render("─"), start, width - 2
 }
 
-func (m *Model) renderHQFoldersPane(rootID string, width, height int, spin string) []string {
-	folders := m.hqFolderItems(rootID)
-
-	titleStyle := styleDrawerTitle
-	if m.hqFoldersFocused {
-		titleStyle = styleUserLabel
-	}
-	leftHead := " " + titleStyle.Render("FOLDERS")
-	if m.hqFoldersFocused && width >= 22 {
-		leftHead += stylePromptCaret.Render(" · focus")
-	}
-	rightHead := styleDim.Render(fmt.Sprintf("%d ", len(folders)))
-	if lipgloss.Width(leftHead)+lipgloss.Width(rightHead)+1 > width {
-		leftHead = clipANSIWidth(leftHead, max(6, width-lipgloss.Width(rightHead)-1))
-	}
-	header := leftHead + strings.Repeat(" ", max(1, width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))) + rightHead
-
-	divStyle := styleDivider
-	if m.hqFoldersFocused {
-		divStyle = stylePromptCaret
-	}
-	topDiv := divStyle.Render(strings.Repeat("─", width))
-	botDiv := styleDivider.Render(strings.Repeat("─", width))
-	nav := "← pick · Ctrl+P cat"
-	if m.hqFoldersFocused {
-		nav = "↵ open · " + m.hqFolderArchivedHint()
-	}
-	footer := []string{botDiv}
-	if !m.hqFolderNewMode {
-		footer = append(footer, " "+styleDim.Render(nav))
-	}
-	footer = append(footer, " "+styleDim.Render(m.hqFolderFooterHint(width-1)))
-	bodyBudget := max(1, height-2-len(footer))
-	bodyLines, hits := m.renderHQFoldersBody(folders, width, bodyBudget, 2, spin)
-	m.hqFoldersRows = hits
-
-	out := make([]string, 0, height)
-	out = append(out, padStyledWidth(clipANSIWidth(header, width), width))
-	out = append(out, topDiv)
-	for _, ln := range bodyLines {
-		out = append(out, padStyledWidth(clipANSIWidth(ln, width), width))
-	}
-	for len(out) < height-len(footer) {
-		out = append(out, strings.Repeat(" ", width))
-	}
-	for _, line := range footer {
-		out = append(out, padStyledWidth(clipANSIWidth(line, width), width))
-	}
-	if len(out) > height {
-		out = out[:height]
-	}
-	return out
-}
-
-func (m *Model) renderHQFoldersDrawer(rootID string, boxW, maxHeight int, spin string, topY int) []string {
-	folders := m.hqFolderItems(rootID)
-	innerW := max(14, boxW-2)
-	maxInner := max(2, maxHeight-2)
-
-	bStyle := stylePromptCaret
-	title := fmt.Sprintf("◈ HQ FOLDERS (%d)", len(folders))
-	topLabel := " " + styleUserLabel.Render(truncateDisplay(title, max(8, innerW-4))) + " "
-	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
-	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
-
-	botLabel := " " + styleDim.Render(m.hqFolderFooterHint(innerW-3)) + " "
-	botFill := max(0, innerW-1-lipgloss.Width(botLabel))
-	botBorder := bStyle.Render("╰─") + botLabel + bStyle.Render(strings.Repeat("─", botFill)+"╯")
-
-	bodyLines, hits := m.renderHQFoldersBody(folders, innerW, maxInner, topY+1, spin)
-	m.hqFoldersRows = hits
-
-	vBar := bStyle.Render("│")
-	out := make([]string, 0, len(bodyLines)+2)
-	out = append(out, topBorder)
-	for _, row := range bodyLines {
-		out = append(out, vBar+padStyledWidth(clipANSIWidth(row, innerW), innerW)+vBar)
-	}
-	out = append(out, botBorder)
-	return out
-}
-
-func (m *Model) hqFolderArchivedHint() string {
-	if m.hqFoldersShowArchived {
-		return "a hide ⊘"
-	}
-	return "a archived"
-}
-
-func (m *Model) hqFolderFooterHint(width int) string {
-	if m.hqFolderNewMode {
-		for _, hint := range []string{"↵ create HQ · Esc cancel", "↵ HQ · Esc cancel", "↵ · Esc"} {
-			if lipgloss.Width(hint) <= width {
-				return hint
-			}
-		}
-		return ""
-	}
-	const actions = "* pin · + new · - arch"
-	archived := m.hqFolderArchivedHint()
-	for _, hint := range []string{
-		"↵ open · " + actions + " · " + archived,
-		actions + " · " + archived,
-		actions,
-		"* pin + new - arch a⊘",
-		"*pin +new -arch a⊘",
-		"* + - a",
-	} {
-		if lipgloss.Width(hint) <= width {
-			return hint
-		}
-	}
-	return ""
-}
-
-func (m *Model) renderHQFoldersBody(folders []hqFolderItem, width, budget, startY int, spin string) ([]string, []hqFolderHitRow) {
-	var lines []string
-	if m.hqFolderNewMode {
-		path := truncateLeft(stripTerminalControl(string(m.hqFolderNewBuf)), width-4)
-		lines = append(lines, " "+stylePromptCaret.Render("+ ")+styleText.Render(path)+stylePromptCaret.Render("_"))
-	}
-	listBudget := budget - len(lines)
-	if listBudget <= 0 {
-		return lines, nil
-	}
-	if len(folders) == 0 {
-		return append(lines, " "+styleDim.Render("No folders")), nil
-	}
-	m.syncHQFoldersCursor(folders)
-
-	maxVisible := listBudget
-	if maxVisible < len(folders) && listBudget >= 3 {
-		maxVisible = listBudget - 2
-	}
-	if m.hqFoldersCursor < m.hqFoldersScroll {
-		m.hqFoldersScroll = m.hqFoldersCursor
-	}
-	if m.hqFoldersCursor >= m.hqFoldersScroll+maxVisible {
-		m.hqFoldersScroll = m.hqFoldersCursor - maxVisible + 1
-	}
-	if m.hqFoldersScroll > max(0, len(folders)-maxVisible) {
-		m.hqFoldersScroll = max(0, len(folders)-maxVisible)
-	}
-	if m.hqFoldersScroll < 0 {
-		m.hqFoldersScroll = 0
-	}
-
-	var hits []hqFolderHitRow
-	start := m.hqFoldersScroll
-	if start > 0 && listBudget >= 3 {
-		lines = append(lines, " "+styleDim.Render(fmt.Sprintf("↑ %d more", start)))
-	}
-	rendered := 0
-	for i := start; i < len(folders); i++ {
-		moreAfter := i < len(folders)-1
-		reserve := 0
-		if moreAfter && listBudget >= 3 {
-			reserve = 1
-		}
-		if len(lines)+1+reserve > budget {
-			if rendered > 0 || len(lines)+1 > budget {
-				break
-			}
-		}
-		f := folders[i]
-		y0 := startY + len(lines)
-		lines = append(lines, renderHQFolderRow(f, m.hqFoldersFocused && m.hqFoldersCursor == i, width, spin))
-		hits = append(hits, hqFolderHitRow{yStart: y0, yEnd: y0, cwd: f.cwd})
-		rendered++
-	}
-	if hiddenBelow := len(folders) - (start + rendered); hiddenBelow > 0 && len(lines) < budget {
-		lines = append(lines, " "+styleDim.Render(fmt.Sprintf("↓ %d more", hiddenBelow)))
-	}
-	if len(lines) > budget {
-		lines = lines[:budget]
-	}
-	return lines, hits
-}
-
-func renderHQFolderRow(f hqFolderItem, selected bool, width int, spin string) string {
-	bg := func(st lipgloss.Style) lipgloss.Style {
-		if selected {
-			return st.Background(colorSelectBg)
-		}
-		return st
-	}
-	sp := func(n int) string {
-		if n <= 0 {
-			return ""
-		}
-		s := strings.Repeat(" ", n)
-		if selected {
-			return bg(lipgloss.NewStyle()).Render(s)
-		}
-		return s
-	}
-
-	bar := sp(1)
-	if selected {
-		bar = bg(styleSelectBar).Render("▌")
-	} else if f.active && !f.archived {
-		bar = stylePromptCaret.Render("▸")
-	}
-
-	prefix := ""
-	if f.archived {
-		prefix = bg(styleDim).Render("⊘") + sp(1)
-	}
-	if f.pinned {
-		pinStyle := styleWarnBadge
-		if f.archived {
-			pinStyle = styleDim
-		}
-		prefix += bg(pinStyle).Render("★") + sp(1)
-	}
-
-	// Rolled-up HQ status badge: blocked > working > unread.
-	badge := ""
-	switch {
-	case f.archived:
-	case f.blocked > 0:
-		badge = bg(styleWarnBadge).Render(fmt.Sprintf("▲%d", f.blocked))
-	case f.working > 0:
-		badge = bg(styleRunBadge).Render(fmt.Sprintf("%s%d", spin, f.working))
-	case f.unread > 0:
-		badge = bg(styleUnreadBadge).Render("●")
-	}
-	right := ""
-	if badge != "" {
-		right = sp(1) + badge + sp(1)
-	}
-	rightW := lipgloss.Width(right)
-
-	lead := bar + sp(1) + prefix
-	labelAvail := width - lipgloss.Width(lead) - rightW
-	if labelAvail < 4 && rightW > 0 {
-		right = ""
-		rightW = 0
-		labelAvail = max(3, width-lipgloss.Width(lead)-1)
-	}
-
-	lblStyle := styleMuted
-	if f.archived {
-		lblStyle = styleDim
-	} else if selected {
-		lblStyle = styleSelectName
-	} else if f.active {
-		lblStyle = styleBold
-	} else if f.rootID != "" {
-		lblStyle = styleText
-	}
-	row := lead + bg(lblStyle).Render(truncateDisplay(f.label, max(3, labelAvail)))
-	if gap := width - lipgloss.Width(row) - rightW; gap > 0 {
-		row += sp(gap)
-	}
-	row += right
-	if rem := width - lipgloss.Width(row); rem > 0 {
-		row += sp(rem)
-	}
-	return clipANSIWidth(row, width)
-}
-
-func (m *Model) renderHQSideMetadata(rootID string, active manager.TaskSnapshot, nodes []hqSideNode, width int, spin string) []string {
+func (m *Model) renderHQSideMetadata(rootID string, active manager.TaskSnapshot, nodes []hqSideNode, width int) []string {
 	if width < 22 || len(nodes) == 0 {
 		return nil
 	}
@@ -644,7 +165,7 @@ func (m *Model) renderHQSideMetadata(rootID string, active manager.TaskSnapshot,
 	}
 	lines := []string{" " + path, " " + renderHQSessionMetadata(active.Task, innerW)}
 
-	var open, done, live, blocked, notes, cleared int
+	var open, done, cleared int
 	for _, node := range nodes {
 		switch node.kind {
 		case hqNodeTopic:
@@ -653,19 +174,8 @@ func (m *Model) renderHQSideMetadata(rootID string, active manager.TaskSnapshot,
 			} else {
 				open++
 			}
-		case hqNodeAgent:
-			if node.session.blocked() {
-				blocked++
-			} else if node.session.working {
-				live++
-			}
 		case hqNodeHistory:
 			done += node.doneTopics
-		}
-	}
-	for _, note := range m.mgr.ListParked() {
-		if note.Cwd != "" && hq.ProjectRoot(note.Cwd) == project {
-			notes++
 		}
 	}
 	for id := range m.hqCleared {
@@ -681,10 +191,7 @@ func (m *Model) renderHQSideMetadata(rootID string, active manager.TaskSnapshot,
 		}
 	}
 	add(open, "open", "◈", styleMuted)
-	add(live, "live", spin, styleRunBadge)
-	add(blocked, "blocked", "▲", styleWarnBadge)
 	add(done, "done", "✓", styleMuted)
-	add(notes, pluralizeWord(notes, "note", "notes"), "◇", styleMuted)
 	add(cleared, "cleared", "↺", styleDim)
 	if len(badges) > 0 {
 		rollup := strings.Join(badges, styleDim.Render(" · "))
@@ -719,124 +226,103 @@ func renderHQSessionMetadata(task core.Task, width int) string {
 	return clipANSIWidth(strings.Join(parts, sep), width)
 }
 
-func (m *Model) renderHQSidePane(rootID string, active manager.TaskSnapshot, width, height int, spin string) []string {
-	nodes := m.hqSideNodes(rootID)
-
-	titleStyle := styleDrawerTitle
-	if m.hqSideFocused {
-		titleStyle = styleUserLabel
-	}
-	leftHead := " " + styleBrand.Render("◈") + " " + titleStyle.Render("HQ")
-	if m.hqSideFocused {
-		leftHead += stylePromptCaret.Render(" · focus")
-	} else if proj := m.hqProjectLabel(rootID); proj != "" && width >= 34 {
-		leftHead += styleDim.Render(" · ") + styleMuted.Render(truncateDisplay(proj, max(6, width-20)))
-	}
-	var blocked, working, unread int
-	for _, node := range nodes {
-		if node.kind != hqNodeAgent {
-			continue
+func (m *Model) renderHQSidePane(rootID string, active manager.TaskSnapshot, nodes []hqSideNode, notes []core.ParkedItem, width, height, x, y int, spin string, floating bool) []string {
+	tabs := [2]string{"◈ HQ", fmt.Sprintf("Notes (%d)", len(notes))}
+	header := " "
+	m.hqTabY = y
+	for i, label := range tabs {
+		if i > 0 {
+			header += styleDim.Render(" │ ")
 		}
-		switch {
-		case node.session.blocked():
-			blocked++
-		case node.session.working:
-			working++
-		case node.session.unread:
-			unread++
+		m.hqTabStart[i] = x + lipgloss.Width(header)
+		st := styleMuted
+		if hqSideTab(i) == m.hqSideTab {
+			st = styleUserLabel.Underline(true)
+		}
+		header += st.Render(label)
+		m.hqTabEnd[i] = min(x+width, x+lipgloss.Width(header)) - 1
+	}
+	var blocked, running int
+	for _, node := range nodes {
+		if node.kind == hqNodeAgent && !node.session.linked {
+			if node.session.blocked() {
+				blocked++
+			} else if node.session.working {
+				running++
+			}
 		}
 	}
 	var badges []string
 	if blocked > 0 {
 		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
 	}
-	if working > 0 {
-		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, working)))
+	if running > 0 {
+		badges = append(badges, brailleSpinStyle(spin).Render(fmt.Sprintf("%s%d", spin, running)))
 	}
-	if unread > 0 && blocked == 0 && working == 0 {
-		badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
+	status := strings.Join(badges, " ")
+	if status != "" && lipgloss.Width(header)+lipgloss.Width(status)+2 <= width {
+		header = padStyledWidth(header, width-lipgloss.Width(status)-1) + status
 	}
-	rightHead := strings.Join(badges, " ") + " "
-	if lipgloss.Width(leftHead)+lipgloss.Width(rightHead)+1 > width {
-		leftHead = clipANSIWidth(leftHead, max(6, width-lipgloss.Width(rightHead)-1))
-	}
-	header := leftHead + strings.Repeat(" ", max(1, width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))) + rightHead
 
-	divStyle := styleDivider
+	divider := styleDivider
 	if m.hqSideFocused {
-		divStyle = stylePromptCaret
+		divider = stylePromptCaret
 	}
-	topDiv := divStyle.Render(strings.Repeat("─", width))
-	botDiv := styleDivider.Render(strings.Repeat("─", width))
-
-	bodyBudget := max(1, height-4)
-	var metaLines []string
-	if bodyBudget >= 14 {
-		metaLines = m.renderHQSideMetadata(rootID, active, nodes, width, spin)
+	out := []string{header}
+	if height > 1 {
+		out = append(out, divider.Render(strings.Repeat("─", width)))
 	}
-	listBudget := max(1, bodyBudget-len(metaLines))
-	bodyLines, hits := m.renderHQListBody(nodes, active.Task.ID, width, listBudget, 2+len(metaLines), spin)
-	m.hqSideRows = hits
-
-	hint := " " + styleKeyHint.Render("→") + styleDim.Render(" focus · ") + styleKeyHint.Render("Ctrl+\\") + styleDim.Render(" hide")
-	if m.hqSideFocused {
-		if m.hqSideCursor >= 0 && m.hqSideCursor < len(nodes) && nodes[m.hqSideCursor].kind == hqNodeTopic {
-			hint = " " + styleKeyHint.Render("↵") + styleDim.Render(" open · ") + styleKeyHint.Render("s") + styleDim.Render(" status · ") + styleKeyHint.Render("/") + styleDim.Render(" hist")
-		} else {
-			hint = " " + styleKeyHint.Render("↑↓") + styleDim.Render(" pick · ") + styleKeyHint.Render("↵") + styleDim.Render(" open · ") + styleKeyHint.Render("/") + styleDim.Render(" hist")
+	footerRows := 0
+	if height >= 5 || (height == 4 && m.noteDelConfirmID != "") {
+		footerRows = 2
+	}
+	bodyBudget := height - len(out) - footerRows
+	var body []string
+	hint := "→ focus · Ctrl+\\"
+	if m.hqSideTab == hqTabHQ {
+		if bodyBudget >= 14 {
+			out = append(out, m.renderHQSideMetadata(rootID, active, nodes, width)...)
 		}
-	} else if m.inHQWorker() {
-		hint = " " + styleKeyHint.Render("Esc") + styleDim.Render(" HQ · ") + styleKeyHint.Render("→") + styleDim.Render(" focus")
+		body, m.hqSideRows = m.renderHQListBody(nodes, active.Task.ID, width, height-footerRows-len(out), y+len(out), spin, !floating)
+		if m.hqSideFocused {
+			hint = "↑↓ · ↵ open · / hist · Tab"
+			if m.hqSideCursor < len(nodes) && nodes[m.hqSideCursor].kind == hqNodeTopic {
+				hint = "↵ open · s status · / · Tab"
+			}
+		} else if m.inHQWorker() {
+			hint = "Esc HQ · → focus"
+		}
+	} else {
+		body = m.renderHQNotesBody(notes, width, bodyBudget, x, y+len(out), floating)
+		if m.hqSideFocused {
+			hint = "↵ use · v view · e edit · d del"
+			if len(notes) == 0 {
+				hint = "n new note · Tab HQ · ← chat"
+			}
+		}
+		if footerRows > 0 && m.noteDelConfirmID != "" {
+			hint = "Delete?  y / n"
+			m.noteDelYesY, m.noteDelNoY = y+height-1, y+height-1
+			m.noteDelYesXStart = x + 1 + strings.Index(hint, "y /")
+			m.noteDelYesXEnd = m.noteDelYesXStart
+			m.noteDelNoXStart = m.noteDelYesXStart + 4
+			m.noteDelNoXEnd = m.noteDelNoXStart
+		}
 	}
-
-	out := make([]string, 0, height)
-	out = append(out, padStyledWidth(clipANSIWidth(header, width), width))
-	out = append(out, topDiv)
-	for _, ln := range metaLines {
-		out = append(out, padStyledWidth(clipANSIWidth(ln, width), width))
+	out = append(out, body...)
+	for len(out) < height-footerRows {
+		out = append(out, "")
 	}
-	for _, ln := range bodyLines {
-		out = append(out, padStyledWidth(clipANSIWidth(ln, width), width))
+	if footerRows > 0 {
+		out = append(out, styleDivider.Render(strings.Repeat("─", width)), " "+styleDim.Render(truncateDisplay(hint, width-1)))
 	}
-	for len(out) < height-2 {
-		out = append(out, strings.Repeat(" ", width))
-	}
-	if len(out) < height-1 {
-		out = append(out, botDiv)
-	}
-	if len(out) < height {
-		out = append(out, padStyledWidth(clipANSIWidth(hint, width), width))
-	}
-	if len(out) > height {
-		out = out[:height]
+	for i := range out {
+		out[i] = padStyledWidth(clipANSIWidth(out[i], width), width)
 	}
 	return out
 }
 
-func (m *Model) renderHQNarrowDrawer(rootID string, active manager.TaskSnapshot, boxW, maxHeight int, spin string, topY int) []string {
-	nodes := m.hqSideNodes(rootID)
-	innerW := boxW - 2
-	border := stylePromptCaret
-	title := " " + styleUserLabel.Render("◈ HQ") + " "
-	top := border.Render("╭─") + title + border.Render(strings.Repeat("─", max(0, innerW-1-lipgloss.Width(title)))+"╮")
-	hint := " " + styleDim.Render(truncateDisplay("↑↓ pick · ↵ open · / history · Esc close", innerW-3)) + " "
-	bottom := border.Render("╰─") + hint + border.Render(strings.Repeat("─", max(0, innerW-1-lipgloss.Width(hint)))+"╯")
-
-	var rows []string
-	if maxHeight >= 13 {
-		rows = m.renderHQSideMetadata(rootID, active, nodes, innerW, spin)
-	}
-	body, hits := m.renderHQListBody(nodes, active.Task.ID, innerW, maxHeight-len(rows)-2, topY+1+len(rows), spin)
-	m.hqSideRows = hits
-	out := []string{top}
-	bar := border.Render("│")
-	for _, row := range append(rows, body...) {
-		out = append(out, bar+padStyledWidth(clipANSIWidth(row, innerW), innerW)+bar)
-	}
-	return append(out, bottom)
-}
-
-func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width, budget, top int, spin string) ([]string, []hqHitRow) {
+func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width, budget, top int, spin string, inspectInline bool) ([]string, []hqHitRow) {
 	if budget < 1 {
 		return nil, nil
 	}
@@ -844,9 +330,15 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 		return []string{" " + styleDim.Render("HQ unavailable")}, nil
 	}
 	m.syncHQCursor(nodes)
+	if budget == 1 {
+		node := nodes[m.hqSideCursor]
+		row := renderHQSideRow(node, width, spin, activeTaskID, m.hqSideFocused, m.hqHoverKey == node.key, 0)
+		return row, []hqHitRow{{yStart: top, yEnd: top, key: node.key}}
+	}
+
 	var inspect []string
-	if m.hqSideFocused && budget >= 9 {
-		inspect = renderHQSideInspect(nodes[m.hqSideCursor], width, min(10, max(4, budget/3)), spin)
+	if inspectInline && m.hqSideFocused && budget >= 6 {
+		inspect = renderHQSideInspect(nodes[m.hqSideCursor], width, min(10, max(4, budget/2)), spin)
 	}
 	listBudget := budget - len(inspect)
 	// Keep HQ pinned and give every visible node a header before spending rows on details.
@@ -882,10 +374,13 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 		spare--
 	}
 	sections := make(map[int]string)
-	var hasTopics, hasGeneral bool
+	var hasTopics, hasGeneral, hasProject bool
 	for i, node := range window {
 		switch {
-		case node.kind == hqNodeTopic && !hasTopics && spare > 0:
+		case node.kind == hqNodeTopic && node.topic.projectOnly && !hasProject && spare > 0:
+			sections[i], hasProject = "PROJECT TOPICS", true
+			spare--
+		case node.kind == hqNodeTopic && !node.topic.projectOnly && !hasTopics && spare > 0:
 			sections[i], hasTopics = "TOPICS", true
 			spare--
 		case node.kind == hqNodeAgent && node.topic == nil && !hasGeneral && spare > 0:
@@ -905,14 +400,8 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 		detailLines[node.key]++
 		spare--
 	}
-	if m.hqSideFocused {
-		addDetail(nodes[m.hqSideCursor], 1)
-	}
 	for _, node := range window {
 		addDetail(node, 1)
-	}
-	if m.hqSideFocused {
-		addDetail(nodes[m.hqSideCursor], 2)
 	}
 	for _, node := range window {
 		addDetail(node, 2)
@@ -923,7 +412,7 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 	addRow := func(node hqSideNode) {
 		y := top + len(lines)
 		selected := m.hqSideFocused && node.key == m.hqSelectionKey
-		hovered := !m.hqSideFocused && m.hqHoverKey == node.key
+		hovered := m.hqHoverKey == node.key
 		lines = append(lines, renderHQSideRow(node, width, spin, activeTaskID, selected, hovered, detailLines[node.key])...)
 		hits = append(hits, hqHitRow{yStart: y, yEnd: top + len(lines) - 1, key: node.key})
 	}
@@ -951,7 +440,7 @@ func hqTopicGlyph(state hqTopicState, spin string) (string, lipgloss.Style) {
 	case hqTopicState(core.HQTopicBlocked):
 		return "▲", styleWarnBadge
 	case hqTopicWorking:
-		return spin, styleRunBadge
+		return spin, brailleSpinStyle(spin)
 	case hqTopicUnread:
 		return "●", styleUnreadBadge
 	case hqTopicState(core.HQTopicParked):
@@ -1003,7 +492,7 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 		case it.blocked() || it.unread:
 			glyph, glyphStyle = attentionGlyph(it.attn)
 		case it.working:
-			glyph, glyphStyle = spin, styleRunBadge
+			glyph, glyphStyle = spin, brailleSpinStyle(spin)
 		case node.kind == hqNodeHQ:
 			glyph, glyphStyle = "◈", styleBrand
 		}
@@ -1019,7 +508,9 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 			lead += styleDim.Render(connector) + " "
 			subLead = bar + " " + styleDim.Render(thread) + "   "
 		}
-		if node.number >= 1 && node.number <= 9 {
+		if it.linked {
+			lead += styleDim.Render("↗") + " "
+		} else if node.number >= 1 && node.number <= 9 {
 			lead += styleDim.Render(fmt.Sprintf("[%d]", node.number)) + " "
 		}
 		lead += glyphStyle.Render(glyph) + " "
@@ -1047,15 +538,18 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 			badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", it.blocked)))
 		}
 		if it.working > 0 {
-			badges = append(badges, styleRunBadge.Render(fmt.Sprintf("%s%d", spin, it.working)))
+			badges = append(badges, brailleSpinStyle(spin).Render(fmt.Sprintf("%s%d", spin, it.working)))
 		}
 		if it.unread > 0 {
 			badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", it.unread)))
 		}
-		if len(it.agents) > 0 {
-			label := pluralize(len(it.agents), "agent", "agents")
+		if it.linkLabel != "" {
+			badges = append(badges, styleDim.Render("↗"))
+		}
+		if owned := it.ownedCount; owned > 0 {
+			label := pluralize(owned, "agent", "agents")
 			if width < 42 {
-				label = fmt.Sprintf("×%d", len(it.agents))
+				label = fmt.Sprintf("×%d", owned)
 			}
 			badges = append(badges, styleDim.Render(label))
 		}
@@ -1099,281 +593,8 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 	return lines
 }
 
-func (m *Model) overlayHQHoverCard(chatLines []string, rootID string, chatW int, spin string) {
-	if chatW < 34 || m.hqHoverKey == "" {
-		return
-	}
-	nodes := m.hqSideNodes(rootID)
-	var target *hqSideNode
-	for i := range nodes {
-		if nodes[i].key == m.hqHoverKey {
-			target = &nodes[i]
-			break
-		}
-	}
-	if target == nil {
-		return
-	}
-	const topY = 2
-	overlayLimitY := m.chatComposerTopY - 1
-	if overlayLimitY <= 0 || overlayLimitY > len(chatLines)-3 {
-		overlayLimitY = len(chatLines) - 3
-	}
-	availH := overlayLimitY - topY + 1
-	if availH < 5 {
-		return
-	}
-	cardW := min(58, max(32, chatW-2))
-	maxH := min(availH, 16)
-	cardLines := m.renderHQHoverCard(*target, cardW, maxH, spin)
-	if len(cardLines) == 0 {
-		return
-	}
-	startY := m.hqHoverY
-	if startY < topY {
-		startY = topY
-	}
-	if startY+len(cardLines)-1 > overlayLimitY {
-		startY = max(topY, overlayLimitY-len(cardLines)+1)
-	}
-	cardX := max(0, chatW-cardW-1)
-	for i, cLine := range cardLines {
-		y := startY + i
-		if y > overlayLimitY || y >= len(chatLines) {
-			break
-		}
-		chatLines[y] = overlayCenteredBox(chatLines[y], cardX, cLine, chatW)
-	}
-}
-
-func (m *Model) renderHQHoverCard(node hqSideNode, boxW, maxHeight int, spin string) []string {
-	innerW := max(20, boxW-2)
-	contentW := max(16, innerW-2)
-	maxBody := max(2, maxHeight-2)
-	border := stylePromptCaret
-
-	var titleBadge, footerHint string
-	var body []string
-	addWrapped := func(prefix, text string, st lipgloss.Style, maxLines int) {
-		clean := hqOneLine(text)
-		if clean == "" || len(body) >= maxBody {
-			return
-		}
-		lines := wrapPlain(prefix+clean, contentW)
-		if maxLines > 0 && len(lines) > maxLines {
-			lines = lines[:maxLines]
-			lines[maxLines-1] = truncateDisplay(lines[maxLines-1]+"…", contentW)
-		}
-		for _, ln := range lines {
-			if len(body) >= maxBody {
-				break
-			}
-			body = append(body, " "+st.Render(truncateDisplay(ln, contentW)))
-		}
-	}
-
-	switch node.kind {
-	case hqNodeHQ, hqNodeAgent:
-		it := node.session
-		role := "AGENT"
-		if node.kind == hqNodeHQ {
-			role = "HQ"
-		}
-		statusLabel := "idle"
-		statusStyle := styleMuted
-		switch {
-		case it.snap.Task.State == core.StateError:
-			statusLabel, statusStyle = "error", styleErrBadge
-		case it.snap.Task.State == core.StateNeedsInput:
-			statusLabel, statusStyle = "needs input", styleWarnBadge
-		case it.needsReply:
-			statusLabel, statusStyle = "needs reply", styleWarnBadge
-		case it.working:
-			statusLabel, statusStyle = spin+" working", styleRunBadge
-		case it.unread:
-			statusLabel, statusStyle = "● unread", styleUnreadBadge
-		}
-		titleBadge = styleUserLabel.Render("◈ "+role) + " " + statusStyle.Render(statusLabel)
-		footerHint = "Click to open · Esc in agent returns to HQ"
-		if node.kind == hqNodeHQ {
-			footerHint = "Click to open HQ"
-		}
-		addWrapped("", it.title, styleBold, 2)
-		if node.topic != nil {
-			addWrapped("Topic: ", node.topic.Title, styleMuted, 1)
-		}
-		meta := renderHQSessionMetadata(it.snap.Task, contentW)
-		if it.elapsed != "" {
-			meta = clipANSIWidth(meta+styleDim.Render(" · "+it.elapsed), contentW)
-		}
-		if len(body) < maxBody {
-			body = append(body, " "+meta)
-		}
-		if cwd := shortenPath(it.snap.Task.Cwd); cwd != "" && len(body) < maxBody {
-			loc := cwd
-			if gs, ok := m.gitCache[it.snap.Task.Cwd]; ok && gs.Branch != "" {
-				br := gs.Branch
-				if gs.Dirty {
-					br += "*"
-				}
-				loc += " · " + br
-			}
-			addWrapped("", loc, styleDim, 1)
-		}
-		if req := hqOneLine(it.snap.LastUser); req != "" {
-			addWrapped("Ask: ", req, styleDim, 2)
-		}
-		detail := ""
-		switch {
-		case it.snap.PendingInput != nil:
-			parts := []string{}
-			if t := hqOneLine(it.snap.PendingInput.Title); t != "" {
-				parts = append(parts, t)
-			}
-			if d := hqOneLine(it.snap.PendingInput.Details); d != "" && d != hqOneLine(it.snap.PendingInput.Title) {
-				parts = append(parts, d)
-			}
-			if len(it.snap.PendingInput.Questions) > 0 {
-				if q := hqOneLine(it.snap.PendingInput.Questions[0].Question); q != "" {
-					parts = append(parts, q)
-				}
-			}
-			detail = strings.Join(parts, " — ")
-		case it.snap.Task.State == core.StateError && it.snap.Task.AttentionNote != "":
-			detail = it.snap.Task.AttentionNote
-		case it.working:
-			detail = it.summary
-			if act := hqOneLine(it.snap.LastActivity); act != "" && act != detail {
-				detail = act
-			}
-		case it.snap.LastAssistant != "":
-			detail = it.snap.LastAssistant
-		default:
-			detail = it.summary
-		}
-		if detail != "" {
-			if len(body) < maxBody {
-				body = append(body, " "+styleDivider.Render(strings.Repeat("─", contentW)))
-			}
-			addWrapped("", detail, styleText, max(2, maxBody-len(body)))
-		}
-	case hqNodeTopic:
-		it := node.topic
-		glyph, st := hqTopicGlyph(it.state, spin)
-		titleBadge = st.Render(glyph+" "+string(it.state)) + " " + styleDim.Render(it.Slug)
-		footerHint = pluralize(it.EntryCount, "entry", "entries") + " · Click to open · → s status · / history"
-		addWrapped("", it.Title, styleBold, 2)
-		if it.Summary != "" {
-			addWrapped("", it.Summary, styleText, 3)
-		}
-		if it.NextStep != "" {
-			addWrapped("Next: ", it.NextStep, styleMuted, 2)
-		}
-		if len(it.OpenQuestions) > 0 {
-			addWrapped("Open: ", strings.Join(it.OpenQuestions, " · "), styleWarnBadge, 2)
-		}
-		for i := len(it.Decisions) - 1; i >= max(0, len(it.Decisions)-2); i-- {
-			addWrapped("Decision: ", it.Decisions[i], styleMuted, 1)
-		}
-		if len(it.Refs) > 0 {
-			addWrapped("Refs: ", strings.Join(it.Refs, " · "), styleDim, 1)
-		}
-		if len(it.agents) > 0 {
-			var names []string
-			for _, a := range it.agents {
-				names = append(names, a.title+" ("+shortHarnessTag(a.provider)+")")
-			}
-			addWrapped("Agents: ", strings.Join(names, ", "), styleDim, 1)
-		}
-	case hqNodeHistory:
-		titleBadge = styleUserLabel.Render("◈ HQ HISTORY")
-		footerHint = "Click or press / to search"
-		if node.doneTopics > 0 {
-			addWrapped("", pluralize(node.doneTopics, "done topic", "done topics")+" archived in SQLite.", styleText, 2)
-		}
-		addWrapped("", "Search all topics, decisions, and past work with FTS5.", styleMuted, 2)
-	}
-
-	topLabel := " " + clipANSIWidth(titleBadge, max(8, innerW-4)) + " "
-	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
-	topBorder := border.Render("╭─") + topLabel + border.Render(strings.Repeat("─", topFill)+"╮")
-
-	botLabel := " " + styleDim.Render(truncateDisplay(footerHint, max(6, innerW-3))) + " "
-	botFill := max(0, innerW-1-lipgloss.Width(botLabel))
-	botBorder := border.Render("╰─") + botLabel + border.Render(strings.Repeat("─", botFill)+"╯")
-
-	vBar := border.Render("│")
-	out := make([]string, 0, len(body)+2)
-	out = append(out, topBorder)
-	for _, row := range body {
-		out = append(out, vBar+padStyledWidth(clipANSIWidth(row, innerW), innerW)+vBar)
-	}
-	out = append(out, botBorder)
-	return out
-}
-
-func renderHQSideInspect(node hqSideNode, width, maxRows int, spin string) []string {
-	if node.kind == hqNodeHistory || maxRows < 4 || width < 16 {
-		return nil
-	}
-	innerW := width - 2
-	divider := " " + styleDivider.Render(strings.Repeat("─", innerW))
-	var fields []string
-	var head, hint string
-	if node.kind == hqNodeTopic {
-		it := node.topic
-		glyph, statusStyle := hqTopicGlyph(it.state, spin)
-		head = statusStyle.Render(glyph+" "+string(it.state)) + " · " + styleBold.Render(hqOneLine(it.Title))
-		if it.Summary != "" {
-			fields = append(fields, it.Summary)
-		}
-		if it.NextStep != "" {
-			fields = append(fields, "Next: "+it.NextStep)
-		}
-		if len(it.OpenQuestions) > 0 {
-			fields = append(fields, "Open: "+strings.Join(it.OpenQuestions, " · "))
-		} else if it.blocked > 0 {
-			fields = append(fields, "Blocker: "+it.summary)
-		}
-		for i := len(it.Decisions) - 1; i >= max(0, len(it.Decisions)-2); i-- {
-			fields = append(fields, "Decision: "+it.Decisions[i])
-		}
-		if len(it.Refs) > 0 {
-			fields = append(fields, "Refs: "+strings.Join(it.Refs, " · "))
-		}
-		if len(fields) == 0 {
-			fields = append(fields, it.summary)
-		}
-		hint = pluralize(it.EntryCount, "entry", "entries") + " · s status · / history"
-	} else {
-		role := "AGENT"
-		if node.kind == hqNodeHQ {
-			role = "HQ"
-		} else if node.topic != nil {
-			role += " · " + hqOneLine(node.topic.Title)
-		}
-		head = styleSectionHead.Render("INSPECT · " + role)
-		it := node.session
-		fields = append(fields, renderHQSessionMetadata(it.snap.Task, innerW), hqOneLine(it.summary))
-		if it.snap.PendingInput != nil {
-			if details := hqOneLine(it.snap.PendingInput.Details); details != "" && details != it.summary {
-				fields = append(fields, details)
-			}
-		}
-		hint = "↵ open · Esc HQ"
-	}
-	out := []string{divider, " " + clipANSIWidth(head, innerW)}
-	for _, field := range fields[:min(len(fields), maxRows-3)] {
-		out = append(out, " "+styleMuted.Render(clipANSIWidth(field, innerW)))
-	}
-	return append(out, " "+styleDim.Render(truncateDisplay(hint, innerW)))
-}
-
 func (m *Model) chatPaneWidth() int {
 	w := m.width
-	if left := m.hqFoldersWidth(); left > 0 {
-		w -= left + 1
-	}
 	if side := m.hqSideWidth(); side > 0 {
 		w -= side + 1
 	}

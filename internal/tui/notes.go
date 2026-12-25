@@ -28,10 +28,19 @@ func (m *Model) saveComposerAsNote(cwd string) {
 	m.setToast("✎ Saved note: " + truncateDisplay(item.Title, 36))
 }
 
-func (m *Model) insertNoteIntoComposer(item core.ParkedItem) (tea.Model, tea.Cmd) {
+func (m *Model) insertParkedTextIntoComposer(item core.ParkedItem) (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(item.Note)
-	if text == "" {
+	label := "✎ Note"
+	if item.Kind != "note" {
+		label = "Parked discussion"
+		if content := strings.TrimSpace(item.Content); content != "" {
+			text = content
+		}
+	} else if text == "" {
 		text = strings.TrimSpace(item.Content)
+	}
+	if text == "" {
+		text = item.Title
 	}
 	if existing := strings.TrimSpace(string(m.inputRunes)); existing != "" {
 		text += "\n" + existing
@@ -44,7 +53,7 @@ func (m *Model) insertNoteIntoComposer(item core.ParkedItem) (tea.Model, tea.Cmd
 	m.sidebarFocused = false
 	m.parkSubMode = parkSubList
 	m.mode = modeChat
-	m.setToast("✎ Note inserted into composer")
+	m.setToast(label + " inserted into composer")
 	return m, nil
 }
 
@@ -71,8 +80,7 @@ func (m *Model) updateNoteEditor(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	pos := m.parkInputPos
 	switch msg.String() {
 	case "esc":
-		m.parkInput = nil
-		m.parkSubMode = parkSubList
+		m.closeNoteEditor()
 	case "enter", "ctrl+s":
 		text := strings.TrimSpace(string(m.parkInput))
 		if text == "" {
@@ -90,8 +98,7 @@ func (m *Model) updateNoteEditor(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setErrorToast(err.Error())
 			return m, nil
 		}
-		m.parkInput = nil
-		m.parkSubMode = parkSubList
+		m.closeNoteEditor()
 		m.parkCursor = 0
 		if err != nil {
 			m.setErrorToast(err.Error())
@@ -128,6 +135,14 @@ func (m *Model) updateNoteEditor(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) closeNoteEditor() {
+	m.parkInput = nil
+	m.parkSubMode = parkSubList
+	if m.hqNotesFocused() {
+		m.mode = modeChat
+	}
 }
 
 func (m *Model) renderNoteEditor(width int) []string {

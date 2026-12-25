@@ -298,6 +298,13 @@ func renderNotesDock(notes []core.ParkedItem, cwd string, width int) string {
 
 func (m *Model) updateParked(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if m.hqNotesFocused() && key == "ctrl+p" {
+		return m, m.returnToCatalog()
+	}
+	if m.hqNotesFocused() && m.parkSubMode == parkSubPreview && key == "esc" {
+		m.parkSubMode, m.mode = parkSubList, modeChat
+		return m, nil
+	}
 	if key == "ctrl+c" {
 		return m.requestQuit("Ctrl+C")
 	}
@@ -531,7 +538,7 @@ func (m *Model) pickupParkedIntoActiveChat(item core.ParkedItem) (tea.Model, tea
 		return m, nil
 	}
 	if item.Kind == "note" {
-		return m.insertNoteIntoComposer(item)
+		return m.insertParkedTextIntoComposer(item)
 	}
 	if _, err := m.mgr.LoadParkedIntoTask(m.activeTaskID, item.ID); err != nil {
 		m.setErrorToast("Pickup error: " + err.Error())
@@ -843,16 +850,16 @@ func floatingNotesHeaderMeta(parkCount, noteCount int) (glyph string, title stri
 // renderFloatingNotesRows renders Parked & Notes item rows inside the top-right floating
 // Notes box, placing a clickable `×` delete affordance on the selected row so short notes
 // can be deleted directly without opening/expanding them.
-func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, innerW, maxRows, startY, floatX int, sectionFocused bool) (rows []string, hits []notesFloatHitRow, hiddenAfter int) {
+func renderFloatingNotesRows(cwd string, items []core.ParkedItem, innerW, maxRows, startY, floatX int, sectionFocused bool, cursor int, scroll *int) (rows []string, hits []notesFloatHitRow, hiddenAfter int) {
 	if len(items) == 0 || maxRows < 1 {
 		return nil, nil, 0
 	}
 
-	if m.notesFloatCursor >= len(items) {
-		m.notesFloatCursor = len(items) - 1
+	if cursor >= len(items) {
+		cursor = len(items) - 1
 	}
-	if m.notesFloatCursor < 0 {
-		m.notesFloatCursor = 0
+	if cursor < 0 {
+		cursor = 0
 	}
 
 	type renderedNote struct {
@@ -864,7 +871,7 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 	}
 	rendered := make([]renderedNote, 0, len(items))
 	for i, p := range items {
-		selected := sectionFocused && i == m.notesFloatCursor
+		selected := sectionFocused && i == cursor
 
 		bg := func(st lipgloss.Style) lipgloss.Style {
 			if selected {
@@ -888,7 +895,7 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 			glyphStyle = styleWarnBadge
 		}
 
-		if selected {
+		if selected && scroll == nil {
 			// Give the highlighted note/parked item wrapped readable text plus an inline
 			// right-aligned `×` delete button so even short notes can be deleted directly.
 			bar := bg(styleSelectBar).Render("▌")
@@ -956,7 +963,6 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 		}
 
 		// Compact 1-line unselected row.
-		glyph := glyphStyle.Render(parkedItemGlyph(p))
 		var rightParts []string
 		rightW := 0
 		if proj := otherProjectTag(p.Cwd, cwd); proj != "" && innerW >= 28 {
@@ -977,30 +983,39 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 			rightW += 1
 		}
 
+		marker := "   "
+		suffix := ""
+		if selected {
+			marker = " " + bg(styleSelectBar).Render("▌") + " "
+			suffix = " " + bg(styleDim).Render("×") + " "
+		}
 		fixedW := 6 + rightW
 		if rightW == 0 {
 			fixedW = 7
 		}
-		titleMax := max(6, innerW-fixedW)
+		titleMax := max(1, innerW-fixedW-lipgloss.Width(suffix))
 		title := padRightDisplay(strings.Join(strings.Fields(p.Title), " "), titleMax)
-		row := "   " + glyph + " " + styleText.Render(title)
+		row := marker + bg(glyphStyle).Render(parkedItemGlyph(p)) + " " + bg(styleText).Render(title)
 		if rightStyled != "" {
 			row += " " + rightStyled + " "
 		} else {
 			row += " "
 		}
-		if rem := innerW - lipgloss.Width(row); rem > 0 {
-			row += strings.Repeat(" ", rem)
-		}
-		rendered = append(rendered, renderedNote{idx: i, parkedID: p.ID, lines: []string{row}})
+		row = padStyledWidth(row, innerW-lipgloss.Width(suffix)) + suffix
+		rendered = append(rendered, renderedNote{idx: i, parkedID: p.ID, lines: []string{row}, hasDel: selected, delCol: innerW - 2})
 	}
 
-	// Window around m.notesFloatCursor so the selected expanded item always fits cleanly.
+	// Window around cursor so the selected expanded item always fits cleanly.
 	startIdx := 0
-	if sectionFocused && len(rendered) > 0 {
+	if scroll != nil {
+		startIdx = min(*scroll, max(0, len(rendered)-maxRows))
+		startIdx = min(startIdx, cursor)
+		startIdx = max(startIdx, cursor-maxRows+1)
+		*scroll = startIdx
+	} else if sectionFocused {
 		used := 0
-		for i := m.notesFloatCursor; i >= 0; i-- {
-			if used+len(rendered[i].lines) > maxRows && i < m.notesFloatCursor {
+		for i := cursor; i >= 0; i-- {
+			if used+len(rendered[i].lines) > maxRows && i < cursor {
 				startIdx = i + 1
 				break
 			}
@@ -1016,8 +1031,8 @@ func (m *Model) renderFloatingNotesRows(cwd string, items []core.ParkedItem, inn
 			idx:      rn.idx,
 			delY:     -1,
 		}
-		if rn.hasDel && floatX > 0 {
-			delX := floatX + 1 + rn.delCol // +1 for left border '│'
+		if rn.hasDel && floatX >= 0 {
+			delX := floatX + rn.delCol
 			h.delY = yStart
 			h.delXStart = delX - 1
 			h.delXEnd = delX + 1
@@ -1106,21 +1121,7 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "v", " ":
 		m.sidebarFocused = false
-		sel := items[m.notesFloatCursor]
-		if sel.Kind == "note" {
-			m.openNoteDrawer(cwd)
-		} else {
-			m.openParkedDrawer(cwd)
-		}
-		kindItems, _, _ := m.itemsForKindAndCwd(m.parkKindFilter, cwd)
-		for i, it := range kindItems {
-			if it.ID == sel.ID {
-				m.parkCursor = i
-				break
-			}
-		}
-		m.parkSubMode = parkSubPreview
-		m.parkPreviewScroll = 0
+		m.viewParkedItem(cwd, items[m.notesFloatCursor])
 		return m, nil
 
 	case "a", "n":
@@ -1153,6 +1154,23 @@ func (m *Model) updateSidebarNotesFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) viewParkedItem(cwd string, item core.ParkedItem) {
+	if item.Kind == "note" {
+		m.openNoteDrawer(cwd)
+	} else {
+		m.openParkedDrawer(cwd)
+	}
+	kindItems, _, _ := m.itemsForKindAndCwd(m.parkKindFilter, cwd)
+	for i, it := range kindItems {
+		if it.ID == item.ID {
+			m.parkCursor = i
+			break
+		}
+	}
+	m.parkSubMode = parkSubPreview
+	m.parkPreviewScroll = 0
 }
 
 // shouldShowLeftNoteReview reports whether the focused Parked/Note item has content that

@@ -43,23 +43,11 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			return true, nil
 		}
 	case "ctrl+\\":
-		if m.inHQChat() && m.width < hqSplitMinWidth {
-			if m.hqDrawerOpen || m.hqFoldersDrawerOpen {
-				m.hqDrawerOpen = false
-				m.hqSideFocused = false
-				m.hqFoldersDrawerOpen = false
-				m.hqFoldersFocused = false
-			} else {
-				m.focusHQSide()
-			}
+		if m.inHQChat() {
+			m.toggleHQSide()
 			return true, nil
 		}
 		m.showSidebar = !m.showSidebar
-		if !m.showSidebar {
-			m.hqSideFocused = false
-			m.hqFoldersFocused = false
-			m.hqFoldersDrawerOpen = false
-		}
 		return true, nil
 	case "ctrl+v", "alt+v", "√":
 		if msg.String() == "√" && len(m.inputRunes) > 0 {
@@ -96,7 +84,7 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	if len(m.inputRunes) != 0 {
 		return false, nil
 	}
-	if m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
+	if !m.inHQChat() && m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
 		(key == "esc" && !m.chatCardVisible())) {
 		m.scrollFromBottom, m.scrollUnreadLines = 0, 0
 		m.maybeTrimTimelineWindow()
@@ -104,13 +92,6 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	}
 	switch key {
 	case "left":
-		if m.inHQWorker() {
-			return true, m.returnToHQ()
-		}
-		if m.inHQChat() {
-			m.focusHQFolders()
-			return true, nil
-		}
 		return true, m.returnToCatalog()
 	case "right":
 		if m.inHQChat() {
@@ -183,6 +164,9 @@ func (m *Model) inSessionChat() bool {
 }
 
 func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
+	if m.hqHoverKey != "" {
+		m.clearHover()
+	}
 	wasUp := m.scrollFromBottom > 0
 	m.scrollFromBottom = max(0, m.scrollFromBottom+delta)
 	if delta > 0 {

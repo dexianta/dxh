@@ -16,6 +16,8 @@ import (
 const hqHistoryLimit = 100
 
 type hqSearch struct {
+	rootID       string
+	lineageTasks map[string]bool
 	project      string
 	records      []hq.Record
 	query        []rune
@@ -85,11 +87,31 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 	}
 	action, query, _ := strings.Cut(strings.TrimSpace(args), " ")
 	query = strings.TrimSpace(query)
-	if action == "" {
-		if root != "" {
+	if m.onRemoteHost() {
+		m.setErrorToast("Open HQ on a local project")
+		return nil
+	}
+	switch action {
+	case "":
+		if root != "" && root != s.Task.ID {
 			return m.jumpToHQTask(root)
 		}
-		return m.openHQ(s.Task.Cwd)
+		if root == "" {
+			if !m.promoteHQ(s.Task.ID) {
+				return nil
+			}
+			m.setToast("HQ enabled for this thread")
+		}
+		m.selectHQTab(hqTabHQ)
+		return nil
+	case "new":
+		id, err := m.mgr.CreateHQ(s.Task.Cwd, query)
+		if err != nil {
+			m.setErrorToast(err.Error())
+			return nil
+		}
+		m.indexHQSessions(m.mgr.SortedSnapshots())
+		return m.jumpToHQTask(id)
 	}
 	if action == "clear" && (root == "" || root != s.Task.ID || (query != "" && query != "--fresh")) {
 		m.setToast("Use /hq clear or /hq clear --fresh in HQ")
@@ -131,7 +153,7 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 		m.resetHQViewport()
 		m.setToast("HQ restored")
 	default:
-		m.setToast("Use /hq clear [--fresh], /hq history [text] or /hq restore")
+		m.setToast("Use /hq new, /hq clear [--fresh], /hq history [text] or /hq restore")
 	}
 	return nil
 }
@@ -143,10 +165,13 @@ func (m *Model) openHQHistory(root, query string) {
 		return
 	}
 	records, err := hq.History(m.mgr, root)
-	m.hqSearch = hqSearch{project: hq.ProjectRoot(snap.Task.Cwd), query: []rune(query), records: records}
+	lineageTasks := map[string]bool{root: true}
+	for _, record := range records {
+		lineageTasks[record.ID] = true
+	}
+	m.hqSearch = hqSearch{rootID: root, lineageTasks: lineageTasks, project: hq.ProjectRoot(snap.Task.Cwd), query: []rune(query), records: records}
 	m.refreshHQHistory()
-	m.hqSideFocused, m.hqDrawerOpen = false, false
-	m.closeHQFolders()
+	m.blurHQSide()
 	m.toast = ""
 	m.prevMode, m.mode = modeChat, modeHQHistory
 	if err != nil {
@@ -180,14 +205,15 @@ func (m *Model) refreshHQHistory() {
 	seen := make(map[outcome]bool)
 	h.hits = nil
 	for _, group := range groups {
+		entries := m.hqHistoryLineage(group.Entries)
 		var topic *core.HQTopic
 		if group.Topic.Slug != "" {
 			topic = &group.Topic
-			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entries: group.Entries})
+			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entries: entries})
 		}
-		for i := range group.Entries {
-			entry := &group.Entries[i]
-			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entry: entry, entries: group.Entries})
+		for i := range entries {
+			entry := &entries[i]
+			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entry: entry, entries: entries})
 			seen[outcome{entry.TaskID, hqOneLine(entry.Summary), hqOneLine(entry.Details)}] = true
 		}
 	}
@@ -231,9 +257,24 @@ func (m *Model) updateHQHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// The project shares its topic ledger. Standalone clear records belong to
+// the HQ lineage that saved them.
+func (m *Model) hqHistoryLineage(entries []core.HQTopicEntry) []core.HQTopicEntry {
+	var visible []core.HQTopicEntry
+	for _, entry := range entries {
+		if entry.TopicSlug == "" && entry.TaskID != "" && (entry.Kind == "clear" || entry.Kind == "worker") {
+			if !m.hqSearch.lineageTasks[entry.TaskID] && m.hqRootID(entry.TaskID) != m.hqSearch.rootID {
+				continue
+			}
+		}
+		visible = append(visible, entry)
+	}
+	return visible
+}
+
 func (m *Model) hqHistoryEntries(hit hqHistoryMatch) []core.HQTopicEntry {
 	if hit.topic != nil && len(hit.entries) == 0 && hit.topic.EntryCount > 0 {
-		return m.mgr.ListHQEntries(m.hqSearch.project, hit.topic.Slug, hqHistoryLimit)
+		return m.hqHistoryLineage(m.mgr.ListHQEntries(m.hqSearch.project, hit.topic.Slug, hqHistoryLimit))
 	}
 	return hit.entries
 }

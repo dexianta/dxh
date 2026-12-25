@@ -63,13 +63,11 @@ func (m *Model) setActiveTask(nextID string) {
 
 	m.activeTaskID = nextID
 	m.hqVisitTaskID, m.hqVisitRootID = "", ""
-	if m.hqRootID(nextID) == "" {
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
-		m.closeHQFolders()
-	} else if m.hqFolderNewMode {
-		m.closeHQFolders()
-	}
+	m.blurHQSide()
+	m.hqSideTab = hqTabHQ
+	m.hqSideCursor, m.hqSideScroll = 0, 0
+	m.hqNotesCursor, m.hqNotesScroll = 0, 0
+	m.hqSelectionKey = hqSessionKey(m.hqRootID(nextID), nextID)
 	if buf, ok := m.sessionComposers[nextID]; ok {
 		m.inputRunes = append([]rune(nil), buf.runes...)
 		m.inputPos = min(buf.pos, len(m.inputRunes))

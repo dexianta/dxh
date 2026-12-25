@@ -195,17 +195,13 @@ func TestHQCatalogRoundTrip(t *testing.T) {
 	}
 	m.width = 128
 	pressKey(m, "esc")
-	if m.mode != modeChat || !m.hqFoldersFocused {
-		t.Fatal("Esc in HQ should focus HQ folders rather than leaving HQ mode")
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
-		t.Fatal("Ctrl+P should switch to Catalog")
+		t.Fatal("Esc in HQ should return to Catalog")
 	}
 	assertLayoutFits(t, "HQ in Catalog", m.View(), m.width, m.height)
-	pressKey(m, "D")
+	pressKey(m, "Q")
 	if m.mode != modeChat || m.activeTaskID != root {
-		t.Fatal("D should reopen the same HQ")
+		t.Fatal("Q should reopen the same HQ")
 	}
 }
 
@@ -261,16 +257,13 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 		t.Fatal("Ctrl+P should switch to Catalog")
 	}
 	_, _, all := m.buildCatalog()
+	var rootVisible, blockerVisible bool
 	for _, e := range all {
-		if e.TaskID == blocked || e.TaskID == root {
-			t.Fatalf("Catalog rows should hide HQ session %s", e.TaskID)
-		}
+		rootVisible = rootVisible || e.TaskID == root && e.IsHQRoot && e.HQBlocked == 1
+		blockerVisible = blockerVisible || e.TaskID == blocked && e.YourTurn
 	}
-	if hqBlocked, _, _, _ := m.hqFleetCounts(); hqBlocked != 1 {
-		t.Fatalf("expected 1 blocked HQ session in fleet counts, got %d", hqBlocked)
-	}
-	if view := stripANSI(m.View()); !strings.Contains(view, "◈ HQ") || !strings.Contains(view, "▲1") {
-		t.Fatalf("Catalog header should surface blocked HQ count via ◈ HQ ▲1:\n%s", view)
+	if !rootVisible || !blockerVisible {
+		t.Fatal("Catalog should show the HQ rollup alongside the actionable agent")
 	}
 }
 
@@ -337,10 +330,15 @@ func TestHQWorktreesShareProjectRootHQ(t *testing.T) {
 	if m.activeTaskID != first {
 		t.Fatalf("expected repo checkout to reuse worktree HQ %s, got %s", first, m.activeTaskID)
 	}
-	// Left HQ folders rail shows the project once, not duplicated per worktree.
-	folders := m.hqFolderItems(first)
-	if len(folders) != 1 || folders[0].cwd != repoDir {
-		t.Fatalf("expected 1 folder entry at %s, got %+v", repoDir, folders)
+	_, _, flat := m.buildCatalog()
+	count := 0
+	for _, e := range flat {
+		if e.IsHQRoot && e.Cwd == repoDir {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one HQ in the project folder, got %d", count)
 	}
 }
 
@@ -432,5 +430,53 @@ func TestHQClearFreshReportsBackendError(t *testing.T) {
 	m.executeSlashCommand(snap, "hq", "clear --fresh")
 	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current HQ turn") {
 		t.Fatalf("unexpected active task or error: %s %q", m.activeTaskID, m.toast)
+	}
+}
+
+func TestHQThreadsShareTopicsAndKeepTheirOwnAgents(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	second, err := m.mgr.CreateHQ(f.cwd, "Second HQ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: second, Name: "second-agent", Harness: core.HarnessCodex, Cwd: f.cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.indexHQSessions(m.mgr.SortedSnapshots())
+	addHQTestTopic(t, m, f.cwd, "first", "Release", core.HQTopicActive, f.blockedID)
+	addHQTestTopic(t, m, f.cwd, "second", "Review", core.HQTopicActive, agent.ID)
+	addHQTestTopic(t, m, f.cwd, "shared", "Docs", core.HQTopicActive)
+	for _, tc := range []struct {
+		root, ownTopic, ownAgent, otherTopic, otherAgent string
+	}{
+		{f.rootID, "first", f.blockedID, "second", agent.ID},
+		{second, "second", agent.ID, "first", f.blockedID},
+	} {
+		nodes := m.hqSideNodes(tc.root)
+		if nodes[1].key != "topic:"+tc.ownTopic || nodes[2].key != "agent:"+tc.ownAgent || nodes[2].number != 1 {
+			t.Fatalf("owned topic and agent should come first under %s", tc.root)
+		}
+		foundShared, foundOther := false, false
+		for _, node := range nodes[3:] {
+			switch node.key {
+			case "topic:shared":
+				foundShared = true
+			case "topic:" + tc.otherTopic:
+				foundOther = node.topic.projectOnly && node.topic.linkLabel == "Other HQ" && node.topic.ownedCount == 0 && !node.blocked()
+			case "agent:" + tc.otherAgent:
+				t.Fatalf("another HQ's agent appeared under %s", tc.root)
+			}
+		}
+		if !foundShared || !foundOther {
+			t.Fatalf("expected shared and other HQ topics under %s", tc.root)
+		}
+	}
+	m.jumpToHQTask(second)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
+	side := stripANSI(m.View())
+	if strings.Contains(side, "▲2") || !strings.Contains(side, "PROJECT TOPICS") {
+		t.Fatal("other HQ blockers should stay out of this HQ’s rollup")
 	}
 }

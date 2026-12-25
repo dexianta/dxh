@@ -157,3 +157,63 @@ func TestHQHistoryFTSDetailsAndOpeningSessions(t *testing.T) {
 		t.Fatal("editing the query did not refresh search")
 	}
 }
+
+func TestHQSlashPromotesAndCreatesSeparateLineage(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.jumpToTask(f.regularID)
+	m.inputRunes, m.inputPos = []rune("/hq"), 3
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.toast != "HQ enabled for this thread" {
+		t.Fatalf("/hq should promote in place and focus HQ, got %q", m.toast)
+	}
+	pressKey(m, "tab")
+	pressKey(m, "esc")
+	m.inputRunes, m.inputPos = []rune("/hq"), 3
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.hqSideFocused || m.hqSideTab != hqTabHQ {
+		t.Fatal("/hq in HQ should reveal the HQ tab")
+	}
+
+	m.jumpToHQTask(f.runningID)
+	worker, _ := m.mgr.SnapshotMeta(f.runningID)
+	m.executeSlashCommand(worker, "hq", "")
+	if m.activeTaskID != f.rootID {
+		t.Fatal("/hq from an agent should open its owning HQ")
+	}
+	// A different window may have promoted a parent before this view refreshed.
+	m.jumpToHQTask(f.runningID)
+	delete(m.hqRoots, f.runningID)
+	m.executeSlashCommand(worker, "hq", "")
+	if m.activeTaskID != f.runningID || !m.toastErr || !strings.Contains(m.toast, "already an agent") {
+		t.Fatalf("promotion should report the existing parent HQ, got %q", m.toast)
+	}
+
+	m.indexHQSessions(m.mgr.SortedSnapshots())
+	m.jumpToHQTask(f.rootID)
+	if err := m.mgr.SendPrompt(f.rootID, "Lineage-specific finish"); err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskSnapshot(t, f.mgr, f.rootID, "HQ reply", func(s manager.TaskSnapshot) bool {
+		return s.Task.State == core.StateIdle && s.LastAssistant != ""
+	})
+	m.clearHQ(f.rootID)
+	root, _ := m.mgr.SnapshotMeta(f.rootID)
+	m.inputRunes = []rune("/hq new Follow-up HQ")
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, ok := m.mgr.SnapshotMeta(m.activeTaskID)
+	if !ok || next.Task.ID == f.rootID || next.Task.Name != "Follow-up HQ" || next.Task.Cwd != f.cwd || m.hqRootID(next.Task.ID) != next.Task.ID || m.hqRootID(f.rootID) != f.rootID {
+		t.Fatalf("/hq new should create a separate HQ in the same folder, got %+v (%q)", next.Task, m.toast)
+	}
+	m.executeSlashCommand(next, "hq", "history Lineage-specific")
+	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 0 {
+		t.Fatalf("another HQ's standalone history should stay in its lineage: %+v", m.hqSearch.hits)
+	}
+	pressKey(m, "esc")
+	m.jumpToHQTask(f.rootID)
+	m.executeSlashCommand(root, "hq", "history Lineage-specific")
+	if len(m.hqSearch.hits) != 1 {
+		t.Fatalf("expected the original HQ's saved work, got %+v", m.hqSearch.hits)
+	}
+}

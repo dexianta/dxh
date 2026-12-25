@@ -54,7 +54,7 @@ const (
 )
 
 var (
-	spinnerFrames     = []string{"✧", "✦", "✶", "✷", "✶", "✦"} // no "·": it would read as the " · " separator in status lines
+	spinnerFrames     = []string{"⠋", "⠙", "⠸", "⢰", "⣠", "⣄", "⡆", "⠇"} // clockwise 2x4 braille dot-matrix perimeter (avoids "·" separator)
 	allHarnesses      = []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
 	catalogGroupOrder = []string{"inbox", "folder", "provider"}
 )
@@ -167,9 +167,10 @@ type catalogEntry struct {
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
 
 	// Set for an HQ-managed session (HQ or one of its delegated workers).
-	HQRootID   string
-	IsHQRoot   bool
-	HQRootName string
+	HQRootID                    string
+	IsHQRoot                    bool
+	HQRootName                  string
+	HQAgents, HQBlocked, HQLive int
 
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
@@ -278,46 +279,31 @@ type Model struct {
 	notesFloatCursor    int                // selected index inside Parked & Notes section of floating window
 	notesFloatRows      []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
 
-	hqCleared             map[string]time.Time
-	hqSearch              hqSearch
-	hqSelectionKey        string
-	hqVisitTaskID         string // a separately started session opened from HQ
-	hqVisitRootID         string
-	hqRoots               map[string]string // task ID -> HQ ID
-	hqSideFocused         bool              // true when keyboard focus is on the HQ right pane (metadata & agents)
-	hqSideCursor          int               // cursor index in the HQ side nodes
-	hqSideScroll          int               // scroll offset in the HQ side list
-	hqDrawerOpen          bool              // narrow-terminal fallback: toggleable HQ worker drawer
-	hqSideX               int               // left X of HQ side pane (split or narrow drawer)
-	hqSideEndX            int               // right X (inclusive); < hqSideX when hidden
-	hqSideTopY            int               // top Y row of HQ side pane
-	hqSideEndY            int               // bottom Y row (inclusive)
-	hqSideRows            []hqHitRow        // mouse hitboxes for HQ side nodes
-	hqHoverKey            string            // right-pane row key currently under the mouse pointer
-	hqHoverY              int               // top Y row of the hovered right-pane item
-	hqBadgeX              int               // narrow-mode top-divider hitbox for opening HQ drawer
-	hqBadgeEndX           int
-	hqBadgeY              int
-	hqFoldersFocused      bool             // true when keyboard focus is on the HQ left folders pane/drawer
-	hqFoldersCursor       int              // cursor index inside hqFolderItems(rootID)
-	hqFoldersScroll       int              // scroll offset for HQ folders list
-	hqFoldersDrawerOpen   bool             // medium/narrow fallback: toggleable HQ folders drawer
-	hqFoldersSelectionCwd string           // selected folder cwd in HQ folders list
-	hqFoldersShowArchived bool             // include archived projects in the folder list
-	hqFolderNewMode       bool             // prompt for a folder path in the rail or drawer
-	hqFolderNewBuf        []rune           // editable path for the new-folder prompt
-	hqFoldersX            int              // left X of HQ folders pane (split or drawer)
-	hqFoldersEndX         int              // right X (inclusive); < hqFoldersX when hidden
-	hqFoldersTopY         int              // top Y row of HQ folders pane
-	hqFoldersEndY         int              // bottom Y row (inclusive)
-	hqFoldersRows         []hqFolderHitRow // mouse hitboxes for HQ folder rows
-	hqFolderBadgeX        int              // top-divider hitbox for opening HQ folders drawer
-	hqFolderBadgeEndX     int
-	hqFolderBadgeY        int
-	hqCatalogPillX        int // row-0 hitbox in HQ header for switching to Catalog
-	hqCatalogPillEndX     int
-	catalogHQPillX        int // row-0 hitbox in Catalog header for switching to HQ
-	catalogHQPillEndX     int
+	hqCleared                    map[string]time.Time
+	hqSearch                     hqSearch
+	hqSelectionKey               string
+	hqVisitTaskID                string // a separately started session opened from HQ
+	hqVisitRootID                string
+	hqRoots                      map[string]string // task ID -> HQ ID
+	hqSideFocused                bool              // true when keyboard focus is on the HQ right pane (metadata & agents)
+	hqSideTab                    hqSideTab
+	hqTabY                       int
+	hqTabStart, hqTabEnd         [2]int
+	hqNotesCursor, hqNotesScroll int
+	hqSideCursor                 int        // cursor index in the HQ side nodes
+	hqSideScroll                 int        // scroll offset in the HQ side list
+	hqDrawerOpen                 bool       // narrow-terminal fallback: toggleable HQ worker drawer
+	hqSideX                      int        // left X of HQ side pane (split or narrow drawer)
+	hqSideEndX                   int        // right X (inclusive); < hqSideX when hidden
+	hqSideTopY                   int        // top Y row of HQ side pane
+	hqSideEndY                   int        // bottom Y row (inclusive)
+	hqSideRows                   []hqHitRow // mouse hitboxes for HQ side nodes
+	hqHoverKey                   string     // right-pane row key currently under the mouse pointer
+	hqBadgeX                     int        // narrow-mode top-divider hitbox for opening HQ drawer
+	hqBadgeEndX                  int
+	hqBadgeY                     int
+	hqCatalogPillX               int // row-0 hitbox in HQ header for switching to Catalog
+	hqCatalogPillEndX            int
 
 	tipIdx           int  // active random tip shown below the top-right floating window
 	tipTicks         int  // tick counter for gentle automatic tip rotation
@@ -1104,6 +1090,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.clearHover()
 		m.width = msg.Width
 		m.height = msg.Height
 		m.resizeShells()
@@ -2114,12 +2101,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.mode == modeCatalog || (m.mode == modeCatalogAssistant && m.catalogAsking && msg.Y == 1) {
-			// Click on the top-bar ◈ HQ mode pill (row Y == 0) switches directly to HQ mode.
-			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y == 0 &&
-				m.catalogHQPillEndX >= m.catalogHQPillX && msg.X >= m.catalogHQPillX && msg.X <= m.catalogHQPillEndX {
-				_, _, flat := m.buildCatalog()
-				return m, m.openHQFromCatalog(flat)
-			}
 			// Click on top-level project folder tab (row Y == 1): left-click selects, right-click toggles pin.
 			if msg.Action == tea.MouseActionPress && msg.Y == 1 && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
 				for _, hit := range m.folderTabHits {
@@ -2304,7 +2285,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// Direct single-click on the sticky question header jumps to the prompt or hides it via [✕].
-			chatX := msg.X - m.chatPaneXOffset()
+			chatX := msg.X
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.stickyPromptY >= 0 && msg.Y == m.stickyPromptY && chatX >= 0 && chatX < m.chatPaneWidth() {
 				if chatX >= m.stickyPromptHideX && chatX <= m.stickyPromptHideEndX {
 					m.hideStickyPrompt = true
@@ -2509,15 +2490,7 @@ func (m *Model) toggleFolderArchive(cwd string) bool {
 		if !isVirtualFolderTab(m.catalogFolder) && m.catalogFolder != "" && projectRootForTab(m.catalogFolder) == root {
 			m.catalogFolder = ""
 		}
-		if m.mode == modeChat && m.inHQChat() {
-			hint := "a then H to restore"
-			if m.hqFoldersShowArchived {
-				hint = "H restores"
-			}
-			m.setToast("⊘ Archived · " + hint + " · " + label)
-		} else {
-			m.setToast("⊘ Archived folder: " + label + " · restore from the ⊘ Archived tab (H)")
-		}
+		m.setToast("⊘ Archived folder: " + label + " · restore from the ⊘ Archived tab (H)")
 	} else {
 		m.setToast("Restored folder: " + label)
 	}
@@ -2655,10 +2628,12 @@ func (m *Model) catalogEntries() []catalogEntry {
 	}
 	var all []catalogEntry
 	subagentParent := manager.SubagentParents(snaps)
+	type hqRollup struct{ agents, blocked, live int }
+	hqCounts := make(map[string]hqRollup)
 	m.indexHQParents(snaps, subagentParent)
 
 	for _, s := range snaps {
-		if checkLocalScratch && expiredCatalogScratch(s.Task.Cwd) {
+		if checkLocalScratch && m.hqRootID(s.Task.ID) == "" && expiredCatalogScratch(s.Task.Cwd) {
 			continue
 		}
 		ts := s.LastMessageAt
@@ -2742,16 +2717,14 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if p, ok := subagentParent[s.Task.ID]; ok {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.Name, p.RootCwd
 		}
-		if !remote && m.hqRootID(s.Task.ID) != "" {
-			// HQ sessions and their delegated workers live in HQ mode rather than
-			// mixing into Catalog's regular session list; Catalog surfaces HQ status
-			// via its top-bar ◈ HQ mode pill.
-			continue
-		}
 		if hqRoot := m.hqRootID(s.Task.ID); hqRoot != "" {
 			e.HQRootID = hqRoot
 			e.IsHQRoot = hqRoot == s.Task.ID
-			e.HQRootName = hqDisplayName(subagentParent[s.Task.ID].RootName, e.ParentRootCwd)
+			if e.IsHQRoot {
+				e.ParentTaskID, e.ParentName, e.ParentRootCwd = "", "", ""
+			} else {
+				e.HQRootName = hqDisplayName(subagentParent[s.Task.ID].RootName, e.ParentRootCwd)
+			}
 		}
 		if m.scopeDir != "" {
 			scopeCwd := e.Cwd
@@ -2788,7 +2761,27 @@ func (m *Model) catalogEntries() []catalogEntry {
 				e.Summary = "⏸ Work stopped by restart · /reload"
 			}
 		}
+		if e.HQRootID != "" && !e.IsHQRoot {
+			if e.Status == core.StateError {
+				e.Failed, e.YourTurn = true, true
+			}
+			counts := hqCounts[e.HQRootID]
+			counts.agents++
+			if e.YourTurn {
+				counts.blocked++
+			} else if e.Working {
+				counts.live++
+			}
+			hqCounts[e.HQRootID] = counts
+		}
 		all = append(all, e)
+	}
+
+	for i := range all {
+		if all[i].IsHQRoot {
+			counts := hqCounts[all[i].TaskID]
+			all[i].HQAgents, all[i].HQBlocked, all[i].HQLive = counts.agents, counts.blocked, counts.live
+		}
 	}
 
 	for _, ds := range sessions {
@@ -2869,6 +2862,9 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 			(m.catalogFilterH != "" && e.Harness != m.catalogFilterH) {
 			continue
 		}
+		if e.HQRootID != "" && !e.IsHQRoot && !e.YourTurn && q == "" {
+			continue
+		}
 		harnessFiltered = append(harnessFiltered, e)
 		if q != "" {
 			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + e.Host.Name + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
@@ -2882,7 +2878,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	// Hide idle sessions untouched for >3 days by default (unless searching or user toggled Load more).
 	now := time.Now()
 	isStale := func(e catalogEntry) bool {
-		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned || e.HostOffline {
+		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned || e.HostOffline || e.IsHQRoot {
 			return false
 		}
 		if e.TaskID != "" && e.TaskID == m.activeTaskID {
@@ -2984,7 +2980,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 				if e.Parked != nil {
 					continue
 				}
-				if isArchived(e) && e.Status != core.StateNeedsInput {
+				if isArchived(e) && e.Status != core.StateNeedsInput && !(e.HQRootID != "" && e.YourTurn) {
 					continue
 				}
 				if isStale(e) {
@@ -3346,10 +3342,9 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.catalogAsking = false
 	m.sidebarFocused = false
 	m.sidebarSection = sidebarSessions
-	m.hqSideFocused = false
-	m.hqDrawerOpen = false
+	m.blurHQSide()
+	hqRootID := m.activeHQRootID()
 	m.hqVisitTaskID, m.hqVisitRootID = "", ""
-	m.closeHQFolders()
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
 	var clearSearch tea.Cmd
@@ -3369,16 +3364,11 @@ func (m *Model) openCatalog() tea.Cmd {
 			break
 		}
 	}
-	if !found {
-		if rootID := m.activeHQRootID(); rootID != "" {
-			if rootSnap, ok := m.mgr.SnapshotMeta(rootID); ok && rootSnap.Task.Cwd != "" {
-				hqDir := hqProjectRoot(rootSnap.Task.Cwd)
-				for i, e := range flat {
-					if !e.isToggleRow() && e.RemoteTaskID == "" && e.Cwd != "" && hqProjectRoot(e.Cwd) == hqDir {
-						m.catalogCursor = i
-						break
-					}
-				}
+	if !found && hqRootID != "" {
+		for i, e := range flat {
+			if e.TaskID == hqRootID {
+				m.catalogCursor = i
+				break
 			}
 		}
 	}
@@ -3579,6 +3569,8 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 
 			switch msg.String() {
+			case "Q":
+				return m, m.openHQFromCatalog(nil)
 			case "ctrl+c":
 				return m.requestQuit("Ctrl+C")
 			case "left", "shift+tab", "[":
@@ -3741,7 +3733,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openCatalogHostPickerExplicit()
 		return m, nil
 
-	case "Q", "D":
+	case "Q":
 		return m, m.openHQFromCatalog(flat)
 
 	case "up", "k":
@@ -4287,18 +4279,16 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.returnToCatalog()
 	}
 
+	if key == "ctrl+p" {
+		return m, m.returnToCatalog()
+	}
+	if key == "alt+0" && m.inHQChat() {
+		return m, m.returnToHQ()
+	}
+
 	// A focused !cmd card takes every key, as a terminal would (Esc hands them back).
 	if handled, cmd := m.shellKey(msg); handled {
 		return m, cmd
-	}
-
-	// If keyboard focus is currently on the HQ folders left pane, handle its navigation.
-	if m.hqFoldersFocused {
-		if !m.inHQChat() {
-			m.closeHQFolders()
-		} else {
-			return m.updateHQFoldersFocus(msg)
-		}
 	}
 
 	// If keyboard focus is currently on the HQ side list, handle its navigation.
@@ -4368,9 +4358,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cycleActiveSession(1)
 		return m, nil
 	}
-	if key == "alt+0" && m.inHQChat() {
-		return m, m.returnToHQ()
-	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
 		if m.inHQChat() {
 			if node, ok := hqNumberedAgent(m.hqSideNodes(m.activeHQRootID()), int(key[4]-'0')); ok {
@@ -4403,10 +4390,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "alt+p" || (key == "π" && len(m.inputRunes) == 0) {
 		m.openParkedDrawer(snap.Task.Cwd)
 		return m, nil
-	}
-
-	if key == "ctrl+p" {
-		return m, m.returnToCatalog()
 	}
 
 	// Scrolling
@@ -4581,10 +4564,6 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.inHQWorker() {
 			return m, m.returnToHQ()
-		}
-		if m.inHQChat() {
-			m.focusHQFolders()
-			return m, nil
 		}
 		return m, m.returnToCatalog()
 	}
@@ -4951,8 +4930,10 @@ func (m *Model) startNoteFloatDeleteConfirm(item core.ParkedItem) {
 	if item.ID == "" {
 		return
 	}
-	m.sidebarFocused = true
-	m.sidebarSection = sidebarNotes
+	if !m.hqNotesFocused() {
+		m.sidebarFocused = true
+		m.sidebarSection = sidebarNotes
+	}
 	m.noteDelConfirmID = item.ID
 	m.noteDelConfirmTitle = item.Title
 	m.noteDelConfirmKind = item.Kind
@@ -4972,18 +4953,33 @@ func (m *Model) confirmNoteFloatDelete() {
 	if id == "" {
 		return
 	}
-	_ = m.mgr.DeleteParked(id)
+	if err := m.mgr.DeleteParked(id); err != nil {
+		m.setErrorToast(err.Error())
+		return
+	}
 	if kind == "note" {
 		m.setToast("Removed note " + title)
 	} else {
 		m.setToast("Removed parked discussion " + title)
 	}
-	if len(m.mgr.ListParked()) == 0 {
+	if m.hqNotesFocused() || len(m.mgr.ListParked()) == 0 {
 		m.sidebarFocused = false
 	} else {
 		m.sidebarFocused = true
 		m.sidebarSection = sidebarNotes
 	}
+}
+
+func (m *Model) updateNoteDeleteConfirm(key string) (tea.Model, tea.Cmd) {
+	switch strings.ToLower(key) {
+	case "ctrl+c":
+		return m.onChatCtrlCIdle()
+	case "y", "enter":
+		m.confirmNoteFloatDelete()
+	case "n", "esc", "left", "h":
+		m.cancelNoteFloatDelete()
+	}
+	return m, nil
 }
 
 // updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
@@ -4992,16 +4988,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	key := msg.String()
 	if m.noteDelConfirmID != "" {
-		switch strings.ToLower(key) {
-		case "ctrl+c":
-			return m.onChatCtrlCIdle()
-		case "y", "enter":
-			m.confirmNoteFloatDelete()
-			return m, nil
-		case "n", "esc", "left", "h":
-			m.cancelNoteFloatDelete()
-		}
-		return m, nil
+		return m.updateNoteDeleteConfirm(key)
 	}
 
 	switch key {
@@ -6732,14 +6719,12 @@ func (m *Model) clearHover() {
 	m.hoverLinkY = -1
 	m.pixelHovered = false
 	m.hqHoverKey = ""
-	m.hqHoverY = -1
 	m.setPointerHover(false)
 }
 
 func (m *Model) updateMouseHover(x, y int) {
 	m.pixelHovered = m.pixelCanvasHit(x, y)
 	m.hqHoverKey = ""
-	m.hqHoverY = -1
 	wantPointer := m.pixelHovered
 	hoverURL := ""
 
@@ -6751,27 +6736,8 @@ func (m *Model) updateMouseHover(x, y int) {
 		}
 	}
 
-	// 1b. Check HQ side panes for hover peek and pointer affordance.
 	if m.mode == modeChat && m.inHQChat() {
-		if m.inHQSideRect(x, y) {
-			for _, hit := range m.hqSideRows {
-				if y >= hit.yStart && y <= hit.yEnd {
-					m.hqHoverKey = hit.key
-					m.hqHoverY = hit.yStart
-					wantPointer = true
-					break
-				}
-			}
-		} else if m.inHQFoldersRect(x, y) {
-			for _, hit := range m.hqFoldersRows {
-				if y >= hit.yStart && y <= hit.yEnd {
-					wantPointer = true
-					break
-				}
-			}
-		} else if y == 0 && m.hqCatalogPillEndX >= m.hqCatalogPillX && x >= m.hqCatalogPillX && x <= m.hqCatalogPillEndX {
-			wantPointer = true
-		}
+		wantPointer = m.updateHQMouseHover(x, y) || wantPointer
 	}
 
 	// 2. Check clickable TUI controls (Catalog folder tabs, Chat question options, floating sidebar).
@@ -6990,7 +6956,6 @@ func (m *Model) viewCatalog() string {
 		rightParts = append(rightParts, headerPart{full: styleMuted.Render(meta), short: styleMuted.Render(short)})
 	}
 
-	m.catalogHQPillX, m.catalogHQPillEndX = 0, -1
 	leftHead := " " + m.brandTitle()
 	if len(m.catalogHosts) > 0 {
 		status := ""
@@ -6999,29 +6964,8 @@ func (m *Model) viewCatalog() string {
 		}
 		leftHead = " " + styleBold.Render("Catalog › "+m.catalogHostLabel()) + styleMuted.Render(status+"  Esc Hosts")
 	}
-	if !m.browsingPeerHost() {
-		hqBlocked, hqWorking, hqUnread, _ := m.hqFleetCounts()
-		hqPill := stylePromptCaret.Render("◈ HQ")
-		switch {
-		case hqBlocked > 0:
-			hqPill += " " + styleWarnBadge.Render(fmt.Sprintf("▲%d", hqBlocked))
-		case hqWorking > 0:
-			hqPill += " " + styleRunBadge.Render(fmt.Sprintf("%s%d", spin, hqWorking))
-		case hqUnread > 0:
-			hqPill += " " + styleUnreadBadge.Render(fmt.Sprintf("●%d", hqUnread))
-		default:
-			hqPill += styleDim.Render(" (Q)")
-		}
-		sep := styleDim.Render("  │  ")
-		if lipgloss.Width(leftHead)+lipgloss.Width(sep)+lipgloss.Width(hqPill) <= m.width-10 {
-			m.catalogHQPillX = lipgloss.Width(leftHead) + lipgloss.Width(sep)
-			leftHead += sep + hqPill
-			m.catalogHQPillEndX = lipgloss.Width(leftHead) - 1
-		}
-	}
 	if lipgloss.Width(leftHead) > m.width-8 {
 		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
-		m.catalogHQPillX, m.catalogHQPillEndX = 0, -1
 	}
 	rightHead := fitHeaderRight(rightParts, m.width-lipgloss.Width(leftHead)-4) + " "
 	gap := max(1, m.width-lipgloss.Width(leftHead)-lipgloss.Width(rightHead))
@@ -7452,6 +7396,10 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 
+	if e.IsHQRoot {
+		glyph = bg(styleBrand).Render("◈") + sp(1) + glyph
+	}
+
 	hLabel := harnessDisplayName(e.Harness)
 	if rowWidth < 56 {
 		hLabel = string(e.Harness)
@@ -7637,7 +7585,18 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 		if e.HQRootID != "" {
 			if e.IsHQRoot {
-				sub = strings.TrimSuffix("HQ · "+sub, " · ")
+				var rollup []string
+				if e.HQBlocked > 0 {
+					rollup = append(rollup, fmt.Sprintf("▲%d", e.HQBlocked))
+				}
+				if e.HQLive > 0 {
+					rollup = append(rollup, fmt.Sprintf("%s%d", spin, e.HQLive))
+				}
+				rollup = append(rollup, pluralize(e.HQAgents, "agent", "agents"))
+				if sub != "" {
+					rollup = append(rollup, sub)
+				}
+				sub = strings.Join(rollup, " · ")
 			} else {
 				owner := strings.TrimPrefix(e.HQRootName, "HQ · ")
 				if owner == "" {
@@ -8232,7 +8191,7 @@ func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, fl
 	} else if notesBudget >= 1 {
 		notesStartY := topY + 1
 		var noteHits []notesFloatHitRow
-		notesBody, noteHits, notesHidden = m.renderFloatingNotesRows(cwd, notesItems, innerW, notesBudget, notesStartY, floatX, m.sidebarFocused)
+		notesBody, noteHits, notesHidden = renderFloatingNotesRows(cwd, notesItems, innerW, notesBudget, notesStartY, floatX+1, m.sidebarFocused, m.notesFloatCursor, nil)
 		m.notesFloatRows = noteHits
 	}
 
@@ -9348,7 +9307,7 @@ func (m *Model) renderHeader(width int) string {
 			if width >= 68 {
 				back = "Esc · HQ"
 			} else {
-				back = "← Esc HQ"
+				back = "Esc HQ"
 			}
 		} else if inHQ {
 			back = "Ctrl+P catalog"
@@ -9410,8 +9369,8 @@ func (m *Model) renderHeader(width int) string {
 	}
 	if inHQ && !inHQWorker {
 		backW := lipgloss.Width(styleMuted.Render(back))
-		endX := m.chatPaneXOffset() + width - 2
-		m.hqCatalogPillX = max(m.chatPaneXOffset(), endX-backW+1)
+		endX := width - 2
+		m.hqCatalogPillX = max(0, endX-backW+1)
 		m.hqCatalogPillEndX = endX
 	}
 	return left + strings.Repeat(" ", gap) + right
@@ -9704,7 +9663,7 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 }
 
 func (m *Model) cursorVisible() bool {
-	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused || m.hqFoldersFocused)) {
+	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused)) {
 		return false
 	}
 	// ~480ms on, ~480ms off (tick is 120ms); resets to solid on every keypress.

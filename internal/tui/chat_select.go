@@ -74,7 +74,7 @@ func (m *Model) chatTimelinePos(x, y int) (selPos, bool) {
 		return selPos{}, false
 	}
 	y = max(first, min(last, y))
-	return selPos{line: m.chatViewTop + (y - top), col: max(0, x-m.chatPaneXOffset())}, true
+	return selPos{line: m.chatViewTop + (y - top), col: max(0, x)}, true
 }
 
 // inChatProse is whether a press at (x, y) lands on the timeline rather than a box over it.
@@ -83,14 +83,13 @@ func (m *Model) inChatProse(x, y int) bool {
 	if !m.inSessionChat() || y < top || y > m.chatProseEndY || y >= top+m.chatViewRows {
 		return false
 	}
-	chatX0 := m.chatPaneXOffset()
-	if x < chatX0 || x >= chatX0+m.chatPaneWidth() {
+	if x < 0 || x >= m.chatPaneWidth() {
 		return false
 	}
 	if m.chatViewSticky && y < top+2 {
 		return false // the pinned prompt has its own clicks
 	}
-	if m.inHQSideRect(x, y) || m.inHQFoldersRect(x, y) {
+	if m.inHQSideRect(x, y) {
 		return false
 	}
 	if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {

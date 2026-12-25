@@ -25,8 +25,14 @@ type slashCommand struct {
 // Window commands affect the viewing terminal regardless of which host owns
 // the session. Both menus use the same definitions, options and handlers.
 var windowCommands = map[string]func(*Model, string){
-	"pixel":    (*Model).setPixelCommand,
-	"sidebar":  func(m *Model, _ string) { m.showSidebar = !m.showSidebar },
+	"pixel": (*Model).setPixelCommand,
+	"sidebar": func(m *Model, _ string) {
+		if m.inHQChat() {
+			m.toggleHQSide()
+		} else {
+			m.showSidebar = !m.showSidebar
+		}
+	},
 	"expand":   func(m *Model, _ string) { m.expandTools = !m.expandTools },
 	"thinking": func(m *Model, _ string) { m.showThinking = !m.showThinking },
 	"sticky": func(m *Model, args string) {
@@ -232,9 +238,10 @@ var slashCommands = []slashCommand{
 	},
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
 	{
-		Name: "hq", Args: "[clear [--fresh]|history [text]|restore]", Desc: "Open HQ or manage project work",
-		Details: "Clear this view, start a fresh HQ, search topics and ledger entries, or restore hidden work.",
+		Name: "hq", Args: "[new [name]|clear [--fresh]|history [text]|restore]", Desc: "Enable HQ for this thread or open its HQ panel",
+		Details: "Create an HQ thread, clear this view, search topics and ledger entries, or restore hidden work.",
 		Options: []slashArgOption{
+			{Value: "new", Desc: "Create another HQ thread in this folder"},
 			{Value: "clear", Desc: "Hide finished work in this window & save to ledger"},
 			{Value: "clear --fresh", Desc: "Archive finished work & start a fresh HQ with Topic Index"},
 			{Value: "history", Desc: "Search topics & historical work"},
@@ -246,7 +253,7 @@ var slashCommands = []slashCommand{
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},
 	{Name: "ask", Desc: "Require confirmation before every tool call", Details: "Shortcut for /permission ask on the active task.", HiddenWhenEmpty: true},
 	{Name: "send", Args: "<session> <message>", Desc: "Send a message to another session", Details: "Relays a prompt to a sibling session by name. Example: /send backend check tests", NeedsArgs: true},
-	{Name: "sidebar", Desc: "Show/hide the floating Notes & Parked box in Chat (Ctrl+\\)", Details: "Toggles the top-right Parked & Notes floating panel."},
+	{Name: "sidebar", Desc: "Show or hide the right panel (Ctrl+\\)"},
 	{
 		Name:    "tips",
 		Args:    "[on|off]",
