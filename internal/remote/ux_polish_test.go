@@ -209,7 +209,11 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 	html := string(htmlBytes)
 	sw := string(swBytes)
 	for _, needle := range []string{
-		"const PWA_VERSION = 'v97';",
+		"const PWA_VERSION = 'v98';",
+		`id="modeSwitch"`,
+		`id="hqModeDot"`,
+		`id="hqFolderForm"`,
+		`id="hqFresh"`,
 		"matchFoldersForSearch",
 		"patchFolderResultList",
 		"folder-result",
@@ -232,7 +236,12 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 			t.Fatalf("index.html missing expected UX polish token %q", needle)
 		}
 	}
-	if !strings.Contains(sw, "dxh-pwa-v97") {
-		t.Fatalf("sw.js cache version out of sync with index.html v97")
+	for _, removed := range []string{"btnhqtop", "btnhqdrawer", "hqopencatalog", "coordinator", "case 'desk'"} {
+		if strings.Contains(strings.ToLower(html), removed) {
+			t.Fatalf("index.html still contains the legacy HQ control or label %q", removed)
+		}
+	}
+	if !strings.Contains(sw, "dxh-pwa-v98") {
+		t.Fatalf("sw.js cache version out of sync with index.html v98")
 	}
 }

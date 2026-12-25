@@ -144,9 +144,15 @@ type ClientEnvelope struct {
 	Version    string   `json:"version,omitempty"`
 	Restarting bool     `json:"restarting,omitempty"`
 
-	HQEnabled bool                 `json:"hq_enabled,omitempty"`
-	HQHistory []hq.Record          `json:"hq_history,omitempty"`
-	HQCleared map[string]time.Time `json:"hq_cleared,omitempty"`
+	HQEnabled    bool                 `json:"hq_enabled,omitempty"`
+	HQHistory    []hq.Record          `json:"hq_history,omitempty"`
+	HQHasHistory bool                 `json:"hq_has_history,omitempty"`
+	HQCleared    map[string]time.Time `json:"hq_cleared,omitempty"`
+	HQTopics     []core.HQTopic       `json:"hq_topics,omitempty"`
+	HQHits       []core.HQSearchHit   `json:"hq_hits,omitempty"`
+	TopicSlug    string               `json:"topic_slug,omitempty"`
+	TopicStatus  string               `json:"topic_status,omitempty"`
+	Create       bool                 `json:"create,omitempty"`
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
@@ -156,18 +162,19 @@ type ClientEnvelope struct {
 	// RelayURL is the relay this host is registered on now (no secret), so a phone whose app
 	// was loaded from an older relay address can offer to move. ShareURL, in relay_moved, is
 	// the full link (same tunnel and secret) on the relay the host is moving to.
-	RelayURL      string               `json:"relay_url,omitempty"`
-	ShareURL      string               `json:"share_url,omitempty"`
-	Folders       []string             `json:"folders,omitempty"`
-	PinnedFolders []string             `json:"pinned_folders,omitempty"`
-	Sessions      []SessionSummary     `json:"sessions,omitempty"`
-	Parked        []ParkedItemView     `json:"parked,omitempty"`
-	Task          *TaskView            `json:"task,omitempty"`
-	File          *FileContentView     `json:"file,omitempty"`
-	Diff          *DiffResultView      `json:"diff,omitempty"`
-	Usage         []core.ProviderUsage `json:"usage,omitempty"`
-	Models        []ProviderModelsView `json:"models,omitempty"`
-	Loading       bool                 `json:"loading,omitempty"`
+	RelayURL        string               `json:"relay_url,omitempty"`
+	ShareURL        string               `json:"share_url,omitempty"`
+	Folders         []string             `json:"folders,omitempty"`
+	PinnedFolders   []string             `json:"pinned_folders,omitempty"`
+	ArchivedFolders []string             `json:"archived_folders,omitempty"`
+	Sessions        []SessionSummary     `json:"sessions,omitempty"`
+	Parked          []ParkedItemView     `json:"parked,omitempty"`
+	Task            *TaskView            `json:"task,omitempty"`
+	File            *FileContentView     `json:"file,omitempty"`
+	Diff            *DiffResultView      `json:"diff,omitempty"`
+	Usage           []core.ProviderUsage `json:"usage,omitempty"`
+	Models          []ProviderModelsView `json:"models,omitempty"`
+	Loading         bool                 `json:"loading,omitempty"`
 }
 
 // ProviderModelsView describes selectable models and reasoning efforts for one harness.

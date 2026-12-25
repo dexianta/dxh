@@ -2288,8 +2288,12 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 
 .chat-layout { display: flex; flex: 1; min-height: 0; }
 .chat-layout .main-area { min-width: 0; }
-#btnHQTop[hidden], #btnHQDrawer[hidden], #hqPanel [hidden], #hqFoldersPanel [hidden], #hqStrip[hidden], #hqRail[hidden], #hqFoldersRail[hidden] { display: none; }
-#btnHQDrawer { color: var(--accent); font-weight: 650; font-size: 14px; }
+#modeSwitch[hidden], #hqPanel [hidden], #hqFoldersPanel [hidden], #hqStrip[hidden], #hqRail[hidden], #hqFoldersRail[hidden] { display: none; }
+#modeSwitch { display: flex; flex: none; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+#modeSwitch button { position: relative; min-height: 36px; min-width: 44px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 12px; font-weight: 650; cursor: pointer; }
+#modeSwitch button[aria-pressed="true"] { color: var(--bright); background: var(--surface-2); }
+#hqModeDot { position: absolute; top: 0; right: 3px; font-size: 9px; color: var(--green); }
+#hqModeDot.waiting { color: var(--amber); }
 #hqStrip { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
 #hqStrip button, #hqPanel button, #hqFoldersPanel button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
 #hqAgents { display: flex; flex: 1; gap: 8px; justify-content: flex-end; align-items: center; min-width: 0; }
@@ -2304,22 +2308,32 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .hq-head strong { color: var(--bright); font-size: 16px; }
 .hq-head span, .hq-title strong, #hqWaiting, .hq-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hq-head span { color: var(--muted); font-size: 14px; }
-#hqClose, #hqFoldersClose { margin-left: auto; }
+#hqClose { margin-left: auto; }
 #hqFoldersBtn { margin-left: auto; }
 #hqList, #hqResults, #hqFoldersList { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 #hqPanel .hq-row, #hqFoldersPanel .hq-folder-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
-#hqFoldersPanel .hq-folder-row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 10px; }
+#hqFoldersPanel .hq-folder-row { display: grid; gap: 3px; flex: 1; min-width: 0; padding: 6px 8px; }
 #hqPanel .hq-row[aria-current="true"], #hqFoldersPanel .hq-folder-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
 #hqPanel .hq-row:is(:hover, :focus-visible), #hqFoldersPanel .hq-folder-row:is(:hover, :focus-visible) { background: var(--surface-2); }
-.hq-folder-name { flex: 1; min-width: 0; font-size: 14px; }
+.hq-folder-line { display: flex; align-items: center; }
+.hq-folder-line.archived .hq-folder-row { color: var(--muted); }
+.hq-folder-name { min-width: 0; font-size: 14px; }
+.hq-folder-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .hq-folder-badge { font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+#hqFoldersPanel .hq-folder-action { flex: 0 0 44px; padding: 0; font-size: 17px; color: var(--muted); border-radius: 8px; }
+#hqFoldersPanel .hq-folder-action:is(:hover, :focus-visible) { color: var(--text); background: var(--surface-2); }
+#hqFoldersPanel .hq-folder-action[aria-pressed="true"] { color: var(--amber); }
+#hqNewFolder { margin-left: auto; }
+#hqFoldersClose { margin-left: 0; }
+#hqFolderForm { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 6px; border-bottom: 1px solid var(--border); }
+#hqFolderPath { width: 100%; min-width: 0; padding: 9px; font: 16px var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
 .hq-meta { padding: 8px 10px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .hq-meta-path { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hq-meta-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hq-meta-pill { font-size: 11.5px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hq-meta-pill.warn { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--border)); }
 .hq-title small { margin-left: auto; white-space: nowrap; }
-.hq-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px; }
+.hq-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 3px; }
 #hqPanel small, .hq-summary, #hqPanel p, #hqFoldersPanel p { font-size: 13px; color: var(--muted); }
 #hqPanel p, #hqFoldersPanel p { padding: 0 10px; }
 .hq-kicker { padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
@@ -2327,7 +2341,21 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel .hq-live, #hqFoldersPanel .hq-live { color: var(--green); }
 #hqPanel .hq-error, #hqFoldersPanel .hq-error { color: var(--red); }
 #hqPanel .hq-unread, #hqFoldersPanel .hq-unread { color: var(--accent); }
-.hq-actions { justify-content: space-between; border-top: 1px solid var(--border); }
+.hq-actions { flex-wrap: wrap; justify-content: space-between; gap: 0 6px; padding: 0 4px; border-top: 1px solid var(--border); }
+#hqPanel .hq-actions button { padding: 0 2px; font-size: 13px; }
+.hq-topic { margin: 6px 0; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
+.hq-topic-card { padding: 2px 8px 8px; }
+.hq-topic-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.hq-topic-head strong { min-width: 0; font-size: 14px; }
+#hqPanel .hq-topic-status { flex: none; min-height: 38px; padding: 0 4px; font-size: 12px; }
+.hq-topic-status:hover { text-decoration: underline; }
+.hq-topic-agents { margin: 0 4px 4px 10px; padding-left: 3px; border-left: 1px solid var(--border); }
+.hq-history-group { margin: 0 0 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
+.hq-history-group h3, .hq-history-group p { margin: 0 0 6px; }
+#hqPanel .hq-history-group p { padding: 0; white-space: pre-wrap; }
+.hq-history-entry { padding: 8px 0 2px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#hqPanel .hq-history-entry small { display: block; margin-bottom: 3px; }
+#hqPanel .hq-history-entry button { text-align: left; }
 #hqQuery { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-size: 16px; margin-bottom: 6px; }
 @media (min-width: 1120px) {
   #hqFoldersBtn, #hqFoldersClose { display: none; }
@@ -2339,8 +2367,16 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   #hqStrip, #hqClose { display: none; }
 }
 @media (max-width: 979px) {
-  #hqRail { display: none; }
+  #hqRail, #hqFoldersBtn { display: none; }
+  .topbar.hq-active #btnDrawer { display: none; }
   #hqDialog, #hqFoldersDialog { margin-bottom: 0; border-radius: 20px 20px 0 0; max-width: 100%; }
+}
+@media (max-width: 420px) {
+  .topbar.has-modes { gap: 4px; }
+  .topbar.has-modes #btnDrawer, .topbar.has-modes #sessFolder { display: none !important; }
+  .topbar.has-modes .host-bar { min-width: 44px; grid-template-columns: auto auto; justify-content: center; }
+  .topbar.has-modes .host-bar-state { grid-column: auto; }
+  .topbar.has-modes .host-bar-name, .topbar.has-modes #hostBarState { display: none; }
 }
 </style>
 <script>
@@ -2348,7 +2384,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v97';
+const PWA_VERSION = 'v98';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2397,6 +2433,10 @@ const mobileTheme = (() => {
         <span class="sub-meta" id="sessSub">DXH remote control</span>
       </div>
     </div>
+    <div id="modeSwitch" role="group" aria-label="Workspace mode" hidden>
+      <button id="btnModeHQ" type="button" aria-pressed="false">HQ<span id="hqModeDot" aria-hidden="true" hidden></span></button>
+      <button id="btnModeCatalog" type="button" aria-pressed="true">Catalog</button>
+    </div>
     <button class="host-bar" id="hostBar" type="button" aria-label="Switch host" aria-controls="connectSheet">
       <span class="host-dot" id="hostBarDot" aria-hidden="true"></span>
       <span class="host-bar-name" id="hostBarName">No host</span>
@@ -2413,7 +2453,7 @@ const mobileTheme = (() => {
   <div class="conn-banner" id="connBanner" style="display:none"></div>
 
   <div id="hqStrip" hidden>
-    <button id="hqBack" type="button">← HQ</button>
+    <button id="hqBack" type="button">Folders</button>
     <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
       <span id="hqWaiting"></span><span id="hqCount"></span> ▾
     </button>
@@ -2421,11 +2461,12 @@ const mobileTheme = (() => {
   <div class="chat-layout">
   <aside id="hqFoldersRail" aria-label="HQ folders" hidden>
     <div id="hqFoldersPanel">
-      <div class="hq-head"><strong id="hqFoldersHeading">Folders</strong><span id="hqFoldersCount"></span><button type="button" id="hqFoldersClose">Done</button></div>
+      <div class="hq-head"><strong id="hqFoldersHeading">Folders</strong><span id="hqFoldersCount"></span><button type="button" id="hqNewFolder" aria-expanded="false" aria-controls="hqFolderForm">+ New</button><button type="button" id="hqFoldersClose">Done</button></div>
+      <form id="hqFolderForm" hidden>
+        <input id="hqFolderPath" type="text" aria-label="New project folder path" placeholder="/path/to/project" spellcheck="false" autocapitalize="off" required>
+        <button type="submit">Create &amp; open</button><button id="hqCancelFolder" type="button">Cancel</button>
+      </form>
       <div id="hqFoldersList"></div>
-      <div class="hq-actions">
-        <button id="hqOpenCatalog" type="button">Catalog</button>
-      </div>
     </div>
   </aside>
   <main class="main-area">
@@ -2525,17 +2566,18 @@ const mobileTheme = (() => {
       </div>
     </div>
   </main>
-  <aside id="hqRail" aria-label="HQ agents" hidden>
+  <aside id="hqRail" aria-label="HQ topics and agents" hidden>
     <div id="hqPanel">
-      <div class="hq-head"><strong id="hqHeading">HQ</strong><span id="hqFolder"></span><button type="button" id="hqFoldersBtn">Folders</button><button type="button" id="hqClose">Done</button></div>
+      <div class="hq-head"><strong id="hqHeading">Topics &amp; agents</strong><span id="hqFolder"></span><button type="button" id="hqFoldersBtn">Folders</button><button type="button" id="hqClose">Done</button></div>
       <div class="hq-meta" id="hqMeta" hidden></div>
       <div id="hqList"></div>
-      <input id="hqQuery" type="search" placeholder="Search requests and replies" aria-label="Search HQ history" hidden>
+      <input id="hqQuery" type="search" placeholder="Search topics and history" aria-label="Search HQ history" hidden>
       <div id="hqResults" hidden></div>
       <div class="hq-actions">
         <button id="hqHistory" type="button">History</button>
         <button id="hqRestore" type="button" hidden>Restore</button>
         <button id="hqClear" type="button">Clear view</button>
+        <button id="hqFresh" type="button" hidden>Fresh HQ</button>
       </div>
     </div>
   </aside>
@@ -2559,7 +2601,6 @@ const mobileTheme = (() => {
         </span>
       </button>
       <div style="display:flex;gap:6px;flex-shrink:0">
-        <button class="icon-btn" id="btnHQDrawer" type="button" aria-label="Open HQ" hidden>HQ</button>
         <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
         </button>
@@ -2597,7 +2638,6 @@ const mobileTheme = (() => {
 </aside>
 
 <dialog id="headerActions" aria-label="Session actions">
-  <button id="btnHQTop" type="button" hidden>Open HQ</button>
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     Find &amp; jump turns
@@ -3568,7 +3608,7 @@ const mobileTheme = (() => {
     { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
-    { name: 'hq', args: '[history | clear | restore]', desc: 'Open this folder’s HQ', needsArgs: false },
+    { name: 'hq', args: '[history [text] | clear [--fresh] | restore]', desc: 'Open this folder’s HQ', needsArgs: false },
     { name: 'clear', args: '', desc: 'Clear HQ view or start a fresh session', needsArgs: false },
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
@@ -3621,6 +3661,9 @@ const mobileTheme = (() => {
     sessions: [],
     folders: [],
     pinnedFolders: [],
+    archivedFolders: [],
+    hqTopics: [],
+    hqHasHistory: false,
     parked: [],
     usage: [],
     usageLoading: false,
@@ -4599,10 +4642,15 @@ const mobileTheme = (() => {
     state.bootId = '';
     state.sessions = [];
     state.hqEnabled = false;
+    state.hqTopics = [];
+    state.hqHasHistory = false;
     hqRequests.clear();
     hqHidden.clear();
+    lastCatalogTaskId = '';
+    hqShowArchived = false;
     state.folders = [];
     state.pinnedFolders = [];
+    state.archivedFolders = [];
     state.parked = [];
     state.usage = [];
     state.usageLoading = false;
@@ -5141,6 +5189,7 @@ const mobileTheme = (() => {
         if (Array.isArray(msg.sessions)) state.sessions = applyIncomingSessions(msg.sessions);
         updateHostUI();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
+        state.archivedFolders = msg.archived_folders || [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
@@ -5173,6 +5222,7 @@ const mobileTheme = (() => {
               state.pendingSelectTaskId = '';
             }
             state.selectedTaskId = msg.task.id;
+            receiveHQState(msg);
             saveCurrentViewState();
             setCurrentTask(msg.task);
           }
@@ -5200,6 +5250,8 @@ const mobileTheme = (() => {
         }
         if (elConnect.classList.contains('open')) renderSavedHosts();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
+        state.archivedFolders = msg.archived_folders || [];
+        if (!msg.task_id || msg.task_id === state.selectedTaskId) receiveHQState(msg);
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
@@ -6227,7 +6279,7 @@ const mobileTheme = (() => {
       if (t.loading) hint = '<span class="spinner" aria-hidden="true"></span> Loading conversation…';
       else if (t.id === hqRoot) hint = hqHidden.get(hqRoot)?.has(hqRoot)
         ? 'View cleared. Open History for earlier work.'
-        : 'Give HQ a goal. The coordinator can delegate to agents and review their work.';
+        : 'Give HQ a goal. HQ can delegate to agents and review their work.';
       elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${hint}</p></div>`;
       return;
     }
@@ -6499,7 +6551,8 @@ const mobileTheme = (() => {
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
-    const waitingSessions = workspaceSessions().filter(isYourTurnSession).sort(compareSessionRecency);
+    const waitingSessions = workspaceSessions().filter(s => hqRoot ? s.hq_root === hqRoot && s.machine === tunnelId : !s.hq_root)
+      .filter(isYourTurnSession).sort(compareSessionRecency);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -7411,7 +7464,7 @@ const mobileTheme = (() => {
     else delete clock.dataset.relTs;
     el.setAttribute('aria-label', [s.name, status, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
     const nameEl = el.querySelector('.sess-name');
-    nameEl.textContent = (s.hq_root && s.hq_root !== s.task_id ? 'HQ agent · ' : '') + (s.name || 'Untitled session');
+    nameEl.textContent = s.name || 'Untitled session';
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
@@ -7720,14 +7773,11 @@ const mobileTheme = (() => {
 
   function renderSessions() {
     const choosingHost = renderMachines();
-    $('btnHQDrawer').hidden = true;
     if (choosingHost) return;
-    const sessions = workspaceSessions(machineFilter);
+    const sessions = workspaceSessions(machineFilter).filter(s => !s.hq_root);
     const rawQ = ($('sessFilter').value || '').trim();
     const q = rawQ.toLowerCase();
     const { folders, canPin } = listFolders(sessions);
-    $('btnHQDrawer').hidden = !state.hqEnabled || (machineFilter ? machineFilter !== tunnelId : availableHosts().length > 1)
-      || (!state.selectedFolder && !state.task) || state.selectedFolder === OTHER_FOLDER || state.selectedFolder === REMOTE_FORKS_TAB;
     const selFolder = projectRootForCwd(state.selectedFolder);
     const matchedFolders = q ? matchFoldersForSearch(sessions, q, canPin) : [];
     const list = sessions.filter(s => {
@@ -8524,7 +8574,14 @@ const mobileTheme = (() => {
   const hqDialog = $('hqDialog');
   const hqFoldersDialog = $('hqFoldersDialog');
   const hqHidden = new Map();
+  const hqStatuses = {
+    blocked: ['▲', 'Blocked', 'wait', 'active'],
+    active: ['●', 'Active', 'live', 'parked'],
+    parked: ['◐', 'Parked', 'idle', 'done'],
+    done: ['✓', 'Done', 'idle', 'active'],
+  };
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqFoldersSig = '', hqMetaSig = '';
+  let hqTopicsRoot = '', hqShowArchived = false, lastCatalogTaskId = '';
   const hqRequests = new Map();
 
   function hqSession(id) {
@@ -8536,24 +8593,31 @@ const mobileTheme = (() => {
     else showToast(message);
   }
 
+  function receiveHQState(msg, root = hqSession(msg.task_id || msg.task?.id)?.hq_root || '') {
+    state.hqTopics = msg.hq_topics || [];
+    state.hqHasHistory = !!msg.hq_has_history;
+    hqTopicsRoot = root;
+  }
+
   function hqRequest(action, extra = {}) {
     if (!state.hqEnabled) return hqError(action, 'Update DXH on this host to use HQ');
+    if (action !== 'history' && hqRequests.has(action)) return;
     const req = nextReqId();
     if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: hqRoot, req_id: req, ...extra})) {
       return hqError(action, 'Host offline');
     }
-    hqRequests.set(action, req);
+    const request = {req, root: hqRoot};
+    hqRequests.set(action, request);
     setTimeout(() => {
-      if (hqRequests.get(action) !== req) return;
+      if (hqRequests.get(action) !== request) return;
       hqRequests.delete(action);
       hqError(action, 'HQ did not respond. Try again.');
     }, 12000);
   }
 
-  function openHQ(cwd) {
-    closeOverlays();
+  function openHQ(cwd, create = false) {
     if (!cwd || cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB) { showToast('Select a project folder first'); return; }
-    hqRequest('open', {cwd});
+    hqRequest('open', create ? {cwd, create: true} : {cwd});
   }
 
   function selectHQ(id) {
@@ -8569,56 +8633,78 @@ const mobileTheme = (() => {
   }
 
   function receiveHQ(msg) {
-    if (hqRequests.get(msg.action) !== msg.req_id) return;
+    const request = hqRequests.get(msg.action);
+    if (!request || request.req !== msg.req_id) return;
     hqRequests.delete(msg.action);
     if (!msg.ok) return hqError(msg.action, msg.error || 'HQ unavailable');
-    if (msg.action === 'open') {
-      // A new coordinator may precede the session-list broadcast.
-      openSessionEntry(hqSession(msg.task_id) || {task_id: msg.task_id, name: 'HQ'});
+    if (msg.action === 'open' || msg.action === 'clear_fresh') {
+      if (msg.action === 'clear_fresh') {
+        hqHidden.delete(request.root);
+        if (state.selectedTaskId !== request.root) return;
+      }
+      let row = hqSession(msg.task_id);
+      if (!row) {
+        // The reply can arrive before the first state update for this session.
+        const folder = msg.cwd ? folderBaseLabel(msg.cwd) : '';
+        row = {task_id: msg.task_id, hq_root: msg.task_id, cwd: msg.cwd, folder, name: folder ? 'HQ · ' + folder : 'HQ'};
+        state.sessions = [...state.sessions, row];
+      }
+      receiveHQState(msg, row.task_id);
+      setHQFolderForm(false);
+      openSessionEntry(row);
+      if (msg.action === 'clear_fresh') showToast('Fresh HQ opened');
       return;
     }
     if (msg.task_id !== hqRoot) return;
     if (msg.action === 'clear') {
       const hidden = hqHidden.get(hqRoot) || new Map();
       for (const [id, at] of Object.entries(msg.hq_cleared || {})) hidden.set(id, at);
-      hqHidden.set(hqRoot, hidden);
+      if (hidden.size) {
+        hqHidden.set(hqRoot, hidden);
+        state.hqHasHistory = true;
+      }
       closeChatFind(false);
       renderAll();
       showToast(msg.message || 'View cleared · Saved in HQ history');
+    } else if (msg.action === 'topic_status') {
+      state.hqTopics = msg.hq_topics || [];
+      hqTopicsRoot = hqRoot;
+      renderHQ();
     } else if (msg.action === 'history' && hqHistoryOpen) {
-      const rows = msg.hq_history || [];
-      $('hqResults').innerHTML = (msg.message ? '<p>' + esc(msg.message) + '</p>' : '') +
-        (rows.map(r => `<button type="button" class="hq-row" data-hq="${esc(r.ID)}" ${hqSession(r.ID) ? '' : 'disabled'}>
-          <span class="hq-title"><strong>${esc(r.Name)}</strong><small>${hqSession(r.ID) ? '' : 'Archived · '}${esc(relTime(r.At))}</small></span>
-          <div>${esc(r.Request)}</div><small>${esc(r.Result)}</small></button>`).join('') || '<p>No matching work in HQ history.</p>');
-      $('hqResults').scrollTop = 0;
+      renderHQHistory(msg);
     }
   }
 
+  function defaultHQFolder() {
+    return [state.selectedFolder, state.task?.cwd, ...state.folders, ...state.pinnedFolders]
+      .find(cwd => cwd && cwd !== OTHER_FOLDER && cwd !== REMOTE_FORKS_TAB);
+  }
+
   function hqCommand(args) {
-    const [action, ...rest] = args.split(/\s+/);
+    const [action, ...rest] = args.trim().split(/\s+/);
+    const fresh = action === 'clear' && rest.join(' ') === '--fresh';
     if (!action) {
-      if (!hqRoot) openHQ(state.task?.cwd);
+      if (!hqRoot) openHQ(defaultHQFolder());
       else if (hqRoot !== state.task.id) selectHQ(hqRoot);
       else if (hqHistoryOpen) showHQHistory(false);
       else showHQPanel();
     } else if (action === 'history' && hqRoot) {
       showHQHistory(true, rest.join(' '));
-    } else if (hqRoot && !rest.length && (action === 'clear' || action === 'restore')) {
+    } else if (hqRoot && (fresh || (!rest.length && (action === 'clear' || action === 'restore')))) {
       if (state.task.id !== hqRoot) {
-        showToast('Use /hq clear or /hq restore in the coordinator');
+        showToast('Return to HQ to clear or restore the view');
         return;
       }
       if (hqDialog.open) hqDialog.close();
       if (action === 'clear') {
-        hqRequest('clear', {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
+        hqRequest(fresh ? 'clear_fresh' : 'clear', {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
       } else {
         hqRequests.delete('clear');
         hqHidden.delete(hqRoot);
         renderAll();
         showToast('HQ restored');
       }
-    } else showToast('Use /hq, /hq history [text], or clear and restore in the coordinator');
+    } else showToast('Use /hq, /hq history [text], /hq clear [--fresh], or /hq restore');
   }
 
   function showHQPanel() {
@@ -8632,8 +8718,8 @@ const mobileTheme = (() => {
     hqHistoryOpen = open;
     $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
-    $('hqHeading').textContent = open ? 'HQ history' : 'HQ';
-    $('hqHistory').textContent = open ? '← Agents' : 'History';
+    $('hqHeading').textContent = open ? 'HQ history' : 'Topics & agents';
+    $('hqHistory').textContent = open ? '← Topics' : 'History';
     if (open) {
       showHQPanel();
       $('hqQuery').value = query;
@@ -8645,34 +8731,35 @@ const mobileTheme = (() => {
   }
 
   function hqRow(s) {
-    const coord = s.task_id === hqRoot;
+    const isHQ = s.task_id === hqRoot;
     const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
       : s.state === 'error' ? ['Error', 'error']
       : isWorkingSession(s) ? ['Working', 'live'] : s.unread ? ['Unread', 'unread'] : ['Idle', 'idle'];
-    const cleared = coord && hqHidden.get(hqRoot)?.has(hqRoot) && tsMs(s.hq_message_at) <= tsMs(hqHidden.get(hqRoot)?.get(hqRoot)) && s.state === 'idle';
+    const cleared = isHQ && hqHidden.get(hqRoot)?.has(hqRoot) && tsMs(s.hq_message_at) <= tsMs(hqHidden.get(hqRoot)?.get(hqRoot)) && s.state === 'idle';
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
     return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
-      <span class="hq-title"><strong>${esc(coord ? 'Coordinator' : s.name)}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small><span class="hq-${style}">${status}</span> · ${esc(s.harness)}</small>
+      <span class="hq-title"><strong>${isHQ ? '◈ HQ' : esc(s.name)}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
+      <small><span class="hq-${style}">${status}</span>${s.harness ? ' · ' + esc(s.harness) : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
-  function hqFolderEntries(activeCoord) {
-    const pinnedSet = new Set(state.pinnedFolders || []);
+  function hqFolderEntries(activeHQ) {
+    const pinned = new Map(state.pinnedFolders.map((cwd, i) => [normFolderCwd(cwd), i]));
+    const archived = new Set(state.archivedFolders.map(normFolderCwd));
     const byCwd = new Map();
-    const activeCwd = (activeCoord?.project_root || activeCoord?.cwd || '').replace(/\/+$/, '');
-    const ensure = (cwd, labelHint = '') => {
-      const clean = String(cwd || '').replace(/\/+$/, '') || '/';
-      if (!cwd || clean === REMOTE_FORKS_TAB) return null;
+    const activeCwd = sessionProjectRoot(activeHQ);
+    const ensure = cwd => {
+      const clean = normFolderCwd(cwd);
+      if (!clean || clean === REMOTE_FORKS_TAB || clean === OTHER_FOLDER) return null;
       let item = byCwd.get(clean);
       if (!item) {
         item = {
           cwd: clean,
-          label: labelHint || clean.split('/').pop() || clean,
-          rootId: '',
+          label: folderBaseLabel(clean),
           active: clean === activeCwd,
-          pinned: pinnedSet.has(clean),
+          pinned: pinned.has(clean),
+          archived: archived.has(clean),
           blocked: 0,
           working: 0,
           unread: 0,
@@ -8683,38 +8770,20 @@ const mobileTheme = (() => {
       return item;
     };
 
-    if (activeCwd) {
-      const it = ensure(activeCwd, activeCoord.folder);
-      if (it) { it.rootId = activeCoord.task_id; it.active = true; }
-    }
-
-    const rootToCwd = new Map();
+    for (const cwd of [activeCwd, ...state.folders, ...pinned.keys(), ...archived]) ensure(cwd);
+    const roots = new Map();
     for (const s of state.sessions) {
-      if (s.hq_root && s.hq_root === s.task_id && (s.project_root || s.cwd)) {
-        const dir = s.project_root || s.cwd;
-        const it = ensure(dir, s.folder);
-        if (it) {
-          if (!it.rootId || String(s.cwd || '').replace(/\/+$/, '') === it.cwd) it.rootId = s.task_id;
-          rootToCwd.set(s.task_id, it.cwd);
-        }
-      }
+      if (s.hq_root && s.hq_root === s.task_id) roots.set(s.task_id, ensure(sessionProjectRoot(s)));
     }
-
     for (const s of state.sessions) {
+      const it = s.hq_root ? roots.get(s.hq_root) : ensure(sessionProjectRoot(s));
+      if (!it) continue;
       if (s.hq_root) {
-        const cwd = rootToCwd.get(s.hq_root);
-        const it = cwd && byCwd.get(cwd);
-        if (!it) continue;
         if (isYourTurnSession(s) || s.state === 'error') it.blocked++;
-        else if (isWorkingSession(s)) it.working++;
-        else if (s.unread) it.unread++;
-        it.latest = Math.max(it.latest, tsMs(s.hq_message_at || s.updated_at));
-        continue;
+        if (isWorkingSession(s)) it.working++;
+        if (s.unread) it.unread++;
       }
-      const dir = s.project_root || s.cwd;
-      if (!dir || dir === REMOTE_FORKS_TAB) continue;
-      const it = ensure(dir, s.folder);
-      if (it) it.latest = Math.max(it.latest, tsMs(s.updated_at));
+      it.latest = Math.max(it.latest, tsMs(s.hq_message_at || s.updated_at));
     }
 
     const items = Array.from(byCwd.values());
@@ -8727,63 +8796,85 @@ const mobileTheme = (() => {
       }
     }
     items.sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned || b.pinned) return (pinned.get(a.cwd) ?? Infinity) - (pinned.get(b.cwd) ?? Infinity);
       if (b.latest !== a.latest) return b.latest - a.latest;
-      if (!!a.rootId !== !!b.rootId) return a.rootId ? -1 : 1;
       return a.label.localeCompare(b.label);
     });
     return items;
   }
 
-  function renderHQFolders(coord) {
+  function hqFolderRow(f) {
+    const badges = [
+      f.blocked ? `<span class="hq-folder-badge hq-wait" aria-label="${f.blocked} need attention">▲${f.blocked}</span>` : '',
+      f.working ? `<span class="hq-folder-badge hq-live" aria-label="${f.working} working">●${f.working}</span>` : '',
+      f.unread ? '<span class="hq-folder-badge hq-unread" aria-label="Unread">●</span>' : '',
+    ].join('');
+    const archiveLabel = f.archived ? 'Restore' : 'Archive';
+    const pinLabel = f.pinned ? 'Unpin' : 'Pin';
+    return `<div class="hq-folder-line${f.archived ? ' archived' : ''}">
+      <button type="button" class="hq-folder-row" aria-current="${f.active}" title="${esc(f.cwd)}"
+        data-hq-folder="${esc(f.cwd)}"><span class="hq-folder-name">${f.archived ? '⊘ ' : ''}${esc(f.label)}</span>
+        ${badges ? '<span class="hq-folder-badges">' + badges + '</span>' : ''}</button>
+      ${f.archived ? '' : `<button type="button" class="hq-folder-action" data-folder-action="pin" aria-pressed="${f.pinned}"
+        aria-label="${pinLabel} ${esc(f.label)}" title="${pinLabel}">${f.pinned ? '★' : '☆'}</button>`}
+      <button type="button" class="hq-folder-action" data-folder-action="archive" aria-label="${archiveLabel} ${esc(f.label)}" title="${archiveLabel}">
+        ${f.archived ? '↶' : '⊘'}</button>
+    </div>`;
+  }
+
+  function renderHQFolders(activeHQ) {
     const container = hqFoldersWide.matches ? $('hqFoldersRail') : hqFoldersDialog;
     if ($('hqFoldersPanel').parentNode !== container) {
       if (hqFoldersDialog.open) hqFoldersDialog.close();
       container.append($('hqFoldersPanel'));
     }
-    const folders = hqFolderEntries(coord);
-    $('hqFoldersCount').textContent = folders.length ? String(folders.length) : '';
-    const html = folders.map(f => {
-      const badge = f.blocked ? `<span class="hq-folder-badge hq-wait">▲${f.blocked}</span>`
-        : f.working ? `<span class="hq-folder-badge hq-live">●${f.working}</span>`
-        : f.unread ? `<span class="hq-folder-badge hq-unread">●</span>` : '';
-      return `<button type="button" class="hq-folder-row" aria-current="${f.active}" data-hq-folder="${esc(f.cwd)}">` +
-        `<span class="hq-folder-name">${f.pinned ? '★ ' : ''}${esc(f.label)}</span>${badge}</button>`;
-    }).join('') || '<p>No local folders</p>';
+    const folders = hqFolderEntries(activeHQ);
+    const live = folders.filter(f => !f.archived);
+    const archived = folders.filter(f => f.archived);
+    $('hqFoldersCount').textContent = live.length ? String(live.length) : '';
+    const html = (live.map(hqFolderRow).join('') || '<p>No active folders</p>') + (archived.length ?
+      `<button id="hqArchived" type="button" aria-expanded="${hqShowArchived}" aria-controls="hqArchivedList">Archived (${archived.length})</button>
+      <div id="hqArchivedList"${hqShowArchived ? '' : ' hidden'}>${hqShowArchived ? archived.map(hqFolderRow).join('') : ''}</div>` : '');
     if (html !== hqFoldersSig) {
       hqFoldersSig = html;
       $('hqFoldersList').innerHTML = html;
     }
   }
 
-  function renderHQMeta(coord, hidden) {
+  function hqPill(text, style = '') {
+    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${esc(text)}</span>`;
+  }
+
+  function renderHQMeta(activeHQ, topics, agents, done) {
     const metaEl = $('hqMeta');
     if (hqHistoryOpen || !state.task) {
       metaEl.hidden = true;
       return;
     }
     const t = state.task;
-    const cwd = t.cwd || coord.cwd || '';
+    const cwd = t.cwd || activeHQ.cwd || '';
     const pills = [];
-    if (t.harness) pills.push(`<span class="hq-meta-pill">${esc(t.harness)}</span>`);
-    if (t.model) {
-      const mText = t.effort ? `${t.model} (${t.effort})` : t.model;
-      pills.push(`<span class="hq-meta-pill">${esc(mText)}</span>`);
-    }
-    if (t.permission_mode) {
-      pills.push(`<span class="hq-meta-pill${t.permission_mode === 'ask' ? ' warn' : ''}">${esc(t.permission_mode)}</span>`);
-    }
-    const cleanCwd = cwd.replace(/\/+$/, '');
-    const projRoot = (t.project_root || coord.project_root || cleanCwd).replace(/\/+$/, '');
-    const notesCount = (state.parked || []).filter(p => {
-      const pc = String(p.cwd || '').replace(/\/+$/, '');
-      return pc && (pc === cleanCwd || pc === projRoot);
-    }).length;
-    if (notesCount) pills.push(`<span class="hq-meta-pill">${notesCount} ${notesCount === 1 ? 'note' : 'notes'}</span>`);
-    if (hidden?.size) pills.push(`<span class="hq-meta-pill">${hidden.size} in history</span>`);
+    if (t.harness) pills.push(hqPill(t.harness));
+    if (t.model) pills.push(hqPill(t.model));
+    if (t.effort) pills.push(hqPill(t.effort));
+    if (t.permission_mode) pills.push(hqPill(t.permission_mode, t.permission_mode === 'ask' ? 'warn' : ''));
+    const projRoot = sessionProjectRoot(activeHQ);
+    const notesCount = state.parked.filter(p => sessionProjectRoot(p) === projRoot).length;
+    const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
+    const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
+    const blocked = blockedAgents.size + blockedTopics;
+    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length;
+    const rollup = [
+      hqPill(`${topics.length - done} open`),
+      hqPill(`${live} live`, live ? 'hq-live' : ''),
+      hqPill(`▲${blocked} blocked`, blocked ? 'hq-wait' : ''),
+      hqPill(`✓${done} done`),
+      hqPill(`${notesCount} ${notesCount === 1 ? 'note' : 'notes'}`),
+    ];
 
     const html = (cwd ? `<div class="hq-meta-path" title="${esc(cwd)}">${esc(cwd)}</div>` : '') +
-      (pills.length ? `<div class="hq-meta-pills">${pills.join('')}</div>` : '');
+      (pills.length ? `<div class="hq-meta-pills">${pills.join('')}</div>` : '') +
+      `<div class="hq-meta-pills">${rollup.join('')}</div>`;
     metaEl.hidden = !html;
     if (html !== hqMetaSig) {
       hqMetaSig = html;
@@ -8795,12 +8886,113 @@ const mobileTheme = (() => {
     if (!hqFoldersWide.matches && !hqFoldersDialog.open) hqFoldersDialog.showModal();
   }
 
+  function setHQFolderForm(open) {
+    $('hqFolderForm').hidden = !open;
+    $('hqNewFolder').setAttribute('aria-expanded', String(open));
+    if (open) {
+      const cwd = sessionProjectRoot(hqSession(hqRoot));
+      const input = $('hqFolderPath');
+      input.value = cwd.slice(0, cwd.lastIndexOf('/') + 1) || '/';
+      input.focus();
+    }
+  }
+
+  function renderHQMode() {
+    const show = state.hqEnabled && !!tunnelId;
+    const inHQ = !!hqRoot && !elDrawer.classList.contains('open');
+    const header = $('modeSwitch').closest('header');
+    header.classList.toggle('has-modes', show);
+    header.classList.toggle('hq-active', !!hqRoot);
+    $('modeSwitch').hidden = !show;
+    $('btnModeHQ').setAttribute('aria-pressed', String(inHQ));
+    $('btnModeCatalog').setAttribute('aria-pressed', String(!inHQ));
+    const sessions = state.sessions.filter(s => s.hq_root);
+    const waiting = sessions.some(isYourTurnSession);
+    const working = sessions.some(isWorkingSession);
+    const dot = $('hqModeDot');
+    dot.hidden = !waiting && !working;
+    dot.textContent = waiting ? '▲' : '●';
+    dot.classList.toggle('waiting', waiting);
+    $('btnModeHQ').setAttribute('aria-label', waiting ? 'HQ, needs you' : working ? 'HQ, working' : 'HQ');
+  }
+
+  function hqTopicCard(topic, agents, nested) {
+    const [glyph, status, style, next] = hqStatuses[topic.status] || hqStatuses.active;
+    const waiting = agents.filter(s => isYourTurnSession(s) || s.state === 'error');
+    const working = agents.filter(isWorkingSession);
+    const unread = agents.filter(s => s.unread).length;
+    const blocker = waiting[0];
+    const blocked = topic.status === 'blocked' || !!blocker;
+    const quickStatus = (blocked && (topic.open_questions?.[0] || blocker?.attention_note || blocker?.last_message)) ||
+      working[0]?.last_activity || topic.summary || (topic.next_step && 'Next · ' + topic.next_step) ||
+      topic.decisions?.at(-1) || topic.refs?.[0];
+    const metadata = [
+      topic.decisions?.length && 'Decision · ' + topic.decisions.at(-1),
+      topic.refs?.length && 'Refs · ' + topic.refs.slice(0, 2).join(', '),
+    ].filter(Boolean).join('  ·  ');
+    const pills = [
+      blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
+      working.length ? hqPill(`●${working.length} working`, 'hq-live') : '',
+      unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
+      hqPill(`${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`),
+      hqPill(relTime(topic.updated_at)),
+    ].join('');
+    return `<section class="hq-topic"><div class="hq-topic-card">
+      <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
+        <button type="button" class="hq-topic-status hq-${style}" data-topic="${esc(topic.slug)}" data-next-status="${next}"
+          aria-keyshortcuts="S" aria-label="${esc(topic.title || topic.slug)} · ${status}. Set ${next}" title="Set ${next} (S)">${glyph} ${status}</button></div>
+      <div class="hq-meta-pills">${pills}</div>
+      ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
+      ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
+      </div>${nested.length ? `<div class="hq-topic-agents">${nested.map(hqRow).join('')}</div>` : ''}</section>`;
+  }
+
+  function renderHQHistory(msg) {
+    const outcomes = new Set();
+    const outcomeKey = (id, at, result, request) => JSON.stringify([id, tsMs(at), result, request]);
+    const groups = (msg.hq_hits || []).map(({topic, entries, match_note}) => {
+      const [glyph, status, style] = hqStatuses[topic.status] || [];
+      const details = [
+        topic.summary && esc(topic.summary),
+        topic.next_step && 'Next · ' + esc(topic.next_step),
+        topic.decisions?.length && 'Decisions · ' + esc(topic.decisions.join(' · ')),
+        topic.refs?.length && 'Refs · ' + esc(topic.refs.join(' · ')),
+      ].filter(Boolean).map(s => `<p>${s}</p>`).join('');
+      const ledger = (entries || []).map(e => {
+        if (e.kind === 'clear' || e.kind === 'worker') {
+          outcomes.add(outcomeKey(e.task_id, e.created_at, e.summary, e.details || ''));
+        }
+        const label = e.actor || hqSession(e.task_id)?.name;
+        const open = e.task_id && hqSession(e.task_id) && label
+          ? `<button type="button" class="hq-row" data-hq="${esc(e.task_id)}">${esc(label)}</button>` : '';
+        return `<div class="hq-history-entry">
+          <small>${esc([open ? '' : label, e.kind, relTime(e.created_at)].filter(Boolean).join(' · '))}</small>
+          ${open}<p>${esc(e.summary)}</p>${e.details ? `<p>${esc(e.details)}</p>` : ''}
+        </div>`;
+      }).join('');
+      return `<section class="hq-history-group"><h3>${esc(topic.title || 'General')}</h3>
+        ${status ? hqPill(`${glyph} ${status}`, 'hq-' + style) : ''}
+        ${match_note ? `<small> ${esc(match_note)}</small>` : ''}${details}${ledger}</section>`;
+    });
+    const legacy = (msg.hq_history || []).filter(r => !outcomes.has(outcomeKey(r.ID, r.At, r.Result || r.Request, r.Result ? r.Request : '')));
+    const earlier = legacy.map(r => {
+      const available = !!hqSession(r.ID);
+      const contents = `<span class="hq-title"><strong>${esc(r.Name)}</strong><small>${available ? '' : 'Archived · '}${esc(relTime(r.At))}</small></span>
+        <div>${esc(r.Request)}</div><small>${esc(r.Result)}</small>`;
+      return available ? `<button type="button" class="hq-row" data-hq="${esc(r.ID)}">${contents}</button>`
+        : `<div class="hq-history-entry hq-row">${contents}</div>`;
+    }).join('');
+    if (earlier) groups.push(`<section class="hq-history-group"><h3>Earlier sessions</h3>${earlier}</section>`);
+    $('hqResults').innerHTML = (msg.message ? '<p>' + esc(msg.message) + '</p>' : '') +
+      (groups.join('') || '<p>No matching work in HQ history.</p>');
+    $('hqResults').scrollTop = 0;
+  }
+
   function renderHQ() {
     const root = hqSession(state.task?.id)?.hq_root || '';
-    const coord = root && hqSession(root);
-    const id = coord ? root : '';
-    $('btnHQTop').hidden = !state.hqEnabled || !state.task;
-    $('btnHQTop').textContent = id && state.task.id !== id ? '← HQ coordinator' : id ? 'HQ agents' : 'Open HQ';
+    const activeHQ = root && hqSession(root);
+    const id = activeHQ ? root : '';
+    if (!id && hqSession(state.task?.id)) lastCatalogTaskId = state.task.id;
     $('hqRail').hidden = $('hqStrip').hidden = $('hqFoldersRail').hidden = !id;
     const container = hqWide.matches ? $('hqRail') : hqDialog;
     if ($('hqPanel').parentNode !== container) {
@@ -8817,28 +9009,52 @@ const mobileTheme = (() => {
       if (hqHistoryOpen) return showHQHistory(false);
       $('hqList').replaceChildren();
     }
+    renderHQMode();
     if (!id) return;
     const hidden = hqHidden.get(id);
-    const inCoordinator = state.task.id === id;
-    $('hqClear').hidden = !inCoordinator || hqHistoryOpen;
-    $('hqRestore').hidden = !inCoordinator || hqHistoryOpen || !hidden?.size;
-    $('hqFolder').textContent = coord.folder || coord.cwd;
-    $('hqBack').textContent = inCoordinator ? '← Sessions' : '← HQ';
-    renderHQFolders(coord);
-    renderHQMeta(coord, hidden);
-    const agents = state.sessions.filter(s => s.hq_root === id && s.task_id !== id &&
+    const inHQ = state.task.id === id;
+    $('hqClear').hidden = $('hqFresh').hidden = !inHQ || hqHistoryOpen;
+    $('hqRestore').hidden = !inHQ || hqHistoryOpen || !hidden?.size;
+    $('hqFolder').textContent = activeHQ.folder || activeHQ.cwd || '';
+    $('hqBack').textContent = inHQ ? 'Folders' : '← HQ';
+    renderHQFolders(activeHQ);
+    const topics = hqTopicsRoot === id ? state.hqTopics : [];
+    const linked = new Set(topics.flatMap(t => t.task_ids || []));
+    const agents = state.sessions.filter(s => s.task_id && s.task_id !== id &&
+      (s.hq_root === id || (!s.hq_root && linked.has(s.task_id))) &&
       (s.task_id === state.task.id || !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id))))
       .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
-    const waiting = [coord, ...agents].filter(isYourTurnSession).length;
+    const assigned = new Set();
+    let done = 0;
+    const cards = topics.map(topic => {
+      const members = new Set(topic.task_ids || []);
+      const linkedAgents = agents.filter(s => members.has(s.task_id));
+      if (topic.status === 'done') {
+        done++;
+        if (!linkedAgents.length) return '';
+      }
+      const nested = linkedAgents.filter(s => !assigned.has(s.task_id));
+      for (const s of nested) assigned.add(s.task_id);
+      return hqTopicCard(topic, linkedAgents, nested);
+    }).join('');
+    renderHQMeta(activeHQ, topics, agents, done);
+    const general = agents.filter(s => !assigned.has(s.task_id));
+    const waiting = [activeHQ, ...agents].filter(isYourTurnSession).length;
     $('hqWaiting').textContent = waiting ? waiting + ' waiting' : '';
-    $('hqCount').textContent = 'HQ · ' + agents.length + (agents.length === 1 ? ' agent' : ' agents');
-    const html = hqRow(coord) + '<div class="hq-kicker">Agents · ' + agents.length + '</div>' +
-      (agents.map(hqRow).join('') || '<p>' + (hidden?.size ? 'Completed work is in History.' : 'Ask the coordinator to split up a task.') + '</p>');
+    $('hqCount').textContent = (topics.length ? 'Topics' : 'HQ') + ' · ' + agents.length + (agents.length === 1 ? ' agent' : ' agents');
+    const history = done || (hqTopicsRoot === id && state.hqHasHistory) || hidden?.size;
+    const html = hqRow(activeHQ) + cards +
+      (general.length ? `<div class="hq-kicker">${topics.length ? 'General agents' : 'Agents'}</div>${general.map(hqRow).join('')}` : '') +
+      (!cards && !general.length && !history ? '<p>Give HQ a goal to start working with agents.</p>' : '') +
+      (history ? `<button type="button" data-hq-history>${done ? `✓ ${done} done ${done === 1 ? 'topic' : 'topics'} · ` : ''}History</button>` : '');
     if (html !== hqSignature) {
-      const focused = document.activeElement?.dataset.hq;
+      const focus = document.activeElement?.dataset;
       hqSignature = html;
       $('hqList').innerHTML = html;
-      if (focused && !hqHistoryOpen) Array.from($('hqList').children).find(el => el.dataset.hq === focused)?.focus({preventScroll:true});
+      if (focus?.hq || focus?.topic) {
+        const selector = focus.hq ? `[data-hq="${CSS.escape(focus.hq)}"]` : `[data-topic="${CSS.escape(focus.topic)}"]`;
+        $('hqList').querySelector(selector)?.focus({preventScroll:true});
+      }
     }
   }
 
@@ -8850,23 +9066,46 @@ const mobileTheme = (() => {
 
   hqWide.addEventListener('change', renderHQ);
   hqFoldersWide.addEventListener('change', renderHQ);
-  $('btnHQTop').onclick = () => { elHeaderActions.close(); hqCommand(''); };
-  $('btnHQDrawer').onclick = () => {
-    // An agent may run in a different checkout from the project it belongs to.
-    if (hqRoot && (!state.selectedFolder || state.selectedFolder === folderKey(hqSession(state.task.id)))) selectHQ(hqRoot);
-    else openHQ(state.selectedFolder || state.task?.cwd);
+  $('btnModeHQ').onclick = () => {
+    if (hqRoot) closeOverlays();
+    else openHQ(defaultHQFolder());
+  };
+  $('btnModeCatalog').onclick = () => {
+    const last = hqSession(lastCatalogTaskId);
+    if (hqRoot && last && !last.hq_root && (!machineFilter || machineFilter === tunnelId)) state.selectedFolder = folderKey(last);
+    openDrawer();
   };
   $('hqAgents').onclick = showHQPanel;
   $('hqFoldersBtn').onclick = () => { if (hqDialog.open) hqDialog.close(); showHQFoldersPanel(); };
   $('hqFoldersClose').onclick = () => hqFoldersDialog.close();
-  $('hqOpenCatalog').onclick = () => { if (hqFoldersDialog.open) hqFoldersDialog.close(); openDrawer(); };
   hqFoldersDialog.onclick = ev => { if (ev.target === hqFoldersDialog) hqFoldersDialog.close(); };
-  $('hqFoldersPanel').onclick = ev => {
-    const row = ev.target.closest('[data-hq-folder]');
-    if (row) openHQ(row.dataset.hqFolder);
+  $('hqNewFolder').onclick = () => setHQFolderForm($('hqFolderForm').hidden);
+  $('hqCancelFolder').onclick = () => {
+    setHQFolderForm(false);
+    $('hqNewFolder').focus();
   };
-  $('hqBack').onclick = () => state.task.id === hqRoot ? openDrawer() : selectHQ(hqRoot);
+  $('hqFolderForm').onsubmit = ev => {
+    ev.preventDefault();
+    openHQ($('hqFolderPath').value.trim(), true);
+  };
+  $('hqFoldersPanel').onclick = ev => {
+    if (ev.target.id === 'hqArchived') {
+      hqShowArchived = !hqShowArchived;
+      renderHQFolders(hqSession(hqRoot));
+      $('hqArchived')?.focus({preventScroll:true});
+      return;
+    }
+    const line = ev.target.closest('.hq-folder-line');
+    if (!line) return;
+    const cwd = line.querySelector('[data-hq-folder]').dataset.hqFolder;
+    const action = ev.target.closest('[data-folder-action]')?.dataset.folderAction;
+    if (!action) openHQ(cwd);
+    else if (!state.connected || !state.hostOnline) showToast('Host offline');
+    else sendWS({type: 'toggle_folder_' + action, req_id: nextReqId(), cwd});
+  };
+  $('hqBack').onclick = () => state.task.id === hqRoot ? showHQFoldersPanel() : selectHQ(hqRoot);
   $('hqClear').onclick = () => hqCommand('clear');
+  $('hqFresh').onclick = () => hqCommand('clear --fresh');
   $('hqRestore').onclick = () => hqCommand('restore');
   $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
   $('hqQuery').oninput = () => {
@@ -8878,9 +9117,23 @@ const mobileTheme = (() => {
   hqDialog.onclick = ev => { if (ev.target === hqDialog) hqDialog.close(); };
   hqDialog.onclose = () => { if (hqHistoryOpen && !hqWide.matches) showHQHistory(false); };
   $('hqPanel').onclick = ev => {
+    if (ev.target.closest('[data-hq-history]')) { showHQHistory(true); return; }
+    const status = ev.target.closest('[data-topic]');
+    if (status) {
+      hqRequest('topic_status', {topic_slug: status.dataset.topic, topic_status: status.dataset.nextStatus});
+      return;
+    }
     const row = ev.target.closest('[data-hq]');
     if (row) selectHQ(row.dataset.hq);
   };
+  $('hqPanel').addEventListener('keydown', ev => {
+    if (ev.key.toLowerCase() !== 's' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    const status = ev.target.closest('.hq-topic')?.querySelector('[data-topic]');
+    if (status) {
+      ev.preventDefault();
+      status.click();
+    }
+  });
 
   function renderAll() {
     renderHQ();
@@ -9024,6 +9277,7 @@ const mobileTheme = (() => {
     if (ftb) ftb.classList.remove('active');
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
+    renderHQMode();
     scheduleMarkSeen();
   }
 
@@ -10703,6 +10957,7 @@ const mobileTheme = (() => {
     state.foldersClosed = false;
     elDrawer.classList.add('open');
     elBackdrop.classList.add('open');
+    renderHQMode();
     renderSessions();
     updateHostUI();
     refreshDirectory();
@@ -11695,7 +11950,6 @@ const mobileTheme = (() => {
           return;
         }
         case 'hq':
-        case 'desk':
           clearComposerInput();
           hqCommand(arg);
           return;

@@ -2,6 +2,7 @@ package remote
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -10,6 +11,28 @@ import (
 	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 )
+
+type remoteHQState struct {
+	topics     []core.HQTopic
+	hasHistory bool
+}
+
+func (a *Agent) readHQState(root string) remoteHQState {
+	snap, ok := a.mgr.SnapshotMeta(root)
+	if !ok {
+		return remoteHQState{}
+	}
+	projectRoot := hq.ProjectRoot(snap.Task.Cwd)
+	topics := a.mgr.ListHQTopics(projectRoot)
+	for _, topic := range topics {
+		if topic.EntryCount > 0 {
+			return remoteHQState{topics: topics, hasHistory: true}
+		}
+	}
+	return remoteHQState{
+		topics: topics, hasHistory: hq.HasHistory(a.mgr, root) || len(a.mgr.ListHQEntries(projectRoot, "", 1)) > 0,
+	}
+}
 
 // Only expose the active HQ tree. A paired client cannot supply
 // arbitrary setting keys or choose which transcripts are saved.
@@ -23,18 +46,39 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		if !filepath.IsAbs(dir) {
 			return out, fmt.Errorf("choose a project folder on this host")
 		}
-		id, err := hq.Open(a.mgr, filepath.Clean(dir), func() []core.Harness {
+		dir = filepath.Clean(dir)
+		if msg.Create {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return out, fmt.Errorf("create HQ folder: %w", err)
+			}
+		}
+		projectRoot := hq.ProjectRoot(dir)
+		a.folderArchiveMu.Lock()
+		if _, inArchived := a.mgr.ArchivedFolders()[projectRoot]; inArchived {
+			a.mgr.ToggleFolderArchive(projectRoot)
+		}
+		a.folderArchiveMu.Unlock()
+		id, err := hq.Open(a.mgr, dir, func() []core.Harness {
 			return discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude})
 		})
+		if err != nil {
+			return out, err
+		}
 		out.TaskID = id
-		return out, err
+		out.Cwd = projectRoot
+		state := a.readHQState(id)
+		out.HQTopics, out.HQHasHistory = state.topics, state.hasHistory
+		return out, nil
 	}
-	snaps := a.mgr.SortedSnapshots()
-	roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
-	root := roots[msg.TaskID]
-	if root == "" || root != msg.TaskID {
+	root := msg.TaskID
+	if !hq.IsRoot(a.mgr, root) {
 		return out, fmt.Errorf("open HQ first")
 	}
+	rootSnap, ok := a.mgr.SnapshotMeta(root)
+	if !ok || rootSnap.Task.Archived {
+		return out, fmt.Errorf("HQ unavailable")
+	}
+	projectRoot := hq.ProjectRoot(rootSnap.Task.Cwd)
 	out.TaskID = root
 	action := msg.Action
 	if action == "clear" && strings.TrimSpace(msg.Text) == "--fresh" {
@@ -42,12 +86,33 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	}
 	switch action {
 	case "history":
+		if query := strings.TrimSpace(msg.Text); query != "" {
+			out.HQHits = a.mgr.SearchHQ(projectRoot, query, 100)
+		} else {
+			for _, topic := range a.mgr.ListHQTopics(projectRoot) {
+				out.HQHits = append(out.HQHits, core.HQSearchHit{
+					Topic: topic, Entries: a.mgr.ListHQEntries(projectRoot, topic.Slug, 10),
+				})
+			}
+			if entries := a.mgr.ListHQEntries(projectRoot, "", 50); len(entries) > 0 {
+				out.HQHits = append(out.HQHits, core.HQSearchHit{
+					Topic: core.HQTopic{ProjectRoot: projectRoot, Title: "General"}, Entries: entries,
+				})
+			}
+		}
 		records, err := hq.History(a.mgr, root)
 		if err != nil {
-			return out, fmt.Errorf("could not load HQ history")
+			out.Message = "Could not load earlier HQ summaries"
+			return out, nil
+		}
+		for i := range records {
+			// The first history format stored the generated HQ label as a title.
+			if records[i].Name == "Coordinator" {
+				records[i].Name = "HQ"
+			}
 		}
 		hits := hq.Search(records, msg.Text)
-		// Limit each answer well below the relay budget. Search covers all records.
+		// Search covers all records, and the reply includes the newest matches.
 		if len(hits) > 100 {
 			out.Message = "Showing newest 100 matches"
 			hits = hits[:100]
@@ -59,11 +124,26 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 			return out, err
 		}
 		out.TaskID = id
+		out.Cwd = projectRoot
+		state := a.readHQState(id)
+		out.HQTopics, out.HQHasHistory = state.topics, state.hasHistory
+	case "topic_status":
+		status, ok := core.ParseHQTopicStatus(msg.TopicStatus)
+		if !ok {
+			return out, fmt.Errorf("invalid HQ topic status")
+		}
+		if _, err := a.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: projectRoot, Slug: msg.TopicSlug, Status: &status}); err != nil {
+			return out, err
+		}
+		out.HQTopics = a.mgr.ListHQTopics(projectRoot)
+		out.Message = "Topic status updated"
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
 		if !ok {
 			return out, fmt.Errorf("HQ unavailable")
 		}
+		snaps := a.mgr.SortedSnapshots()
+		roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
 		var workers []manager.TaskSnapshot
 		for _, s := range snaps {
 			if s.Task.ID != root && roots[s.Task.ID] == root {

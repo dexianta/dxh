@@ -128,10 +128,11 @@ type ConnectedDevice struct {
 // Agent bridges a local manager.Manager to a remote relay Server over an outbound WebSocket,
 // and optionally serves a direct Tailscale HTTPS WebSocket for low-latency peer connections.
 type Agent struct {
-	mgr            *manager.Manager
-	cfg            AgentConfig
-	workspacePhone string
-	identityMu     sync.Mutex // serialize identity writes, including enrollment
+	mgr             *manager.Manager
+	cfg             AgentConfig
+	workspacePhone  string
+	identityMu      sync.Mutex // serialize identity writes, including enrollment
+	folderArchiveMu sync.Mutex
 
 	mu                sync.RWMutex
 	status            AgentStatus
@@ -1138,7 +1139,7 @@ func (a *Agent) updateLoop() {
 			if u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers || u.Kind == manager.UpdateSettings {
 				continue // the host's own state or a setting; no session changed
 			}
-			if u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked" {
+			if u.Kind == manager.UpdateHQTopics || u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked" {
 				dirtyAll = true
 			} else {
 				dirtyTasks[u.TaskID] = struct{}{}
@@ -1248,6 +1249,9 @@ func (a *Agent) markTaskSeen(taskID string) {
 
 func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 	v := snapshotToTaskView(snap)
+	if name := hq.DisplayName(v.Name, v.Cwd); name != v.Name && hq.IsRoot(a.mgr, v.ID) {
+		v.Name = name
+	}
 	// Include live descendant child tasks (spawned via dxh spawn / /sub / MCP) in the
 	// mobile expandable sub-agent dock alongside native sub-agents.
 	if snap.Task.ID != "" {
@@ -1368,8 +1372,16 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	a.mu.RUnlock()
 
 	pinnedFolders := a.orderedPinnedFolders()
+	archivedFolders := a.orderedArchivedFolders()
 	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
+	hqRoots := make(map[string]string)
+	for _, s := range sessions {
+		if s.HQRoot != "" {
+			hqRoots[s.TaskID] = s.HQRoot
+		}
+	}
+	hqStates := make(map[string]remoteHQState)
 
 	// Propagate dirty child task notifications up to ancestor tasks so an open parent
 	// session on mobile updates its expandable sub-agent dock immediately.
@@ -1413,14 +1425,24 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 				}
 			}
 		}
+		root := hqRoots[tid]
+		hqState, ok := hqStates[root]
+		if root != "" && !ok {
+			hqState = a.readHQState(root)
+			hqStates[root] = hqState
+		}
 		a.sendToClient(cid, ClientEnvelope{
-			Type:          "task_update",
-			DirectURL:     directURL,
-			Sessions:      sessions,
-			Folders:       folders,
-			PinnedFolders: pinnedFolders,
-			Parked:        parked,
-			Task:          tv,
+			Type:            "task_update",
+			TaskID:          tid,
+			HQTopics:        hqState.topics,
+			HQHasHistory:    hqState.hasHistory,
+			DirectURL:       directURL,
+			Sessions:        sessions,
+			Folders:         folders,
+			PinnedFolders:   pinnedFolders,
+			ArchivedFolders: archivedFolders,
+			Parked:          parked,
+			Task:            tv,
 		})
 	}
 }
@@ -1469,24 +1491,34 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		a.setClientTaskIfConnected(clientID, selectedTaskID)
 	}
 
+	var hqState remoteHQState
+	for _, s := range sessions {
+		if s.TaskID == selectedTaskID && s.HQRoot != "" {
+			hqState = a.readHQState(s.HQRoot)
+			break
+		}
+	}
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
 		HQEnabled:       true,
+		HQTopics:        hqState.topics,
+		HQHasHistory:    hqState.hasHistory,
 		FileLimit:       maxTransferBytes,
 		DeviceChallenge: challenge, DeviceJoined: joined,
-		Voice:         voiceStatus(),
-		HostName:      hostName,
-		DXHVersion:    core.Version,
-		DefaultTaskID: selectedTaskID,
-		BootID:        a.sentPrompts.bootID(),
-		DirectURL:     directURL,
-		RelayURL:      relayURL,
-		Folders:       folders,
-		PinnedFolders: pinnedFolders,
-		Sessions:      sessions,
-		Parked:        parked,
-		Models:        a.buildRemoteModelsList(),
-		Task:          tv,
+		Voice:           voiceStatus(),
+		HostName:        hostName,
+		DXHVersion:      core.Version,
+		DefaultTaskID:   selectedTaskID,
+		BootID:          a.sentPrompts.bootID(),
+		DirectURL:       directURL,
+		RelayURL:        relayURL,
+		Folders:         folders,
+		PinnedFolders:   pinnedFolders,
+		ArchivedFolders: a.orderedArchivedFolders(),
+		Sessions:        sessions,
+		Parked:          parked,
+		Models:          a.buildRemoteModelsList(),
+		Task:            tv,
 	})
 }
 
@@ -2134,6 +2166,21 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			a.sendActionResult(clientID, msg.ReqID, true, "", tid, "Marked unread")
 		}
 
+	case "toggle_folder_archive":
+		cwd := projectRootForRemoteFolder(msg.Cwd)
+		if !filepath.IsAbs(cwd) {
+			a.sendActionResult(clientID, msg.ReqID, false, "choose a project folder on this host", "", "")
+			return
+		}
+		a.folderArchiveMu.Lock()
+		archived := a.mgr.ToggleFolderArchive(cwd)
+		a.folderArchiveMu.Unlock()
+		toast := "Restored " + shortFolder(cwd)
+		if archived {
+			toast = "Archived " + shortFolder(cwd)
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", "", toast)
+
 	case "toggle_folder_pin":
 		cwd := strings.TrimSpace(msg.Cwd)
 		if cwd == "" {
@@ -2727,6 +2774,24 @@ func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
 	if len(raw) <= budget {
 		return raw, true
 	}
+	if payload.Type == "hq_result" && payload.Action == "history" {
+		// Ledger text is user-sized. Keep the highest ranked groups and the
+		// earlier session summaries if the complete result exceeds the frame cap.
+		payload.Message = "Showing a partial history. Search to narrow the results."
+		for len(raw) > budget && len(payload.HQHits) > 0 {
+			if len(payload.HQHits) == 1 && len(payload.HQHits[0].Entries) > 0 {
+				hit := payload.HQHits[0]
+				hit.Entries = hit.Entries[:len(hit.Entries)/2]
+				payload.HQHits = []core.HQSearchHit{hit}
+			} else {
+				payload.HQHits = payload.HQHits[:len(payload.HQHits)/2]
+			}
+			if raw, err = json.Marshal(payload); err != nil {
+				return nil, false
+			}
+		}
+		return raw, len(raw) <= budget
+	}
 	// Shed the least important parts first: the parked list (the phone shows it empty until a
 	// frame fits again; contents are never cut, since the phone's editor would save the cut
 	// text back), then the session list (the phone keeps its previous one), and only then
@@ -2944,6 +3009,16 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 // scratch folders roll up cleanly into their logical project root on the phone PWA too.
 func projectRootForRemoteFolder(cwd string) string {
 	return manager.ResolveProjectRootForCwd(cwd)
+}
+
+func (a *Agent) orderedArchivedFolders() []string {
+	archived := a.mgr.ArchivedFolders()
+	paths := make([]string, 0, len(archived))
+	for cwd := range archived {
+		paths = append(paths, filepath.Clean(cwd))
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // orderedPinnedFolders returns active (non-archived) pinned folder paths in the same
