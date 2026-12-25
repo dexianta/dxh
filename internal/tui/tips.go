@@ -38,7 +38,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/compact", Body: "start a fresh thread with a compact summary when context fills", IsCmd: true},
 	{Trigger: "/fork", Body: "branch a session with smart worktree & full native history (f in Catalog)", IsCmd: true},
 	{Trigger: "@file", Body: "fuzzy-pick repo files or @session to relay mid-prompt"},
-	{Trigger: "→", Body: "on empty input focuses Sessions & Notes (Tab switches)"},
+	{Trigger: "→", Body: "on empty input focuses Topics & Agents or Notes (Tab switches)"},
 	{Trigger: "←", Body: "on empty input jumps back to the Session Catalog"},
 	{Trigger: "Ctrl+O", Body: "pop out to native CLI & auto-sync history on return"},
 	{Trigger: "Alt+A", Body: "jump straight to the next session needing your input"},
@@ -220,9 +220,9 @@ const tipsSettingKey = "tips"
 
 // tipCardAllowed reports whether the ✦ tip card may be drawn. Tips are decoration, so they
 // never compete with anything that needs the user: a permission prompt or question, the
-// /btw or shell card, the background-task dock, an inline panel, or the focused sessions box.
+// /btw or shell card, the background-task dock, an inline panel, or the focused floating box.
 func (m *Model) tipCardAllowed(snap manager.TaskSnapshot) bool {
-	if m.tipsOff || m.mode != modeChat || m.sidebarFocused {
+	if m.tipsOff || m.mode != modeChat || m.hqSideFocused {
 		return false
 	}
 	if snap.PendingInput != nil || m.reloadConfirmPending || m.pixelPreviewing {

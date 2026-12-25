@@ -139,12 +139,12 @@ func TestPixelPersistenceHoverAndRetiredFallback(t *testing.T) {
 	}
 
 	// Competing UI hides it: a focused sidebar.
-	m.sidebarFocused = true
+	m.hqSideFocused = true
 	_ = m.View()
 	if pixelShown(m) {
 		t.Fatalf("expected the scene hidden while the sidebar is focused")
 	}
-	m.sidebarFocused = false
+	m.hqSideFocused = false
 	_ = m.View()
 	if !pixelShown(m) {
 		t.Fatalf("expected the scene back once the sidebar is unfocused")
@@ -433,7 +433,7 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 				if y < 2 || y > m.chatProseEndY {
 					t.Fatalf("%dx%d: star outside the chat area at row %d", sz.w, sz.h, y)
 				}
-				if m.sidebarEndY >= m.sidebarTopY && y >= m.sidebarTopY && y <= m.sidebarEndY && x >= m.sidebarX-1 && x <= m.sidebarEndX+1 {
+				if m.hqSideEndY >= m.hqSideTopY && y >= m.hqSideTopY && y <= m.hqSideEndY && x >= m.hqSideX-1 && x <= m.hqSideEndX+1 {
 					t.Fatalf("%dx%d: star inside the Sessions box at %d,%d", sz.w, sz.h, x, y)
 				}
 				if m.tipEndY >= m.tipTopY && y >= m.tipTopY && y <= m.tipEndY && x >= m.tipX-1 && x <= m.tipEndX+1 {
@@ -504,7 +504,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 		t.Fatalf("expected a warp jump on send")
 	}
 	// Gating: a focused sidebar hides the field.
-	m.sidebarFocused = true
+	m.hqSideFocused = true
 	if strings.ContainsFunc(stripANSI(m.View()), isBrailleRune) {
 		t.Fatalf("expected no starfield while the sidebar is focused")
 	}

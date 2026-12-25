@@ -19,10 +19,7 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 	case "enter":
 		if len(m.attachments) == 0 && strings.TrimSpace(string(m.inputRunes)) == "<-" {
 			m.inputRunes, m.inputPos = nil, 0
-			if m.inHQWorker() {
-				return true, m.returnToHQ()
-			}
-			return true, m.returnToCatalog()
+			return true, m.stepBackFromChat()
 		}
 	case "ctrl+s":
 		m.saveComposerAsNote(cwd)
@@ -46,11 +43,7 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			return true, nil
 		}
 	case "ctrl+\\":
-		if m.inHQChat() {
-			m.toggleHQSide()
-			return true, nil
-		}
-		m.showSidebar = !m.showSidebar
+		m.toggleHQSide()
 		return true, nil
 	case "ctrl+v", "alt+v", "√":
 		if msg.String() == "√" && len(m.inputRunes) > 0 {
@@ -81,32 +74,25 @@ func (m *Model) returnToCatalog() tea.Cmd {
 	return m.openCatalog()
 }
 
-// An empty composer gives the arrows to navigation. When scrolled up, first
-// return to the live end. A visible chat card still takes Esc first.
+func (m *Model) stepBackFromChat() tea.Cmd {
+	if m.inChildWorker() {
+		return m.returnToMain()
+	}
+	return m.returnToCatalog()
+}
+
+// An empty composer gives the arrows to navigation.
 func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	if len(m.inputRunes) != 0 {
 		return false, nil
 	}
-	if !m.inHQChat() && m.scrollFromBottom > 0 && (key == "left" || key == "right" ||
-		(key == "esc" && !m.chatCardVisible())) {
-		m.scrollFromBottom, m.scrollUnreadLines = 0, 0
-		m.maybeTrimTimelineWindow()
-		return true, nil
-	}
 	switch key {
 	case "left":
-		if m.inHQWorker() {
-			return true, m.returnToHQ()
-		}
-		return true, m.returnToCatalog()
+		return true, m.stepBackFromChat()
 	case "right":
-		if m.inHQChat() {
+		if snap, ok := m.chatMeta(); ok {
+			m.prepareChatSide(snap)
 			m.focusHQSide()
-			return true, nil
-		}
-		if m.sidebarActive() {
-			m.sidebarFocused = true
-			m.sidebarSection = sidebarNotes
 			return true, nil
 		}
 	}
@@ -143,10 +129,6 @@ func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
 	}
 	m.slashCursor, m.slashHidden = 0, false
 	m.mentionCursor, m.mentionHidden = 0, false
-	if len(m.attachments) == 0 && string(m.inputRunes) == "<-" {
-		m.inputRunes, m.inputPos = nil, 0
-		return m.returnToCatalog()
-	}
 	if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
 		return m.ensureRepoFilesCmd(cwd)
 	}

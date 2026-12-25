@@ -445,7 +445,7 @@ func TestUnifiedRemoteHost_SwitchDiffNewModelPark(t *testing.T) {
 	m.slashHidden = true
 	pressUnifiedKey(m, tea.KeyEnter)
 	if len(f.remoteMgr.SortedSnapshots()) != 3 || len(f.localMgr.SortedSnapshots()) != beforeLocal {
-		t.Fatalf("expected /new to create session on remote host only: remote=%d local=%d toast=%q mode=%v sidebar=%v input=%q", len(f.remoteMgr.SortedSnapshots()), len(f.localMgr.SortedSnapshots()), m.toast, m.mode, m.sidebarFocused, string(m.inputRunes))
+		t.Fatalf("expected /new to create session on remote host only: remote=%d local=%d toast=%q mode=%v sidebar=%v input=%q", len(f.remoteMgr.SortedSnapshots()), len(f.localMgr.SortedSnapshots()), m.toast, m.mode, m.hqSideFocused, string(m.inputRunes))
 	}
 
 	// 6. Window-local settings (/theme and /pixel) persist on localMgr, NEVER remoteMgr!

@@ -25,14 +25,8 @@ type slashCommand struct {
 // Window commands affect the viewing terminal regardless of which host owns
 // the session. Both menus use the same definitions, options and handlers.
 var windowCommands = map[string]func(*Model, string){
-	"pixel": (*Model).setPixelCommand,
-	"sidebar": func(m *Model, _ string) {
-		if m.inHQChat() {
-			m.toggleHQSide()
-		} else {
-			m.showSidebar = !m.showSidebar
-		}
-	},
+	"pixel":    (*Model).setPixelCommand,
+	"sidebar":  func(m *Model, _ string) { m.toggleHQSide() },
 	"expand":   func(m *Model, _ string) { m.expandTools = !m.expandTools },
 	"thinking": func(m *Model, _ string) { m.showThinking = !m.showThinking },
 	"sticky": func(m *Model, args string) {
@@ -215,7 +209,12 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline", Details: "Browse modified & untracked files in this repo and view unified diffs inline."},
-	{Name: "clear", Desc: "Start a fresh conversation and keep the previous one in Catalog", Details: "In a thread with Topics & sub-agents, hide completed work and save summaries. Elsewhere, start a clean session in the same folder."},
+	{
+		Name: "clear", Args: "[--fresh]", Desc: "Hide completed work in this window",
+		Details: "Use /restore to reveal hidden work. Use /clear --fresh to start an empty thread and carry unfinished agents forward.",
+		Options: []slashArgOption{{Value: "--fresh", Desc: "Archive finished work and start an empty thread"}},
+	},
+	{Name: "restore", Desc: "Show work hidden by /clear"},
 	{Name: "compact", Args: "[focus]", Desc: "Compact context into a fresh thread on this harness", Details: "Summarizes the conversation into a fresh thread. Optional focus guides what to preserve."},
 	{
 		Name:    "notify",
@@ -237,9 +236,9 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
-	hqSlashCommand("hq"),
-	hqSlashCommand("topics"),
-	hqSlashCommand("agents"),
+	topicsSlashCommand("topics"),
+	{Name: "agents", Desc: "Open Topics & Agents or return from a sub-agent to Main"},
+	topicsSlashCommand("hq"),
 	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
 	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session", Details: "Updates the display name in Catalog, sidebar, and mobile. Example: /rename auth refactor"},
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},
@@ -252,7 +251,7 @@ var slashCommands = []slashCommand{
 		Desc:    "Show or hide the ✦ tip card in Chat (remembered)",
 		Details: "No arg toggles tip cards on/off (persisted across restarts).",
 		Options: []slashArgOption{
-			{Value: "on", Desc: "Show the ✦ tip card below the floating sessions box"},
+			{Value: "on", Desc: "Show the ✦ tip card in the top-right of Chat"},
 			{Value: "off", Desc: "Hide tip cards (remembered across restarts)"},
 		},
 	},
@@ -385,15 +384,16 @@ func slashDropdownStateIn(input string, cmds []slashCommand) (bool, string, []sl
 	return true, prefix, append(prefixMatches, subMatches...)
 }
 
-func hqSlashCommand(name string) slashCommand {
+func topicsSlashCommand(name string) slashCommand {
 	return slashCommand{
-		Name: name, HiddenWhenEmpty: name != "hq", Args: "[new [name]|clear [--fresh]|history [text]|restore]", Desc: "Enable or open Topics & sub-agents",
-		Details: "Create a main thread, clear this view, search topics and ledger entries, or restore hidden work. Aliases /topics and /agents.",
+		Name: name, HiddenWhenEmpty: name == "hq", Args: "[history [query] | add <slug> [title]]",
+		Desc:    "Open Topics & Agents",
+		Details: "Search Topics & History or add an active topic linked to this session.",
 		Options: []slashArgOption{
-			{Value: "new", Desc: "Create another main thread in this folder"},
-			{Value: "clear", Desc: "Hide finished work in this window & save to ledger"},
-			{Value: "clear --fresh", Desc: "Archive finished work & start a fresh thread with the Topic Index"},
-			{Value: "history", Desc: "Search topics & historical work"},
+			{Value: "history", Desc: "Search topics and historical work"},
+			{Value: "add", Desc: "Add or update a topic linked to this session"},
+			{Value: "clear", Desc: "Hide completed work in this window"},
+			{Value: "clear --fresh", Desc: "Archive finished work and start an empty thread"},
 			{Value: "restore", Desc: "Show hidden work again"},
 		},
 	}

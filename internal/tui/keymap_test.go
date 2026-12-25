@@ -213,34 +213,35 @@ func TestLogShowsRecentToastsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestHQKeymapAndSlashOptions(t *testing.T) {
-	var catalogLabel, chatSection bool
-	for _, section := range catalogKeymap() {
-		for _, binding := range section.Binds {
-			catalogLabel = catalogLabel || (binding.Keys == "Q" && binding.Desc == "Enable/open Topics & sub-agents")
-		}
+func TestTopicsKeymapAndSlashOptions(t *testing.T) {
+	if keymapHas(catalogKeymap(), "Q") {
+		t.Fatal("Catalog should no longer advertise Q for HQ mode")
 	}
-	for _, section := range chatKeymap() {
-		chatSection = chatSection || section.Title == "TOPICS & SUB-AGENTS (floating box)"
-	}
-	if !catalogLabel || !chatSection {
-		t.Fatal("keymap should label the Catalog shortcut and the floating box")
-	}
-	for _, token := range []string{"Tab", "←", "Esc", "Alt+0", "Ctrl+P", "/hq", "/topics", "/agents", "new", "clear", "--fresh", "history", "restore"} {
+	for _, token := range []string{"Tab", "←", "Esc", "Alt+0", "Ctrl+P", "/topics", "/agents", "/clear", "--fresh", "history", "/restore"} {
 		if !keymapHas(chatKeymap(), token) {
-			t.Errorf("Topics & sub-agents shortcuts should document %q", token)
+			t.Errorf("Chat keys should document %q", token)
 		}
 	}
-	for _, name := range []string{"hq", "topics", "agents"} {
+	_, _, commands := slashDropdownState("/")
+	var topics, agents, hqAlias bool
+	for _, command := range commands {
+		topics = topics || command.Name == "topics"
+		agents = agents || command.Name == "agents"
+		hqAlias = hqAlias || command.Name == "hq"
+	}
+	if !topics || !agents || hqAlias {
+		t.Fatal("bare slash menu should list /topics and /agents and hide /hq")
+	}
+	for _, name := range []string{"topics", "hq"} {
 		active, command, _, options := slashArgDropdownState("/" + name + " ")
-		if !active || !isBuiltinSlashCommand(name) || !strings.Contains(command.Desc, "Topics & sub-agents") {
-			t.Fatalf("/%s should offer the Topics & sub-agents commands", name)
+		if !active || !isBuiltinSlashCommand(name) || !strings.Contains(command.Desc, "Topics & Agents") {
+			t.Fatalf("/%s should offer topic commands", name)
 		}
 		values := make(map[string]bool)
 		for _, option := range options {
 			values[option.Value] = true
 		}
-		for _, want := range []string{"new", "clear", "clear --fresh", "history", "restore"} {
+		for _, want := range []string{"add", "history", "clear", "clear --fresh", "restore"} {
 			if !values[want] {
 				t.Errorf("/%s options should include %q", name, want)
 			}

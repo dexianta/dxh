@@ -406,7 +406,7 @@ func TestTipCardHiddenDuringPromptsAndWhenOff(t *testing.T) {
 	}
 }
 
-func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
+func TestNotesBoxCollapsesToBadgeBelow110Cols(t *testing.T) {
 	m, _ := permHarness(t, &core.InputRequest{ID: "r1", Kind: core.InputKindPermission, Title: "Allow Bash", Details: "git push"})
 	if _, err := m.mgr.SaveNote(m.activeTaskID, "note one"); err != nil {
 		t.Fatalf("SaveNote: %v", err)
@@ -414,7 +414,7 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 	if _, err := m.mgr.SaveNote(m.activeTaskID, "note two"); err != nil {
 		t.Fatalf("SaveNote: %v", err)
 	}
-	for _, w := range []int{80, 100, 120} {
+	for _, w := range []int{80, 100, 109} {
 		m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
 		view := m.View()
 		assertLayoutFits(t, fmt.Sprintf("chat %dx30", w), view, w, 30)
@@ -429,22 +429,23 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 		}
 		// → expands it while focused; ← collapses it again.
 		m.Update(tea.KeyMsg{Type: tea.KeyRight})
-		if !m.sidebarFocused || !strings.Contains(stripANSI(m.View()), "╭─") {
+		if !m.hqSideFocused || !strings.Contains(stripANSI(m.View()), "╭─") {
 			t.Fatalf("width %d: → should expand the focused notes box", w)
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-		if m.sidebarFocused || !m.sessionsBoxCollapsed() {
+		m.View()
+		if m.hqSideFocused || m.hqBadgeY != 1 {
 			t.Fatalf("width %d: ← should collapse the box back", w)
 		}
 	}
 	// Clicking the badge expands the box too.
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.View()
-	m.Update(tea.MouseMsg{X: m.sidebarX + 1, Y: 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if !m.sidebarFocused {
+	m.Update(tea.MouseMsg{X: m.hqBadgeX + 1, Y: 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if !m.hqSideFocused {
 		t.Fatalf("clicking the badge should focus (expand) the notes box")
 	}
-	m.sidebarFocused = false
+	m.hqSideFocused = false
 
 	// Wide terminals keep the expanded notes box, but never over the permission prompt.
 	for i := 0; i < 6; i++ {
@@ -466,8 +467,8 @@ func TestSessionsBoxCollapsesToBadgeBelow140Cols(t *testing.T) {
 			break
 		}
 	}
-	if promptTop < 0 || m.sidebarEndY >= promptTop {
-		t.Fatalf("the notes box (rows %d-%d) must stay above the permission prompt (row %d):\n%s", m.sidebarTopY, m.sidebarEndY, promptTop, stripANSI(view))
+	if promptTop < 0 || m.hqSideEndY >= promptTop {
+		t.Fatalf("the notes box (rows %d-%d) must stay above the permission prompt (row %d):\n%s", m.hqSideTopY, m.hqSideEndY, promptTop, stripANSI(view))
 	}
 }
 
@@ -517,13 +518,16 @@ func TestHelpPagesByVisibleRowsAndFocusNeedsRoom(t *testing.T) {
 	}
 	m.Update(keyMsgFor("esc"))
 
+	if _, err := m.mgr.SaveNote(m.activeTaskID, "Retain the notes badge at short heights"); err != nil {
+		t.Fatal(err)
+	}
 	// A short terminal with a prompt leaves no room to expand the box: focus falls back to
 	// the composer and the badge stays.
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 14})
 	m.View()
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	view := stripANSI(m.View())
-	if m.sidebarFocused {
+	if m.hqSideFocused {
 		t.Fatalf("focus must not stay on an invisible sessions box:\n%s", view)
 	}
 	if !strings.Contains(strings.Split(view, "\n")[1], "✎ Notes") {

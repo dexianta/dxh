@@ -50,7 +50,7 @@ func (m *Model) insertParkedTextIntoComposer(item core.ParkedItem) (tea.Model, t
 	m.resetPromptHistory()
 	m.slashCursor = 0
 	m.slashHidden = true
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.parkSubMode = parkSubList
 	m.mode = modeChat
 	m.setToast(label + " inserted into composer")

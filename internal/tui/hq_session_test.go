@@ -15,149 +15,82 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-func TestHQSessionsAcrossWindows(t *testing.T) {
+func openTestThread(t *testing.T, m *Model, cwd, name string) core.Task {
+	t.Helper()
+	task, err := m.mgr.CreateTask(name, core.HarnessClaude, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.jumpToTask(task.ID)
+	return task
+}
+
+func TestThreadLineageAcrossWindows(t *testing.T) {
 	m := newSearchTestModel(t)
-	cwd := t.TempDir()
-	regular, err := m.mgr.CreateTask("HQ · ordinary", core.HarnessCodex, cwd)
+	root := openTestThread(t, m, t.TempDir(), "Release")
+	child, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: root.ID, Harness: core.HarnessCodex, Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.setActiveTask(regular.ID)
-	m.inputRunes = []rune("unfinished")
-	m.openHQ(cwd)
-	root := m.activeTaskID
-	if root == regular.ID || root == "" || m.mode != modeChat || m.hqRootID(root) != root || len(m.inputRunes) != 0 {
-		t.Fatal("expected a separate HQ chat")
-	}
-	if err := m.mgr.RenameTask(root, "Release"); err != nil {
-		t.Fatal(err)
-	}
-	worker, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: root, Name: "test worker", Harness: core.HarnessClaude, Cwd: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	nested, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: worker.ID, Harness: core.HarnessCodex})
+	nested, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: child.ID, Harness: core.HarnessCodex})
 	if err != nil {
 		t.Fatal(err)
 	}
 	other := windowOn(testLocal(m))
-	if other.mode != modeCatalog || other.hqRootID(nested.ID) != root || other.hqRootID(regular.ID) != "" {
-		t.Fatal("second window should recognize the HQ tree without entering it")
+	if other.mode != modeCatalog || other.threadRootID(nested.ID) != root.ID {
+		t.Fatal("the second window should recognize the thread lineage")
 	}
-	m.jumpToTask(regular.ID)
-	if string(m.inputRunes) != "unfinished" {
-		t.Fatal("lost draft")
-	}
-	other.openHQ(cwd)
-	if other.activeTaskID != root || m.activeTaskID != regular.ID || len(other.mgr.SortedSnapshots()) != 4 {
-		t.Fatal("opening HQ should reuse the renamed HQ without switching other windows")
-	}
-	other.jumpToTask(worker.ID)
-	snap, _ := other.mgr.Snapshot(worker.ID)
-	other.executeSlashCommand(snap, "hq", "")
-	if other.activeTaskID != root {
-		t.Fatal("worker should return to owning HQ across directories")
-	}
-	other.openHQ(t.TempDir())
-	if other.activeTaskID == root {
-		t.Fatal("project must have independent HQ")
+	other.jumpToTask(nested.ID)
+	pressKey(other, "esc")
+	if other.activeTaskID != root.ID || other.inChildWorker() {
+		t.Fatal("Esc should go directly to Main from a nested worker")
 	}
 }
 
-func TestHQFirstPrompt(t *testing.T) {
+func TestChatFirstPromptUsesBackendTopicsNudge(t *testing.T) {
 	m := newSearchTestModel(t)
-	m.openHQ(t.TempDir())
-	s, ok := m.mgr.SnapshotMeta(m.activeTaskID)
-	if !ok || !s.IsEmpty() {
-		t.Fatal("opening HQ should not send anything")
-	}
-	addHQTestTopic(t, m, s.Task.Cwd, "deployment", "Deployment", core.HQTopicActive)
-	if prompt := m.hqPrompt(s, "plan the release"); !strings.Contains(prompt, "<HQ_TOPIC_INDEX>\nHQ Topic Index") || !strings.Contains(prompt, "deployment") {
-		t.Fatalf("TUI prefix missing Topic Index: %q", prompt)
-	}
-	prompts := make(chan string, 2)
+	task := openTestThread(t, m, t.TempDir(), "Release")
+	addHQTestTopic(t, m, task.Cwd, "deployment", "Deployment", core.HQTopicActive, task.ID)
+	prompts := make(chan string, 3)
 	m.testManager().SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(st *stubAdapter, text string) {
 			prompts <- text
-			st.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			st.events <- core.Event{Type: core.EventTextDelta, Text: "Done"}
+			st.events <- core.Event{Type: core.EventTurnDone}
 		}}, nil
 	})
-	m.sendPromptText(s, "plan the release", nil)
-	select {
-	case p := <-prompts:
-		if !strings.Contains(p, "dxh spawn") || !strings.Contains(p, "<HQ_TOPIC_INDEX>") || discover.CleanUserPrompt(p) != "plan the release" {
-			t.Fatalf("bad HQ prompt: %q", p)
+	send := func(id, text string) string {
+		t.Helper()
+		m.jumpToTask(id)
+		snap, _ := m.mgr.SnapshotMeta(id)
+		m.sendPromptText(snap, text, nil)
+		select {
+		case wire := <-prompts:
+			waitForTaskSnapshot(t, m.testManager(), id, "turn complete", func(s manager.TaskSnapshot) bool {
+				return s.Task.State == core.StateIdle && s.LastUser == text && s.LastAssistant == "Done"
+			})
+			return wire
+		case <-time.After(3 * time.Second):
+			t.Fatal("prompt was not delivered")
+			return ""
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no HQ prompt")
 	}
-	worker, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: s.Task.ID, Name: "test worker", Harness: core.HarnessClaude})
+	if p := send(task.ID, "Plan the release"); strings.Count(p, "<PROJECT_TOPICS>") != 1 ||
+		!strings.Contains(p, "dxh topics set") || !strings.Contains(p, "Deployment") || core.StripTopicsPromptPrefix(p) != "Plan the release" {
+		t.Fatalf("unexpected first prompt: %q", p)
+	}
+	if p := send(task.ID, "Continue"); p != "Continue" {
+		t.Fatalf("repeated Topics metadata: %q", p)
+	}
+	worker, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: task.ID, Harness: core.HarnessCodex})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.catalogEntries()
-	m.jumpToTask(worker.ID)
-	w, _ := m.mgr.SnapshotMeta(worker.ID)
-	m.sendPromptText(w, "check", nil)
-	select {
-	case p := <-prompts:
-		if p != "check" {
-			t.Fatalf("worker got HQ instructions: %q", p)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no worker prompt")
-	}
-	m.openCatalog()
-	m.openHQ(s.Task.Cwd)
-	if m.activeTaskID != s.Task.ID {
-		t.Fatal("wrong HQ")
-	}
-	if got, _ := m.mgr.SnapshotMeta(worker.ID); got.Task.State != core.StateRunning {
-		t.Fatalf("worker state %s after mode switch", got.Task.State)
-	}
-	if got, _ := m.mgr.SnapshotMeta(s.Task.ID); m.hqPrompt(got, "continue") != "continue" {
-		t.Fatal("repeated HQ instructions")
+	if p := send(worker.ID, "Check"); p != "Check" {
+		t.Fatalf("unexpected worker prompt: %q", p)
 	}
 }
 
-func TestHQMissingHarness(t *testing.T) {
-	onlyInstalled(t)
-	m := newSearchTestModel(t)
-	cwd := t.TempDir()
-	m.openHQ(cwd)
-	if len(m.mgr.SortedSnapshots()) != 0 {
-		t.Fatal("missing harness must not create a HQ")
-	}
-}
-
-func TestHQLocalScopeAndHarness(t *testing.T) {
-	onlyInstalled(t, core.HarnessClaude)
-	m := newSearchTestModel(t)
-	cwd := t.TempDir()
-	m.SetScopeDir(cwd)
-	m.openHQ(t.TempDir())
-	m.activeHost.Name = "peer"
-	m.openHQ(cwd)
-	m.activeHost.Name = ""
-	if len(m.mgr.SortedSnapshots()) != 0 {
-		t.Fatal("remote and out-of-scope requests must not create local tasks")
-	}
-	m.openHQ("")
-	s, ok := m.mgr.SnapshotMeta(m.activeTaskID)
-	if !ok || s.Task.Cwd != cwd || s.Task.ActiveHarness != core.HarnessClaude {
-		t.Fatalf("expected a Claude HQ in this window's folder, got %+v", s.Task)
-	}
-	if err := m.mgr.KillTask(s.Task.ID); err != nil {
-		t.Fatal(err)
-	}
-	m.openHQ(cwd)
-	if m.activeTaskID == s.Task.ID || m.hqRootID(s.Task.ID) != "" {
-		t.Fatal("killed HQ was reused")
-	}
-}
-
-// Exercise entry through the real key handling with another folder in the
-// Catalog. Opening the selected session's HQ must not change its working dir.
 func TestHQCatalogRoundTrip(t *testing.T) {
 	m := newSearchTestModel(t)
 	m.catalogLoading = false
@@ -176,11 +109,11 @@ func TestHQCatalogRoundTrip(t *testing.T) {
 			break
 		}
 	}
-	pressKey(m, "Q")
+	pressKey(m, "enter")
 	root := m.activeTaskID
 	s, ok := m.mgr.SnapshotMeta(root)
-	if !ok || m.mode != modeChat || s.Task.Cwd != cwd || m.hqRootID(root) != root {
-		t.Fatal("Q did not open the selected folder's HQ")
+	if !ok || m.mode != modeChat || s.Task.Cwd != cwd || m.threadRootID(root) != root {
+		t.Fatal("Enter did not open the selected chat")
 	}
 	assertLayoutFits(t, "Empty HQ", m.View(), m.width, m.height)
 	for _, name := range []string{"Review migrations", "Build frontend", "Run tests"} {
@@ -199,9 +132,9 @@ func TestHQCatalogRoundTrip(t *testing.T) {
 		t.Fatal("Esc in HQ should return to Catalog")
 	}
 	assertLayoutFits(t, "HQ in Catalog", m.View(), m.width, m.height)
-	pressKey(m, "Q")
+	pressKey(m, "enter")
 	if m.mode != modeChat || m.activeTaskID != root {
-		t.Fatal("Q should reopen the same HQ")
+		t.Fatal("Enter should reopen the same chat")
 	}
 }
 
@@ -210,8 +143,7 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	m.width, m.height = 128, 28
 	m.catalogLoading = false
 	m.catalogHostChosen = true
-	m.openHQ(t.TempDir())
-	root := m.activeTaskID
+	root := openTestThread(t, m, t.TempDir(), "Main").ID
 	for _, name := range []string{"build", "review"} {
 		if _, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: root, Name: name, Harness: core.HarnessClaude}); err != nil {
 			t.Fatal(err)
@@ -258,7 +190,7 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	_, _, all := m.buildCatalog()
 	var rootVisible, blockerVisible bool
 	for _, e := range all {
-		rootVisible = rootVisible || e.TaskID == root && e.IsHQRoot && e.HQBlocked == 1
+		rootVisible = rootVisible || e.TaskID == root
 		blockerVisible = blockerVisible || e.TaskID == blocked && e.YourTurn
 	}
 	if !rootVisible || !blockerVisible {
@@ -266,82 +198,35 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	}
 }
 
-func TestHQReopensLegacyRoot(t *testing.T) {
+func TestLegacyThreadHistoryStillSearchable(t *testing.T) {
 	m := newSearchTestModel(t)
-	cwd := t.TempDir()
-	old, err := m.mgr.CreateTask("Desk · "+filepath.Base(cwd), core.HarnessClaude, cwd)
-	if err != nil {
+	task := openTestThread(t, m, t.TempDir(), "Older thread")
+	if err := m.mgr.SaveSetting("desk.history."+task.ID+".1", `[{"Name":"Release","Request":"prior work"}]`); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.mgr.SaveSetting(core.LegacyHQRootPrefix+old.ID, "1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.mgr.SaveSetting("desk.history."+old.ID+".1", `[{"Name":"Release","Request":"prior work"}]`); err != nil {
-		t.Fatal(err)
-	}
-	m.indexHQSessions(m.mgr.SortedSnapshots())
-	if m.hqRootID(old.ID) != old.ID {
-		t.Fatal("legacy root was not indexed")
-	}
-	retired, err := m.mgr.CreateTask("Previous HQ", core.HarnessClaude, cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, prefix := range []string{core.HQRootPrefix, core.LegacyHQRootPrefix, core.HQRetiredPrefix} {
-		if err := m.mgr.SaveSetting(prefix+retired.ID, "1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m.indexHQSessions(m.mgr.SortedSnapshots())
-	if m.hqRootID(retired.ID) != "" {
-		t.Fatal("retired root was indexed")
-	}
-	m.openHQ(cwd)
-	if m.activeTaskID != old.ID || m.hqTitle(old) != "Main · "+filepath.Base(cwd) {
-		t.Fatal("expected to reuse the preview HQ")
-	}
-	snap, _ := m.mgr.Snapshot(old.ID)
-	if !isBuiltinSlashCommand("hq") || !isBuiltinSlashCommand("topics") || !isBuiltinSlashCommand("agents") || isBuiltinSlashCommand("desk") {
-		t.Fatal("expected /hq, /topics and /agents as built-in commands")
-	}
+	snap, _ := m.mgr.SnapshotMeta(task.ID)
 	m.executeSlashCommand(snap, "hq", "history prior")
 	if len(m.hqSearch.hits) != 1 || m.hqSearch.hits[0].legacy == nil {
-		t.Fatal("/hq did not find saved history")
+		t.Fatal("/hq alias did not find saved history")
 	}
 }
 
-func TestHQWorktreesShareProjectRootHQ(t *testing.T) {
+func TestWorktreeTopicsUseProjectRoot(t *testing.T) {
 	m := newSearchTestModel(t)
-	repoDir := filepath.Join(t.TempDir(), "dxh")
-	wtDir := filepath.Join(repoDir, ".dxh", "worktrees", "roadmap-2")
-	if err := os.MkdirAll(wtDir, 0755); err != nil {
+	repo := filepath.Join(t.TempDir(), "dxh")
+	worktree := filepath.Join(repo, ".dxh", "worktrees", "release")
+	if err := os.MkdirAll(worktree, 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Opening HQ from a worktree creates one HQ anchored at the project root.
-	m.openHQ(wtDir)
-	first := m.activeTaskID
-	snap, ok := m.mgr.SnapshotMeta(first)
-	if !ok || snap.Task.Cwd != repoDir || snap.Task.Name != "HQ · dxh" {
-		t.Fatalf("expected HQ anchored at project root %s, got %+v", repoDir, snap.Task)
-	}
-	// Opening HQ from the main checkout reuses the exact same HQ.
-	m.openHQ(repoDir)
-	if m.activeTaskID != first {
-		t.Fatalf("expected repo checkout to reuse worktree HQ %s, got %s", first, m.activeTaskID)
-	}
-	_, _, flat := m.buildCatalog()
-	count := 0
-	for _, e := range flat {
-		if e.IsHQRoot && e.Cwd == repoDir {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("expected one HQ in the project folder, got %d", count)
+	task := openTestThread(t, m, worktree, "Release")
+	snap, _ := m.mgr.SnapshotMeta(task.ID)
+	m.executeSlashCommand(snap, "topics", "add release Release plan")
+	if topic, _, ok := m.mgr.GetHQTopic(repo, "release"); !ok || topic.ProjectRoot != repo {
+		t.Fatalf("worktree topic was not saved to the project root: %+v (%q)", topic, m.toast)
 	}
 }
 
-func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
+func TestClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := NewModel(socketBackendForTest(f.m.mgr))
 	addHQTestTopic(t, m, f.cwd, "release", "Release rollout", core.HQTopicActive, f.runningID, f.idleID)
@@ -349,30 +234,30 @@ func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m.jumpToHQTask(f.runningID)
+	m.jumpToThreadTask(f.runningID)
 	worker, _ := m.mgr.Snapshot(f.runningID)
-	m.executeSlashCommand(worker, "hq", "clear --fresh")
-	if m.activeTaskID != f.runningID || m.toast != "Use /hq clear or /hq clear --fresh from Main" {
+	m.executeSlashCommand(worker, "clear", "--fresh")
+	if m.activeTaskID != f.runningID || m.toast != "Use /clear or /clear --fresh from Main" {
 		t.Fatalf("fresh clear allowed in a worker: %q", m.toast)
 	}
-	m.jumpToHQTask(f.rootID)
+	m.jumpToThreadTask(f.rootID)
 	m.hqCleared = map[string]time.Time{f.rootID: time.Time{}, f.regularID: time.Now()}
 	m.hqSideScroll = 3
-	m.inputRunes = []rune("/hq clear --fresh")
+	m.inputRunes = []rune("/clear --fresh")
 	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	fresh := m.activeTaskID
-	if fresh == f.rootID || fresh == "" || m.mode != modeChat || m.hqRootID(fresh) != fresh || m.hqRootID(f.rootID) != "" {
-		t.Fatalf("expected the new HQ to open and replace the old root: %s, %v, %q", fresh, m.hqRoots, m.toast)
+	if fresh == f.rootID || fresh == "" || m.mode != modeChat || m.threadRootID(fresh) != fresh {
+		t.Fatalf("expected the new thread to open and replace the old root: %s, %q", fresh, m.toast)
 	}
-	if len(m.hqCleared) != 1 || m.hqCleared[f.regularID].IsZero() || m.hqSideScroll != 0 || m.hqSelectionKey != "hq:"+fresh {
+	if len(m.hqCleared) != 1 || m.hqCleared[f.regularID].IsZero() || m.hqSideScroll != 0 || m.hqSelectionKey != "main:"+fresh {
 		t.Fatalf("unexpected view state %v, scroll %d, selection %s", m.hqCleared, m.hqSideScroll, m.hqSelectionKey)
 	}
-	if m.toast != "Fresh thread ready · Topic index loaded · /hq history to search" {
+	if m.toast != "Fresh thread ready · /topics history to search" {
 		t.Fatalf("unexpected toast %q", m.toast)
 	}
-	if work, ok := m.mgr.Snapshot(f.runningID); !ok || work.Task.State != core.StateRunning || work.Task.ParentTaskID != fresh || m.hqRootID(f.runningID) != fresh {
+	if work, ok := m.mgr.Snapshot(f.runningID); !ok || work.Task.State != core.StateRunning || work.Task.ParentTaskID != fresh || m.threadRootID(f.runningID) != fresh {
 		t.Fatalf("running worker was not migrated: %+v", work.Task)
 	}
 	for _, id := range []string{f.idleID, f.rootID} {
@@ -401,14 +286,12 @@ func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
 			st.events <- core.Event{Type: core.EventTurnDone}
 		}}, nil
 	})
-	if prompt := m.hqPrompt(newRoot, "Check the rollout"); !strings.Contains(prompt, "<HQ_TOPIC_INDEX>") {
-		t.Fatalf("TUI prefix missing for fresh HQ with running workers: %q", prompt)
-	}
+
 	m.sendPromptText(newRoot, "Check the rollout", nil)
 	select {
 	case prompt := <-prompts:
-		if strings.Count(prompt, "<HQ_TOPIC_INDEX>") != 1 || !strings.Contains(prompt, "HQ Topic Index") ||
-			!strings.Contains(prompt, "Release rollout") || !strings.Contains(prompt, "test-runner (running)") ||
+		if strings.Count(prompt, "<PROJECT_TOPICS>") != 1 ||
+			!strings.Contains(prompt, "Release rollout") ||
 			discover.CleanUserPrompt(prompt) != "Check the rollout" {
 			t.Fatalf("bad fresh HQ prompt: %q", prompt)
 		}
@@ -426,56 +309,8 @@ func TestHQClearFreshReportsBackendError(t *testing.T) {
 	snap := waitForTaskSnapshot(t, f.mgr, f.rootID, "HQ running", func(s manager.TaskSnapshot) bool {
 		return s.Task.State == core.StateRunning
 	})
-	m.executeSlashCommand(snap, "hq", "clear --fresh")
+	m.executeSlashCommand(snap, "topics", "clear --fresh")
 	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current turn") {
 		t.Fatalf("unexpected active task or error: %s %q", m.activeTaskID, m.toast)
-	}
-}
-
-func TestHQThreadsShareTopicsAndKeepTheirOwnAgents(t *testing.T) {
-	f := newHQTestFixture(t)
-	m := f.m
-	second, err := m.mgr.CreateHQ(f.cwd, "Second HQ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: second, Name: "second-agent", Harness: core.HarnessCodex, Cwd: f.cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.indexHQSessions(m.mgr.SortedSnapshots())
-	addHQTestTopic(t, m, f.cwd, "first", "Release", core.HQTopicActive, f.blockedID)
-	addHQTestTopic(t, m, f.cwd, "second", "Review", core.HQTopicActive, agent.ID)
-	addHQTestTopic(t, m, f.cwd, "shared", "Docs", core.HQTopicActive)
-	for _, tc := range []struct {
-		root, ownTopic, ownAgent, otherTopic, otherAgent string
-	}{
-		{f.rootID, "first", f.blockedID, "second", agent.ID},
-		{second, "second", agent.ID, "first", f.blockedID},
-	} {
-		nodes := m.hqSideNodes(tc.root)
-		if nodes[1].key != "topic:"+tc.ownTopic || nodes[2].key != "agent:"+tc.ownAgent || nodes[2].number != 1 {
-			t.Fatalf("owned topic and agent should come first under %s", tc.root)
-		}
-		foundShared, foundOther := false, false
-		for _, node := range nodes[3:] {
-			switch node.key {
-			case "topic:shared":
-				foundShared = true
-			case "topic:" + tc.otherTopic:
-				foundOther = node.topic.projectOnly && node.topic.linkLabel == "Other main thread" && node.topic.ownedCount == 0 && !node.blocked()
-			case "agent:" + tc.otherAgent:
-				t.Fatalf("another HQ's agent appeared under %s", tc.root)
-			}
-		}
-		if !foundShared || !foundOther {
-			t.Fatalf("expected shared and other HQ topics under %s", tc.root)
-		}
-	}
-	m.jumpToHQTask(second)
-	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
-	side := stripANSI(m.View())
-	if strings.Contains(side, "▲2") || !strings.Contains(side, "PROJECT TOPICS") {
-		t.Fatal("other HQ blockers should stay out of this HQ’s rollup")
 	}
 }

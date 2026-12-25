@@ -155,7 +155,7 @@ func (m *Model) openRemotePanel() tea.Cmd {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.mode = modeRemote
 	if rs := m.local().RemoteState(); rs.Running {
 		m.applyRemoteState(rs)
@@ -248,7 +248,7 @@ func (m *Model) executeRemoteCommand(args string) tea.Cmd {
 		if m.mode == modeChat || m.mode == modeCatalog {
 			m.prevMode = m.mode
 		}
-		m.sidebarFocused = false
+		m.blurHQSide()
 		m.mode = modeRemote
 		m.setToast("Starting local LAN/Tailscale remote server…")
 		return m.startRemoteAgent("", "", listenAddr)
@@ -299,7 +299,7 @@ func (m *Model) executeServerCommand(args string) tea.Cmd {
 		if m.mode == modeChat || m.mode == modeCatalog {
 			m.prevMode = m.mode
 		}
-		m.sidebarFocused = false
+		m.blurHQSide()
 		m.mode = modeRemoteServer
 		m.setToastFor("Checking saved remote server "+srv+"…", 4*time.Second)
 		return m.probeRemoteServerCmd(srv, tok, m.remoteRelayInsecureOK(srv), false)
@@ -421,7 +421,7 @@ func (m *Model) handleRemoteServerProbe(msg remoteServerProbeMsg) tea.Cmd {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.mode = modeRemote
 	if rs := m.local().RemoteState(); rs.Running {
 		if !rs.Status.LocalMode && !remote.IsWorkspaceKey(prevToken) && !remote.IsWorkspaceKey(msg.token) && strings.TrimRight(prevServer, "/") != strings.TrimRight(targetURL, "/") {

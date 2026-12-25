@@ -2,6 +2,7 @@ package tui
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-func TestClearOpensFreshConversation(t *testing.T) {
+func TestClearFreshPreservesSessionSettings(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -31,14 +32,18 @@ func TestClearOpensFreshConversation(t *testing.T) {
 		return &stubAdapter{
 			h:      h,
 			events: make(chan core.Event, 8),
-			onSend: func(_ *stubAdapter, text string) { prompts <- text },
+			onSend: func(ad *stubAdapter, text string) {
+				prompts <- text
+				ad.events <- core.Event{Type: core.EventTextDelta, Text: "Completed"}
+				ad.events <- core.Event{Type: core.EventTurnDone}
+			},
 		}, nil
 	})
 	expectPrompt := func(want string) {
 		t.Helper()
 		select {
 		case got := <-prompts:
-			if got != want {
+			if core.StripTopicsPromptPrefix(got) != want {
 				t.Fatalf("harness received %q, want %q", got, want)
 			}
 		case <-time.After(5 * time.Second):
@@ -48,6 +53,9 @@ func TestClearOpensFreshConversation(t *testing.T) {
 
 	old, err := mgr.CreateTaskWithOptions("ongoing work", core.HarnessClaude, t.TempDir(), "sonnet", "high")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RenameTask(old.ID, old.Name); err != nil {
 		t.Fatal(err)
 	}
 	if err := mgr.SetPermissionMode(old.ID, core.PermAsk); err != nil {
@@ -60,19 +68,22 @@ func TestClearOpensFreshConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPrompt("previous prompt")
+	waitForTaskSnapshot(t, mgr, old.ID, "previous turn complete", func(s manager.TaskSnapshot) bool {
+		return s.Task.State == core.StateIdle && s.LastAssistant == "Completed"
+	})
 
 	m := newTestModel(mgr)
 	m.mode = modeChat
 	m.setActiveTask(old.ID)
-	m.inputRunes = []rune("/clear")
+	m.inputRunes = []rune("/clear --fresh")
 	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	fresh, ok := mgr.Snapshot(m.activeTaskID)
 	if !ok || m.mode != modeChat || fresh.Task.ID == old.ID {
-		t.Fatal("/clear should switch chat to a new session")
+		t.Fatal("/clear --fresh should switch chat to a new session")
 	}
-	if fresh.Task.Cwd != old.Cwd || fresh.Task.ActiveHarness != old.ActiveHarness ||
+	if fresh.Task.Name != old.Name || fresh.Task.Cwd != old.Cwd || fresh.Task.ActiveHarness != old.ActiveHarness ||
 		fresh.Task.Model != old.Model || fresh.Task.Effort != old.Effort || fresh.Task.PermissionMode != core.PermAsk {
 		t.Fatalf("fresh conversation lost source settings: %+v", fresh.Task)
 	}
@@ -80,9 +91,11 @@ func TestClearOpensFreshConversation(t *testing.T) {
 		fresh.NativeID != "" || fresh.PendingHandoff {
 		t.Fatal("fresh conversation inherited state from the previous one")
 	}
-	if previous, ok := mgr.Snapshot(old.ID); !ok || !previous.Live ||
-		previous.LastUser != "previous prompt" {
-		t.Fatal("previous conversation should remain available with its work")
+	previous, ok := mgr.ArchivedTaskSnapshot(old.ID)
+	if !ok || !previous.Task.Archived || !slices.ContainsFunc(previous.Timeline, func(item manager.TimelineItem) bool {
+		return item.Kind == "user" && core.StripTopicsPromptPrefix(item.Text) == "previous prompt"
+	}) {
+		t.Fatalf("previous conversation should be archived with its work: %+v", previous.Timeline)
 	}
 
 	m.inputRunes = []rune("first fresh prompt")

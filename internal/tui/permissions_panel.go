@@ -25,7 +25,7 @@ func (m *Model) openPermissionsPanel(harness core.Harness) {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	if harness == "" {
 		if m.prevMode == modeChat {
 			if snap, ok := m.mgr.Snapshot(m.activeTaskID); ok {

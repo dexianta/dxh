@@ -123,12 +123,12 @@ func TestTUIStartupCatalogAndShortcuts(t *testing.T) {
 	// 1. Right arrow on empty composer focuses the top-right floating sessions panel;
 	//    Left arrow unfocuses back to Chat; Left arrow in Chat opens full Catalog directly.
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if m.mode != modeChat || !m.sidebarFocused {
-		t.Fatalf("expected → to focus top-right floating sessions panel, got mode=%v sidebarFocused=%v", m.mode, m.sidebarFocused)
+	if m.mode != modeChat || !m.hqSideFocused {
+		t.Fatalf("expected → to focus top-right floating sessions panel, got mode=%v hqSideFocused=%v", m.mode, m.hqSideFocused)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-	if m.mode != modeChat || m.sidebarFocused {
-		t.Fatalf("expected ← to unfocus floating panel back to Chat, got mode=%v sidebarFocused=%v", m.mode, m.sidebarFocused)
+	if m.mode != modeChat || m.hqSideFocused {
+		t.Fatalf("expected ← to unfocus floating panel back to Chat, got mode=%v hqSideFocused=%v", m.mode, m.hqSideFocused)
 	}
 	// Left arrow from Chat opens full Catalog directly.
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
@@ -138,15 +138,16 @@ func TestTUIStartupCatalogAndShortcuts(t *testing.T) {
 
 	// Return to chat.
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.mode != modeChat || m.sidebarFocused {
+	if m.mode != modeChat || m.hqSideFocused {
 		t.Fatalf("expected modeChat on Enter, got %v", m.mode)
 	}
 
-	// 2. Typing literal "<-" on empty input opens Catalog directly and clears buffer.
+	// 2. Submitting literal "<-" opens Catalog and clears the buffer.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'<'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'-'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.mode != modeCatalog {
-		t.Fatalf("expected modeCatalog after typing <-, got mode=%v sidebarFocused=%v", m.mode, m.sidebarFocused)
+		t.Fatalf("expected modeCatalog after typing <-, got mode=%v hqSideFocused=%v", m.mode, m.hqSideFocused)
 	}
 	if len(m.inputRunes) != 0 {
 		t.Fatalf("expected input cleared after <- trigger, got %q", string(m.inputRunes))
@@ -155,8 +156,8 @@ func TestTUIStartupCatalogAndShortcuts(t *testing.T) {
 	// 3. Bracketed paste containing "<-" does NOT trigger catalog navigation.
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("<-"), Paste: true})
-	if m.mode != modeChat || m.sidebarFocused {
-		t.Fatalf("pasted <- should stay in Chat input, got mode=%v sidebarFocused=%v", m.mode, m.sidebarFocused)
+	if m.mode != modeChat || m.hqSideFocused {
+		t.Fatalf("pasted <- should stay in Chat input, got mode=%v hqSideFocused=%v", m.mode, m.hqSideFocused)
 	}
 
 	// 4. Normal Go code "ch <- 1" does NOT trigger catalog.
@@ -407,22 +408,21 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	assertLayoutFits(t, "catalog-80x24", m.View(), 80, 24)
 
-	// Switch to chat view with top-right floating Notes box (120x28) + toggled off + narrow 80x24.
-	// Below 140 cols the box collapses to a badge until focused, so focus it to inspect its rows.
+	// Switch to Chat with an expanded Topics & Agents panel.
 	m.mode = modeChat
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
-	m.sidebarFocused = true
+	m.hqSideFocused = true
 	wideChat := m.View()
 	assertLayoutFits(t, "chat-with-sidebar-120x28", wideChat, 120, 28)
-	if !strings.Contains(stripANSI(wideChat), "╭─ ✎ Notes · focus") || strings.Contains(stripANSI(wideChat), "token-tests") {
-		t.Fatalf("expected Notes-only floating box (no sessions list) in 120x28 view:\n%s", stripANSI(wideChat))
+	if !strings.Contains(stripANSI(wideChat), "◈ Topics & Agents") || strings.Contains(stripANSI(wideChat), "token-tests") {
+		t.Fatalf("expected the thread’s floating box in 120x28 view:\n%s", stripANSI(wideChat))
 	}
 	if !strings.Contains(stripANSI(wideChat), "▲ 1 waiting") {
 		t.Fatalf("expected attention badge in header")
 	}
 
 	// Alt+Down switches active session directly from chat; Ctrl+B toggles sidebar.
-	m.sidebarFocused = false
+	m.hqSideFocused = false
 	m.Update(tea.KeyMsg{Type: tea.KeyDown, Alt: true})
 	if m.activeTaskID == t1.ID {
 		t.Fatalf("expected Alt+Down to switch to sibling session")
@@ -956,39 +956,35 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 
-	// Wide & medium layouts: subagent dock renders BELOW composer (> ) and ABOVE bottom footer.
+	// Wide chat shows the rows in the floating panel. Narrow chat keeps a compact dock.
 	for _, dims := range [][2]int{{140, 32}, {100, 26}, {80, 24}, {100, 18}} {
-		m.width = dims[0]
-		m.height = dims[1]
+		m.width, m.height = dims[0], dims[1]
 		lines := m.renderChatMainPane(snap, dims[0], "⠋")
 		view := strings.Join(lines, "\n")
-		label := fmt.Sprintf("chat-subagents-below-composer-%dx%d", dims[0], dims[1])
+		label := fmt.Sprintf("chat-subagents-%dx%d", dims[0], dims[1])
 		assertLayoutFits(t, label, view, dims[0], dims[1])
 		if len(lines) != dims[1] {
 			t.Fatalf("[%s] expected exact height %d, got %d", label, dims[1], len(lines))
 		}
-
-		plain := stripANSI(view)
-		idxComposer := strings.Index(plain, " > ")
-		idxSubHead := strings.Index(plain, "1 subagent active (6 done)")
-		idxSubRow := strings.Index(plain, "Meta-Forecast Performance")
-		idxFooter := strings.Index(plain, "pilltech-forecast")
-		if idxComposer < 0 || idxSubHead < 0 || idxSubRow < 0 || idxFooter < 0 {
-			t.Fatalf("[%s] missing expected regions (composer=%d subHead=%d subRow=%d footer=%d):\n%s",
-				label, idxComposer, idxSubHead, idxSubRow, idxFooter, plain)
+		below := stripANSI(strings.Join(lines[m.chatComposerTopY:], "\n"))
+		if strings.Contains(below, "Meta-Forecast Performance") || !strings.Contains(below, "pilltech-forecast") {
+			t.Fatalf("[%s] unexpected duplicate agent row or missing session footer:\n%s", label, below)
 		}
-		if !(idxComposer < idxSubHead && idxSubHead < idxSubRow && idxSubRow < idxFooter) {
-			t.Fatalf("[%s] expected order composer < subagent header < subagent row < footer, got (%d, %d, %d, %d):\n%s",
-				label, idxComposer, idxSubHead, idxSubRow, idxFooter, plain)
+		if dims[0] >= hqBoxMinExpandedWidth {
+			if !strings.Contains(stripANSI(view), "SUB-AGENTS (7)") || strings.Contains(below, "subagent active") {
+				t.Fatalf("[%s] expected the floating list only:\n%s", label, stripANSI(view))
+			}
+		} else if !strings.Contains(below, "1 subagent active (6 done)") {
+			t.Fatalf("[%s] expected the compact dock below the composer:\n%s", label, below)
 		}
 	}
 
-	// Subagent dock stays pinned below composer even when user scrolls up in timeline.
-	m.width = 120
+	// The compact dock stays pinned below the composer when narrow and scrolled.
+	m.width = 100
 	m.height = 28
 	m.scrollFromBottom = 5
-	scrolledView := strings.Join(m.renderChatMainPane(snap, 120, "⠋"), "\n")
-	assertLayoutFits(t, "chat-subagents-scrolled-120x28", scrolledView, 120, 28)
+	scrolledView := strings.Join(m.renderChatMainPane(snap, 100, "⠋"), "\n")
+	assertLayoutFits(t, "chat-subagents-scrolled-100x28", scrolledView, 100, 28)
 	plainScrolled := stripANSI(scrolledView)
 	if strings.Index(plainScrolled, " > ") > strings.Index(plainScrolled, "1 subagent active (6 done)") {
 		t.Fatalf("expected subagents pinned below composer while scrolled:\n%s", plainScrolled)
@@ -998,8 +994,8 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 	m.scrollFromBottom = 0
 	m.inputRunes = []rune("s")
 	m.inputPos = 1
-	typingView := strings.Join(m.renderChatMainPane(snap, 120, "⠋"), "\n")
-	assertLayoutFits(t, "chat-subagents-typing-running-120x28", typingView, 120, 28)
+	typingView := strings.Join(m.renderChatMainPane(snap, 100, "⠋"), "\n")
+	assertLayoutFits(t, "chat-subagents-typing-running-100x28", typingView, 100, 28)
 	plainTyping := stripANSI(typingView)
 	const queueHint = "Enter queue · Ctrl+G side /sub"
 	if got := strings.Count(plainTyping, queueHint); got != 1 {
@@ -1021,18 +1017,15 @@ func TestChatSubagentsBelowComposer(t *testing.T) {
 		t.Fatalf("expected slash dropdown to occupy below-composer slot while open:\n%s", plainSlash)
 	}
 
-	// Done subagent rows are hidden even while 1 subagent is running, and the entire block
-	// disappears once all subagents finish.
+	// Completed native agents remain visible in the wide panel.
 	m.inputRunes = nil
 	m.inputPos = 0
-	activeOnly := stripANSI(strings.Join(m.renderChatMainPane(snap, 120, "✦"), "\n"))
-	if strings.Contains(activeOnly, "ML Frontend UX Researcher") {
-		t.Fatalf("expected done subagent rows hidden while another subagent is running:\n%s", activeOnly)
-	}
+	m.width = 120
 	snap.Subagents[0].Status = "done"
 	allDoneView := stripANSI(strings.Join(m.renderChatMainPane(snap, 120, "✦"), "\n"))
-	if strings.Contains(allDoneView, "subagents done") || strings.Contains(allDoneView, "subagent active") || strings.Contains(allDoneView, "Meta-Forecast Performance") {
-		t.Fatalf("expected subagents block completely hidden when all subagents are done:\n%s", allDoneView)
+	if !strings.Contains(allDoneView, "SUB-AGENTS (7)") || !strings.Contains(allDoneView, "ML Frontend UX Research") ||
+		strings.Contains(allDoneView, "subagent active") {
+		t.Fatalf("completed agents should be available in the floating list:\n%s", allDoneView)
 	}
 
 	// Active background shell task renders spinning header + docked "1 background task running" + command below composer.
@@ -1144,23 +1137,15 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	m.width = 140
 	m.height = 30
 
-	// 1. Wide layout (140x30): top-right floating window focuses purely on Parked & Notes
-	//    (no Sessions list clutter), showing ALL cross-project items ranked current project first.
+	// On a wide screen the Notes box shows only the current project's parked items.
 	wideView := m.View()
 	assertLayoutFits(t, "chat-parked-float-140x30", wideView, 140, 30)
 	plainWide := stripANSI(wideView)
-	if !strings.Contains(plainWide, "╭─ ❖ Parked (3)") || !strings.Contains(plainWide, "Parquet") || !strings.Contains(plainWide, "Other Repo") {
-		t.Fatalf("expected Notes/Parked-only floating box with all 3 cross-project items:\n%s", plainWide)
+	if !strings.Contains(plainWide, "╭─ ✎ Notes (2)") || !strings.Contains(plainWide, "Parquet") || strings.Contains(plainWide, "Other Repo") {
+		t.Fatalf("expected the project’s Notes and Parked items:\n%s", plainWide)
 	}
 	if strings.Contains(plainWide, "storage-chat     agy") {
 		t.Fatalf("expected Sessions list removed from upper-right floating window:\n%s", plainWide)
-	}
-	// Current project (projA: Parquet, Auth) MUST rank strictly above newer cross-project item (projB: Other Repo)!
-	idxParquet := strings.Index(plainWide, "Parquet")
-	idxAuth := strings.Index(plainWide, "Auth Token")
-	idxOther := strings.Index(plainWide, "Other Repo")
-	if !(idxParquet >= 0 && idxParquet < idxAuth && idxAuth < idxOther) {
-		t.Fatalf("expected current project items ranked above newer other-project item (%d < %d < %d):\n%s", idxParquet, idxAuth, idxOther, plainWide)
 	}
 	if strings.Contains(plainWide, "/park or Alt+P to pick up") {
 		t.Fatalf("expected no duplicate bottom passive parked dock when floating window is active:\n%s", plainWide)
@@ -1169,28 +1154,28 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	// 1b. Direct focus navigation: → enters Parked & Notes directly, ↓/↑ navigates items,
 	//     Left/Tab returns cleanly to Chat.
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if !m.sidebarFocused || m.sidebarSection != sidebarNotes {
-		t.Fatalf("expected → to focus floating Notes/Parked directly, got focused=%v sec=%d", m.sidebarFocused, m.sidebarSection)
+	if !m.hqSideFocused || m.hqSideTab != hqTabNotes {
+		t.Fatalf("expected → to focus floating Notes/Parked directly, got focused=%v sec=%d", m.hqSideFocused, m.hqSideTab)
 	}
 	focusedNotesView := m.View()
 	assertLayoutFits(t, "chat-parked-float-focused-140x30", focusedNotesView, 140, 30)
 	plainFocusedNotes := stripANSI(focusedNotesView)
-	if !strings.Contains(plainFocusedNotes, "· focus") || !strings.Contains(plainFocusedNotes, "x del") || !strings.Contains(plainFocusedNotes, "Strategy") {
+	if !strings.Contains(plainFocusedNotes, "x del") || !strings.Contains(plainFocusedNotes, "Strategy") {
 		t.Fatalf("expected focused Notes/Parked float with x del hint and expanded selected title:\n%s", plainFocusedNotes)
 	}
 	// Up at cursor 0 stays in Notes/Parked (no sessions section above).
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if !m.sidebarFocused || m.sidebarSection != sidebarNotes || m.notesFloatCursor != 0 {
-		t.Fatalf("expected Up at cursor 0 to stay focused in Notes/Parked, got focused=%v sec=%d cur=%d", m.sidebarFocused, m.sidebarSection, m.notesFloatCursor)
+	if !m.hqSideFocused || m.hqSideTab != hqTabNotes || m.hqNotesCursor != 0 {
+		t.Fatalf("expected Up at cursor 0 to stay focused in Notes/Parked, got focused=%v sec=%d cur=%d", m.hqSideFocused, m.hqSideTab, m.hqNotesCursor)
 	}
 	// Down moves to item 1.
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.notesFloatCursor != 1 {
-		t.Fatalf("expected Down to advance cursor to 1, got %d", m.notesFloatCursor)
+	if m.hqNotesCursor != 1 {
+		t.Fatalf("expected Down to advance cursor to 1, got %d", m.hqNotesCursor)
 	}
 	// Left returns focus to Chat.
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-	if m.sidebarFocused {
+	if m.hqSideFocused {
 		t.Fatalf("expected Left to unfocus back to Chat")
 	}
 
@@ -1212,21 +1197,12 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected second Ctrl+\\ to restore unified floating window")
 	}
 
-	// 1c. Narrow fallback (70x24): passive Parked shelf renders below composer and above session/folder footer.
-	m.width = 70
-	m.height = 24
+	// On a narrow screen, the same items collapse to a top-divider badge.
+	m.width, m.height = 70, 24
 	narrowView := m.View()
-	assertLayoutFits(t, "chat-parked-narrow-fallback-70x24", narrowView, 70, 24)
-	plainNarrow := stripANSI(narrowView)
-	idxComp := strings.Index(plainNarrow, " > ")
-	idxParked := strings.Index(plainNarrow, "3 parked")
-	idxFoot := strings.LastIndex(plainNarrow, "storage-chat")
-	if !(idxComp >= 0 && idxComp < idxParked && idxParked < idxFoot) {
-		t.Fatalf("expected narrow fallback composer < parked shelf < session/folder footer (%d, %d, %d):\n%s", idxComp, idxParked, idxFoot, plainNarrow)
-	}
-	// Verify folder basename is also visible in the bottom footer below the composer!
-	if !strings.Contains(plainNarrow[idxComp:], filepath.Base(projA)) {
-		t.Fatalf("expected folder basename %q visible below composer:\n%s", filepath.Base(projA), plainNarrow[idxComp:])
+	assertLayoutFits(t, "chat-parked-badge-70x24", narrowView, 70, 24)
+	if divider := strings.Split(stripANSI(narrowView), "\n")[1]; !strings.Contains(divider, "✎ Notes (2)") {
+		t.Fatalf("expected project notes badge: %q", divider)
 	}
 	m.width = 140
 	m.height = 30
@@ -1329,7 +1305,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 		t.Fatalf("expected confirming parked delete from drawer to return to modeParked, got %v", m.mode)
 	}
 
-	// 7. Coexistence check: active subagents stay below composer while parked & notes float on the right.
+	// 7. The narrow layout offers agents in the badge and compact dock.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.mode != modeChat {
 		t.Fatalf("expected Esc to close drawer back to modeChat, got %v", m.mode)
@@ -1337,14 +1313,14 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	snap.Subagents = []core.SubagentInfo{
 		{ID: "s1", Role: "Forecast Engineer", Status: "running", Activity: "pytest tests/", UpdatedAt: now},
 	}
-	// Narrow width: subagent tree + compact parked strip coexist below composer.
+
 	m.width = 70
 	m.height = 24
 	narrowBoth := strings.Join(m.renderChatMainPane(snap, 70, "⠋"), "\n")
 	assertLayoutFits(t, "chat-subagents-and-parked-narrow-70x24", narrowBoth, 70, 24)
 	plainNarrowBoth := stripANSI(narrowBoth)
-	if !strings.Contains(plainNarrowBoth, "1 subagent active") || !strings.Contains(plainNarrowBoth, "3 parked") {
-		t.Fatalf("expected both subagent tree and compact parked strip below composer on narrow screen:\n%s", plainNarrowBoth)
+	if !strings.Contains(plainNarrowBoth, "1 subagent active") || !strings.Contains(plainNarrowBoth, "◈ 1 sub-agent") {
+		t.Fatalf("expected compact sub-agent dock and clickable badge on a narrow screen:\n%s", plainNarrowBoth)
 	}
 	m.width = 140
 	m.height = 30
@@ -1397,7 +1373,7 @@ func TestChatParkedShelfDrawerAndPickup(t *testing.T) {
 	bothFloatView := m.View()
 	assertLayoutFits(t, "chat-parked-and-notes-float-140x30", bothFloatView, 140, 30)
 	plainBothFloat := stripANSI(bothFloatView)
-	if !strings.Contains(plainBothFloat, "╭─ ❖ Parked & Notes (4)") || !strings.Contains(plainBothFloat, "✎ explore zero-") {
+	if !strings.Contains(plainBothFloat, "╭─ ✎ Notes (3)") || !strings.Contains(plainBothFloat, "✎ explore zero-") {
 		t.Fatalf("expected both parked ideas and saved /note inside unified floating window:\n%s", plainBothFloat)
 	}
 }
@@ -2831,13 +2807,13 @@ func TestFloatingTipCardBelowRightWindow(t *testing.T) {
 	view := m.View()
 	assertLayoutFits(t, "chat-floating-tip-140x30", view, 140, 30)
 	if m.tipEndY < m.tipTopY {
-		t.Fatalf("expected floating tip card visible on 140x30 (sidebarEndY=%d, composerTopY=%d)", m.sidebarEndY, m.chatComposerTopY)
+		t.Fatalf("expected floating tip card visible on 140x30 (hqSideEndY=%d, composerTopY=%d)", m.hqSideEndY, m.chatComposerTopY)
 	}
-	if m.tipTopY != m.sidebarEndY+2 {
-		t.Fatalf("expected tip card 1 blank row below sidebar (tipTopY=%d, sidebarEndY=%d)", m.tipTopY, m.sidebarEndY)
+	if m.tipTopY != m.hqSideEndY+2 {
+		t.Fatalf("expected tip card 1 blank row below sidebar (tipTopY=%d, hqSideEndY=%d)", m.tipTopY, m.hqSideEndY)
 	}
-	if m.tipX != m.sidebarX || m.tipEndX != m.sidebarEndX {
-		t.Fatalf("expected tip card flush-aligned with sidebar X (%d..%d vs %d..%d)", m.tipX, m.tipEndX, m.sidebarX, m.sidebarEndX)
+	if m.tipX != m.hqSideX || m.tipEndX != m.hqSideEndX {
+		t.Fatalf("expected tip card flush-aligned with sidebar X (%d..%d vs %d..%d)", m.tipX, m.tipEndX, m.hqSideX, m.hqSideEndX)
 	}
 	if m.tipEndY >= m.chatComposerTopY {
 		t.Fatalf("expected tip card strictly above composer (tipEndY=%d, composerTopY=%d)", m.tipEndY, m.chatComposerTopY)
@@ -3380,16 +3356,15 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		t.Fatalf("expected left review card hidden while Notes section is unfocused")
 	}
 
-	// Focus Notes box on the short note first -> stays clean without left popover,
-	// AND still surfaces x del in footer + inline clickable × on the selected row!
-	m.sidebarFocused = true
-	m.sidebarSection = sidebarNotes
-	m.notesFloatCursor = 0 // newest = "short idea"
+	// Focus Notes on the short note and verify the shared detail and delete controls.
+	m.hqSideFocused = true
+	m.hqSideTab = hqTabNotes
+	m.hqNotesCursor = 0 // newest = "short idea"
 	shortView := m.View()
 	assertLayoutFits(t, "chat-notes-short-focused-140x30", shortView, 140, 30)
 	plainShort := stripANSI(shortView)
-	if strings.Contains(plainShort, "╭─ ✎ Note ·") {
-		t.Fatalf("expected short 1-line note NOT to open left review card:\n%s", plainShort)
+	if !strings.Contains(plainShort, "╭─ ✎ Note ") {
+		t.Fatalf("expected a detail card for the focused short note:\n%s", plainShort)
 	}
 	if !strings.Contains(plainShort, "x del") || !strings.Contains(plainShort, "×") {
 		t.Fatalf("expected short focused note to surface both x del hint and inline × delete affordance:\n%s", plainShort)
@@ -3400,15 +3375,15 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 	longView := m.View()
 	assertLayoutFits(t, "chat-notes-long-left-review-140x30", longView, 140, 30)
 	plainLong := stripANSI(longView)
-	if !strings.Contains(plainLong, "╭─ ✎ Note ·") || !strings.Contains(plainLong, "custom summary pass") {
+	if !strings.Contains(plainLong, "╭─ ✎ Note ") || !strings.Contains(plainLong, "custom summary pass") {
 		t.Fatalf("expected left review card with full untruncated note text:\n%s", plainLong)
 	}
 	// Verify left review card actually sits to the LEFT of the right floating window on the same row!
 	for _, ln := range strings.Split(plainLong, "\n") {
-		idxPop := strings.Index(ln, "╭─ ✎ Note ·")
+		idxPop := strings.Index(ln, "╭─ ✎ Note ")
 		if idxPop >= 0 {
-			if idxPop >= m.sidebarX {
-				t.Fatalf("expected left review card strictly left of sidebarX=%d, got col=%d in line %q", m.sidebarX, idxPop, ln)
+			if idxPop >= m.hqSideX {
+				t.Fatalf("expected left review card strictly left of hqSideX=%d, got col=%d in line %q", m.hqSideX, idxPop, ln)
 			}
 			break
 		}
@@ -3432,15 +3407,15 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 	if !strings.Contains(plainConfirm, "✗ Delete note?") || !strings.Contains(plainConfirm, "Delete") || !strings.Contains(plainConfirm, "Cancel") {
 		t.Fatalf("expected floating delete popover beside Notes box:\n%s", plainConfirm)
 	}
-	if m.noteDelPopEndX >= m.sidebarX || m.noteDelPopTopY > m.sidebarEndY {
-		t.Fatalf("expected delete popover anchored immediately left of top-right Notes box (pop=%d..%d y=%d..%d, sidebarX=%d y=%d..%d)",
-			m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY, m.sidebarX, m.sidebarTopY, m.sidebarEndY)
+	if m.noteDelPopEndX >= m.hqSideX || m.noteDelPopTopY > m.hqSideEndY {
+		t.Fatalf("expected delete popover anchored immediately left of top-right Notes box (pop=%d..%d y=%d..%d, hqSideX=%d y=%d..%d)",
+			m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY, m.hqSideX, m.hqSideTopY, m.hqSideEndY)
 	}
 
 	// Esc cancels cleanly and stays focused on the Notes box.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.noteDelConfirmID != "" || !m.sidebarFocused || len(mgr.ListParked()) != 2 {
-		t.Fatalf("Esc should cancel delete popover and keep focus on Notes box, got id=%q focused=%v count=%d", m.noteDelConfirmID, m.sidebarFocused, len(mgr.ListParked()))
+	if m.noteDelConfirmID != "" || !m.hqSideFocused || len(mgr.ListParked()) != 2 {
+		t.Fatalf("Esc should cancel delete popover and keep focus on Notes box, got id=%q focused=%v count=%d", m.noteDelConfirmID, m.hqSideFocused, len(mgr.ListParked()))
 	}
 
 	// Press 'x' to re-open the popover, then click [y / ↵] Delete directly on the popover!
@@ -3450,8 +3425,8 @@ func TestLongNoteLeftReviewCard(t *testing.T) {
 		t.Fatalf("expected x to open delete popover with clickable Yes button, got id=%q yesY=%d", m.noteDelConfirmID, m.noteDelYesY)
 	}
 	m.Update(tea.MouseMsg{X: (m.noteDelYesXStart + m.noteDelYesXEnd) / 2, Y: m.noteDelYesY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.mode != modeChat || m.noteDelConfirmID != "" || !m.sidebarFocused || len(mgr.ListParked()) != 1 {
-		t.Fatalf("clicking Delete on popover should remove short note and keep focus in Notes box, got mode=%v id=%q focused=%v remaining=%d", m.mode, m.noteDelConfirmID, m.sidebarFocused, len(mgr.ListParked()))
+	if m.mode != modeChat || m.noteDelConfirmID != "" || !m.hqSideFocused || len(mgr.ListParked()) != 1 {
+		t.Fatalf("clicking Delete on popover should remove short note and keep focus in Notes box, got mode=%v id=%q focused=%v remaining=%d", m.mode, m.noteDelConfirmID, m.hqSideFocused, len(mgr.ListParked()))
 	}
 }
 

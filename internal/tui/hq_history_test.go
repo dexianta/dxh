@@ -22,7 +22,11 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 	if view := stripANSI(m.View()); !strings.Contains(view, "deployment checklist") {
 		t.Fatal("missing initial chat")
 	}
+	topic := addHQTestTopic(t, m, f.cwd, "deployment", "Deployment", core.HQTopicActive, f.rootID, f.idleID)
 	m.executeSlashCommand(snap, "clear", "")
+	if entries := m.mgr.ListHQEntries(f.cwd, topic.Slug, 10); len(entries) != 0 {
+		t.Fatalf("view clear published to shared Topics: %+v", entries)
+	}
 	if m.activeTaskID != f.rootID || len(m.hqItems(f.rootID)) != 4 {
 		t.Fatalf("expected same HQ, two blockers and one active agent, got %d sessions (%s)", len(m.hqItems(f.rootID)), m.toast)
 	}
@@ -40,7 +44,7 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 	if s, _ := m.mgr.Snapshot(f.blockedID); s.PendingInput == nil {
 		t.Fatal("lost approval")
 	}
-	m.executeSlashCommand(snap, "hq", "history CHECKLIST")
+	m.executeSlashCommand(snap, "topics", "history CHECKLIST")
 	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 1 {
 		t.Fatal("expected one matching HQ turn")
 	}
@@ -48,7 +52,7 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 		t.Fatalf("missing summary: %s", view)
 	}
 	pressKey(m, "esc")
-	m.executeSlashCommand(snap, "hq", "restore")
+	m.executeSlashCommand(snap, "restore", "")
 	if view := stripANSI(m.View()); !strings.Contains(view, "deployment checklist") || !strings.Contains(view, "docs-polish") {
 		t.Fatalf("restore did not restore chat and sidebar: %s", view)
 	}
@@ -57,9 +61,9 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := windowOn(testLocal(m))
-	other.openHQ(f.cwd)
+	other.jumpToTask(f.rootID)
 	other.executeSlashCommand(snap, "hq", "history docs-polish")
-	if hits := other.hqSearch.hits; len(hits) != 1 || hits[0].entry == nil || hits[0].entry.TaskID != f.idleID {
+	if hits := other.hqSearch.hits; len(hits) != 1 || hits[0].legacy == nil || hits[0].legacy.ID != f.idleID {
 		t.Fatal("missing agent history in another window")
 	}
 	other.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -134,7 +138,7 @@ func TestHQHistoryFTSDetailsAndOpeningSessions(t *testing.T) {
 		t.Fatal("Enter should open the live agent from the matching entry")
 	}
 
-	m.jumpToHQTask(f.rootID)
+	m.jumpToThreadTask(f.rootID)
 	m.executeSlashCommand(root, "hq", "history release")
 	if len(m.hqSearch.hits) < 3 || len(m.hqSearch.hits[0].entries) != 2 {
 		t.Fatal("an exact slug should include its ledger")
@@ -158,64 +162,90 @@ func TestHQHistoryFTSDetailsAndOpeningSessions(t *testing.T) {
 	}
 }
 
-func TestHQSlashPromotesAndCreatesSeparateLineage(t *testing.T) {
+func TestTopicsAutoHideAddAndExpandOtherTopics(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 	m.jumpToTask(f.regularID)
-	m.inputRunes, m.inputPos = []rune("/hq"), 3
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.toast != "Topics & sub-agents enabled" {
-		t.Fatalf("/hq should promote in place and focus HQ, got %q", m.toast)
-	}
-	for _, alias := range []string{"/topics", "/agents"} {
-		pressKey(m, "tab")
-		pressKey(m, "esc")
-		m.inputRunes, m.inputPos = []rune(alias), len(alias)
-		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.activeTaskID != f.regularID {
-			t.Fatalf("%s should reveal Topics/Sub-agents on the same thread", alias)
+	m.tipsOff = true
+	snap, _ := m.mgr.SnapshotMeta(f.regularID)
+	for _, dims := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
+		m.Update(tea.WindowSizeMsg{Width: dims[0], Height: dims[1]})
+		view := m.View()
+		assertLayoutFits(t, "Fresh quick chat", view, dims[0], dims[1])
+		if m.hqSideEndY >= m.hqSideTopY || m.hqBadgeY >= 0 {
+			t.Fatalf("an empty chat showed a panel or badge:\n%s", stripANSI(view))
 		}
 	}
-
-	m.jumpToHQTask(f.runningID)
-	worker, _ := m.mgr.SnapshotMeta(f.runningID)
-	m.executeSlashCommand(worker, "hq", "")
-	if m.activeTaskID != f.rootID {
-		t.Fatal("/hq from an agent should open its owning HQ")
-	}
-	// A different window may have promoted a parent before this view refreshed.
-	m.jumpToHQTask(f.runningID)
-	delete(m.hqRoots, f.runningID)
-	m.executeSlashCommand(worker, "hq", "")
-	if m.activeTaskID != f.runningID || !m.toastErr || !strings.Contains(m.toast, "already a sub-agent") {
-		t.Fatalf("promotion should report the existing parent HQ, got %q", m.toast)
+	addHQTestTopic(t, m, f.cwd, "unrelated-release", "Unrelated release", core.HQTopicActive, f.idleID)
+	view := m.View()
+	if m.hqSideEndY >= m.hqSideTopY || m.hqBadgeY >= 0 || strings.Contains(stripANSI(view), "Other topics") {
+		t.Fatalf("an unrelated topic made the panel visible:\n%s", stripANSI(view))
 	}
 
-	m.indexHQSessions(m.mgr.SortedSnapshots())
-	m.jumpToHQTask(f.rootID)
-	if err := m.mgr.SendPrompt(f.rootID, "Lineage-specific finish"); err != nil {
+	// Notes alone use the compact Notes styling; Tab reveals the project topics.
+	note, err := m.mgr.SaveNote(f.regularID, "Read before deploying")
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitForTaskSnapshot(t, f.mgr, f.rootID, "HQ reply", func(s manager.TaskSnapshot) bool {
-		return s.Task.State == core.StateIdle && s.LastAssistant != ""
-	})
-	m.clearHQ(f.rootID)
-	root, _ := m.mgr.SnapshotMeta(f.rootID)
-	m.inputRunes = []rune("/topics new Follow-up HQ")
-	m.inputPos = len(m.inputRunes)
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	next, ok := m.mgr.SnapshotMeta(m.activeTaskID)
-	if !ok || next.Task.ID == f.rootID || next.Task.Name != "Follow-up HQ" || next.Task.Cwd != f.cwd || m.hqRootID(next.Task.ID) != next.Task.ID || m.hqRootID(f.rootID) != f.rootID {
-		t.Fatalf("/hq new should create a separate HQ in the same folder, got %+v (%q)", next.Task, m.toast)
+	view = m.View()
+	if plain := stripANSI(view); !strings.Contains(plain, "✎ Notes (1)") || strings.Contains(plain, "Topics & Agents") {
+		t.Fatalf("Notes-only chat should use the Notes box:\n%s", plain)
 	}
-	m.executeSlashCommand(next, "agents", "history Lineage-specific")
-	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 0 {
-		t.Fatalf("another HQ's standalone history should stay in its lineage: %+v", m.hqSearch.hits)
+	pressKey(m, "right")
+	pressKey(m, "tab")
+	if plain := stripANSI(m.View()); !strings.Contains(plain, "Topics & Agents") || !strings.Contains(plain, "▸ Other topics (1)") {
+		t.Fatalf("Tab from Notes should reveal Topics & Agents:\n%s", plain)
+	}
+	pressKey(m, "left")
+	if err := m.mgr.DeleteParked(note.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	submit := func(input string) {
+		t.Helper()
+		m.inputRunes, m.inputPos = []rune(input), len(input)
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	submit("/topics add my-slug My Topic")
+	topic, _, ok := m.mgr.GetHQTopic(f.cwd, "my-slug")
+	if !ok || topic.Title != "My Topic" || topic.Status != core.HQTopicActive || len(topic.TaskIDs) != 1 || topic.TaskIDs[0] != f.regularID {
+		t.Fatalf("/topics add did not link the current task: %+v (toast %q)", topic, m.toast)
+	}
+	view = m.View()
+	plain := stripANSI(view)
+	if !m.hqSideFocused || !strings.Contains(plain, "My Topic") || !strings.Contains(plain, "▸ Other topics (1)") || strings.Contains(plain, "Unrelated release") {
+		t.Fatalf("expected linked topic and collapsed Other topics:\n%s", plain)
+	}
+	pressKey(m, "down")
+	pressKey(m, "enter")
+	if view := stripANSI(m.View()); !strings.Contains(view, "▾ Other topics (1)") || !strings.Contains(view, "Unrelated release") {
+		t.Fatalf("Enter should expand Other topics:\n%s", view)
+	}
+	pressKey(m, "down")
+	pressKey(m, "s")
+	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicParked {
+		t.Fatalf("s did not update the expanded topic: %+v", updated)
+	}
+	pressKey(m, "/")
+	if m.mode != modeHQHistory || string(m.hqSearch.query) != "unrelated-release" || len(m.hqSearch.hits) == 0 {
+		t.Fatalf("/ did not run topic history search: %+v", m.hqSearch)
 	}
 	pressKey(m, "esc")
-	m.jumpToHQTask(f.rootID)
-	m.executeSlashCommand(root, "hq", "history Lineage-specific")
-	if len(m.hqSearch.hits) != 1 {
-		t.Fatalf("expected the original HQ's saved work, got %+v", m.hqSearch.hits)
+	for _, command := range []string{"/hq", "/agents"} {
+		submit(command)
+		if !m.hqSideFocused || m.hqSideTab != hqTabTopics || m.activeTaskID != f.regularID {
+			t.Fatalf("%s should focus Topics & Agents in the current thread", command)
+		}
+		pressKey(m, "left")
+	}
+	m.executeSlashCommand(snap, "topics", "history My Topic")
+	if m.mode != modeHQHistory {
+		t.Fatal("/topics history did not open the search")
+	}
+	m.jumpToTask(f.runningID)
+	worker, _ := m.mgr.SnapshotMeta(f.runningID)
+	m.executeSlashCommand(worker, "agents", "")
+	if m.activeTaskID != f.rootID {
+		t.Fatal("/agents should return from a DXH worker to Main")
 	}
 }

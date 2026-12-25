@@ -481,7 +481,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 		lines = append(lines, gutterBlank+"  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
 		lines = append(lines, gutterBlank+"  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
 		lines = append(lines, "")
-		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @session to relay, → for sessions, or ← for catalog.", proseWidth) {
+		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands or @session to relay.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
 		return lines, nil, nil, nil, nil
@@ -1509,7 +1509,13 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 	}
 	activeTotal := len(needsInputChildren) + len(runningSubs) + len(runningChildren)
 	if activeTotal == 0 {
-		return nil, nil
+		count := len(subs) + len(children)
+		if maxRows != 0 || count == 0 {
+			return nil, nil
+		}
+		head := pluralize(count, "subagent", "subagents") + " · ↓ inspect"
+		return []string{"  " + styleDim.Render(truncateDisplay(head, width-2))},
+			[]dockRowHit{{y: 0, kind: dockItemSubagent, itemIndex: baseItemIdx}}
 	}
 
 	// Build unified active list in the exact order used by dockInspectItems:

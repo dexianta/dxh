@@ -246,7 +246,7 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 
 func (m *Model) openFindDrawer(initialQuery string) {
 	m.prevMode = modeChat
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.mode = modeFind
 	m.findInput = []rune(strings.TrimSpace(initialQuery))
 	m.findMatchIdx = 0

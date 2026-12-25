@@ -18,7 +18,7 @@ import (
 // The /pixel compositor: the scene (internal/pixel) is drawn into the blank space behind
 // the conversation. Dots only ever land in the blank runs before and after a row's text (and
 // in empty rows), a cell clear of any character, never between words, inside tables/code, or
-// in the Sessions box / tip card.
+// in the floating box / tip card.
 
 const (
 	warpTextGapL   = 1  // blank columns kept before a row's text
@@ -84,7 +84,7 @@ type warpLabel struct {
 // a pending prompt, /btw or shell cards and a focused sidebar; the dock lives below the
 // composer, outside the rows the stars use, so it doesn't hide the sky.
 func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
-	if m.pixelArtOff || !m.inSessionChat() || m.sidebarFocused || m.width < warpMinCols {
+	if m.pixelArtOff || !m.inSessionChat() || m.hqSideFocused || m.width < warpMinCols {
 		return false
 	}
 	if snap.PendingInput != nil {
@@ -220,13 +220,10 @@ func (m *Model) composeWarp(frame string) string {
 	}
 	var keepOut []warpRect
 	if m.hqSideEndY >= m.hqSideTopY && m.hqSideEndX >= m.hqSideX {
-		keepOut = append(keepOut, warpRect{m.hqSideX, m.hqSideEndX, m.hqSideTopY, m.hqSideEndY})
+		keepOut = append(keepOut, warpRect{m.hqSideX - 1, m.hqSideEndX + 1, m.hqSideTopY, m.hqSideEndY})
 	}
 	if m.hqDetailRect.x0 > 0 {
 		keepOut = append(keepOut, m.hqDetailRect)
-	}
-	if m.sidebarEndY >= m.sidebarTopY && m.sidebarEndX >= m.sidebarX && m.sidebarTopY >= top {
-		keepOut = append(keepOut, warpRect{m.sidebarX - 1, m.sidebarEndX + 1, m.sidebarTopY, m.sidebarEndY})
 	}
 	if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX {
 		keepOut = append(keepOut, warpRect{m.tipX - 1, m.tipEndX + 1, m.tipTopY, m.tipEndY})
@@ -333,13 +330,13 @@ func rectsHit(rs []warpRect, x, y int) bool {
 
 // spaceAnchorFor places europa / black-hole scenes in the biggest open area: the column to
 // the right of the prose (whose width is capped, so the anchor stays steady as text scrolls),
-// full height: the Sessions box and tip card float over it. Narrow screens fall back to the
+// full height: the floating box and tip card float over it. Narrow screens fall back to the
 // chat's centre.
 func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
 	gutter := timelineLeftGutter(m.width)
 	proseRight := gutter + 2 + min(94, m.width-gutter-6) + 3
 	openL, openR := proseRight, m.width-2
-	// The Sessions box and tip card float over the scene rather than pushing it down: the
+	// The floating box and tip card float over the scene rather than pushing it down: the
 	// scene keeps the column's full height, and cells under a card are simply not drawn.
 	openTop := top
 	if openR-openL >= 34 && bottom-openTop >= 10 {
@@ -415,7 +412,7 @@ func warpRow(line string, stars []string, width int, blocked func(x int) bool) s
 		return line
 	}
 	// The row's text spans first..last. Floating cards (blocked cells) don't count as text:
-	// the open sky between the prose and the Sessions box / tip card is fair game.
+	// the open sky between the prose and the floating box / tip card is fair game.
 	first, last := -1, -1
 	for x, free := range info {
 		if !free && !blocked(x) {

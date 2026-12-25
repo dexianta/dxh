@@ -33,7 +33,7 @@ func (m *Model) openUsagePanel() tea.Cmd {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.mode = modeUsage
 	if m.providerUsage == nil {
 		m.providerUsage = m.mgr.ProviderUsageSnapshot()

@@ -1380,8 +1380,8 @@ func (m *Model) resetHostCaches() {
 	m.olderHistoryLoading = false
 	m.olderHistoryTaskID = ""
 	m.scrollFromBottom = 0
-	m.sidebarFocused = false
-	m.notesFloatCursor = 0
+	m.blurHQSide()
+	m.hqNotesCursor = 0
 	m.cancelNoteFloatDelete()
 	m.clearChatSelection()
 	m.resetPromptHistory()

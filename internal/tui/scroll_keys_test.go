@@ -33,37 +33,18 @@ func scrolledChatModel(t *testing.T) *Model {
 	return m
 }
 
-// Scrolled up with an empty composer, ← → Esc first jump back to the live end; the next
-// press does its usual thing (← / Esc: Catalog, →: sessions box).
-func TestArrowsAndEscJumpToEndWhenScrolledUp(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		key  tea.KeyMsg
-	}{
-		{"left", tea.KeyMsg{Type: tea.KeyLeft}},
-		{"right", tea.KeyMsg{Type: tea.KeyRight}},
-		{"esc", tea.KeyMsg{Type: tea.KeyEsc}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := scrolledChatModel(t)
-			m.scrollFromBottom = 40
-			m.Update(tc.key)
-			if m.scrollFromBottom != 0 || m.mode != modeChat || m.sidebarFocused {
-				t.Fatalf("first %s while scrolled up must only jump to the end: scroll=%d mode=%v sidebar=%v",
-					tc.name, m.scrollFromBottom, m.mode, m.sidebarFocused)
+func TestArrowsAndEscNavigateFromScrolledChat(t *testing.T) {
+	for _, key := range []tea.KeyType{tea.KeyLeft, tea.KeyRight, tea.KeyEsc} {
+		m := scrolledChatModel(t)
+		m.scrollFromBottom = 40
+		m.Update(tea.KeyMsg{Type: key})
+		if key == tea.KeyRight {
+			if m.mode != modeChat || !m.hqSideFocused {
+				t.Fatal("Right should focus the panel from anywhere in the timeline")
 			}
-			m.Update(tc.key)
-			switch tc.name {
-			case "right":
-				if !m.sidebarFocused {
-					t.Fatalf("second → should focus the sessions box")
-				}
-			default:
-				if m.mode != modeCatalog {
-					t.Fatalf("second %s should open the Catalog, mode=%v", tc.name, m.mode)
-				}
-			}
-		})
+		} else if m.mode != modeCatalog {
+			t.Fatalf("%v should return directly to Catalog", key)
+		}
 	}
 }
 

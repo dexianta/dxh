@@ -53,7 +53,6 @@ func catalogKeymap() []keySection {
 		}},
 		{"FOLDERS & VIEW", []keyBinding{
 			{Keys: "n", Desc: "New session in this folder", HintKey: "n", Hint: "new", HintPri: 1},
-			{Keys: "Q", Desc: "Enable/open Topics & sub-agents", HintKey: "Q", Hint: "sub-agents", HintPri: 1},
 			{Keys: "P", Desc: "Pin / unpin the current folder tab"},
 			{Keys: "H -", Desc: "Archive the session's folder ⊘ (H in Archived restores)"},
 			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
@@ -98,13 +97,13 @@ func catalogFolderBinds() []keyBinding {
 func chatKeymap() []keySection {
 	return []keySection{
 		{"NAVIGATE", []keyBinding{
-			{Keys: "Esc ←", Desc: "Back to Catalog (empty input; Esc closes /btw or shell first)"},
+			{Keys: "Esc ←", Desc: "Back from a sub-agent to Main, then to Catalog (← on empty input)"},
 			{Keys: "Ctrl+P", Desc: "Catalog"},
-			{Keys: "→", Desc: "Focus the floating sessions box (empty input)"},
-			{Keys: "Ctrl+\\", Desc: "Show / hide the floating sessions box"},
+			{Keys: "→", Desc: "Focus Topics & Agents or Notes (empty input)"},
+			{Keys: "Ctrl+\\", Desc: "Show or hide the floating box"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Switch session"},
 			{Keys: "Alt+A Ctrl+]", Desc: "Jump to a session needing input"},
-			{Keys: "PgUp/PgDn End", Desc: "Scroll the timeline / follow the end (when scrolled up, ← → Esc also jump to the end)"},
+			{Keys: "PgUp/PgDn End", Desc: "Scroll the timeline / follow the end"},
 			{Keys: "↓", Desc: "Inspect background tasks (empty input)"},
 		}},
 		{"COMPOSER", []keyBinding{
@@ -139,23 +138,23 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+T", Desc: "Full / compact thinking"},
 			{Keys: "Ctrl+E", Desc: "Expand tool calls and long session messages / group them again (empty input)"},
 			{Keys: "Ctrl+O", Desc: "Open in the native CLI"},
-			{Keys: "Ctrl+R", Desc: "Reload this chat's history (/reload restarts dxh)"},
+			{Keys: "Ctrl+R /history", Desc: "Reload this chat's native transcript"},
 			{Keys: "Alt+P", Desc: "Parked & Notes drawer"},
 			{Keys: "?", Desc: "This help (empty input) · /log for messages"},
 		}},
 		{"RIGHT PANEL", []keyBinding{
 			{Keys: "→", Desc: "Focus or expand the floating box"},
-			{Keys: "← Esc", Desc: "Return to the composer from the floating box"},
+			{Keys: "←", Desc: "Return to the composer from the floating box"},
 			{Keys: "Ctrl+P", Desc: "Open Catalog from chat or the panel"},
 			{Keys: "Ctrl+\\ q", Desc: "Toggle the panel · q hides it when focused"},
-			{Keys: "Tab", Desc: "Switch between Topics/Sub-agents and Notes"},
+			{Keys: "Tab", Desc: "Switch between Topics & Agents and Notes"},
 			{Keys: "↑/↓ j/k", Desc: "Select a row in the focused panel"},
 			{Keys: "Enter v e n", Desc: "Use, view, edit, or add a note"},
 			{Keys: "d y/n", Desc: "Delete the selected note or parked item and confirm"},
 			{Keys: "x", Desc: "Delete a note or parked item"},
 		}},
-		{"TOPICS & SUB-AGENTS (floating box)", []keyBinding{
-			{Keys: "← Esc", Desc: "Open Catalog from Main · return to Main from a sub-agent (empty composer)"},
+		{"TOPICS & AGENTS", []keyBinding{
+			{Keys: "<- Enter", Desc: "Step back from a sub-agent to Main, then to Catalog"},
 			{Keys: "Alt+0", Desc: "Return from a sub-agent to Main"},
 			{Keys: "g G", Desc: "Select the first or last row"},
 			{Keys: "Enter o Space", Desc: "Open the selected row"},
@@ -164,12 +163,12 @@ func chatKeymap() []keySection {
 			{Keys: "s", Desc: "Cycle the selected topic status"},
 			{Keys: "/ H", Desc: "Search topics and history (prefilled for the selected topic)"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Cycle sessions or open a numbered sub-agent"},
-			{Keys: "/hq /topics /agents", Desc: "Enable or open Topics & sub-agents"},
-			{Keys: "/hq new [name]", Desc: "Create a new main thread in this folder"},
-			{Keys: "/hq clear", Desc: "Hide finished work in this window and save it to the ledger"},
-			{Keys: "/hq clear --fresh", Desc: "Archive finished work and start a fresh thread with the Topic Index"},
-			{Keys: "/hq history", Desc: "Search topics and historical work"},
-			{Keys: "/hq restore", Desc: "Show hidden work again"},
+			{Keys: "/topics", Desc: "Open Topics & Agents · add <slug> [title] links a topic"},
+			{Keys: "/agents", Desc: "Open Topics & Agents or return to Main"},
+			{Keys: "/clear", Desc: "Hide completed messages and sub-agents in this window"},
+			{Keys: "/clear --fresh", Desc: "Start an empty thread and carry unfinished agents forward"},
+			{Keys: "/topics history", Desc: "Search topics and historical work"},
+			{Keys: "/restore", Desc: "Show work hidden by /clear"},
 		}},
 	}
 }
@@ -232,7 +231,7 @@ const (
 
 // openHelp opens the keys sheet for the screen the user came from.
 func (m *Model) openHelp(from viewMode) {
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.prevMode = from
 	m.mode = modeHelp
 	m.helpView = helpKeys

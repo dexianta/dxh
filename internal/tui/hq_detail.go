@@ -28,14 +28,13 @@ func (d *hqDetail) add(text string, style lipgloss.Style) {
 func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 	var d hqDetail
 	switch node.kind {
-	case hqNodeHQ, hqNodeAgent:
+	case hqNodeMain, hqNodeAgent:
 		it := node.session
 		role := "SUB-AGENT"
 		d.hint = "Click to open · Esc returns to Main"
-		if it.isHQ {
+		if it.isMain {
 			role, d.hint = "MAIN", "Click to return to Main"
-		} else if it.linked {
-			role = "LINKED SESSION"
+
 		}
 		status := "idle"
 		switch {
@@ -94,9 +93,6 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		d.title = glyph + " " + string(it.state)
 		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · s status · / history"
 		d.add(it.Title, styleBold)
-		if it.linkLabel != "" {
-			d.add(it.linkLabel, styleDim)
-		}
 		d.add(it.Summary, styleText)
 		if it.NextStep != "" {
 			d.add("Next: "+it.NextStep, styleMuted)
@@ -111,6 +107,19 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 			d.add("Ref: "+ref, styleDim)
 		}
 		d.add(it.Slug, styleDim)
+	case hqNodeNative:
+		sub := *node.native
+		status := sub.Status
+		if status == "running" {
+			status = spin + " working"
+		}
+		d.title, d.hint = "◈ NATIVE SUB-AGENT · "+status, "Click or press ↵ to inspect"
+		d.add(nativeAgentTitle(sub), styleBold)
+		d.add(sub.Activity, styleText)
+		d.add(sub.Type, styleMuted)
+	case hqNodeOtherTopics:
+		d.title, d.hint = "◈ OTHER TOPICS", "Click or press ↵ to toggle"
+		d.add("Open topics from this project.", styleMuted)
 	case hqNodeHistory:
 		d.title, d.hint = "◈ HISTORY", "Click or press / to search"
 		if node.doneTopics > 0 {
@@ -144,6 +153,9 @@ func wrapHQDetail(text string, width int) []string {
 }
 
 func (d hqDetail) renderBody(width, maxRows int) []string {
+	if maxRows < 1 {
+		return nil
+	}
 	var body []string
 	for _, field := range d.fields {
 		for _, line := range wrapHQDetail(field.text, width) {
@@ -175,7 +187,7 @@ func renderHQInlineDetail(detail hqDetail, width, maxRows int) []string {
 func (m *Model) hqSideDetail(nodes []hqSideNode, notes []core.ParkedItem, spin string, needHit bool) (hqDetail, int) {
 	key := m.hqHoverKey
 	if key == "" && m.hqSideFocused {
-		if m.hqSideTab == hqTabHQ {
+		if m.hqSideTab == hqTabTopics {
 			key = m.hqSelectionKey
 		} else if len(notes) > 0 {
 			key = "note:" + notes[min(m.hqNotesCursor, len(notes)-1)].ID
@@ -200,7 +212,7 @@ func (m *Model) hqSideDetail(nodes []hqSideNode, notes []core.ParkedItem, spin s
 		return hqDetail{}, 0
 	}
 	for _, node := range nodes {
-		if node.key != key || (node.kind == hqNodeHQ && !m.inHQWorker()) {
+		if node.key != key || (node.kind == hqNodeMain && node.session.snap.Task.ID == m.activeTaskID) {
 			continue
 		}
 		for _, row := range m.hqSideRows {

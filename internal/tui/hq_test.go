@@ -12,7 +12,6 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
-	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -84,7 +83,7 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 	})
 
 	cwd := t.TempDir()
-	root, err := mgr.CreateTask("project-hq", core.HarnessClaude, cwd)
+	root, err := mgr.CreateTask("project-chat", core.HarnessClaude, cwd)
 	if err != nil {
 		t.Fatalf("CreateTask root: %v", err)
 	}
@@ -167,9 +166,6 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 		errorID:   errored.ID,
 		idleID:    idle.ID,
 		regularID: regular.ID,
-	}
-	if err := mgr.SaveSetting(core.HQRootPrefix+root.ID, "1"); err != nil {
-		t.Fatal(err)
 	}
 	m := newTestModel(mgr)
 	m.mode = modeChat
@@ -308,27 +304,30 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 	}
 
 	// ← (empty composer) and typed "<-" + Enter from a sub-agent return to Main; Ctrl+P jumps straight to Catalog.
-	m.jumpToHQTask(f.runningID)
+	m.jumpToThreadTask(f.runningID)
 	m.scrollFromBottom = 3
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 	if m.mode != modeChat || m.activeTaskID != f.rootID {
 		t.Fatalf("Left from an agent should return to Main, got mode=%v active=%s", m.mode, m.activeTaskID)
 	}
-	m.jumpToHQTask(f.runningID)
-	m.inputRunes = []rune("<-")
-	m.inputPos = 2
+	m.jumpToThreadTask(f.runningID)
+	pressKey(m, "<")
+	pressKey(m, "-")
+	if m.activeTaskID != f.runningID {
+		t.Fatal("typing <- should wait for Enter")
+	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.mode != modeChat || m.activeTaskID != f.rootID {
 		t.Fatalf("<- Enter from an agent should return to Main, got mode=%v active=%s", m.mode, m.activeTaskID)
 	}
-	m.jumpToHQTask(f.runningID)
+	m.jumpToThreadTask(f.runningID)
 	m.scrollFromBottom = 3
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
 		t.Fatalf("Ctrl+P from an agent should open Catalog, got mode=%v", m.mode)
 	}
 	for _, key := range []tea.KeyType{tea.KeyLeft, tea.KeyEsc} {
-		m.jumpToHQTask(f.rootID)
+		m.jumpToThreadTask(f.rootID)
 		m.scrollFromBottom = 3
 		m.Update(tea.KeyMsg{Type: key})
 		if m.mode != modeCatalog {
@@ -370,7 +369,7 @@ func TestHQMouseInteraction(t *testing.T) {
 	if m.activeTaskID != f.rootID {
 		t.Fatalf("clicking HQ row should return to %s, got %s", f.rootID, m.activeTaskID)
 	}
-	m.jumpToHQTask(f.runningID)
+	m.jumpToThreadTask(f.runningID)
 	m.focusHQSide()
 	pressKey(m, "g")
 	view = stripANSI(m.View())
@@ -407,12 +406,12 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 		if !m.hqSideFocused || m.hqBadgeY != -1 || !m.inHQSideRect(m.hqSideX, 2) {
 			t.Fatalf("%v: Right should open and focus the box", sz)
 		}
-		want := "◈ Sub-agents"
+		want := "◈ Agents"
 		if sz[0] == 109 {
-			want = "◈ Topics/Sub-agents"
+			want = "◈ Topics & Agents"
 		}
 		header := strings.Split(view, "\n")[m.hqTabY]
-		if label := stripANSI(ansi.Cut(header, m.hqTabStart[hqTabHQ], m.hqTabEnd[hqTabHQ]+1)); label != want {
+		if label := stripANSI(ansi.Cut(header, m.hqTabStart[hqTabTopics], m.hqTabEnd[hqTabTopics]+1)); label != want {
 			t.Fatalf("%v: tab hitbox covers %q, want %q", sz, label, want)
 		}
 		pressKey(m, "left")
@@ -430,103 +429,45 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 	}
 }
 
-func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
+func TestCatalogChatHasNoHQBadgeOrShortcut(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
-	m.mode, m.catalogHostChosen = modeCatalog, true
-	m.catalogFolder = f.cwd
-	if _, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: f.regularID, Name: "ordinary-agent", Harness: core.HarnessClaude}); err != nil {
+	// An existing HQ marker from a previous version should not change Catalog.
+	if err := m.mgr.SaveSetting(core.HQRootPrefix+f.rootID, "1"); err != nil {
 		t.Fatal(err)
 	}
-	_, groups, flat := m.buildCatalog()
-	got := groupKinds(groups)
-	if strings.Join(got["subagents"], ",") != "ordinary-agent" {
-		t.Fatalf("ordinary sub-agents should be grouped, got %v", got)
-	}
-	if joined := strings.Join(got["your_turn"], ","); !strings.Contains(joined, "deploy-release") || !strings.Contains(joined, "db-migrate") {
-		t.Fatalf("blocked HQ agents missing from Needs You: %v", got)
-	}
+	m.mode, m.catalogHostChosen = modeCatalog, true
+	m.catalogFolder = f.cwd
+	_, _, flat := m.buildCatalog()
 	found := false
 	for i, entry := range flat {
-		switch entry.TaskID {
-		case f.rootID:
+		if entry.TaskID == f.rootID {
 			m.catalogCursor, found = i, true
-			if !entry.IsHQRoot || entry.HQBlocked != 2 || entry.HQLive != 1 || entry.HQAgents != 4 {
-				t.Fatalf("wrong HQ rollup: %+v", entry)
-			}
-		case f.runningID, f.idleID:
-			t.Fatalf("non-blocked HQ agent in Catalog: %s", entry.Title)
 		}
 	}
 	if !found {
-		t.Fatal("HQ thread missing from its project folder")
+		t.Fatal("thread missing from its project folder")
 	}
 	for _, sz := range [][2]int{{60, 20}, {80, 24}, {120, 30}, {160, 40}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		view := m.View()
-		assertLayoutFits(t, "HQ in Catalog", view, sz[0], sz[1])
-		plain := stripANSI(view)
-		if !strings.Contains(plain, "◈") || !strings.Contains(plain, "▲2") || strings.Contains(strings.Split(plain, "\n")[0], "◈ HQ") {
-			t.Fatalf("expected HQ badge and rollup on its row:\n%s", plain)
+		assertLayoutFits(t, "Thread in Catalog", view, sz[0], sz[1])
+		if strings.Contains(stripANSI(view), "◈") {
+			t.Fatalf("unexpected HQ badge:\n%s", stripANSI(view))
 		}
 	}
 	pressKey(m, "Q")
-	if m.mode != modeChat || m.activeTaskID != f.rootID {
-		t.Fatal("Q should open the selected HQ thread")
-	}
-	_ = m.View()
-	m.Update(tea.MouseMsg{X: m.hqCatalogPillX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.mode != modeCatalog {
-		t.Fatal("HQ header link should return to Catalog")
+		t.Fatal("Q should no longer switch from Catalog to Chat")
 	}
-
-	m.catalogQuery = []rune("test-runner")
-	_, _, flat = m.buildCatalog()
-	for _, entry := range flat {
-		if entry.TaskID == f.runningID {
-			return
-		}
+	pressKey(m, "enter")
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatal("Enter should open the selected thread")
 	}
-	t.Fatal("search should include a matching non-blocked HQ agent")
-}
-
-func TestCatalogHQShortcut(t *testing.T) {
-	f := newHQTestFixture(t)
-	m := f.m
-	m.mode, m.catalogHostChosen = modeCatalog, true
-	m.catalogFolder = f.cwd
-	_, _, flat := m.buildCatalog()
-	for i, e := range flat {
-		if e.TaskID == f.regularID {
-			m.catalogCursor = i
-		}
-	}
-	pressKey(m, "Q")
-	if m.mode != modeChat || m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || m.toast != "Topics & sub-agents enabled" {
-		t.Fatal("Q should promote the selected managed thread in place")
-	}
-
-	otherDir := t.TempDir()
-	m.mode, m.catalogFolder, m.catalogFolderFocus = modeCatalog, otherDir, true
-	if _, err := f.mgr.CreateTask("ordinary", core.HarnessCodex, otherDir); err != nil {
-		t.Fatal(err)
-	}
-	pressKey(m, "Q")
-	id := m.activeTaskID
-	if snap, ok := m.mgr.SnapshotMeta(id); !ok || snap.Task.Cwd != otherDir || m.hqRootID(id) != id {
-		t.Fatal("Q on a folder should open its HQ")
-	}
-
-	m.mode, m.catalogFolder, m.catalogCursor = modeCatalog, "", 0
-	native := discover.Session{SessionID: "native-id", Cwd: otherDir, Harness: core.HarnessCodex}
-	m.openHQFromCatalog([]catalogEntry{discoveredCatalogEntry(&native)})
-	if m.mode != modeChat || m.activeTaskID != id {
-		t.Fatal("Q on a discovered session should reopen the project's HQ")
-	}
-	m.mode = modeCatalog
-	m.openHQFromCatalog([]catalogEntry{{RemoteTaskID: "remote"}})
-	if m.mode != modeCatalog || !strings.Contains(m.toast, "local") {
-		t.Fatal("Q on a remote session should require a local session")
+	m.View()
+	click(m, m.chatBackLinkX, 0)
+	if m.mode != modeCatalog {
+		t.Fatal("clicking the chat header link should return to Catalog")
 	}
 }
 
@@ -539,7 +480,7 @@ func TestHQSelectionVisibleInShortBox(t *testing.T) {
 		it.title = it.snap.Task.ID
 		nodes[i] = hqSideNode{kind: hqNodeAgent, session: it, key: hqSessionKey("task-00", it.snap.Task.ID)}
 	}
-	nodes[0].kind = hqNodeHQ
+	nodes[0].kind = hqNodeMain
 	nodes = append(nodes, hqSideNode{kind: hqNodeHistory, key: "history"})
 	for budget := 1; budget <= 26; budget++ {
 		for _, node := range nodes[1:] {
@@ -566,7 +507,7 @@ func TestHQFullWidthFloatingBoxLayout(t *testing.T) {
 	for _, sz := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		m.focusHQSide()
-		for _, tab := range []hqSideTab{hqTabHQ, hqTabNotes} {
+		for _, tab := range []hqSideTab{hqTabTopics, hqTabNotes} {
 			m.selectHQTab(tab)
 			view := m.View()
 			assertLayoutFits(t, "Floating box with full-width chat", view, sz[0], sz[1])
@@ -678,7 +619,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 	release := addHQTestTopic(t, m, f.cwd, "release", "Release rollout", core.HQTopicBlocked, f.blockedID, f.runningID)
-	plan := addHQTestTopic(t, m, f.cwd, "plan", "Planning", core.HQTopicParked)
+	plan := addHQTestTopic(t, m, f.cwd, "plan", "Planning", core.HQTopicParked, f.rootID)
 	addHQTestTopic(t, m, f.cwd, "shipped", "Shipped release", core.HQTopicDone)
 	addHQTestTopic(t, m, f.cwd, "verified", "Verified docs", core.HQTopicDone, f.idleID)
 	summary, next, planNext := "Canary is ready", "Run canary", "Read agreed scope"
@@ -716,7 +657,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			pressKey(m, "G")
 			view = m.View()
 			assertLayoutFits(t, "HQ history footer", view, sz[0], sz[1])
-			if !strings.Contains(stripANSI(view), "✓ 1 done · / history") || m.hqSelectionKey != "history" {
+			if !strings.Contains(stripANSI(view), "✓ 2 done · / history") || m.hqSelectionKey != "history" {
 				t.Fatalf("history footer inaccessible:\n%s", stripANSI(view))
 			}
 		})
@@ -724,7 +665,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (4)", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (4)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -733,7 +674,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 		t.Fatal("expected done topic in footer and two most recent decisions in inspect")
 	}
 	nodes := m.hqSideNodes(f.rootID)
-	if len(nodes) < 4 || nodes[0].kind != hqNodeHQ || nodes[1].key != "topic:release" || nodes[2].topic != nodes[1].topic || nodes[3].topic != nodes[1].topic {
+	if len(nodes) < 4 || nodes[0].kind != hqNodeMain || nodes[1].key != "topic:release" || nodes[2].topic != nodes[1].topic || nodes[3].topic != nodes[1].topic {
 		t.Fatalf("nested nodes must follow their topic: %+v", nodes)
 	}
 }
@@ -742,7 +683,7 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicBlocked, f.blockedID, f.runningID)
-	addHQTestTopic(t, m, f.cwd, "empty", "Empty topic", core.HQTopicParked)
+	addHQTestTopic(t, m, f.cwd, "empty", "Empty topic", core.HQTopicParked, f.rootID)
 	addHQTestTopic(t, m, f.cwd, "shipped", "Shipped", core.HQTopicDone)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
@@ -750,14 +691,16 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	if m.hqSelectionKey != "topic:release" {
 		t.Fatalf("focus selected %q instead of the first topic", m.hqSelectionKey)
 	}
-	for _, status := range []core.HQTopicStatus{core.HQTopicActive, core.HQTopicParked, core.HQTopicDone, core.HQTopicActive} {
+	for _, status := range []core.HQTopicStatus{core.HQTopicActive, core.HQTopicParked, core.HQTopicDone} {
 		pressKey(m, "s")
 		_ = m.View()
 		topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release")
-		if !ok || topic.Status != status || m.hqSelectionKey != "topic:release" || !strings.Contains(m.toast, string(status)) {
+		if !ok || topic.Status != status || !strings.Contains(m.toast, string(status)) {
 			t.Fatalf("status cycle to %s failed: %+v, %q, %q", status, topic, m.hqSelectionKey, m.toast)
 		}
 	}
+	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicActive, f.blockedID, f.runningID)
+	m.hqSelectionKey = "topic:release"
 	pressKey(m, "b")
 	if m.hqSelectionKey != "agent:"+f.blockedID {
 		t.Fatalf("b expected blocked agent, selected %q", m.hqSelectionKey)
@@ -822,25 +765,6 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	click("history", false)
 	if m.mode != modeHQHistory || len(m.hqSearch.query) != 0 {
 		t.Fatal("clicking the footer did not open history")
-	}
-}
-
-func TestHQDoneTopicWithSeparatelyLinkedSession(t *testing.T) {
-	f := newHQTestFixture(t)
-	m := f.m
-	addHQTestTopic(t, m, f.cwd, "review", "Reviewed", core.HQTopicDone, f.regularID)
-	nodes := m.hqSideNodes(f.rootID)
-	topic, linked := nodes[len(nodes)-3], nodes[len(nodes)-2]
-	if topic.key != "topic:review" || linked.key != "agent:"+f.regularID || linked.number != 0 {
-		t.Fatalf("done topic with a live linked session should stay inline: %+v", nodes)
-	}
-	m.openHQSideNode(f.rootID, topic)
-	if m.activeTaskID != f.regularID || m.activeHQRootID() != f.rootID || m.hqRootID(f.regularID) != "" {
-		t.Fatal("opening a linked session should keep the HQ view")
-	}
-	pressKey(m, "esc")
-	if m.activeTaskID != f.rootID {
-		t.Fatal("Esc from a linked session should return to HQ")
 	}
 }
 
@@ -1001,7 +925,7 @@ func TestHQNotesTabActions(t *testing.T) {
 	if view := frame(); !strings.Contains(view, "╭─ ✎ Note") || hqTestDetailText(view, m.hqDetailRect) != note.Note {
 		t.Fatalf("focused note should have a detail card:\n%s", view)
 	}
-	clickTab(hqTabHQ)
+	clickTab(hqTabTopics)
 	if m.hqSelectionKey != hqKey || len(m.notesFloatRows) != 0 {
 		t.Fatal("HQ selection or row hitboxes changed when switching tabs")
 	}
@@ -1045,7 +969,7 @@ func TestHQNotesTabActions(t *testing.T) {
 
 	clickItem(note.ID)
 	pressKey(m, "d")
-	if m.noteDelConfirmID != note.ID || !strings.Contains(frame(), "y / n") {
+	if m.noteDelConfirmID != note.ID || !strings.Contains(frame(), "Delete note?") {
 		t.Fatal("d should show inline confirmation for the selected note")
 	}
 	pressKey(m, "n")
@@ -1082,11 +1006,11 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 		if _, err := m.mgr.SaveNote(f.rootID, fmt.Sprintf("Project note %02d", i)); err != nil {
 			t.Fatal(err)
 		}
-		addHQTestTopic(t, m, f.cwd, fmt.Sprintf("topic-%02d", i), fmt.Sprintf("Topic %02d", i), core.HQTopicActive)
+		addHQTestTopic(t, m, f.cwd, fmt.Sprintf("topic-%02d", i), fmt.Sprintf("Topic %02d", i), core.HQTopicActive, f.rootID)
 	}
 	for _, size := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		m.selectHQTab(hqTabHQ)
+		m.selectHQTab(hqTabTopics)
 		pressKey(m, "G")
 		_ = m.View()
 		hqKey, hqScroll := m.hqSelectionKey, m.hqSideScroll
@@ -1220,11 +1144,11 @@ func TestHQDetailWrapAndPanelHeight(t *testing.T) {
 		if !slices.Equal(before, m.hqSideRows) {
 			t.Fatalf("%v: hover should preserve list geometry", sz)
 		}
-		m.jumpToHQTask(f.runningID)
+		m.jumpToThreadTask(f.runningID)
 		if m.hqHoverKey != "" {
 			t.Fatal("switching tasks should clear hover")
 		}
-		m.jumpToHQTask(f.rootID)
+		m.jumpToThreadTask(f.rootID)
 	}
 	// At 60 columns the detail wraps inside the same box for both keyboard and mouse.
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})

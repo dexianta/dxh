@@ -25,7 +25,7 @@ func (m *Model) openSkillsPanel(cwd, rawArgs string) tea.Cmd {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.mode = modeSkills
 	m.skillsCwd = cwd
 	m.skillsCursor = 0

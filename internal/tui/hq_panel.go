@@ -10,7 +10,7 @@ import (
 )
 
 func (m *Model) hqNotesFocused() bool {
-	return m.hqSideFocused && m.hqSideTab == hqTabNotes && m.inHQChat()
+	return m.hqSideFocused && m.hqSideTab == hqTabNotes
 }
 
 func (m *Model) hqProjectNotes(cwd string) []core.ParkedItem {
@@ -66,8 +66,21 @@ func (m *Model) updateHQNotesFocus(msg tea.KeyMsg, items []core.ParkedItem) (tea
 		if item.Kind == "note" {
 			m.openNoteEditor(item)
 		}
-	case "d", "x", "delete", "backspace":
+	case "d":
+		if item.Kind != "note" {
+			m.openDelegateParked(item)
+		} else {
+			m.startNoteFloatDeleteConfirm(item)
+		}
+	case "x", "delete", "backspace":
 		m.startNoteFloatDeleteConfirm(item)
+	case "p":
+		m.openParkedDrawer(m.activeTaskCwd())
+		m.parkSubMode = parkSubParkChat
+	default:
+		if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+			m.hqNotesCursor = min(int(key[0]-'1'), len(items)-1)
+		}
 	}
 	return m, nil
 }
@@ -80,15 +93,15 @@ func (m *Model) hqTabAt(x, y int) (hqSideTab, bool) {
 			}
 		}
 	}
-	return hqTabHQ, false
+	return hqTabTopics, false
 }
 
 func (m *Model) onHQBadge(x, y int) bool {
 	return m.hqBadgeY >= 0 && y == m.hqBadgeY && x >= m.hqBadgeX && x <= m.hqBadgeEndX
 }
 
-func (m *Model) onHQCatalogLink(x, y int) bool {
-	return y == 0 && x >= m.hqCatalogPillX && x <= m.hqCatalogPillEndX
+func (m *Model) onChatBackLink(x, y int) bool {
+	return y == 0 && x >= m.chatBackLinkX && x <= m.chatBackLinkEndX
 }
 
 func (m *Model) updateHQMouseHover(x, y int) bool {
@@ -109,15 +122,14 @@ func (m *Model) updateHQMouseHover(x, y int) bool {
 			}
 		}
 	}
-	return m.onHQBadge(x, y) || m.onHQCatalogLink(x, y)
+	return m.onHQBadge(x, y) || m.onChatBackLink(x, y)
 }
 
 func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
-	if m.mode != modeChat || !m.inHQChat() {
+	if m.mode != modeChat {
 		return false, nil
 	}
 	inSide := m.inHQSideRect(msg.X, msg.Y)
-	root := m.activeHQRootID()
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
 		m.clearHover()
 		if !inSide {
@@ -134,7 +146,7 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 			items := m.hqProjectNotes(m.activeTaskCwd())
 			m.hqNotesCursor = min(max(0, m.hqNotesCursor+delta), max(0, len(items)-1))
 		} else {
-			nodes := m.hqSideNodes(root)
+			nodes := m.hqSideNodes(m.activeThreadRootID())
 			m.syncHQCursor(nodes)
 			m.selectHQNode(nodes, m.hqSideCursor+delta)
 		}
@@ -143,8 +155,20 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
 		return false, nil
 	}
-	if m.onHQCatalogLink(msg.X, msg.Y) {
-		return true, m.returnToCatalog()
+	if m.onChatBackLink(msg.X, msg.Y) {
+		return true, m.stepBackFromChat()
+	}
+	if m.noteDelConfirmID != "" {
+		switch {
+		case msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd:
+			m.confirmNoteFloatDelete()
+		case msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd:
+			m.cancelNoteFloatDelete()
+		case !inSide && !(msg.X >= m.noteDelPopX && msg.X <= m.noteDelPopEndX &&
+			msg.Y >= m.noteDelPopTopY && msg.Y <= m.noteDelPopEndY):
+			m.cancelNoteFloatDelete()
+		}
+		return true, nil
 	}
 	if m.onHQBadge(msg.X, msg.Y) {
 		m.focusHQSide()
@@ -160,19 +184,10 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		m.selectHQTab(tab)
 		return true, nil
 	}
-	if m.noteDelConfirmID != "" {
-		switch {
-		case msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd:
-			m.confirmNoteFloatDelete()
-		case msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd:
-			m.cancelNoteFloatDelete()
-		}
-		return true, nil
-	}
 
 	m.clearHover()
-	if m.inHQWorker() && msg.Y == m.hqSideTopY+1 {
-		return true, m.returnToHQ()
+	if m.inChildWorker() && msg.Y == m.hqSideTopY+1 {
+		return true, m.returnToMain()
 	}
 	if m.hqSideTab == hqTabNotes {
 		m.focusHQSide()
@@ -193,16 +208,18 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		if msg.Y < hit.yStart || msg.Y > hit.yEnd {
 			continue
 		}
+		root := m.activeThreadRootID()
 		nodes := m.hqSideNodes(root)
 		for i, node := range nodes {
 			if node.key != hit.key {
 				continue
 			}
-			if node.kind != hqNodeTopic || (m.hqSideFocused && m.hqSelectionKey == node.key) {
-				return true, m.openHQSideNode(root, node)
-			}
+			open := node.kind != hqNodeTopic || (m.hqSideFocused && m.hqSelectionKey == node.key)
 			m.focusHQSide()
 			m.selectHQNode(nodes, i)
+			if open {
+				return true, m.openHQSideNode(root, node)
+			}
 			return true, nil
 		}
 	}

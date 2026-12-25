@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -56,11 +57,18 @@ func (m *Model) childTasksOf(parentID string) []manager.TaskSnapshot {
 }
 
 func (m *Model) chatChildTasks(parentID string) []manager.TaskSnapshot {
-	// HQ already lists these workers in its own pane or drawer.
-	if m.hqRootID(parentID) != "" {
+	if m.mgr == nil || parentID == "" {
 		return nil
 	}
-	return m.childTasksOf(parentID)
+	children := hq.ChildWorkers(parentID, m.mgr.SortedSnapshots(), nil)
+	visible := children[:0]
+	for _, child := range children {
+		if at, ok := m.hqCleared[child.Task.ID]; ok && hq.CanClear(child) && !child.LastMessageAt.After(at) {
+			continue
+		}
+		visible = append(visible, child)
+	}
+	return visible
 }
 
 func (m *Model) dockInspectItems(snap manager.TaskSnapshot) []dockItem {
@@ -110,21 +118,12 @@ func dockInspectItemsWithChildren(snap manager.TaskSnapshot, children []manager.
 			ChildTask: ch,
 		})
 	}
-	subs := runningSubs
-	if len(subs) == 0 && len(out) == 0 && len(runningChildren) == 0 {
-		subs = otherSubs
-	}
-	for _, s := range subs {
-		key := "sub:" + s.ID
-		if s.ID == "" {
-			key = "sub:" + s.Role
+	addNative := func(subs []core.SubagentInfo) {
+		for _, sub := range subs {
+			out = append(out, dockItem{Kind: dockItemSubagent, Key: nativeDockKey(sub), Subagent: sub})
 		}
-		out = append(out, dockItem{
-			Kind:     dockItemSubagent,
-			Key:      key,
-			Subagent: s,
-		})
 	}
+	addNative(runningSubs)
 	for _, ch := range runningChildren {
 		out = append(out, dockItem{
 			Kind:      dockItemChildTask,
@@ -132,12 +131,34 @@ func dockInspectItemsWithChildren(snap manager.TaskSnapshot, children []manager.
 			ChildTask: ch,
 		})
 	}
+	addNative(otherSubs)
+	for _, ch := range children {
+		if ch.Task.State != core.StateRunning && ch.Task.State != core.StateNeedsInput {
+			out = append(out, dockItem{Kind: dockItemChildTask, Key: "child:" + ch.Task.ID, ChildTask: ch})
+		}
+	}
 	return out
+}
+
+func nativeDockKey(sub core.SubagentInfo) string {
+	if sub.ID != "" {
+		return "sub:" + sub.ID
+	}
+	return "sub:" + sub.Role
+}
+
+func nativeAgentTitle(sub core.SubagentInfo) string {
+	for _, label := range []string{sub.Role, sub.Type, sub.ID} {
+		if title := hqOneLine(label); title != "" {
+			return title
+		}
+	}
+	return "Native sub-agent"
 }
 
 func (m *Model) jumpToTask(taskID string) tea.Cmd {
 	m.mode = modeChat
-	m.sidebarFocused = false
+	m.blurHQSide()
 	if taskID == "" || taskID == m.activeTaskID {
 		return nil
 	}
@@ -177,7 +198,7 @@ func (m *Model) openDockInspect(snap manager.TaskSnapshot, cursor int) tea.Cmd {
 	}
 	m.prevMode = modeChat
 	m.mode = modeDockInspect
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.dockCursor = cursor
 	m.dockScroll = 0
 	m.dockExpanded = true
@@ -438,6 +459,8 @@ func (m *Model) updateDockInspect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m.requestQuit("Ctrl+C")
+	case "ctrl+p":
+		return m, m.returnToCatalog()
 	case "esc", "q":
 		m.mode = modeChat
 		return m, nil

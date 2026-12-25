@@ -40,13 +40,11 @@ func (m *Model) clearHQ(root string) {
 		m.setErrorToast("Main thread unavailable")
 		return
 	}
-	var workers []manager.TaskSnapshot
-	for _, it := range m.hqItems(root) {
-		if !it.isHQ && it.canClear() {
-			workers = append(workers, it.snap)
-		}
-	}
-	hidden, err := hq.Clear(m.mgr, snap, workers, m.hqCleared)
+	workers := hq.ChildWorkers(root, m.mgr.SortedSnapshots(), nil)
+	// Use the thread history store for reversible clears. The full backend also
+	// implements TopicStore, which would publish these excerpts to linked Topics.
+	store := struct{ hq.Store }{m.mgr}
+	hidden, err := hq.Clear(store, snap, workers, m.hqCleared)
 	if err != nil {
 		m.setErrorToast(hqErrorMessage(err))
 		return
@@ -62,98 +60,101 @@ func (m *Model) clearHQ(root string) {
 		m.hqCleared[id] = at
 	}
 	m.resetHQViewport()
-	m.setToast("View cleared · /hq history to search · /hq restore to undo")
+	m.setToast("View cleared · /topics history to search · /restore to undo")
 }
 
 func (m *Model) resetHQViewport() {
 	m.tlCache = timelineRenderCache{}
 	m.scrollFromBottom, m.hqSideScroll = 0, 0
 	m.scrollAnchorTaskID = ""
-	m.hqSelectionKey = hqSessionKey(m.activeHQRootID(), m.activeTaskID)
+	m.hqSelectionKey = hqSessionKey(m.activeThreadRootID(), m.activeTaskID)
 }
 
-func (m *Model) forgetHQCleared(root string) {
+func (m *Model) threadClearedIDs(root string) []string {
+	snaps := m.mgr.SortedSnapshots()
+	parents := manager.SubagentParents(snaps)
+	var ids []string
 	for id := range m.hqCleared {
-		if m.hqRootID(id) == root {
+		if hq.ThreadRoot(id, snaps, parents) == root {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (m *Model) threadViewCommand(snap manager.TaskSnapshot, action, arg string) tea.Cmd {
+	root := m.threadRootID(snap.Task.ID)
+	if action == "restore" {
+		if arg != "" {
+			m.setToast("Usage · /restore")
+			return nil
+		}
+		for _, id := range m.threadClearedIDs(root) {
 			delete(m.hqCleared, id)
 		}
-	}
-}
-
-func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
-	root := m.hqRootID(s.Task.ID)
-	if s.Task.ID == m.activeTaskID {
-		root = m.activeHQRootID()
-	}
-	action, query, _ := strings.Cut(strings.TrimSpace(args), " ")
-	query = strings.TrimSpace(query)
-	if m.onRemoteHost() {
-		m.setErrorToast("Open Topics & sub-agents on a local project")
-		return nil
-	}
-	switch action {
-	case "":
-		if root != "" && root != s.Task.ID {
-			return m.jumpToHQTask(root)
-		}
-		if root == "" {
-			if !m.promoteHQ(s.Task.ID) {
-				return nil
-			}
-			m.setToast("Topics & sub-agents enabled")
-		}
-		m.selectHQTab(hqTabHQ)
-		return nil
-	case "new":
-		id, err := m.mgr.CreateHQ(s.Task.Cwd, query)
-		if err != nil {
-			m.setErrorToast(hqErrorMessage(err))
-			return nil
-		}
-		m.indexHQSessions(m.mgr.SortedSnapshots())
-		return m.jumpToHQTask(id)
-	}
-	if action == "clear" && (root == "" || root != s.Task.ID || (query != "" && query != "--fresh")) {
-		m.setToast("Use /hq clear or /hq clear --fresh from Main")
-		return nil
-	}
-	if root == "" {
-		m.setToast("Enable Topics & sub-agents with /hq first")
-		return nil
-	}
-	switch action {
-	case "history":
-		m.openHQHistory(root, query)
-	case "clear":
-		if query == "" {
-			m.clearHQ(root)
-			return nil
-		}
-		newRootID, err := m.mgr.ClearHQFresh(root, m.hqCleared)
-		if err != nil {
-			m.setErrorToast(hqErrorMessage(err))
-			return nil
-		}
-		m.forgetHQCleared(root)
-		m.indexHQSessions(m.mgr.SortedSnapshots())
-		if m.hqRoots == nil {
-			m.hqRoots = make(map[string]string)
-		}
-		m.hqRoots[newRootID] = newRootID
-		cmd := m.jumpToHQTask(newRootID)
-		m.resetHQViewport()
-		m.setToast("Fresh thread ready · Topic index loaded · /hq history to search")
-		return cmd
-	case "restore":
-		if query != "" || root != s.Task.ID {
-			m.setToast("Use /hq restore from Main")
-			return nil
-		}
-		m.forgetHQCleared(root)
 		m.resetHQViewport()
 		m.setToast("View restored")
+		return nil
+	}
+	if snap.Task.ParentTaskID != "" || root != snap.Task.ID || (arg != "" && arg != "--fresh") {
+		m.setToast("Use /clear or /clear --fresh from Main")
+		return nil
+	}
+	if arg == "" {
+		m.clearHQ(root)
+		return nil
+	}
+	cleared := m.threadClearedIDs(root)
+	id, err := m.mgr.ClearHQFresh(root, m.hqCleared)
+	if err != nil {
+		m.setErrorToast(hqErrorMessage(err))
+		return nil
+	}
+	for _, clearedID := range cleared {
+		delete(m.hqCleared, clearedID)
+	}
+	cmd := m.jumpToThreadTask(id)
+	m.resetHQViewport()
+	m.setToast("Fresh thread ready · /topics history to search")
+	return cmd
+}
+
+func (m *Model) topicsCommand(snap manager.TaskSnapshot, args string) tea.Cmd {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		m.selectHQTab(hqTabTopics)
+		return nil
+	}
+	action, arg := fields[0], strings.Join(fields[1:], " ")
+	switch action {
+	case "history":
+		m.openHQHistory(m.threadRootID(snap.Task.ID), arg)
+	case "add":
+		if len(fields) < 2 || core.NormalizeHQTopicSlug(fields[1]) == "" {
+			m.setToast("Usage · /topics add <slug> [title]")
+			return nil
+		}
+		active := core.HQTopicActive
+		project := snap.ProjectRoot
+		if project == "" {
+			project = hq.ProjectRoot(snap.Task.Cwd)
+		}
+		patch := core.HQTopicPatch{ProjectRoot: project, Slug: fields[1], Status: &active, LinkTaskIDs: []string{snap.Task.ID}}
+		if len(fields) > 2 {
+			title := strings.Join(fields[2:], " ")
+			patch.Title = &title
+		}
+		topic, err := m.mgr.UpsertHQTopic(patch)
+		if err != nil {
+			m.setErrorToast(hqErrorMessage(err))
+			return nil
+		}
+		m.selectHQTab(hqTabTopics)
+		m.hqSelectionKey = "topic:" + topic.Slug
+	case "clear", "restore":
+		return m.threadViewCommand(snap, action, arg)
 	default:
-		m.setToast("Use /hq new, /hq clear [--fresh], /hq history [text] or /hq restore")
+		m.setToast("Usage · /topics [history [query] | add <slug> [title]]")
 	}
 	return nil
 }
@@ -169,7 +170,11 @@ func (m *Model) openHQHistory(root, query string) {
 	for _, record := range records {
 		lineageTasks[record.ID] = true
 	}
-	m.hqSearch = hqSearch{rootID: root, lineageTasks: lineageTasks, project: hq.ProjectRoot(snap.Task.Cwd), query: []rune(query), records: records}
+	project := snap.ProjectRoot
+	if project == "" {
+		project = hq.ProjectRoot(snap.Task.Cwd)
+	}
+	m.hqSearch = hqSearch{rootID: root, lineageTasks: lineageTasks, project: project, query: []rune(query), records: records}
 	m.refreshHQHistory()
 	m.blurHQSide()
 	m.toast = ""
@@ -222,7 +227,6 @@ func (m *Model) refreshHQHistory() {
 		if summary == "" {
 			summary, request = request, ""
 		}
-		r.Name = hqDisplayName(r.Name, h.project)
 		if !seen[outcome{r.ID, summary, request}] {
 			h.hits = append(h.hits, hqHistoryMatch{legacy: &r})
 		}
@@ -258,12 +262,12 @@ func (m *Model) updateHQHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // The project shares its topic ledger. Standalone clear records belong to
-// the HQ lineage that saved them.
+// the thread that saved them.
 func (m *Model) hqHistoryLineage(entries []core.HQTopicEntry) []core.HQTopicEntry {
 	var visible []core.HQTopicEntry
 	for _, entry := range entries {
 		if entry.TopicSlug == "" && entry.TaskID != "" && (entry.Kind == "clear" || entry.Kind == "worker") {
-			if !m.hqSearch.lineageTasks[entry.TaskID] && m.hqRootID(entry.TaskID) != m.hqSearch.rootID {
+			if !m.hqSearch.lineageTasks[entry.TaskID] && m.threadRootID(entry.TaskID) != m.hqSearch.rootID {
 				continue
 			}
 		}
@@ -331,7 +335,7 @@ func (m *Model) openHQHistoryMatch(hit hqHistoryMatch) tea.Cmd {
 		return nil
 	}
 	delete(m.hqCleared, id)
-	cmd := m.jumpToHQTask(id)
+	cmd := m.jumpToThreadTask(id)
 	m.resetHQViewport()
 	return cmd
 }
@@ -340,7 +344,7 @@ func (hit hqHistoryMatch) label() (title, summary string, at time.Time) {
 	switch {
 	case hit.entry != nil:
 		e := hit.entry
-		title = hqDisplayName(e.Actor, e.ProjectRoot)
+		title = e.Actor
 		if hit.topic != nil {
 			title = hit.topic.Slug
 		} else if title == "" {
@@ -440,7 +444,7 @@ func (m *Model) hqHistoryDetail(hit hqHistoryMatch, width int) []string {
 	addEntry := func(entry core.HQTopicEntry) {
 		label := entry.Kind
 		if entry.Actor != "" {
-			label = hqDisplayName(entry.Actor, entry.ProjectRoot) + " · " + label
+			label = entry.Actor + " · " + label
 		}
 		if !entry.CreatedAt.IsZero() {
 			label += " · " + entry.CreatedAt.Local().Format("Jan 02 15:04")
@@ -492,13 +496,13 @@ func (m *Model) hqHistoryDetail(hit hqHistoryMatch, width int) []string {
 
 func (m *Model) visibleHQTimeline(snap manager.TaskSnapshot) manager.TaskSnapshot {
 	// Hide only the rendered prefix. /find still searches the full session.
-	if cutoff, ok := m.hqCleared[snap.Task.ID]; ok && m.hqRootID(snap.Task.ID) == snap.Task.ID {
+	if cutoff, ok := m.hqCleared[snap.Task.ID]; ok && snap.Task.ParentTaskID == "" {
 		for len(snap.Timeline) > 0 && !snap.Timeline[0].Timestamp.After(cutoff) {
 			snap.Timeline = snap.Timeline[1:]
 		}
 		snap.HasOlderHistory = false
 		if len(snap.Timeline) == 0 && snap.Task.State == core.StateIdle {
-			snap.Timeline = []manager.TimelineItem{{Kind: "system", Text: "View cleared · /hq history to search · /hq restore to show earlier work", Timestamp: cutoff}}
+			snap.Timeline = []manager.TimelineItem{{Kind: "system", Text: "View cleared · /topics history to search · /restore to show earlier work", Timestamp: cutoff}}
 		}
 	}
 	return snap

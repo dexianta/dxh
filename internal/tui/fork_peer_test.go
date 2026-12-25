@@ -496,12 +496,9 @@ func TestPeerViewSwapAndCtrlCReturn(t *testing.T) {
 		case "left":
 			m.scrollFromBottom = 5
 			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-			if m.mode != modeChat || m.scrollFromBottom != 0 {
-				t.Fatal("first Left while scrolled up should return to the live end")
-			}
-			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 		case "typed":
 			typeUnifiedKeys(m, "<-")
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		case "pasted":
 			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("<-"), Paste: true})
 			if m.mode != modeChat {

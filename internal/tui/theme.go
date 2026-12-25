@@ -264,7 +264,7 @@ func (m *Model) openThemePanel(rawArgs string) {
 	if m.mode == modeChat || m.mode == modeCatalog {
 		m.prevMode = m.mode
 	}
-	m.sidebarFocused = false
+	m.blurHQSide()
 	m.themePrevID = activeThemeID
 	m.themeCursor = themeIndexByID(activeThemeID)
 	m.mode = modeTheme

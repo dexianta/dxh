@@ -166,12 +166,6 @@ type catalogEntry struct {
 	ParentName    string // the session that started it
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
 
-	// Set for an HQ-managed session (HQ or one of its delegated workers).
-	HQRootID                    string
-	IsHQRoot                    bool
-	HQRootName                  string
-	HQAgents, HQBlocked, HQLive int
-
 	// Set when backed by (or linked to) a native harness session
 	NativeID    string
 	NativeTitle string
@@ -192,12 +186,6 @@ type catalogEntry struct {
 // isToggleRow reports whether e is one of the Catalog's expand/collapse rows rather than a session.
 func (e catalogEntry) isToggleRow() bool {
 	return e.LoadMoreOlder != 0 || e.SubagentsMore != 0
-}
-
-type sidebarHitRow struct {
-	yStart int
-	yEnd   int
-	taskID string
 }
 
 type notesFloatHitRow struct {
@@ -223,13 +211,6 @@ type questionOptHit struct {
 	yStart int
 	yEnd   int
 }
-
-type sidebarSection int
-
-const (
-	sidebarSessions sidebarSection = iota
-	sidebarNotes
-)
 
 // Model is the root Bubble Tea model for dxh.
 type Model struct {
@@ -269,41 +250,31 @@ type Model struct {
 	scrollHasNewContent bool
 	sessionScrolls      map[string]scrollState
 	showSidebar         bool
-	sidebarFocused      bool // true when keyboard focus is on the unified top-right floating window
-	sidebarSection      sidebarSection
-	sidebarRows         []sidebarHitRow    // maps Y screen row -> taskID for mouse clicks
-	sidebarX            int                // left X column of unified top-right floating window
-	sidebarEndX         int                // right X column (inclusive)
-	sidebarTopY         int                // top Y row
-	sidebarEndY         int                // bottom Y row (inclusive)
-	notesFloatCursor    int                // selected index inside Parked & Notes section of floating window
 	notesFloatRows      []notesFloatHitRow // maps Y screen row -> parkedID for mouse clicks
 
-	hqCleared                    map[string]time.Time
-	hqSearch                     hqSearch
-	hqSelectionKey               string
-	hqVisitTaskID                string // a separately started session opened from HQ
-	hqVisitRootID                string
-	hqRoots                      map[string]string // task ID -> HQ ID
-	hqSideFocused                bool              // true when keyboard focus is on the Topics/Sub-agents or Notes box
-	hqSideTab                    hqSideTab
-	hqTabY                       int
-	hqTabStart, hqTabEnd         [2]int
-	hqNotesCursor, hqNotesScroll int
-	hqSideCursor                 int        // cursor index in the HQ side nodes
-	hqSideScroll                 int        // scroll offset in the HQ side list
-	hqSideX                      int        // left X of the floating Topics/Sub-agents box
-	hqSideEndX                   int        // right X (inclusive); < hqSideX when hidden
-	hqSideTopY                   int        // top Y row of the floating box
-	hqSideEndY                   int        // bottom Y row (inclusive)
-	hqDetailRect                 warpRect   // bounds of the left-adjacent detail card
-	hqSideRows                   []hqHitRow // mouse hitboxes for HQ side nodes
-	hqHoverKey                   string     // right-pane row key currently under the mouse pointer
-	hqBadgeX                     int        // top-divider hitbox for opening the floating box
-	hqBadgeEndX                  int
-	hqBadgeY                     int
-	hqCatalogPillX               int // row-0 hitbox in HQ header for switching to Catalog
-	hqCatalogPillEndX            int
+	hqCleared                       map[string]time.Time
+	hqSearch                        hqSearch
+	hqSelectionKey                  string
+	hqShowTabs                      bool
+	hqOtherTopicsExpanded           bool
+	hqSideFocused                   bool // true when keyboard focus is on the Topics & Agents or Notes box
+	hqSideTab                       hqSideTab
+	hqTabY                          int
+	hqTabStart, hqTabEnd            [2]int
+	hqNotesCursor, hqNotesScroll    int
+	hqSideCursor                    int        // cursor index in the HQ side nodes
+	hqSideScroll                    int        // scroll offset in the HQ side list
+	hqSideX                         int        // left X of the floating Topics & Agents box
+	hqSideEndX                      int        // right X (inclusive); < hqSideX when hidden
+	hqSideTopY                      int        // top Y row of the floating box
+	hqSideEndY                      int        // bottom Y row (inclusive)
+	hqDetailRect                    warpRect   // bounds of the left-adjacent detail card
+	hqSideRows                      []hqHitRow // mouse hitboxes for HQ side nodes
+	hqHoverKey                      string     // right-pane row key currently under the mouse pointer
+	hqBadgeX                        int        // top-divider hitbox for opening the floating box
+	hqBadgeEndX                     int
+	chatBackLinkX, chatBackLinkEndX int
+	hqBadgeY                        int
 
 	tipIdx           int  // active random tip shown below the top-right floating window
 	tipTicks         int  // tick counter for gentle automatic tip rotation
@@ -576,11 +547,10 @@ type Model struct {
 	modelEffortIdx int
 
 	// Kill / delete confirmation state
-	killTaskID        string
-	killParkedID      string
-	killTaskName      string
-	killReturnParked  bool
-	killReturnSidebar bool
+	killTaskID       string
+	killParkedID     string
+	killTaskName     string
+	killReturnParked bool
 
 	// Floating delete confirmation popover anchored right beside the top-right Notes box
 	noteDelConfirmID    string
@@ -801,7 +771,7 @@ func NewModel(mgr backend.Backend) *Model {
 		olderHistoryBannerY: -1,
 	}
 	if snaps := mgr.SortedSnapshots(); len(snaps) > 0 {
-		m.indexHQSessions(snaps)
+
 		m.activeTaskID = snaps[0].Task.ID
 	}
 	m.tipsOff = mgr.Setting(tipsSettingKey) == "off"
@@ -1789,7 +1759,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case manager.UpdateSettings, "tasks", "subagent_gc":
 			if !m.onRemoteHost() {
-				m.indexHQSessions(m.mgr.SortedSnapshots())
+
 			}
 		case manager.UpdateRemote:
 			m.refreshRemote()
@@ -1807,7 +1777,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.onRemoteHost() {
 				if _, cut := m.cutOff(); !cut {
 					_ = m.afterReconnect()
-					m.indexHQSessions(m.mgr.SortedSnapshots())
+
 				}
 			}
 			return m, waitForManagerUpdate(m.local().Updates())
@@ -2083,7 +2053,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.pixelCanvasHit(msg.X, msg.Y) {
-			m.sidebarFocused = false
+			m.blurHQSide()
 			m.cyclePixelScene()
 			return m, nil
 		}
@@ -2163,62 +2133,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if handled, cmd := m.handleHQMouse(msg); handled {
 				return m, cmd
 			}
-			// Clicking inside/outside the floating Notes delete confirmation popover beside the Notes box.
-			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.noteDelConfirmID != "" {
-				if m.noteDelYesY >= 0 && msg.Y == m.noteDelYesY && msg.X >= m.noteDelYesXStart && msg.X <= m.noteDelYesXEnd {
-					m.confirmNoteFloatDelete()
-					return m, nil
-				}
-				if m.noteDelNoY >= 0 && msg.Y == m.noteDelNoY && msg.X >= m.noteDelNoXStart && msg.X <= m.noteDelNoXEnd {
-					m.cancelNoteFloatDelete()
-					return m, nil
-				}
-				if m.noteDelPopEndY >= m.noteDelPopTopY && msg.X >= m.noteDelPopX && msg.X <= m.noteDelPopEndX && msg.Y >= m.noteDelPopTopY && msg.Y <= m.noteDelPopEndY {
-					return m, nil
-				}
-				m.cancelNoteFloatDelete()
-				return m, nil
-			}
-			// Clicking outside the floating window returns focus to the composer.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-				if m.sidebarActive() && msg.X >= m.sidebarX && msg.X <= m.sidebarEndX && msg.Y >= m.sidebarTopY && msg.Y <= m.sidebarEndY {
-					if m.inSessionChat() && m.sessionsBoxCollapsed() {
-						m.sidebarFocused = true
-						m.sidebarSection = sidebarNotes
-						return m, nil
-					}
-					for _, hit := range m.notesFloatRows {
-						if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-							if hit.delY >= 0 && msg.Y == hit.delY && msg.X >= hit.delXStart && msg.X <= hit.delXEnd {
-								if item, ok := m.mgr.GetParked(hit.parkedID); ok {
-									m.notesFloatCursor = hit.idx
-									m.startNoteFloatDeleteConfirm(item)
-									return m, nil
-								}
-							}
-							if m.inSessionChat() {
-								m.sidebarFocused = true
-								m.sidebarSection = sidebarNotes
-							}
-							m.notesFloatCursor = hit.idx
-							return m, nil
-						}
-					}
-					if m.inSessionChat() {
-						m.sidebarFocused = true
-						m.sidebarSection = sidebarNotes
-					}
-					return m, nil
-				}
 				if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && msg.X >= m.tipX && msg.X <= m.tipEndX && msg.Y >= m.tipTopY && msg.Y <= m.tipEndY {
-					if m.sidebarFocused {
-						m.sidebarFocused = false
-					}
 					m.nextRandomTip()
 					return m, nil
-				}
-				if m.sidebarFocused {
-					m.sidebarFocused = false
 				}
 				// Click directly on a row inside the expanded dock inspector drawer.
 				if m.mode == modeDockInspect && len(m.dockPanelRowHits) > 0 {
@@ -2628,19 +2546,16 @@ func (m *Model) catalogEntries() []catalogEntry {
 	}
 	var all []catalogEntry
 	subagentParent := manager.SubagentParents(snaps)
-	type hqRollup struct{ agents, blocked, live int }
-	hqCounts := make(map[string]hqRollup)
-	m.indexHQParents(snaps, subagentParent)
 
 	for _, s := range snaps {
-		if checkLocalScratch && m.hqRootID(s.Task.ID) == "" && expiredCatalogScratch(s.Task.Cwd) {
+		if checkLocalScratch && expiredCatalogScratch(s.Task.Cwd) {
 			continue
 		}
 		ts := s.LastMessageAt
 		if ts.IsZero() {
 			ts = s.Task.UpdatedAt
 		}
-		title := m.hqTitle(s.Task)
+		title := s.Task.Name
 		nativeTitle := ""
 		modelName := s.Task.Model
 		effortName := s.Task.Effort
@@ -2717,15 +2632,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if p, ok := subagentParent[s.Task.ID]; ok {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.Name, p.RootCwd
 		}
-		if hqRoot := m.hqRootID(s.Task.ID); hqRoot != "" {
-			e.HQRootID = hqRoot
-			e.IsHQRoot = hqRoot == s.Task.ID
-			if e.IsHQRoot {
-				e.ParentTaskID, e.ParentName, e.ParentRootCwd = "", "", ""
-			} else {
-				e.HQRootName = hqDisplayName(subagentParent[s.Task.ID].RootName, e.ParentRootCwd)
-			}
-		}
+
 		if m.scopeDir != "" {
 			scopeCwd := e.Cwd
 			if e.ParentRootCwd != "" {
@@ -2736,9 +2643,6 @@ func (m *Model) catalogEntries() []catalogEntry {
 			}
 		}
 		classifyInbox(&e)
-		if e.HQRootID != "" && s.IsEmpty() {
-			e.Unread = false
-		}
 		if !e.Working && e.Status != core.StateNeedsInput {
 			var stopped bool
 			if bulk {
@@ -2761,27 +2665,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 				e.Summary = "⏸ Work stopped by restart · /reload"
 			}
 		}
-		if e.HQRootID != "" && !e.IsHQRoot {
-			if e.Status == core.StateError {
-				e.Failed, e.YourTurn = true, true
-			}
-			counts := hqCounts[e.HQRootID]
-			counts.agents++
-			if e.YourTurn {
-				counts.blocked++
-			} else if e.Working {
-				counts.live++
-			}
-			hqCounts[e.HQRootID] = counts
-		}
 		all = append(all, e)
-	}
-
-	for i := range all {
-		if all[i].IsHQRoot {
-			counts := hqCounts[all[i].TaskID]
-			all[i].HQAgents, all[i].HQBlocked, all[i].HQLive = counts.agents, counts.blocked, counts.live
-		}
 	}
 
 	for _, ds := range sessions {
@@ -2862,9 +2746,6 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 			(m.catalogFilterH != "" && e.Harness != m.catalogFilterH) {
 			continue
 		}
-		if e.HQRootID != "" && !e.IsHQRoot && !e.YourTurn && q == "" {
-			continue
-		}
 		harnessFiltered = append(harnessFiltered, e)
 		if q != "" {
 			hay := strings.ToLower(e.Title + " " + e.NativeTitle + " " + e.Cwd + " " + e.Host.Name + " " + string(e.Harness) + " " + string(e.Status) + " " + e.NativeID + " " + e.Activity + " " + e.Summary)
@@ -2878,7 +2759,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	// Hide idle sessions untouched for >3 days by default (unless searching or user toggled Load more).
 	now := time.Now()
 	isStale := func(e catalogEntry) bool {
-		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned || e.HostOffline || e.IsHQRoot {
+		if e.Parked != nil || e.YourTurn || e.Working || e.Pinned || e.HostOffline {
 			return false
 		}
 		if e.TaskID != "" && e.TaskID == m.activeTaskID {
@@ -2980,7 +2861,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 				if e.Parked != nil {
 					continue
 				}
-				if isArchived(e) && e.Status != core.StateNeedsInput && !(e.HQRootID != "" && e.YourTurn) {
+				if isArchived(e) && e.Status != core.StateNeedsInput {
 					continue
 				}
 				if isStale(e) {
@@ -3340,11 +3221,9 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.mode = modeCatalog
 	m.catalogHostPicker = false
 	m.catalogAsking = false
-	m.sidebarFocused = false
-	m.sidebarSection = sidebarSessions
 	m.blurHQSide()
-	hqRootID := m.activeHQRootID()
-	m.hqVisitTaskID, m.hqVisitRootID = "", ""
+	m.blurHQSide()
+	rootID := m.activeThreadRootID()
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
 	var clearSearch tea.Cmd
@@ -3364,9 +3243,9 @@ func (m *Model) openCatalog() tea.Cmd {
 			break
 		}
 	}
-	if !found && hqRootID != "" {
+	if !found && rootID != "" {
 		for i, e := range flat {
-			if e.TaskID == hqRootID {
+			if e.TaskID == rootID {
 				m.catalogCursor = i
 				break
 			}
@@ -3569,8 +3448,7 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 
 			switch msg.String() {
-			case "Q":
-				return m, m.openHQFromCatalog(nil)
+
 			case "ctrl+c":
 				return m.requestQuit("Ctrl+C")
 			case "left", "shift+tab", "[":
@@ -3732,9 +3610,6 @@ func (m *Model) updateCatalog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "M":
 		m.openCatalogHostPickerExplicit()
 		return m, nil
-
-	case "Q":
-		return m, m.openHQFromCatalog(flat)
 
 	case "up", "k":
 		if m.catalogCursor > 0 {
@@ -4232,20 +4107,6 @@ func (m *Model) importEntryCmd(e catalogEntry, openRename bool) tea.Cmd {
 
 // --- Chat mode ---
 
-// chatCardVisible reports whether a /peer, /btw, or shell card is open (Esc closes it first).
-func (m *Model) chatCardVisible() bool {
-	if m.peerCard != nil && m.peerCard.Visible {
-		return true
-	}
-	if st := m.activeShell(); st != nil && st.Visible {
-		return true
-	}
-	if st := m.activeBtw(); st != nil && st.Visible {
-		return true
-	}
-	return false
-}
-
 func (m *Model) chatSlashCommands() []slashCommand {
 	if !m.onRemoteHost() {
 		return slashCommands
@@ -4282,8 +4143,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+p" {
 		return m, m.returnToCatalog()
 	}
-	if key == "alt+0" && m.inHQChat() {
-		return m, m.returnToHQ()
+	if key == "alt+0" && m.inChildWorker() {
+		return m, m.returnToMain()
 	}
 
 	// A focused !cmd card takes every key, as a terminal would (Esc hands them back).
@@ -4291,22 +4152,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// If keyboard focus is currently on the HQ side list, handle its navigation.
 	if m.hqSideFocused {
-		if !m.inHQChat() {
-			m.blurHQSide()
-		} else {
-			return m.updateHQSideFocus(msg)
-		}
-	}
-
-	// If keyboard focus is currently in the unified top-right floating window, handle its navigation.
-	if m.sidebarFocused {
-		if !m.sidebarActive() {
-			m.sidebarFocused = false
-		} else {
-			return m.updateSidebarFocus(msg)
-		}
+		return m.updateSidebarFocus(msg)
 	}
 
 	if handled, cmd := m.composerKey(msg, snap.Task.Cwd); handled {
@@ -4324,7 +4171,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if key == "alt+a" || key == "ctrl+]" || (key == "å" && len(m.inputRunes) == 0) {
 		if id := m.nextHQBlocker(); id != "" {
-			return m, m.jumpToHQTask(id)
+			return m, m.jumpToThreadTask(id)
 		}
 		if !m.jumpToNeedsInput() {
 			m.setToast("No sessions waiting for input")
@@ -4344,25 +4191,22 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key == "alt+up" || key == "alt+k" {
-		if m.inHQChat() {
-			return m, m.cycleHQSession(-1)
+		if m.inChildWorker() {
+			return m, m.cycleThreadSessions(-1)
 		}
 		m.cycleActiveSession(-1)
 		return m, nil
 	}
 	if key == "alt+down" || key == "alt+j" {
-		if m.inHQChat() {
-			return m, m.cycleHQSession(1)
+		if m.inChildWorker() {
+			return m, m.cycleThreadSessions(1)
 		}
 		m.cycleActiveSession(1)
 		return m, nil
 	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
-		if m.inHQChat() {
-			if node, ok := hqNumberedAgent(m.hqSideNodes(m.activeHQRootID()), int(key[4]-'0')); ok {
-				return m, m.jumpToHQTask(node.session.snap.Task.ID)
-			}
-			return m, nil
+		if node, ok := hqNumberedAgent(m.hqSideNodes(m.activeThreadRootID()), int(key[4]-'0')); ok {
+			return m, m.jumpToThreadTask(node.session.snap.Task.ID)
 		}
 		idx := int(key[4] - '1')
 		ordered := m.orderedSidebarSnapshots()
@@ -4530,10 +4374,11 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if (key == "tab" || key == "shift+tab") && len(m.inputRunes) == 0 &&
-		snap.PendingInput == nil && m.inHQChat() {
-		m.switchHQTab()
-		return m, nil
+	if (key == "tab" || key == "shift+tab") && len(m.inputRunes) == 0 && snap.PendingInput == nil {
+		if m.prepareChatSide(snap) {
+			m.switchHQTab()
+			return m, nil
+		}
 	}
 
 	if handled, cmd := m.chatNavigationKey(key); handled {
@@ -4567,10 +4412,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			st.Visible = false
 			return m, nil
 		}
-		if m.inHQWorker() {
-			return m, m.returnToHQ()
-		}
-		return m, m.returnToCatalog()
+		return m, m.stepBackFromChat()
 	}
 	if key == "ctrl+up" {
 		if m.peerCard != nil && m.peerCard.Visible && !m.peerCard.Loading {
@@ -4711,7 +4553,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.onRemoteHost() && len(atts) > 0 {
 				return m, m.sendRemoteAttachmentsCmd(remoteSendPromptNow, m.activeTaskID, txt, atts, "")
 			}
-			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts); err != nil {
+			if err := m.mgr.SendPromptNowWithAttachments(m.activeTaskID, txt, atts); err != nil {
 				m.setErrorToast("Error: " + err.Error())
 				return m, nil
 			}
@@ -4860,9 +4702,9 @@ func (m *Model) sendPromptText(snap manager.TaskSnapshot, txt string, atts []cor
 
 	var sendErr error
 	if force {
-		sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts)
+		sendErr = m.mgr.SendPromptForceWithAttachments(m.activeTaskID, txt, atts)
 	} else {
-		sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, m.hqPrompt(snap, txt), atts)
+		sendErr = m.mgr.SendPromptWithAttachments(m.activeTaskID, txt, atts)
 	}
 	if errors.Is(sendErr, manager.ErrExternalSessionActive) {
 		m.inputRunes = []rune(txt)
@@ -4935,10 +4777,8 @@ func (m *Model) startNoteFloatDeleteConfirm(item core.ParkedItem) {
 	if item.ID == "" {
 		return
 	}
-	if !m.hqNotesFocused() {
-		m.sidebarFocused = true
-		m.sidebarSection = sidebarNotes
-	}
+	m.hqSideTab = hqTabNotes
+	m.focusHQSide()
 	m.noteDelConfirmID = item.ID
 	m.noteDelConfirmTitle = item.Title
 	m.noteDelConfirmKind = item.Kind
@@ -4967,11 +4807,8 @@ func (m *Model) confirmNoteFloatDelete() {
 	} else {
 		m.setToast("Removed parked discussion " + title)
 	}
-	if m.hqNotesFocused() || len(m.mgr.ListParked()) == 0 {
-		m.sidebarFocused = false
-	} else {
-		m.sidebarFocused = true
-		m.sidebarSection = sidebarNotes
+	if !m.hqShowTabs && len(m.hqProjectNotes(m.activeTaskCwd())) == 0 {
+		m.blurHQSide()
 	}
 }
 
@@ -4985,32 +4822,6 @@ func (m *Model) updateNoteDeleteConfirm(key string) (tea.Model, tea.Cmd) {
 		m.cancelNoteFloatDelete()
 	}
 	return m, nil
-}
-
-// updateSidebarFocus handles keyboard navigation when focus is on the top-right floating Notes window.
-func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	m.sidebarSection = sidebarNotes
-
-	key := msg.String()
-	if m.noteDelConfirmID != "" {
-		return m.updateNoteDeleteConfirm(key)
-	}
-
-	switch key {
-	case "ctrl+c":
-		return m.onChatCtrlCIdle()
-
-	case "left", "h", "esc", "tab", "shift+tab":
-		m.sidebarFocused = false
-		return m, nil
-
-	case "ctrl+\\", "q":
-		m.sidebarFocused = false
-		m.showSidebar = false
-		return m, nil
-	}
-
-	return m.updateSidebarNotesFocus(msg)
 }
 
 func isBuiltinSlashCommand(name string) bool {
@@ -5089,8 +4900,18 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.activeTaskID, m.activeHost.Name))
 		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
-	case "hq", "topics", "agents":
-		return m, m.hqCommand(snap, args)
+	case "hq", "topics":
+		return m, m.topicsCommand(snap, args)
+	case "agents":
+		if strings.TrimSpace(args) != "" {
+			m.setToast("Usage · /agents")
+			return m, nil
+		}
+		if m.inChildWorker() {
+			return m, m.returnToMain()
+		}
+		m.selectHQTab(hqTabTopics)
+		return m, nil
 	case "sessions", "catalog":
 		return m, m.returnToCatalog()
 
@@ -5489,23 +5310,8 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		return m.executeReloadCommand(args)
 
-	case "clear":
-		if strings.TrimSpace(args) != "" {
-			m.setToast("Usage: /clear")
-			return m, nil
-		}
-		if m.inHQChat() {
-			return m, m.hqCommand(snap, "clear")
-		}
-		task, err := m.mgr.CreateFreshTask(snap.Task.ID)
-		if err != nil {
-			m.setErrorToast("Clear error: " + err.Error())
-			return m, nil
-		}
-		m.setActiveTask(task.ID)
-		m.scrollFromBottom = 0
-		m.setToast("Fresh conversation · previous session is in Catalog")
-		return m, nil
+	case "clear", "restore":
+		return m, m.threadViewCommand(snap, name, strings.TrimSpace(args))
 
 	case "compact":
 		if err := m.mgr.CompactTask(m.activeTaskID, args); err != nil {
@@ -6622,17 +6428,14 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.killParkedID = ""
 			retParked := m.killReturnParked
-			retSidebar := m.killReturnSidebar
+
 			m.killReturnParked = false
-			m.killReturnSidebar = false
+
 			if retParked && m.activeTaskID != "" {
 				m.mode = modeParked
 			} else if m.prevMode == modeChat && m.activeTaskID != "" {
 				m.mode = modeChat
-				if retSidebar && m.sidebarActive() && len(m.mgr.ListParked()) > 0 {
-					m.sidebarFocused = true
-					m.sidebarSection = sidebarNotes
-				}
+
 			} else {
 				m.mode = modeCatalog
 			}
@@ -6668,17 +6471,14 @@ func (m *Model) updateConfirmKill(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "n", "up", "esc":
 		m.killParkedID = ""
 		retParked := m.killReturnParked
-		retSidebar := m.killReturnSidebar
+
 		m.killReturnParked = false
-		m.killReturnSidebar = false
+
 		if retParked && m.activeTaskID != "" {
 			m.mode = modeParked
 		} else if m.prevMode == modeChat && m.activeTaskID != "" {
 			m.mode = modeChat
-			if retSidebar && m.sidebarActive() {
-				m.sidebarFocused = true
-				m.sidebarSection = sidebarNotes
-			}
+
 		} else {
 			m.mode = modeCatalog
 		}
@@ -6741,7 +6541,7 @@ func (m *Model) updateMouseHover(x, y int) {
 		}
 	}
 
-	if m.mode == modeChat && m.inHQChat() {
+	if m.mode == modeChat {
 		wantPointer = m.updateHQMouseHover(x, y) || wantPointer
 	}
 
@@ -6760,22 +6560,6 @@ func (m *Model) updateMouseHover(x, y int) {
 		case modeChat, modeParked:
 			if m.noteDelConfirmID != "" && ((m.noteDelYesY >= 0 && y == m.noteDelYesY && x >= m.noteDelYesXStart && x <= m.noteDelYesXEnd) || (m.noteDelNoY >= 0 && y == m.noteDelNoY && x >= m.noteDelNoXStart && x <= m.noteDelNoXEnd)) {
 				wantPointer = true
-			} else if m.sidebarActive() && x >= m.sidebarX && x <= m.sidebarEndX && y >= m.sidebarTopY && y <= m.sidebarEndY {
-				wantPointer = m.sessionsBoxCollapsed() // the collapsed badge is clickable
-				for _, hit := range m.sidebarRows {
-					if y >= hit.yStart && y <= hit.yEnd {
-						wantPointer = true
-						break
-					}
-				}
-				if !wantPointer {
-					for _, hit := range m.notesFloatRows {
-						if y >= hit.yStart && y <= hit.yEnd {
-							wantPointer = true
-							break
-						}
-					}
-				}
 			} else if m.tipEndY >= m.tipTopY && m.tipEndX >= m.tipX && x >= m.tipX && x <= m.tipEndX && y >= m.tipTopY && y <= m.tipEndY {
 				wantPointer = true
 			} else if m.mode == modeChat {
@@ -7401,10 +7185,6 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 	}
 
-	if e.IsHQRoot {
-		glyph = bg(styleBrand).Render("◈") + sp(1) + glyph
-	}
-
 	hLabel := harnessDisplayName(e.Harness)
 	if rowWidth < 56 {
 		hLabel = string(e.Harness)
@@ -7528,8 +7308,8 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		left += sp(2) + hTag
 	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
-	// A sub-agent or HQ session always gets the detail line: it says whose it is / shows blockers, however narrow the row.
-	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != "" || e.HQRootID != ""
+	// Sub-agent details include the parent session, even on narrow rows.
+	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != ""
 	preview := ""
 	if e.Parked == nil && !showSummary {
 		preview = e.LastUser
@@ -7588,32 +7368,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		} else if sub == "" && e.Unread {
 			sub = "Finished while you were away"
 		}
-		if e.HQRootID != "" {
-			if e.IsHQRoot {
-				var rollup []string
-				if e.HQBlocked > 0 {
-					rollup = append(rollup, fmt.Sprintf("▲%d", e.HQBlocked))
-				}
-				if e.HQLive > 0 {
-					rollup = append(rollup, fmt.Sprintf("%s%d", spin, e.HQLive))
-				}
-				rollup = append(rollup, pluralize(e.HQAgents, "sub-agent", "sub-agents"))
-				if sub != "" {
-					rollup = append(rollup, sub)
-				}
-				sub = strings.Join(rollup, " · ")
-			} else {
-				owner := strings.TrimPrefix(e.HQRootName, "Main · ")
-				if owner == "" {
-					owner = e.ParentName
-				}
-				if owner != "" {
-					sub = strings.TrimSuffix("Sub-agent · "+owner+" · "+sub, " · ")
-				} else {
-					sub = strings.TrimSuffix("Sub-agent · "+sub, " · ")
-				}
-			}
-		} else if e.ParentTaskID != "" {
+		if e.ParentTaskID != "" {
 			sub = strings.TrimSuffix("for "+e.ParentName+" · "+sub, " · ")
 		}
 		if sub != "" {
@@ -7791,10 +7546,6 @@ func (m *Model) orderedSidebarSnapshots() []sidebarItem {
 	return out
 }
 
-func (m *Model) sidebarActive() bool {
-	return m.showSidebar && m.width >= 76 && m.height >= 12
-}
-
 func (m *Model) viewChat() string {
 	m.clearPixelCanvasRect()
 	knownRev := uint64(0)
@@ -7805,261 +7556,12 @@ func (m *Model) viewChat() string {
 	if !ok {
 		return m.viewCatalog()
 	}
-	return m.renderSessionChat(snap)
+	return m.renderChat(snap)
 }
 
-func (m *Model) renderSessionChat(snap manager.TaskSnapshot) string {
-	if m.inHQChat() {
-		return m.renderHQChat(snap)
-	}
-	m.clearHQHitboxes()
+func (m *Model) renderChat(snap manager.TaskSnapshot) string {
 	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-	mainLines := m.renderChatMainPane(snap, m.width, spin)
-
-	const topY = 2
-	overlayLimitY := m.chatComposerTopY - 1
-	if overlayLimitY <= 0 || overlayLimitY > len(mainLines)-4 {
-		overlayLimitY = len(mainLines) - 4
-	}
-	if m.chatProseEndY >= topY && m.chatProseEndY < overlayLimitY {
-		overlayLimitY = m.chatProseEndY
-	}
-
-	floatW := m.floatingBoxWidth()
-	m.tipX, m.tipEndX, m.tipTopY, m.tipEndY = 0, -1, 0, -1
-	m.noteDelPopX, m.noteDelPopEndX, m.noteDelPopTopY, m.noteDelPopEndY = 0, -1, 0, -1
-	m.noteDelYesY, m.noteDelNoY = -1, -1
-	if !m.sidebarActive() || floatW == 0 {
-		m.sidebarRows = nil
-		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-		m.notesFloatRows = nil
-		return strings.Join(mainLines, "\n")
-	}
-
-	// Narrower than sessionsBoxExpandMinWidth the box would cover the prose column, so it
-	// collapses to a badge in the top divider until focused (→ or a click on the badge).
-	if m.sessionsBoxCollapsed() && len(mainLines) > 1 {
-		m.sidebarRows = nil
-		m.notesFloatRows = nil
-		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
-		mainLines[1] = line
-		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
-		if x1 < x0 {
-			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-		}
-		return strings.Join(mainLines, "\n")
-	}
-
-	// Unified top-right floating window (Sessions on top + hairline divider + Parked & Notes below),
-	// anchored below the top divider (topY = 2) and strictly above the bottom composer. It never
-	// covers a pending permission/question box, /btw or shell card: it stays within the prose rows.
-	floatX := max(1, m.width-floatW-1)
-	availOverlay := overlayLimitY - topY + 1
-	maxInner := min(m.height-8, availOverlay-2)
-	if maxInner < 1 && len(mainLines) > 1 {
-		// No room for the box above the prompt/composer (short terminal, pending prompt):
-		// show the badge instead — never nothing, or other sessions' ▲/✗ go unseen — and
-		// give keys back to the composer instead of steering an invisible box.
-		m.sidebarFocused = false
-		m.sidebarRows = nil
-		m.notesFloatRows = nil
-		line, x0, x1 := m.renderSessionsBadgeDivider(snap, m.width, spin)
-		mainLines[1] = line
-		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = x0, x1, 1, 1
-		if x1 < x0 {
-			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-		}
-		return strings.Join(mainLines, "\n")
-	}
-	if maxInner < 1 {
-		m.sidebarRows = nil
-		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-		m.notesFloatRows = nil
-		return strings.Join(mainLines, "\n")
-	}
-
-	// Preserve untouched prose lines so a left-adjacent review popover can compose
-	// cleanly alongside the right floating window without slicing into ANSI escapes.
-	origMainLines := append([]string(nil), mainLines...)
-	rightBoxByY := make(map[int]string, len(mainLines))
-
-	floatLines := m.renderFloatingSidePanel(snap.Task.Cwd, floatW, maxInner, topY, floatX)
-	if len(floatLines) > 0 {
-		m.sidebarX = floatX
-		m.sidebarEndX = floatX + floatW - 1
-		m.sidebarTopY = topY
-		rendered := 0
-		for i, boxLine := range floatLines {
-			y := topY + i
-			if y > overlayLimitY {
-				break
-			}
-			mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
-			rightBoxByY[y] = boxLine
-			rendered++
-		}
-		if rendered > 0 {
-			m.sidebarEndY = topY + rendered - 1
-		} else {
-			m.sidebarRows = nil
-			m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-			m.notesFloatRows = nil
-		}
-	} else {
-		m.sidebarRows = nil
-		m.sidebarX, m.sidebarEndX, m.sidebarTopY, m.sidebarEndY = 0, -1, 0, -1
-		m.notesFloatRows = nil
-	}
-
-	// Render subtle random tip card directly below the top-right floating window (or at topY
-	// when there are no notes) when there is comfortable breathing room above the composer.
-	if m.tipCardAllowed(snap) {
-		tipTopY := topY
-		if m.sidebarEndY >= topY {
-			tipTopY = m.sidebarEndY + 2 // 1 blank breathing row below top-right floating window
-		}
-		tipLimitY := overlayLimitY
-		if m.chatProseEndY > 0 && m.chatProseEndY < tipLimitY {
-			tipLimitY = m.chatProseEndY
-		}
-		tipMaxBottom := tipLimitY - 1 // leave 1 blank row above composer / pending box / /btw
-		tipLines := renderFloatingTipBox(m.currentTip(), floatW)
-		if len(tipLines) > 0 && tipTopY+len(tipLines)-1 <= tipMaxBottom {
-			for i, boxLine := range tipLines {
-				y := tipTopY + i
-				mainLines[y] = overlayRightBox(mainLines[y], floatX, boxLine, m.width)
-				rightBoxByY[y] = boxLine
-			}
-			m.tipX = floatX
-			m.tipEndX = floatX + floatW - 1
-			m.tipTopY = tipTopY
-			m.tipEndY = tipTopY + len(tipLines) - 1
-		}
-	}
-
-	// Floating delete confirmation popover anchored right beside the selected item in the
-	// top-right Notes box (takes precedence over the read-only left review card).
-	if m.noteDelConfirmID != "" && m.sidebarFocused && m.sidebarEndY >= topY {
-		popLimitY := overlayLimitY
-		if m.chatProseEndY > 0 && m.chatProseEndY < popLimitY {
-			popLimitY = m.chatProseEndY
-		}
-		anchorY := m.sidebarTopY + 1
-		for _, hit := range m.notesFloatRows {
-			if hit.parkedID == m.noteDelConfirmID {
-				anchorY = hit.yStart
-				break
-			}
-		}
-		placeLeft := floatX >= 29
-		var popW, popX, popTopY int
-		if placeLeft {
-			popW = min(38, floatX-2)
-			popX = floatX - popW - 1
-			popTopY = anchorY - 1
-		} else {
-			popW = min(floatW, max(26, m.width-2))
-			popX = max(1, m.width-popW-1)
-			popTopY = m.sidebarEndY + 1
-		}
-		popLines, yesRelStart, yesRelEnd, noRelStart, noRelEnd := renderNoteDeleteConfirmBox(m.noteDelConfirmTitle, m.noteDelConfirmKind, popW)
-		if popTopY+len(popLines)-1 > popLimitY {
-			popTopY = popLimitY - len(popLines) + 1
-		}
-		if popTopY < topY {
-			popTopY = topY
-		}
-		for i, popLine := range popLines {
-			y := popTopY + i
-			if y < topY || y > popLimitY || y >= len(mainLines) {
-				break
-			}
-			if placeLeft {
-				if rBox, hasRight := rightBoxByY[y]; hasRight {
-					left := clipANSIWidth(origMainLines[y], max(0, popX-1))
-					if lw := lipgloss.Width(left); lw < popX {
-						left += strings.Repeat(" ", popX-lw)
-					}
-					combined := left + popLine + " " + rBox
-					if rem := m.width - lipgloss.Width(combined); rem > 0 {
-						combined += strings.Repeat(" ", rem)
-					}
-					mainLines[y] = combined
-				} else {
-					mainLines[y] = overlayRightBox(origMainLines[y], popX, popLine, m.width)
-				}
-			} else {
-				mainLines[y] = overlayRightBox(mainLines[y], popX, popLine, m.width)
-			}
-		}
-		m.noteDelPopX = popX
-		m.noteDelPopEndX = popX + popW - 1
-		m.noteDelPopTopY = popTopY
-		m.noteDelPopEndY = popTopY + len(popLines) - 1
-		if popTopY+2 <= popLimitY {
-			m.noteDelYesY = popTopY + 2
-			m.noteDelYesXStart = popX + yesRelStart
-			m.noteDelYesXEnd = popX + yesRelEnd
-			m.noteDelNoY = popTopY + 2
-			m.noteDelNoXStart = popX + noRelStart
-			m.noteDelNoXEnd = popX + noRelEnd
-		}
-	} else if m.sidebarFocused && m.sidebarEndY >= topY && floatX >= 36 {
-		// When the top-right floating Notes & Parked window is focused and the selected item is
-		// long (truncated or multi-line/parked brief), render a spacious review card immediately
-		// to the left of the floating window!
-		notesItems, _, _, _ := m.floatingNotesParkedItems(snap.Task.Cwd)
-		if len(notesItems) > 0 && m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) {
-			sel := notesItems[m.notesFloatCursor]
-			if shouldShowLeftNoteReview(sel, floatW) {
-				popW := min(56, floatX-3)
-				popX := floatX - popW - 1 // 1-column gap between review card and right floating box
-				popLimitY := overlayLimitY
-				if m.chatProseEndY > 0 && m.chatProseEndY < popLimitY {
-					popLimitY = m.chatProseEndY
-				}
-				availPopH := popLimitY - topY + 1
-				maxPopInner := min(16, availPopH-2)
-				if popLines := renderNoteLeftReviewBox(sel, snap.Task.Cwd, popW, maxPopInner); len(popLines) > 0 {
-					anchorY := m.sidebarTopY
-					for _, hit := range m.notesFloatRows {
-						if hit.idx == m.notesFloatCursor {
-							anchorY = hit.yStart
-							break
-						}
-					}
-					popTopY := anchorY - 1
-					if popTopY+len(popLines)-1 > popLimitY {
-						popTopY = popLimitY - len(popLines) + 1
-					}
-					if popTopY < topY {
-						popTopY = topY
-					}
-					for i, popLine := range popLines {
-						y := popTopY + i
-						if y < topY || y > popLimitY || y >= len(mainLines) {
-							break
-						}
-						if rBox, hasRight := rightBoxByY[y]; hasRight {
-							left := clipANSIWidth(origMainLines[y], max(0, popX-1))
-							if lw := lipgloss.Width(left); lw < popX {
-								left += strings.Repeat(" ", popX-lw)
-							}
-							combined := left + popLine + " " + rBox
-							if rem := m.width - lipgloss.Width(combined); rem > 0 {
-								combined += strings.Repeat(" ", rem)
-							}
-							mainLines[y] = combined
-						} else {
-							mainLines[y] = overlayRightBox(origMainLines[y], popX, popLine, m.width)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return strings.Join(mainLines, "\n")
+	return strings.Join(m.renderChatMainPane(snap, m.width, spin), "\n")
 }
 
 // clipANSIWidth truncates an ANSI-styled string to at most maxCols visual cells,
@@ -8151,89 +7653,6 @@ func overlayRightBox(baseLine string, overlayX int, boxLine string, totalWidth i
 	return combined
 }
 
-func (m *Model) renderFloatingSidePanel(cwd string, boxW, maxInnerRows, topY, floatX int) []string {
-	m.sidebarRows = nil
-	m.notesFloatRows = nil
-	innerW := max(20, boxW-2)
-
-	notesItems, _, parkCount, noteCount := m.floatingNotesParkedItems(cwd)
-	if len(notesItems) == 0 && !m.sidebarFocused {
-		return nil
-	}
-
-	m.sidebarSection = sidebarNotes
-	bStyle := styleDivider
-	titleStyle := styleDrawerTitle
-	if m.sidebarFocused {
-		bStyle = stylePromptCaret
-		titleStyle = styleUserLabel
-	}
-
-	leadGlyph, baseTitle := floatingNotesHeaderMeta(parkCount, noteCount)
-	focusTag := ""
-	if m.sidebarFocused {
-		focusTag = " " + stylePromptCaret.Render("· focus")
-	}
-	countSuffix := ""
-	if len(notesItems) > 0 {
-		countSuffix = fmt.Sprintf(" (%d)", len(notesItems))
-	}
-	titleMax := max(6, innerW-len(countSuffix)-lipgloss.Width(focusTag)-7)
-	headLabel := truncateDisplay(baseTitle, titleMax) + countSuffix
-	topLabel := " " + leadGlyph + " " + titleStyle.Render(headLabel) + focusTag + " "
-	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
-	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
-
-	notesCap := 12
-	if m.sidebarFocused {
-		notesCap = 14
-	}
-	notesBudget := min(notesCap, maxInnerRows)
-	var notesBody []string
-	var notesHidden int
-	if len(notesItems) == 0 {
-		notesBody = []string{padStyledWidth("  "+styleDim.Render("(no notes yet · press n)"), innerW)}
-	} else if notesBudget >= 1 {
-		notesStartY := topY + 1
-		var noteHits []notesFloatHitRow
-		notesBody, noteHits, notesHidden = renderFloatingNotesRows(cwd, notesItems, innerW, notesBudget, notesStartY, floatX+1, m.sidebarFocused, m.notesFloatCursor, nil)
-		m.notesFloatRows = noteHits
-	}
-
-	// Build bottom border with readable contextual hints (always surfacing x del for notes!).
-	hintText := "→ focus · Ctrl+\\"
-	switch {
-	case m.sidebarFocused && len(notesItems) == 0:
-		hintText = "n add note · ← chat · q hide"
-	case m.sidebarFocused:
-		if m.notesFloatCursor >= 0 && m.notesFloatCursor < len(notesItems) && notesItems[m.notesFloatCursor].Kind == "note" {
-			if innerW >= 33 {
-				hintText = "↵ use · e edit · x del · n new"
-			} else {
-				hintText = "↵use e:edit x:del n:new"
-			}
-		} else if innerW >= 33 {
-			hintText = "↵ use · v view · d new · x del"
-		} else {
-			hintText = "↵use v:view d:new x:del"
-		}
-	case notesHidden > 0:
-		hintText = fmt.Sprintf("+%d · → focus · Ctrl+\\", notesHidden)
-	}
-	hintStyled := " " + styleDim.Render(truncateDisplay(hintText, max(6, innerW-3))) + " "
-	botFill := max(0, innerW-1-lipgloss.Width(hintStyled))
-	botBorder := bStyle.Render("╰─") + hintStyled + bStyle.Render(strings.Repeat("─", botFill)+"╯")
-
-	vBar := bStyle.Render("│")
-	out := make([]string, 0, len(notesBody)+2)
-	out = append(out, topBorder)
-	for _, row := range notesBody {
-		out = append(out, vBar+padStyledWidth(row, innerW)+vBar)
-	}
-	out = append(out, botBorder)
-	return out
-}
-
 func harnessDisplayName(h core.Harness) string {
 	switch h {
 	case core.HarnessAgy:
@@ -8269,6 +7688,12 @@ func padStyledWidth(s string, width int) string {
 }
 
 func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spin string) []string {
+	m.clearHQHitboxes()
+	var side chatSidePanel
+	if m.inSessionChat() && m.showSidebar {
+		side = m.chatSidePanel(snap)
+		m.chooseChatSideTab(side)
+	}
 	header := m.renderHeader(paneWidth)
 	topDivider := styleDivider.Render(strings.Repeat("─", paneWidth))
 
@@ -8356,8 +7781,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		}
 	}
 
-	// Render docked status blocks (live subagents + child sessions + parked shelf) directly below the composer
-	// when no transient inline panel or slash dropdown is occupying the below-composer slot.
+	// Status rows go below the composer when an inline card or menu is not using that space.
 	childTasks := m.chatChildTasks(snap.Task.ID)
 	var dockLines []string
 	var dockHits []dockRowHit
@@ -8372,22 +7796,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			if ls := m.sessionTerm(snap.Task.ID); ls != nil {
 				dockLines = append(dockLines, renderTermDockRow(ls, paneWidth))
 			}
-			hasSubagents := shouldShowSubagentsDock(snap.Subagents, childTasks)
+			hasSubagents := len(snap.Subagents)+len(childTasks) > 0
 			hasBgTasks := len(snap.BgTasks) > 0
-			// Only fall back to the bottom composer dock on truly narrow terminals where the
-			// unified top-right floating window cannot fit (never re-clutter when hidden via Ctrl+\).
-			showBottomNotesParked := m.floatingBoxWidth() == 0
-			var parkedItems, notesItems []core.ParkedItem
-			var parkedTotal, notesTotal int
-			if showBottomNotesParked {
-				parkedItems, _, parkedTotal = m.parkedForCwd(snap.Task.Cwd)
-				notesItems, _, notesTotal = m.notesForCwd(snap.Task.Cwd)
-			}
-
-			if hasBgTasks {
-				bgBudget := availDock
-				if (hasSubagents || parkedTotal > 0) && availDock >= 3 {
-					bgBudget = availDock - 1
+			if bgBudget := availDock - len(dockLines); hasBgTasks && bgBudget > 0 {
+				if hasSubagents && bgBudget >= 3 && !m.chatSideExpanded(paneWidth, m.height-fixedHeight-bgBudget-1) {
+					bgBudget--
 				}
 				maxBgRows := min(4, bgBudget-1)
 				bgStart := len(dockLines)
@@ -8400,28 +7813,20 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 					dockLines = append(dockLines, bgLines...)
 				}
 			}
-			if remSub := availDock - len(dockLines); hasSubagents && remSub >= 1 {
-				subBudget := remSub
-				if parkedTotal > 0 && remSub >= 3 {
-					subBudget = remSub - 1
-				}
-				maxRows := min(8, subBudget-1)
+			dockHeight := len(dockLines)
+			if dockHeight > 0 {
+				dockHeight++ // divider
+			}
+			topShowsAgents := m.hqSideTab == hqTabTopics && side.visible() &&
+				m.chatSideExpanded(paneWidth, m.height-fixedHeight-dockHeight)
+			if remSub := availDock - len(dockLines); hasSubagents && remSub >= 1 && !topShowsAgents {
 				subStart := len(dockLines)
-				subLines, subHits := renderSubagentsDock(snap.Subagents, childTasks, paneWidth, spin, maxRows, m.currentNow(), len(snap.BgTasks))
+				subLines, subHits := renderSubagentsDock(snap.Subagents, childTasks, paneWidth, spin, 0, m.currentNow(), len(snap.BgTasks))
 				for i := range subHits {
 					subHits[i].y += subStart
 				}
 				dockHits = append(dockHits, subHits...)
 				dockLines = append(dockLines, subLines...)
-			}
-			remDock := availDock - len(dockLines)
-			if parkedTotal > 0 && remDock >= 1 {
-				compact := hasSubagents || hasBgTasks || notesTotal > 0 || remDock < 2
-				maxParkedRows := min(3, remDock-1)
-				dockLines = append(dockLines, renderParkedDock(parkedItems, snap.Task.Cwd, paneWidth, compact, maxParkedRows)...)
-			}
-			if remNotes := availDock - len(dockLines); notesTotal > 0 && remNotes >= 1 {
-				dockLines = append(dockLines, renderNotesDock(notesItems, snap.Task.Cwd, paneWidth))
 			}
 			if len(dockLines) > 0 {
 				fixedHeight += len(dockLines) + 1
@@ -8430,7 +7835,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	var backgroundStatus string
-	if len(dockLines) == 0 && snap.Task.State == core.StateIdle && (len(snap.BgTasks) > 0 || shouldShowSubagentsDock(snap.Subagents, childTasks)) {
+	if len(dockLines) == 0 && snap.Task.State == core.StateIdle &&
+		(len(snap.BgTasks) > 0 || (!side.hasTopicsOrAgents() && shouldShowSubagentsDock(snap.Subagents, childTasks))) {
 		backgroundStatus = "  " + styleRunBadge.Render(spin) + " " + styleThinking.Render(truncateDisplay("Background work running", paneWidth-4))
 		fixedHeight++
 	}
@@ -8448,8 +7854,6 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var tlHash uint64
 	if m.historyLoading && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
 		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
-	} else if m.inHQChat() && snap.IsEmpty() && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
-		proseLines = m.hqWelcome(snap.Task, paneWidth)
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
@@ -8515,8 +7919,8 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if !m.hideStickyPrompt && totalLines > viewportHeight && viewportHeight >= 6 {
 		if sp, ok := findStickyTurnSpan(turnSpans, topIdx); ok {
 			maxRight := 0
-			if !m.inHQChat() && m.sidebarActive() && !m.sessionsBoxCollapsed() {
-				maxRight = max(0, paneWidth-m.floatingBoxWidth()-2)
+			if (side.visible() || m.hqSideFocused) && m.chatSideExpanded(paneWidth, viewportHeight) {
+				maxRight = max(0, paneWidth-chatSideWidth(paneWidth)-2)
 			}
 			if stickyLn, sepLn, sX, eX, hX, hEndX := renderStickyPromptLine(sp, paneWidth, maxRight); stickyLn != "" {
 				pinned := make([]string, len(visibleProse))
@@ -8688,6 +8092,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		for i := range m.sideOpenHits {
 			m.sideOpenHits[i].y -= trim
 		}
+	}
+	if m.inSessionChat() {
+		m.overlayChatSide(out, snap, side, paneWidth, spin)
 	}
 	return out
 }
@@ -9301,18 +8708,15 @@ func (m *Model) renderHeader(width int) string {
 	needs, running, total := countsFromSnapshots(m.mgr.SortedSnapshots())
 	back := "← catalog"
 	remote := m.onRemoteHost()
-	inHQ := !remote && m.inHQChat()
-	inHQWorker := !remote && m.inHQWorker()
+	inWorker := m.inChildWorker()
+	if inWorker {
+		back = "Esc main · → focus"
+	}
 	if remote {
 		if m.hostReturnMode == modeChat && m.hostReturnCatalogKey == "" {
 			back = "Esc back"
 		}
 	} else {
-		if inHQWorker {
-			back = "Esc main · → focus"
-		} else if inHQ {
-			back = "Ctrl+P catalog"
-		}
 		if rb := m.remoteHeaderBadge(); rb != "" {
 			badges = append(badges, rb)
 		}
@@ -9323,7 +8727,7 @@ func (m *Model) renderHeader(width int) string {
 	if running > 0 {
 		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
 	}
-	if width >= 84 && !remote && !inHQ {
+	if width >= 84 && !remote && !inWorker {
 		back = fmt.Sprintf("%d active · %s", total, back)
 	}
 	badges = append(badges, styleMuted.Render(back))
@@ -9351,11 +8755,9 @@ func (m *Model) renderHeader(width int) string {
 		}
 	} else {
 		left = " " + m.brandTitle()
-		if !inHQ {
-			hint := styleDim.Render(" · ? shortcuts")
-			if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
-				left += hint
-			}
+		hint := styleDim.Render(" · ? shortcuts")
+		if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
+			left += hint
 		}
 	}
 
@@ -9363,11 +8765,11 @@ func (m *Model) renderHeader(width int) string {
 	if gap < 1 {
 		return truncateDisplay(right, width)
 	}
-	if inHQ && !inHQWorker {
+	if !remote {
 		backW := lipgloss.Width(styleMuted.Render(back))
 		endX := width - 2
-		m.hqCatalogPillX = max(0, endX-backW+1)
-		m.hqCatalogPillEndX = endX
+		m.chatBackLinkX = max(0, endX-backW+1)
+		m.chatBackLinkEndX = endX
 	}
 	return left + strings.Repeat(" ", gap) + right
 }
@@ -9659,7 +9061,7 @@ func (m *Model) renderPendingInputBox(req *core.InputRequest, width int) string 
 }
 
 func (m *Model) cursorVisible() bool {
-	if !m.focused || (m.mode == modeChat && (m.sidebarFocused || m.hqSideFocused)) {
+	if !m.focused || (m.mode == modeChat && m.hqSideFocused) {
 		return false
 	}
 	// ~480ms on, ~480ms off (tick is 120ms); resets to solid on every keypress.
@@ -10043,7 +9445,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	hSuffix := " " + hPill
 	hSuffixW := lipgloss.Width(hSuffix)
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
-	name := strings.TrimSpace(m.hqTitle(snap.Task))
+	name := strings.TrimSpace(snap.Task.Name)
 	cwd := shortenPath(snap.Task.Cwd)
 	if !remote && snap.Task.ForkedFrom != nil {
 		if snap.Task.ForkedFrom.IsRemote() {

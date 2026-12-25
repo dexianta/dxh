@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -159,44 +161,22 @@ func TestChatChildTaskDockLifecycleAndLayout(t *testing.T) {
 	m.mode = modeChat
 	m.setActiveTask(parent.ID)
 
-	// 1. Running child renders below composer and above footer even when parent's snap.Subagents is empty.
-	parentSnap, ok := mgr.Snapshot(parent.ID)
-	if !ok {
-		t.Fatalf("missing parent snapshot")
-	}
-	if len(parentSnap.Subagents) != 0 {
-		t.Fatalf("expected empty native snap.Subagents, got %+v", parentSnap.Subagents)
-	}
-
 	for _, dims := range [][2]int{{140, 32}, {100, 26}, {80, 24}, {70, 24}, {64, 22}, {50, 20}} {
 		m.Update(tea.WindowSizeMsg{Width: dims[0], Height: dims[1]})
 		view := m.View()
-		label := fmt.Sprintf("child-dock-collapsed-%dx%d", dims[0], dims[1])
+		label := fmt.Sprintf("child-dock-%dx%d", dims[0], dims[1])
 		assertLayoutFits(t, label, view, dims[0], dims[1])
-
-		plain := stripANSI(view)
-		idxComposer := strings.Index(plain, " > ")
-		if idxComposer < 0 {
-			t.Fatalf("[%s] missing composer in view:\n%s", label, plain)
+		lines := strings.Split(stripANSI(view), "\n")
+		below := strings.Join(lines[m.chatComposerTopY:], "\n")
+		if strings.Contains(below, "review-auth") || !strings.Contains(below, "lead-session") {
+			t.Fatalf("[%s] unexpected duplicate agent row or missing footer:\n%s", label, below)
 		}
-		below := plain[idxComposer:]
-		idxSubHead := strings.Index(below, "1 subagent active")
-		idxChild := strings.Index(below, "review-auth")
-		idxFooter := strings.LastIndex(below, "lead-session")
-		if idxSubHead < 0 || idxChild < 0 || idxFooter < 0 {
-			t.Fatalf("[%s] missing expected regions below composer (subHead=%d child=%d footer=%d):\n%s",
-				label, idxSubHead, idxChild, idxFooter, below)
-		}
-		if !(idxSubHead < idxChild && idxChild < idxFooter) {
-			t.Fatalf("[%s] expected order subagent header < child row < footer below composer, got (%d, %d, %d):\n%s",
-				label, idxSubHead, idxChild, idxFooter, below)
-		}
-		dockRegion := below[idxSubHead:idxFooter]
-		if !strings.Contains(dockRegion, "codex") {
-			t.Fatalf("[%s] expected harness badge 'codex' on child dock row:\n%s", label, dockRegion)
-		}
-		if dims[0] >= 80 && !strings.Contains(dockRegion, "go test ./internal/auth") {
-			t.Fatalf("[%s] expected child activity in dock row:\n%s", label, dockRegion)
+		if dims[0] >= hqBoxMinExpandedWidth {
+			if !strings.Contains(stripANSI(view), "review-auth") || strings.Contains(below, "1 subagent active") {
+				t.Fatalf("[%s] expected the agent in the top panel only:\n%s", label, stripANSI(view))
+			}
+		} else if !strings.Contains(lines[1], "◈ 1 sub-agent") || !strings.Contains(below, "1 subagent active") {
+			t.Fatalf("[%s] expected a badge and compact dock:\n%s", label, stripANSI(view))
 		}
 	}
 
@@ -228,7 +208,7 @@ func TestChatChildTaskDockLifecycleAndLayout(t *testing.T) {
 	}
 	delete(m.btwByTask, parent.ID)
 
-	// 3. Once the child finishes (StateIdle), the entire dock disappears cleanly.
+	// 3. Once the child finishes, only its compact count remains below the composer.
 	mu.Lock()
 	codexAd := adapters[core.HarnessCodex]
 	mu.Unlock()
@@ -245,105 +225,98 @@ func TestChatChildTaskDockLifecycleAndLayout(t *testing.T) {
 		t.Fatalf("missing composer in done view:\n%s", plainDone)
 	}
 	belowDone := plainDone[idxComposerDone:]
-	if strings.Contains(belowDone, "subagent active") || strings.Contains(belowDone, "review-auth") {
-		t.Fatalf("expected child dock completely hidden below composer once all child tasks are idle:\n%s", belowDone)
+	if strings.Contains(belowDone, "subagent active") || strings.Contains(belowDone, "review-auth") || !strings.Contains(belowDone, "1 subagent · ↓ inspect") {
+		t.Fatalf("expected only the compact count once the worker is idle:\n%s", belowDone)
 	}
 }
 
 func TestChatChildTaskDockCoexistenceWithNativeSubagents(t *testing.T) {
-	st, err := store.Open(":memory:")
+	m := newSearchTestModel(t)
+	mgr := m.testManager()
+	parent := openTestThread(t, m, t.TempDir(), "Review")
+	child, err := mgr.SpawnSession(manager.SpawnRequest{
+		ParentTaskID: parent.ID, Name: "backend-codex", Harness: core.HarnessCodex, Cwd: parent.Cwd,
+	})
 	if err != nil {
-		t.Fatalf("open store: %v", err)
+		t.Fatal(err)
 	}
-	defer st.Close()
-
-	mgr, err := manager.New(st, "")
-	if err != nil {
-		t.Fatalf("manager.New: %v", err)
+	transcript := filepath.Join(t.TempDir(), "native.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"assistant","message":{"content":"Recorded the frontend review findings."}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	defer mgr.Close()
-
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
-		return &stubAdapter{
-			h:      h,
-			events: make(chan core.Event, 8),
-			onSend: func(s *stubAdapter, text string) {
-				s.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-				s.events <- core.Event{Type: core.EventToolActivity, ToolID: "t1", ToolName: "read_file", ToolInfo: "/repo/server.go", ToolState: core.ToolRunning}
-			},
-		}, nil
+		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(s *stubAdapter, text string) {
+			s.events <- core.Event{Type: core.EventBackground,
+				BgTasks: []core.BgTaskInfo{{ID: "tests", Command: "run-verification"}},
+				Subagents: []core.SubagentInfo{
+					{ID: "n1", Role: "Frontend Researcher", Status: "running", Activity: "Read the frontend source"},
+					{ID: "n2", Role: "Native Reviewer", Status: "done", Activity: "Reviewed the frontend changes", Transcript: transcript},
+				},
+			}
+		}}, nil
 	})
-
-	cwd := t.TempDir()
-	parent, err := mgr.CreateTask("HQ", core.HarnessAgy, cwd)
-	if err != nil {
-		t.Fatalf("CreateTask parent: %v", err)
+	if err := mgr.SendPrompt(parent.ID, "Review the release"); err != nil {
+		t.Fatal(err)
 	}
-	runningChild, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: parent.ID,
-		Name:         "backend-codex",
-		Harness:      core.HarnessCodex,
-		Cwd:          cwd,
+	waitForTaskSnapshot(t, mgr, parent.ID, "native agents and shell task", func(s manager.TaskSnapshot) bool {
+		return len(s.Subagents) == 2 && len(s.BgTasks) == 1
 	})
-	if err != nil {
-		t.Fatalf("SpawnSession runningChild: %v", err)
-	}
-	if err := mgr.SendPrompt(runningChild.ID, "Check server.go"); err != nil {
-		t.Fatalf("SendPrompt runningChild: %v", err)
-	}
-	// Spawn an idle (done) child task — no prompt so it stays StateIdle.
-	if _, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: parent.ID,
-		Name:         "finished-claude",
-		Harness:      core.HarnessClaude,
-		Cwd:          cwd,
-	}); err != nil {
-		t.Fatalf("SpawnSession finishedChild: %v", err)
-	}
-
-	waitForTaskSnapshot(t, mgr, runningChild.ID, "runningChild active", func(s manager.TaskSnapshot) bool {
-		return s.Task.State == core.StateRunning
-	})
-
-	now := time.Now()
-	snap := manager.TaskSnapshot{
-		Task: core.Task{
-			ID:            parent.ID,
-			Name:          "HQ",
-			Cwd:           cwd,
-			ActiveHarness: core.HarnessAgy,
-			State:         core.StateRunning,
-		},
-		Subagents: []core.SubagentInfo{
-			{ID: "n1", Role: "Frontend Researcher", Status: "running", Activity: "read_file app.tsx", UpdatedAt: now},
-			{ID: "n2", Role: "Done Native 1", Status: "done", UpdatedAt: now.Add(-time.Minute)},
-			{ID: "n3", Role: "Done Native 2", Status: "done", UpdatedAt: now.Add(-2 * time.Minute)},
-		},
-	}
-
-	m := newTestModel(mgr)
-	m.mode = modeChat
-	m.activeTaskID = parent.ID
-
-	for _, dims := range [][2]int{{140, 32}, {100, 26}, {70, 24}} {
-		m.width = dims[0]
-		m.height = dims[1]
-		lines := m.renderChatMainPane(snap, dims[0], "⠋")
-		view := strings.Join(lines, "\n")
-		label := fmt.Sprintf("child-native-coexist-%dx%d", dims[0], dims[1])
-		assertLayoutFits(t, label, view, dims[0], dims[1])
-
+	for _, dims := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
+		m.Update(tea.WindowSizeMsg{Width: dims[0], Height: dims[1]})
+		m.selectHQTab(hqTabTopics)
+		view := m.View()
+		assertLayoutFits(t, "Both agent types", view, dims[0], dims[1])
 		plain := stripANSI(view)
-		// 1 running native + 1 running child = 2 active; 2 done native + 1 idle child = 3 done.
-		if !strings.Contains(plain, "2 subagents active (3 done)") {
-			t.Fatalf("[%s] expected combined active+done summary '2 subagents active (3 done)':\n%s", label, plain)
+		for _, want := range []string{"SUB-AGENTS (3)", "[1]", "backend-codex", "Frontend Researcher", "Native Reviewer", "native"} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("%v: missing %q in the Topics & Agents panel:\n%s", dims, want, plain)
+			}
 		}
-		if !strings.Contains(plain, "Frontend Researcher") || !strings.Contains(plain, "backend-codex") || !strings.Contains(plain, "codex") {
-			t.Fatalf("[%s] expected both native and child active rows:\n%s", label, plain)
+		below := strings.Join(strings.Split(plain, "\n")[m.chatComposerTopY:], "\n")
+		if !strings.Contains(below, "run-verification") || strings.Contains(below, "subagent active") || strings.Contains(below, "backend-codex") || strings.Contains(below, "Frontend Researcher") {
+			t.Fatalf("%v: expected the shell task, without duplicate agent rows:\n%s", dims, below)
 		}
-		if strings.Contains(plain, "Done Native 1") || strings.Contains(plain, "finished-claude") {
-			t.Fatalf("[%s] expected completed native and child rows folded into done count:\n%s", label, plain)
+	}
+
+	var y int
+	for _, hit := range m.hqSideRows {
+		if hit.key == "sub:n2" {
+			y = hit.yStart
+			break
 		}
+	}
+	if y == 0 {
+		t.Fatal("missing hitbox for completed native agent")
+	}
+	x := m.hqSideX + 4
+	m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion})
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "NATIVE SUB-AGENT") || !strings.Contains(view, "Reviewed the frontend changes") {
+		t.Fatalf("native hover details missing:\n%s", view)
+	}
+	checkInspector := func(cmd tea.Cmd) {
+		t.Helper()
+		if m.mode != modeDockInspect || m.activeTaskID != parent.ID || cmd == nil {
+			t.Fatal("native agent should open its inspector in the current chat")
+		}
+		m.Update(cmd())
+		if view := stripANSI(m.View()); !strings.Contains(view, "Recorded the frontend review findings") {
+			t.Fatalf("native transcript did not load:\n%s", view)
+		}
+		pressKey(m, "esc")
+	}
+	_, cmd := m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	checkInspector(cmd)
+	m.selectHQTab(hqTabTopics)
+	m.hqSelectionKey = "sub:n2"
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	checkInspector(cmd)
+
+	m.selectHQTab(hqTabTopics)
+	m.hqSelectionKey = "agent:" + child.ID
+	pressKey(m, "enter")
+	if m.activeTaskID != child.ID || !m.inChildWorker() {
+		t.Fatal("Enter should open the DXH worker chat")
 	}
 }
 
@@ -414,9 +387,13 @@ func TestChatChildTaskNeedsInputStaysVisible(t *testing.T) {
 		assertLayoutFits(t, label, view, dims[0], dims[1])
 
 		plain := stripANSI(view)
-		for _, want := range []string{"1 subagent needs input", "deploy-check", "claude", "waiting: Approve git push?"} {
-			if !strings.Contains(plain, want) {
-				t.Fatalf("[%s] expected %q in needs_input child dock:\n%s", label, want, plain)
+		want := []string{"1 subagent needs input"}
+		if dims[0] >= hqBoxMinExpandedWidth {
+			want = []string{"deploy-check", "claude", "Approve git push?"}
+		}
+		for _, text := range want {
+			if !strings.Contains(plain, text) {
+				t.Fatalf("[%s] expected %q for the blocked worker:\n%s", label, text, plain)
 			}
 		}
 	}
@@ -476,7 +453,7 @@ func TestChatChildTaskInspectAndJump(t *testing.T) {
 
 	collapsed := m.View()
 	assertLayoutFits(t, "child-jump-collapsed-100x28", collapsed, 100, 28)
-	if m.dockEndY < m.dockTopY || len(m.dockRowHits) < 2 {
+	if m.dockEndY < m.dockTopY || len(m.dockRowHits) != 1 {
 		t.Fatalf("expected collapsed dock hits recorded (top=%d end=%d hits=%+v)", m.dockTopY, m.dockEndY, m.dockRowHits)
 	}
 
@@ -507,32 +484,23 @@ func TestChatChildTaskInspectAndJump(t *testing.T) {
 			child.ID, m.mode, m.activeTaskID)
 	}
 
-	// 3. Switch back to parent: clicking the dock header opens inspector; clicking the child row jumps directly!
+	// The compact header stays clickable on narrow screens.
 	m.setActiveTask(parent.ID)
 	_ = m.View()
-	m.Update(tea.MouseMsg{X: 8, Y: m.dockTopY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	click(m, 8, m.dockTopY)
 	if m.mode != modeDockInspect || m.activeTaskID != parent.ID {
-		t.Fatalf("expected clicking dock header to open modeDockInspect on parent, got mode=%v activeTaskID=%q", m.mode, m.activeTaskID)
+		t.Fatal("clicking the compact header should open the inspector")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.mode != modeChat {
-		t.Fatalf("expected Esc to close dock inspector, got %v", m.mode)
-	}
-
-	_ = m.View()
-	childRowY := -1
-	for _, h := range m.dockRowHits {
-		if h.kind == dockItemChildTask && h.childTaskID == child.ID {
-			childRowY = h.y
+	pressKey(m, "esc")
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
+	m.View()
+	for _, hit := range m.hqSideRows {
+		if hit.key == "agent:"+child.ID {
+			click(m, m.hqSideX+4, hit.yStart)
 			break
 		}
 	}
-	if childRowY < 0 {
-		t.Fatalf("expected dockRowHit for child %q, got %+v", child.ID, m.dockRowHits)
-	}
-	m.Update(tea.MouseMsg{X: 10, Y: childRowY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.mode != modeChat || m.activeTaskID != child.ID {
-		t.Fatalf("expected clicking child dock row (Y=%d) to jump directly to %q, got mode=%v activeTaskID=%q",
-			childRowY, child.ID, m.mode, m.activeTaskID)
+		t.Fatal("clicking the floating agent row should open its chat")
 	}
 }
