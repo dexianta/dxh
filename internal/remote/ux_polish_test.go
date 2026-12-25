@@ -209,14 +209,16 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 	html := string(htmlBytes)
 	sw := string(swBytes)
 	for _, needle := range []string{
-		"const PWA_VERSION = 'v100';",
-		`id="btnEnableHQ"`,
+		"const PWA_VERSION = 'v101';",
 		`id="hqTab"`,
 		`id="hqNotesTab"`,
 		`id="hqDialog"`,
 		`id="hqFresh"`,
-		`aria-label="Topics and sub-agents"`,
-		`Enable Topics &amp; Sub-agents`,
+		`aria-label="Topics and agents"`,
+		`Topics &amp; Agents`,
+		`Other topics (`,
+		`name: 'agents'`,
+		`name: 'restore'`,
 		`Topics &amp; history`,
 		`name: 'topics'`,
 		"matchFoldersForSearch",
@@ -241,12 +243,12 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 			t.Fatalf("index.html missing expected UX polish token %q", needle)
 		}
 	}
-	for _, removed := range []string{"btnhqtop", "btnhqdrawer", "hqopencatalog", "modeswitch", "hqfoldersrail", "hqfoldersdialog", "hqfoldersbtn", "has-modes", "hq-active"} {
+	for _, removed := range []string{"btnhqtop", "btnhqdrawer", "hqopencatalog", "modeswitch", "hqfoldersrail", "hqfoldersdialog", "hqfoldersbtn", "has-modes", "hq-active", "btnenablehq", "btnsubagentfilter", "sess-hq-badge", "hq_enabled", "enable topics"} {
 		if strings.Contains(strings.ToLower(html), removed) {
 			t.Fatalf("index.html still contains the legacy HQ control or label %q", removed)
 		}
 	}
-	if !strings.Contains(sw, "dxh-pwa-v100") {
-		t.Fatalf("sw.js cache version out of sync with index.html v100")
+	if !strings.Contains(sw, "dxh-pwa-v101") {
+		t.Fatalf("sw.js cache version out of sync with index.html v101")
 	}
 }

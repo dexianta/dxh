@@ -144,8 +144,7 @@ type ClientEnvelope struct {
 	Version    string   `json:"version,omitempty"`
 	Restarting bool     `json:"restarting,omitempty"`
 
-	HQEnabled    bool                 `json:"hq_enabled,omitempty"`
-	HQRoot       string               `json:"hq_root,omitempty"` // Active HQ tree for state_sync and task_update.
+	HQRoot       string               `json:"hq_root,omitempty"` // Top-level thread for the active task.
 	HQHistory    []hq.Record          `json:"hq_history,omitempty"`
 	HQHasHistory bool                 `json:"hq_has_history,omitempty"`
 	HQCleared    map[string]time.Time `json:"hq_cleared,omitempty"`
@@ -153,7 +152,6 @@ type ClientEnvelope struct {
 	HQHits       []core.HQSearchHit   `json:"hq_hits,omitempty"`
 	TopicSlug    string               `json:"topic_slug,omitempty"`
 	TopicStatus  string               `json:"topic_status,omitempty"`
-	Create       bool                 `json:"create,omitempty"`
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
@@ -264,7 +262,7 @@ type ParkedItemView struct {
 
 // SessionSummary is a compact entry for the mobile Sessions drawer (covering both live tasks and discovered sessions).
 type SessionSummary struct {
-	HQRoot      string     `json:"hq_root,omitempty"` // TaskID for an HQ thread, owning HQ's TaskID for an agent.
+	HQRoot      string     `json:"hq_root,omitempty"` // Top-level task ID when the thread has DXH children.
 	HQMessageAt *time.Time `json:"hq_message_at,omitempty"`
 	HQClearable bool       `json:"hq_clearable,omitempty"`
 
@@ -313,11 +311,11 @@ type TimelineItemView struct {
 	Timestamp time.Time    `json:"timestamp"`
 }
 
-// SubagentView identifies the source of each sub-agent in the mobile dock.
+// SubagentView identifies each sub-agent and its source.
 type SubagentView struct {
 	core.SubagentInfo
-	Origin string `json:"origin,omitempty"` // native or dxh
-	TaskID string `json:"task_id,omitempty"`
+	Origin string `json:"origin,omitempty"`  // native or dxh
+	TaskID string `json:"task_id,omitempty"` // DXH child task ID
 }
 
 // TaskView is the full live state of a single task rendered in the mobile chat view.

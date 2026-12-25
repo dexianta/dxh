@@ -2,12 +2,9 @@ package remote
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/dexianta/dxh/internal/core"
-	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 )
@@ -17,36 +14,9 @@ type remoteHQState struct {
 	hasHistory bool
 }
 
-const (
-	openMainThreadMessage = "Open a thread with Topics & sub-agents enabled first"
-	freshThreadMessage    = "Fresh thread ready · Topic index loaded"
-)
+const freshThreadMessage = "Fresh thread ready"
 
-// The shared HQ package also serves clients with their own UI copy.
-var remoteHQErrorCopy = strings.NewReplacer(
-	"open HQ first", openMainThreadMessage,
-	"this session is already an agent under an HQ; promote a top-level session instead", "This session is already a sub-agent. Enable Topics & sub-agents from a main thread.",
-	"HQ folder unavailable", "Project folder unavailable",
-	"install agy, codex or claude to use HQ", "Install agy, codex or claude to use topics and sub-agents",
-	"create fresh HQ:", "Could not start a fresh thread:",
-	"create HQ:", "Could not create the thread:",
-	"created a session but could not save HQ:", "Could not enable topics and sub-agents for the new thread:",
-	"finish the current HQ turn", "Finish the current turn in Main",
-	"during HQ clear", "while clearing the view",
-	"HQ changed during clear", "Main changed while clearing the view",
-	"could not save HQ ledger", "Could not save topic history",
-	"could not save HQ history", "Could not save thread history",
-	"replacement HQ", "replacement thread",
-	"HQ topic slug", "topic slug",
-)
-
-func remoteHQDisplayName(name, cwd string) string {
-	name = hq.DisplayName(name, cwd)
-	if folder, ok := strings.CutPrefix(name, "HQ · "); ok && (folder == filepath.Base(cwd) || folder == filepath.Base(hq.ProjectRoot(cwd))) {
-		return "Main · " + folder
-	}
-	return name
-}
+var remoteHQErrorCopy = strings.NewReplacer("HQ topic slug", "topic slug")
 
 func remoteHQHistoryLabel(name string) string {
 	if name == "HQ" || name == "Coordinator" {
@@ -74,64 +44,28 @@ func (a *Agent) readHQState(root string) remoteHQState {
 
 func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	var out ClientEnvelope
-	if msg.Action == "promote" {
-		if err := hq.Promote(a.mgr, msg.TaskID); err != nil {
-			return out, err
-		}
-		out = a.hqThreadResult(msg.TaskID)
-		out.Message = "Topics & sub-agents enabled"
-		return out, nil
+	taskID := strings.TrimSpace(msg.TaskID)
+	snap, ok := a.mgr.SnapshotMeta(taskID)
+	if !ok || snap.Task.Archived {
+		return out, fmt.Errorf("thread unavailable")
 	}
-	if msg.Action == "create" || (msg.Action == "open" && (msg.Cwd != "" || msg.TaskID == "")) {
-		dir := core.ExpandHome(strings.TrimSpace(msg.Cwd))
-		if dir == "" {
-			dir = a.cfg.DefaultCwd
-		}
-		if !filepath.IsAbs(dir) {
-			return out, fmt.Errorf("choose a project folder on this host")
-		}
-		dir = filepath.Clean(dir)
-		if msg.Create {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return out, fmt.Errorf("could not create the project folder: %w", err)
-			}
-		}
-		installed := func() []core.Harness {
-			return discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude})
-		}
-		var id string
-		var err error
-		if msg.Action == "create" {
-			id, err = hq.Create(a.mgr, dir, strings.TrimSpace(msg.Text), installed)
-		} else {
-			id, err = hq.Open(a.mgr, dir, installed)
-		}
-		if err != nil {
-			return out, err
-		}
-		out = a.hqThreadResult(id)
-		a.unarchiveHQFolder(out.Cwd)
-		return out, nil
-	}
-	// Resolve the requested HQ thread before reading history or saving cutoffs.
-	root := msg.TaskID
-	if !hq.IsRoot(a.mgr, root) {
-		return out, fmt.Errorf("%s", openMainThreadMessage)
-	}
-	rootSnap, ok := a.mgr.SnapshotMeta(root)
-	if !ok || rootSnap.Task.Archived {
-		return out, fmt.Errorf("Main thread unavailable")
-	}
-	projectRoot := hq.ProjectRoot(rootSnap.Task.Cwd)
-	out.TaskID = root
 	action := msg.Action
 	if action == "clear" && strings.TrimSpace(msg.Text) == "--fresh" {
 		action = "clear_fresh"
 	}
+	if (action == "clear" || action == "clear_fresh") && snap.Task.ParentTaskID != "" {
+		return out, fmt.Errorf("clear from the top-level thread")
+	}
+	snaps := a.mgr.SortedSnapshots()
+	parents := manager.SubagentParents(snaps)
+	root := hq.ThreadRoot(taskID, snaps, parents)
+	rootSnap, ok := a.mgr.SnapshotMeta(root)
+	if !ok || rootSnap.Task.Archived {
+		return out, fmt.Errorf("main thread unavailable")
+	}
+	projectRoot := hq.ProjectRoot(rootSnap.Task.Cwd)
+	out.TaskID = root
 	switch action {
-	case "open":
-		out = a.hqThreadResult(root)
-		a.unarchiveHQFolder(projectRoot)
 	case "history":
 		if query := strings.TrimSpace(msg.Text); query != "" {
 			out.HQHits = a.mgr.SearchHQ(projectRoot, query, 100)
@@ -187,19 +121,23 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		}
 		out = a.hqThreadResult(root)
 		out.Message = "Topic status updated"
+	case "topic_add":
+		active := core.HQTopicActive
+		patch := core.HQTopicPatch{ProjectRoot: projectRoot, Slug: msg.TopicSlug, Status: &active, LinkTaskIDs: []string{taskID}}
+		if title := strings.TrimSpace(msg.Title); title != "" {
+			patch.Title = &title
+		}
+		if _, err := a.mgr.UpsertHQTopic(patch); err != nil {
+			return out, err
+		}
+		out = a.hqThreadResult(root)
+		out.Message = "Topic linked to this thread"
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
 		if !ok {
-			return out, fmt.Errorf("Main thread unavailable")
+			return out, fmt.Errorf("main thread unavailable")
 		}
-		snaps := a.mgr.SortedSnapshots()
-		roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
-		var workers []manager.TaskSnapshot
-		for _, s := range snaps {
-			if s.Task.ID != root && roots[s.Task.ID] == root {
-				workers = append(workers, s)
-			}
-		}
+		workers := hq.ChildWorkers(root, snaps, parents)
 		hidden, err := hq.Clear(a.mgr, snap, workers, msg.HQCleared)
 		if err != nil {
 			return out, err
@@ -222,12 +160,4 @@ func (a *Agent) hqThreadResult(id string) ClientEnvelope {
 		result.HQTopics, result.HQHasHistory = state.topics, state.hasHistory
 	}
 	return result
-}
-
-func (a *Agent) unarchiveHQFolder(projectRoot string) {
-	a.folderArchiveMu.Lock()
-	defer a.folderArchiveMu.Unlock()
-	if _, archived := a.mgr.ArchivedFolders()[projectRoot]; archived {
-		a.mgr.ToggleFolderArchive(projectRoot)
-	}
 }

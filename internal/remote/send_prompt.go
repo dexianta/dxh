@@ -89,7 +89,7 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 		a.sendActionResult(clientID, msg.ReqID, false, "task_id and text or image are required", tid, "")
 		return
 	}
-	if text == "/hq clear --fresh" && len(msg.Attachments) == 0 {
+	if (text == "/clear --fresh" || text == "/hq clear --fresh") && len(msg.Attachments) == 0 {
 		id, err := a.sentPrompts.once(msg.MsgID, func() (string, error) {
 			return hq.ClearFresh(a.mgr, tid, nil, msg.HQCleared)
 		})
@@ -124,9 +124,6 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 				}
 				spawned = true
 				return "Started side sub-agent: " + child.Name, nil
-			}
-			if snap.IsEmpty() && hq.IsRoot(a.mgr, tid) {
-				text = hq.BuildPromptPrefix(a.mgr, hq.ProjectRoot(snap.Task.Cwd)) + text
 			}
 		}
 		if len(atts) > 0 {

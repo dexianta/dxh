@@ -1140,7 +1140,7 @@ func (a *Agent) updateLoop() {
 			case u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers:
 				continue
 			case u.Kind == manager.UpdateSettings:
-				// HQ roots, history markers, and folder preferences live in settings.
+				// History markers and folder preferences live in settings.
 				// Refresh the session list without resending full task views.
 			case u.Kind == manager.UpdateHQTopics || u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked":
 				dirtyAll = true
@@ -1250,59 +1250,28 @@ func (a *Agent) markTaskSeen(taskID string) {
 	a.mgr.MarkSessionSeen(key, seenAt)
 }
 
-func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
+func (a *Agent) buildTaskView(snap manager.TaskSnapshot, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) TaskView {
 	v := snapshotToTaskView(snap)
-	if name := remoteHQDisplayName(v.Name, v.Cwd); name != v.Name && hq.IsRoot(a.mgr, v.ID) {
-		v.Name = name
-	}
-	// Include live descendant child tasks (spawned via dxh spawn / /sub / MCP) in the
-	// mobile expandable sub-agent dock alongside native sub-agents.
-	if snap.Task.ID != "" {
-		snaps := a.mgr.SortedSnapshots()
-		byParent := make(map[string][]manager.TaskSnapshot)
-		for _, s := range snaps {
-			if !s.Task.Archived && s.Task.ParentTaskID != "" {
-				byParent[s.Task.ParentTaskID] = append(byParent[s.Task.ParentTaskID], s)
-			}
+	for _, child := range hq.ChildWorkers(snap.Task.ID, snaps, parents) {
+		if child.Task.State != core.StateRunning && child.RunningSubagents == 0 && len(child.BgTasks) == 0 {
+			continue
 		}
-		if len(byParent[snap.Task.ID]) > 0 {
-			visited := map[string]bool{snap.Task.ID: true}
-			queue := []string{snap.Task.ID}
-			for len(queue) > 0 {
-				cur := queue[0]
-				queue = queue[1:]
-				for _, ch := range byParent[cur] {
-					if visited[ch.Task.ID] {
-						continue
-					}
-					visited[ch.Task.ID] = true
-					queue = append(queue, ch.Task.ID)
-					if ch.Task.State != core.StateRunning && ch.RunningSubagents == 0 && len(ch.BgTasks) == 0 {
-						continue
-					}
-					act := strings.TrimSpace(ch.Summary)
-					if act == "" {
-						act = strings.TrimSpace(ch.LastActivity)
-					}
-					upd := ch.Task.UpdatedAt
-					if ch.LastMessageAt.After(upd) {
-						upd = ch.LastMessageAt
-					}
-					v.Subagents = append(v.Subagents, SubagentView{
-						SubagentInfo: core.SubagentInfo{
-							ID:        ch.Task.ID,
-							Role:      ch.Task.Name,
-							Type:      string(ch.Task.ActiveHarness),
-							Status:    "running",
-							Activity:  act,
-							UpdatedAt: upd,
-						},
-						Origin: "dxh",
-						TaskID: ch.Task.ID,
-					})
-				}
-			}
+		activity := strings.TrimSpace(child.Summary)
+		if activity == "" {
+			activity = strings.TrimSpace(child.LastActivity)
 		}
+		updated := child.Task.UpdatedAt
+		if child.LastMessageAt.After(updated) {
+			updated = child.LastMessageAt
+		}
+		v.Subagents = append(v.Subagents, SubagentView{
+			SubagentInfo: core.SubagentInfo{
+				ID: child.Task.ID, Role: child.Task.Name, Type: string(child.Task.ActiveHarness),
+				Status: "running", Activity: activity, UpdatedAt: updated,
+			},
+			Origin: "dxh",
+			TaskID: child.Task.ID,
+		})
 	}
 	upd := snap.Task.UpdatedAt
 	if snap.LastMessageAt.After(upd) {
@@ -1353,7 +1322,9 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	}
 	a.connMu.Unlock()
 
-	sessions, folders := a.buildSessionList()
+	snaps := a.mgr.SortedSnapshots()
+	parents := manager.SubagentParents(snaps)
+	sessions, folders := a.sessionList(snaps, parents)
 	if hasRelay {
 		a.pushHostCounts(sessions)
 	}
@@ -1369,18 +1340,11 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 	archivedFolders := a.orderedArchivedFolders()
 	parked := a.buildParkedList()
 	taskCache := make(map[string]*TaskView)
-	hqRoots := make(map[string]string)
-	for _, s := range sessions {
-		if s.HQRoot != "" {
-			hqRoots[s.TaskID] = s.HQRoot
-		}
-	}
 	hqStates := make(map[string]remoteHQState)
 
 	// Propagate dirty child task notifications up to ancestor tasks so an open parent
 	// session on mobile updates its expandable sub-agent dock immediately.
 	if !all && len(dirtyTasks) > 0 {
-		snaps := a.mgr.SortedSnapshots()
 		parentOf := make(map[string]string, len(snaps))
 		for _, s := range snaps {
 			if s.Task.ParentTaskID != "" {
@@ -1413,13 +1377,13 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 				if cached, ok := taskCache[tid]; ok {
 					tv = cached
 				} else if snap, ok := a.mgr.Snapshot(tid); ok {
-					v := a.buildTaskView(snap)
+					v := a.buildTaskView(snap, snaps, parents)
 					tv = &v
 					taskCache[tid] = tv
 				}
 			}
 		}
-		root := hqRoots[tid]
+		root := hq.ThreadRoot(tid, snaps, parents)
 		hqState, ok := hqStates[root]
 		if root != "" && !ok {
 			hqState = a.readHQState(root)
@@ -1459,13 +1423,15 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	if selectedTaskID == "" {
 		selectedTaskID = defTask
 	}
-	sessions, folders := a.buildSessionList()
+	snaps := a.mgr.SortedSnapshots()
+	parents := manager.SubagentParents(snaps)
+	sessions, folders := a.sessionList(snaps, parents)
 	pinnedFolders := a.orderedPinnedFolders()
 	parked := a.buildParkedList()
 	var tv *TaskView
 	if selectedTaskID != "" {
 		if snap, ok := a.mgr.Snapshot(selectedTaskID); ok {
-			v := a.buildTaskView(snap)
+			v := a.buildTaskView(snap, snaps, parents)
 			tv = &v
 		}
 	}
@@ -1475,7 +1441,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 			if s.TaskID != "" {
 				if snap, ok := a.mgr.Snapshot(s.TaskID); ok {
 					selectedTaskID = s.TaskID
-					v := a.buildTaskView(snap)
+					v := a.buildTaskView(snap, snaps, parents)
 					tv = &v
 					break
 				}
@@ -1486,19 +1452,11 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		a.setClientTaskIfConnected(clientID, selectedTaskID)
 	}
 
-	var hqState remoteHQState
-	var hqRoot string
-	for _, s := range sessions {
-		if s.TaskID == selectedTaskID && s.HQRoot != "" {
-			hqRoot = s.HQRoot
-			hqState = a.readHQState(hqRoot)
-			break
-		}
-	}
+	root := hq.ThreadRoot(selectedTaskID, snaps, parents)
+	hqState := a.readHQState(root)
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
-		HQEnabled:       true,
-		HQRoot:          hqRoot,
+		HQRoot:          root,
 		HQTopics:        hqState.topics,
 		HQHasHistory:    hqState.hasHistory,
 		FileLimit:       maxTransferBytes,
@@ -2842,7 +2800,17 @@ func (a *Agent) refreshDiscovered() {
 
 func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	snaps := a.mgr.SortedSnapshots()
-	roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
+	return a.sessionList(snaps, manager.SubagentParents(snaps))
+}
+
+func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) ([]SessionSummary, []string) {
+	roots := make(map[string]string)
+	for _, s := range snaps {
+		id := s.Task.ID
+		if root := hq.ThreadRoot(id, snaps, parents); !s.Task.Archived && root != id {
+			roots[id], roots[root] = root, root
+		}
+	}
 	linkedNative := a.mgr.AllLinkedNativeKeys()
 	seenNative := make(map[string]struct{}, len(snaps)+len(linkedNative))
 	for k := range linkedNative {
@@ -2872,15 +2840,11 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 		running := s.Task.State == core.StateRunning || s.RunningSubagents > 0 || len(s.BgTasks) > 0
 		sKey := remoteSessionKey(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
 		needsInput, unread := a.classifyAttention(sKey, s.Task.State, running, s.NeedsReply, s.PendingInput != nil, upd)
-		name := s.Task.Name
 		root := roots[s.Task.ID]
 		var at *time.Time
 		if root != "" {
 			stamp := s.LastMessageAt
 			at = &stamp
-			if root == s.Task.ID {
-				name = remoteHQDisplayName(name, s.Task.Cwd)
-			}
 		}
 		out = append(out, SessionSummary{
 			HQRoot:        root,
@@ -2890,7 +2854,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			Kind:          "task",
 			TaskID:        s.Task.ID,
 			NativeID:      s.NativeID,
-			Name:          name,
+			Name:          s.Task.Name,
 			Cwd:           s.Task.Cwd,
 			ProjectRoot:   projRoot,
 			Folder:        taskFolderLabel(s.Task.Cwd, s.Task.ForkedFrom),

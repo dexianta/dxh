@@ -79,7 +79,7 @@ func (a *mockAdapter) Prompt(ctx context.Context, text string) error {
 		}
 		return nil
 	}
-	a.events <- core.Event{Type: core.EventTextDelta, Text: "Remote echo: " + text, Timestamp: time.Now()}
+	a.events <- core.Event{Type: core.EventTextDelta, Text: "Remote echo: " + core.StripTopicsPromptPrefix(text), Timestamp: time.Now()}
 	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
 	return nil
 }
