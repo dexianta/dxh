@@ -151,8 +151,12 @@ func (m *Model) hqSideWidth() int {
 		if w < 30 {
 			w = 30
 		}
-		if w > 40 {
-			w = 40
+		maxW := 40
+		if m.width >= 160 {
+			maxW = 46
+		}
+		if w > maxW {
+			w = maxW
 		}
 		if m.width-w-1 < 56 {
 			w = m.width - 57
@@ -605,7 +609,7 @@ func (m *Model) hqSideNodes(rootID string) []hqSideNode {
 			return hqSessionNewer(agents[i].snap, agents[j].snap)
 		})
 		live := buildHQTopicItem(topic, agents)
-		live.elapsed = relativeAgeAt(topic.UpdatedAt, m.currentNow())
+		live.elapsed = hqCompactAge(topic.UpdatedAt, m.currentNow())
 		nodes = append(nodes, hqSideNode{kind: hqNodeTopic, key: "topic:" + topic.Slug, topic: &live})
 		parent := len(nodes) - 1
 		for _, agent := range agents {
@@ -769,9 +773,9 @@ func (m *Model) hqSessionItem(s manager.TaskSnapshot, isHQ bool, metaFor func(st
 		title = s.Task.ID
 	}
 	summary := hqSessionSummary(s, working, needsReply, unread)
-	elapsed := relativeAgeAt(s.LastMessageAt, now)
+	elapsed := hqCompactAge(s.LastMessageAt, now)
 	if s.LastMessageAt.IsZero() {
-		elapsed = relativeAgeAt(s.Task.UpdatedAt, now)
+		elapsed = hqCompactAge(s.Task.UpdatedAt, now)
 	}
 	if s.Task.State == core.StateRunning || (s.Task.State == core.StateNeedsInput && !s.RunningSince.IsZero()) {
 		elapsed = childTaskElapsed(s, now)
@@ -788,6 +792,26 @@ func (m *Model) hqSessionItem(s manager.TaskSnapshot, isHQ bool, metaFor func(st
 		summary:    summary,
 		elapsed:    elapsed,
 	}
+}
+
+func hqCompactAge(ts, now time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	d := now.Sub(ts)
+	if d < time.Minute {
+		return "now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	if d < 7*24*time.Hour {
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	}
+	return fmt.Sprintf("%dw", int(d/(7*24*time.Hour)))
 }
 
 func hqSessionSummary(s manager.TaskSnapshot, working, needsReply, unread bool) string {

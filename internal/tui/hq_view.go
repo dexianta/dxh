@@ -69,6 +69,12 @@ func (m *Model) renderHQChat(snap manager.TaskSnapshot) string {
 		m.hqSideTopY = 0
 		m.hqSideEndY = m.height - 1
 
+		// When hovering a row in the right HQ pane, float an untruncated peek card
+		// beside the right divider without shifting any rows under the pointer.
+		if m.hqHoverKey != "" && !m.hqFoldersDrawerOpen && !m.hqFoldersFocused {
+			m.overlayHQHoverCard(chatLines, rootID, chatW, spin)
+		}
+
 		leftStyle := styleDivider
 		if m.hqFoldersFocused {
 			leftStyle = stylePromptCaret
@@ -888,25 +894,37 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 		}
 	}
 
-	details := make(map[string]bool)
-	addDetail := func(node hqSideNode) {
-		if (node.kind == hqNodeTopic || node.kind == hqNodeAgent) && spare > 0 && !details[node.key] {
-			details[node.key] = true
-			spare--
+	detailLines := make(map[string]int)
+	addDetail := func(node hqSideNode, capLines int) {
+		if (node.kind != hqNodeTopic && node.kind != hqNodeAgent) || spare <= 0 || detailLines[node.key] >= capLines {
+			return
 		}
+		if capLines > 1 && !hqSideRowNeedsSecondLine(node, width) {
+			return
+		}
+		detailLines[node.key]++
+		spare--
 	}
 	if m.hqSideFocused {
-		addDetail(nodes[m.hqSideCursor])
+		addDetail(nodes[m.hqSideCursor], 1)
 	}
 	for _, node := range window {
-		addDetail(node)
+		addDetail(node, 1)
+	}
+	if m.hqSideFocused {
+		addDetail(nodes[m.hqSideCursor], 2)
+	}
+	for _, node := range window {
+		addDetail(node, 2)
 	}
 
 	var lines []string
 	var hits []hqHitRow
 	addRow := func(node hqSideNode) {
 		y := top + len(lines)
-		lines = append(lines, renderHQSideRow(node, width, spin, activeTaskID, m.hqSideFocused && node.key == m.hqSelectionKey, details[node.key])...)
+		selected := m.hqSideFocused && node.key == m.hqSelectionKey
+		hovered := !m.hqSideFocused && m.hqHoverKey == node.key
+		lines = append(lines, renderHQSideRow(node, width, spin, activeTaskID, selected, hovered, detailLines[node.key])...)
 		hits = append(hits, hqHitRow{yStart: y, yEnd: top + len(lines) - 1, key: node.key})
 	}
 	if hqHead != "" {
@@ -945,11 +963,33 @@ func hqTopicGlyph(state hqTopicState, spin string) (string, lipgloss.Style) {
 	}
 }
 
-func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, selected, detail bool) []string {
+func hqSideRowSubWidth(node hqSideNode, width int) int {
+	subLen := 4 // "    "
+	if node.topic != nil {
+		subLen = 6 // "  │   "
+	}
+	return max(8, width-subLen)
+}
+
+func hqSideRowNeedsSecondLine(node hqSideNode, width int) bool {
+	var summary string
+	switch node.kind {
+	case hqNodeTopic:
+		summary = node.topic.summary
+	case hqNodeAgent:
+		summary = node.session.summary
+	}
+	clean := hqOneLine(summary)
+	return clean != "" && lipgloss.Width(clean) > hqSideRowSubWidth(node, width)
+}
+
+func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, selected, hovered bool, detailLines int) []string {
 	bar := " "
 	st := styleText
 	if selected {
 		bar, st = styleSelectBar.Render("▌"), styleSelectName
+	} else if hovered {
+		bar, st = stylePromptCaret.Render("▎"), styleBold
 	} else if node.session != nil && node.session.snap.Task.ID == activeTaskID {
 		bar, st = stylePromptCaret.Render("▸"), styleBold
 	}
@@ -983,13 +1023,19 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 			lead += styleDim.Render(fmt.Sprintf("[%d]", node.number)) + " "
 		}
 		lead += glyphStyle.Render(glyph) + " "
-		harness := string(it.provider)
-		if width < 36 {
-			harness = shortHarnessTag(it.provider)
+		age := strings.TrimSpace(it.elapsed)
+		buildRight := func(h string) string {
+			r := harnessStyle(it.provider).Render(h)
+			if age != "" {
+				r += " " + styleDim.Render(age)
+			}
+			return r
 		}
-		right = harnessStyle(it.provider).Render(harness)
-		if it.elapsed != "" {
-			right += " " + styleDim.Render(strings.TrimSpace(it.elapsed))
+		fullRight := buildRight(string(it.provider))
+		if width < 32 || lipgloss.Width(lead)+lipgloss.Width(hqOneLine(title))+1+lipgloss.Width(fullRight) > width {
+			right = buildRight(shortHarnessTag(it.provider))
+		} else {
+			right = fullRight
 		}
 	case hqNodeTopic:
 		it := node.topic
@@ -1035,10 +1081,235 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, sele
 		first = padStyledWidth(first, width-lipgloss.Width(right)) + right
 	}
 	lines := []string{clipANSIWidth(first, width)}
-	if detail && summary != "" {
-		lines = append(lines, subLead+styleDim.Render(truncateDisplay(hqOneLine(summary), max(1, width-lipgloss.Width(subLead)))))
+	if detailLines > 0 && summary != "" {
+		subW := max(1, width-lipgloss.Width(subLead))
+		wrapped := wrapPlain(hqOneLine(summary), subW)
+		if len(wrapped) > detailLines {
+			wrapped = wrapped[:detailLines]
+			wrapped[detailLines-1] = truncateDisplay(wrapped[detailLines-1]+"…", subW)
+		}
+		subStyle := styleDim
+		if hovered {
+			subStyle = styleMuted
+		}
+		for _, wl := range wrapped {
+			lines = append(lines, subLead+subStyle.Render(truncateDisplay(wl, subW)))
+		}
 	}
 	return lines
+}
+
+func (m *Model) overlayHQHoverCard(chatLines []string, rootID string, chatW int, spin string) {
+	if chatW < 34 || m.hqHoverKey == "" {
+		return
+	}
+	nodes := m.hqSideNodes(rootID)
+	var target *hqSideNode
+	for i := range nodes {
+		if nodes[i].key == m.hqHoverKey {
+			target = &nodes[i]
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	const topY = 2
+	overlayLimitY := m.chatComposerTopY - 1
+	if overlayLimitY <= 0 || overlayLimitY > len(chatLines)-3 {
+		overlayLimitY = len(chatLines) - 3
+	}
+	availH := overlayLimitY - topY + 1
+	if availH < 5 {
+		return
+	}
+	cardW := min(58, max(32, chatW-2))
+	maxH := min(availH, 16)
+	cardLines := m.renderHQHoverCard(*target, cardW, maxH, spin)
+	if len(cardLines) == 0 {
+		return
+	}
+	startY := m.hqHoverY
+	if startY < topY {
+		startY = topY
+	}
+	if startY+len(cardLines)-1 > overlayLimitY {
+		startY = max(topY, overlayLimitY-len(cardLines)+1)
+	}
+	cardX := max(0, chatW-cardW-1)
+	for i, cLine := range cardLines {
+		y := startY + i
+		if y > overlayLimitY || y >= len(chatLines) {
+			break
+		}
+		chatLines[y] = overlayCenteredBox(chatLines[y], cardX, cLine, chatW)
+	}
+}
+
+func (m *Model) renderHQHoverCard(node hqSideNode, boxW, maxHeight int, spin string) []string {
+	innerW := max(20, boxW-2)
+	contentW := max(16, innerW-2)
+	maxBody := max(2, maxHeight-2)
+	border := stylePromptCaret
+
+	var titleBadge, footerHint string
+	var body []string
+	addWrapped := func(prefix, text string, st lipgloss.Style, maxLines int) {
+		clean := hqOneLine(text)
+		if clean == "" || len(body) >= maxBody {
+			return
+		}
+		lines := wrapPlain(prefix+clean, contentW)
+		if maxLines > 0 && len(lines) > maxLines {
+			lines = lines[:maxLines]
+			lines[maxLines-1] = truncateDisplay(lines[maxLines-1]+"…", contentW)
+		}
+		for _, ln := range lines {
+			if len(body) >= maxBody {
+				break
+			}
+			body = append(body, " "+st.Render(truncateDisplay(ln, contentW)))
+		}
+	}
+
+	switch node.kind {
+	case hqNodeHQ, hqNodeAgent:
+		it := node.session
+		role := "AGENT"
+		if node.kind == hqNodeHQ {
+			role = "HQ"
+		}
+		statusLabel := "idle"
+		statusStyle := styleMuted
+		switch {
+		case it.snap.Task.State == core.StateError:
+			statusLabel, statusStyle = "error", styleErrBadge
+		case it.snap.Task.State == core.StateNeedsInput:
+			statusLabel, statusStyle = "needs input", styleWarnBadge
+		case it.needsReply:
+			statusLabel, statusStyle = "needs reply", styleWarnBadge
+		case it.working:
+			statusLabel, statusStyle = spin+" working", styleRunBadge
+		case it.unread:
+			statusLabel, statusStyle = "● unread", styleUnreadBadge
+		}
+		titleBadge = styleUserLabel.Render("◈ "+role) + " " + statusStyle.Render(statusLabel)
+		footerHint = "Click to open · Esc in agent returns to HQ"
+		if node.kind == hqNodeHQ {
+			footerHint = "Click to open HQ"
+		}
+		addWrapped("", it.title, styleBold, 2)
+		if node.topic != nil {
+			addWrapped("Topic: ", node.topic.Title, styleMuted, 1)
+		}
+		meta := renderHQSessionMetadata(it.snap.Task, contentW)
+		if it.elapsed != "" {
+			meta = clipANSIWidth(meta+styleDim.Render(" · "+it.elapsed), contentW)
+		}
+		if len(body) < maxBody {
+			body = append(body, " "+meta)
+		}
+		if cwd := shortenPath(it.snap.Task.Cwd); cwd != "" && len(body) < maxBody {
+			loc := cwd
+			if gs, ok := m.gitCache[it.snap.Task.Cwd]; ok && gs.Branch != "" {
+				br := gs.Branch
+				if gs.Dirty {
+					br += "*"
+				}
+				loc += " · " + br
+			}
+			addWrapped("", loc, styleDim, 1)
+		}
+		if req := hqOneLine(it.snap.LastUser); req != "" {
+			addWrapped("Ask: ", req, styleDim, 2)
+		}
+		detail := ""
+		switch {
+		case it.snap.PendingInput != nil:
+			parts := []string{}
+			if t := hqOneLine(it.snap.PendingInput.Title); t != "" {
+				parts = append(parts, t)
+			}
+			if d := hqOneLine(it.snap.PendingInput.Details); d != "" && d != hqOneLine(it.snap.PendingInput.Title) {
+				parts = append(parts, d)
+			}
+			if len(it.snap.PendingInput.Questions) > 0 {
+				if q := hqOneLine(it.snap.PendingInput.Questions[0].Question); q != "" {
+					parts = append(parts, q)
+				}
+			}
+			detail = strings.Join(parts, " — ")
+		case it.snap.Task.State == core.StateError && it.snap.Task.AttentionNote != "":
+			detail = it.snap.Task.AttentionNote
+		case it.working:
+			detail = it.summary
+			if act := hqOneLine(it.snap.LastActivity); act != "" && act != detail {
+				detail = act
+			}
+		case it.snap.LastAssistant != "":
+			detail = it.snap.LastAssistant
+		default:
+			detail = it.summary
+		}
+		if detail != "" {
+			if len(body) < maxBody {
+				body = append(body, " "+styleDivider.Render(strings.Repeat("─", contentW)))
+			}
+			addWrapped("", detail, styleText, max(2, maxBody-len(body)))
+		}
+	case hqNodeTopic:
+		it := node.topic
+		glyph, st := hqTopicGlyph(it.state, spin)
+		titleBadge = st.Render(glyph+" "+string(it.state)) + " " + styleDim.Render(it.Slug)
+		footerHint = pluralize(it.EntryCount, "entry", "entries") + " · Click to open · → s status · / history"
+		addWrapped("", it.Title, styleBold, 2)
+		if it.Summary != "" {
+			addWrapped("", it.Summary, styleText, 3)
+		}
+		if it.NextStep != "" {
+			addWrapped("Next: ", it.NextStep, styleMuted, 2)
+		}
+		if len(it.OpenQuestions) > 0 {
+			addWrapped("Open: ", strings.Join(it.OpenQuestions, " · "), styleWarnBadge, 2)
+		}
+		for i := len(it.Decisions) - 1; i >= max(0, len(it.Decisions)-2); i-- {
+			addWrapped("Decision: ", it.Decisions[i], styleMuted, 1)
+		}
+		if len(it.Refs) > 0 {
+			addWrapped("Refs: ", strings.Join(it.Refs, " · "), styleDim, 1)
+		}
+		if len(it.agents) > 0 {
+			var names []string
+			for _, a := range it.agents {
+				names = append(names, a.title+" ("+shortHarnessTag(a.provider)+")")
+			}
+			addWrapped("Agents: ", strings.Join(names, ", "), styleDim, 1)
+		}
+	case hqNodeHistory:
+		titleBadge = styleUserLabel.Render("◈ HQ HISTORY")
+		footerHint = "Click or press / to search"
+		if node.doneTopics > 0 {
+			addWrapped("", pluralize(node.doneTopics, "done topic", "done topics")+" archived in SQLite.", styleText, 2)
+		}
+		addWrapped("", "Search all topics, decisions, and past work with FTS5.", styleMuted, 2)
+	}
+
+	topLabel := " " + clipANSIWidth(titleBadge, max(8, innerW-4)) + " "
+	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
+	topBorder := border.Render("╭─") + topLabel + border.Render(strings.Repeat("─", topFill)+"╮")
+
+	botLabel := " " + styleDim.Render(truncateDisplay(footerHint, max(6, innerW-3))) + " "
+	botFill := max(0, innerW-1-lipgloss.Width(botLabel))
+	botBorder := border.Render("╰─") + botLabel + border.Render(strings.Repeat("─", botFill)+"╯")
+
+	vBar := border.Render("│")
+	out := make([]string, 0, len(body)+2)
+	out = append(out, topBorder)
+	for _, row := range body {
+		out = append(out, vBar+padStyledWidth(clipANSIWidth(row, innerW), innerW)+vBar)
+	}
+	out = append(out, botBorder)
+	return out
 }
 
 func renderHQSideInspect(node hqSideNode, width, maxRows int, spin string) []string {

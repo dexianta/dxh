@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -1298,5 +1299,102 @@ func TestHQDoneTopicWithSeparatelyLinkedSession(t *testing.T) {
 	pressKey(m, "esc")
 	if m.activeTaskID != f.rootID {
 		t.Fatal("Esc from a linked session should return to HQ")
+	}
+}
+
+func TestHQRightPaneHoverPeekAndCompactDensity(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	now := time.Date(2026, 12, 25, 11, 30, 0, 0, time.UTC)
+
+	// Seed a rich topic linked to the idle docs agent so hover peek can exercise both topic and agent cards.
+	title := "PWA Split"
+	summary := "Separate Catalog and HQ modes cleanly across desktop and phone viewports with zero overflow."
+	next := "Verify mobile 320px header toggle and reload service worker cache"
+	if _, err := f.mgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot:  f.cwd,
+		Slug:         "pwa-split",
+		Title:        &title,
+		Summary:      &summary,
+		NextStep:     &next,
+		AddDecisions: []string{"Single HQ | Catalog segmented pill"},
+		AddRefs:      []string{"internal/remote/web/index.html"},
+		LinkTaskIDs:  []string{f.idleID},
+	}); err != nil {
+		t.Fatalf("UpsertHQTopic: %v", err)
+	}
+
+	// Verify compact age formatting frees space compared to verbose "minutes ago" strings.
+	if got := hqCompactAge(now.Add(-54*time.Minute), now); got != "54m" {
+		t.Fatalf("hqCompactAge(54m) = %q, want 54m", got)
+	}
+	if got := hqCompactAge(now.Add(-2*time.Hour), now); got != "2h" {
+		t.Fatalf("hqCompactAge(2h) = %q, want 2h", got)
+	}
+
+	for _, sz := range [][2]int{{100, 32}, {140, 36}, {180, 42}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		baseView := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-base-%dx%d", sz[0], sz[1]), baseView, sz[0], sz[1])
+		beforeRows := append([]hqHitRow(nil), m.hqSideRows...)
+		if len(beforeRows) == 0 {
+			t.Fatalf("%dx%d: expected right-pane hitboxes", sz[0], sz[1])
+		}
+
+		// Hover over the topic row in the right pane.
+		var topicHit, agentHit hqHitRow
+		for _, hr := range beforeRows {
+			if hr.key == "topic:pwa-split" {
+				topicHit = hr
+			}
+			if hr.key == "agent:"+f.idleID {
+				agentHit = hr
+			}
+		}
+		if topicHit.key == "" || agentHit.key == "" {
+			t.Fatalf("%dx%d: expected topic and agent hitboxes, got %+v", sz[0], sz[1], beforeRows)
+		}
+
+		m.Update(tea.MouseMsg{X: m.hqSideX + 2, Y: topicHit.yStart, Action: tea.MouseActionMotion})
+		if m.hqHoverKey != "topic:pwa-split" {
+			t.Fatalf("%dx%d: expected hqHoverKey topic:pwa-split, got %q", sz[0], sz[1], m.hqHoverKey)
+		}
+		topicHoverView := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-topic-hover-%dx%d", sz[0], sz[1]), topicHoverView, sz[0], sz[1])
+		plainTopic := stripANSI(topicHoverView)
+		for _, want := range []string{"pwa-split", "Single HQ | Catalog segmented pill", "internal/remote/web/index.html"} {
+			if !strings.Contains(plainTopic, want) {
+				t.Errorf("%dx%d: topic hover peek card missing %q:\n%s", sz[0], sz[1], want, plainTopic)
+			}
+		}
+		// Hovering must not shift any rows under the user's pointer.
+		if len(m.hqSideRows) != len(beforeRows) {
+			t.Fatalf("%dx%d: hover changed right-pane row count %d -> %d", sz[0], sz[1], len(beforeRows), len(m.hqSideRows))
+		}
+		for i := range beforeRows {
+			if m.hqSideRows[i] != beforeRows[i] {
+				t.Fatalf("%dx%d: hover shifted row %d from %+v to %+v", sz[0], sz[1], i, beforeRows[i], m.hqSideRows[i])
+			}
+		}
+
+		// Hover over the agent row and check the floating agent peek card.
+		m.Update(tea.MouseMsg{X: m.hqSideX + 2, Y: agentHit.yStart, Action: tea.MouseActionMotion})
+		if m.hqHoverKey != "agent:"+f.idleID {
+			t.Fatalf("%dx%d: expected hqHoverKey agent:%s, got %q", sz[0], sz[1], f.idleID, m.hqHoverKey)
+		}
+		agentHoverView := m.View()
+		assertLayoutFits(t, fmt.Sprintf("hq-agent-hover-%dx%d", sz[0], sz[1]), agentHoverView, sz[0], sz[1])
+		plainAgent := stripANSI(agentHoverView)
+		for _, want := range []string{"◈ AGENT", "Click to open", "docs-polish"} {
+			if !strings.Contains(plainAgent, want) {
+				t.Errorf("%dx%d: agent hover peek card missing %q:\n%s", sz[0], sz[1], want, plainAgent)
+			}
+		}
+
+		// Moving mouse back into the center chat clears the hover card cleanly.
+		m.Update(tea.MouseMsg{X: max(0, m.hqSideX-5), Y: 5, Action: tea.MouseActionMotion})
+		if m.hqHoverKey != "" {
+			t.Fatalf("%dx%d: expected hover cleared outside right pane, got %q", sz[0], sz[1], m.hqHoverKey)
+		}
 	}
 }

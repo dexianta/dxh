@@ -293,6 +293,8 @@ type Model struct {
 	hqSideTopY            int               // top Y row of HQ side pane
 	hqSideEndY            int               // bottom Y row (inclusive)
 	hqSideRows            []hqHitRow        // mouse hitboxes for HQ side nodes
+	hqHoverKey            string            // right-pane row key currently under the mouse pointer
+	hqHoverY              int               // top Y row of the hovered right-pane item
 	hqBadgeX              int               // narrow-mode top-divider hitbox for opening HQ drawer
 	hqBadgeEndX           int
 	hqBadgeY              int
@@ -2099,9 +2101,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Action == tea.MouseActionMotion {
-			prevURL, prevX, prevY, prevPixel := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY, m.pixelHovered
+			prevURL, prevX, prevY, prevPixel, prevHQHover := m.hoverLinkURL, m.hoverLinkX, m.hoverLinkY, m.pixelHovered, m.hqHoverKey
 			m.updateMouseHover(msg.X, msg.Y)
-			if m.pixelHovered == prevPixel && m.hoverLinkURL == prevURL && (m.hoverLinkURL == "" || (m.hoverLinkX == prevX && m.hoverLinkY == prevY)) {
+			if m.pixelHovered == prevPixel && m.hqHoverKey == prevHQHover && m.hoverLinkURL == prevURL && (m.hoverLinkURL == "" || (m.hoverLinkX == prevX && m.hoverLinkY == prevY)) {
 				m.mouseMotionNoop = true
 			}
 			return m, nil
@@ -6729,11 +6731,15 @@ func (m *Model) clearHover() {
 	m.hoverLinkX = -1
 	m.hoverLinkY = -1
 	m.pixelHovered = false
+	m.hqHoverKey = ""
+	m.hqHoverY = -1
 	m.setPointerHover(false)
 }
 
 func (m *Model) updateMouseHover(x, y int) {
 	m.pixelHovered = m.pixelCanvasHit(x, y)
+	m.hqHoverKey = ""
+	m.hqHoverY = -1
 	wantPointer := m.pixelHovered
 	hoverURL := ""
 
@@ -6742,6 +6748,29 @@ func (m *Model) updateMouseHover(x, y int) {
 		if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[y], x); ok {
 			wantPointer = true
 			hoverURL = linkURL
+		}
+	}
+
+	// 1b. Check HQ side panes for hover peek and pointer affordance.
+	if m.mode == modeChat && m.inHQChat() {
+		if m.inHQSideRect(x, y) {
+			for _, hit := range m.hqSideRows {
+				if y >= hit.yStart && y <= hit.yEnd {
+					m.hqHoverKey = hit.key
+					m.hqHoverY = hit.yStart
+					wantPointer = true
+					break
+				}
+			}
+		} else if m.inHQFoldersRect(x, y) {
+			for _, hit := range m.hqFoldersRows {
+				if y >= hit.yStart && y <= hit.yEnd {
+					wantPointer = true
+					break
+				}
+			}
+		} else if y == 0 && m.hqCatalogPillEndX >= m.hqCatalogPillX && x >= m.hqCatalogPillX && x <= m.hqCatalogPillEndX {
+			wantPointer = true
 		}
 	}
 
