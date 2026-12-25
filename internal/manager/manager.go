@@ -405,6 +405,7 @@ type AdapterFactory func(core.Harness) (adapter.Adapter, error)
 
 // Manager supervises multiple parallel harness adapters and persists normalized state.
 type Manager struct {
+	hqTopicsMu       sync.Mutex // serializes topic patches with topic deletion and tagged spawns
 	mu               sync.RWMutex
 	forkMu           sync.Mutex     // serializes worktree creation & /fork gc
 	pendingForkPaths map[string]int // in-flight remote fork worktree paths protected from /fork gc
@@ -600,16 +601,15 @@ func (m *Manager) enqueuePersist(fn func()) {
 // saveLatestTask writes the task's current in-memory row rather than the snapshot taken when
 // the write was queued. Writes are queued after m.mu is released, so two goroutines can
 // enqueue snapshots in the opposite order to the changes they captured and the older one
-// would land last (e.g. a pump's state save undoing a rename). Reading at write time makes
-// the final write always carry the newest state. Falls back to the snapshot once the task is
-// no longer live. Only call it from the persist worker (it takes m.mu).
+// would land last (e.g. a pump's state save undoing a rename). Holding the read lock across
+// the write keeps reparenting and archival ordered with these saves. Archived tasks have
+// already saved their final state. Only call it from the persist worker (it takes m.mu).
 func (m *Manager) saveLatestTask(snapshot core.Task) {
 	m.mu.RLock()
 	if mt, ok := m.tasks[snapshot.ID]; ok {
-		snapshot = mt.task
+		_ = m.store.UpdateTask(mt.task)
 	}
 	m.mu.RUnlock()
-	_ = m.store.UpdateTask(snapshot)
 	m.syncInflight() // a state change (turn started/ended) shows up in the journal too
 }
 
@@ -685,6 +685,12 @@ func (m *Manager) SettingKeysWithPrefix(prefix string) []string {
 		return nil
 	}
 	keys, _ := m.store.SettingKeysWithPrefix(prefix)
+	// Older windows enumerate HQ by the original prefix. Include current markers
+	// in that read while leaving persisted keys and values intact.
+	if prefix == core.LegacyHQRootPrefix {
+		current, _ := m.store.SettingKeysWithPrefix(core.HQRootPrefix)
+		return append(keys, current...)
+	}
 	return keys
 }
 
@@ -1475,6 +1481,10 @@ func (m *Manager) createTaskInternal(parentTaskID, name string, harness core.Har
 }
 
 func (m *Manager) createTaskInternalWithOrigin(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, forkedFrom *core.ForkedFrom) (core.Task, error) {
+	return m.createTaskInternalWithTopic(parentTaskID, name, harness, cwd, model, effort, permissionMode, forkedFrom, "")
+}
+
+func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permissionMode core.PermissionMode, forkedFrom *core.ForkedFrom, topicSlug string) (core.Task, error) {
 	name = strings.TrimSpace(name)
 	model, effort = discover.ProfileFor(harness).NormalizeModelEffort(model, effort)
 	if cwd == "" {
@@ -1504,24 +1514,30 @@ func (m *Manager) createTaskInternalWithOrigin(parentTaskID, name string, harnes
 	if permissionMode == "" {
 		permissionMode = core.PermAuto
 	}
-	// Never widen permissions beyond a restricted parent session (e.g. bridge spawn from an "ask" task),
-	// and preserve peer-fork ownership across sub-agents / child sessions.
+	var topic core.HQTopic
+	if topicSlug != "" {
+		topic = newHQTopic(ResolveProjectRootForCwd(cwd), topicSlug)
+	}
+	m.mu.Lock()
+	// Hold the session lock until the worker and its parent link are visible together.
+	// An HQ rollover can archive a parent only after its last worker has been moved.
 	if parentTaskID != "" {
-		m.mu.RLock()
-		if parent, ok := m.tasks[parentTaskID]; ok {
-			if parent.task.PermissionMode == core.PermAsk {
-				permissionMode = core.PermAsk
-			}
-			if forkedFrom == nil && parent.task.ForkedFrom != nil && parent.task.ForkedFrom.SourcePeerID != "" {
-				forkedFrom = &core.ForkedFrom{
-					SourcePeer:   parent.task.ForkedFrom.SourcePeer,
-					SourcePeerID: parent.task.ForkedFrom.SourcePeerID,
-					SourceTaskID: parent.task.ID,
-					SourceCwd:    parent.task.Cwd,
-				}
+		parent := m.tasks[parentTaskID]
+		if parent == nil {
+			m.mu.Unlock()
+			return core.Task{}, fmt.Errorf("parent task %q not found", parentTaskID)
+		}
+		if parent.task.PermissionMode == core.PermAsk {
+			permissionMode = core.PermAsk
+		}
+		if forkedFrom == nil && parent.task.ForkedFrom != nil && parent.task.ForkedFrom.SourcePeerID != "" {
+			forkedFrom = &core.ForkedFrom{
+				SourcePeer:   parent.task.ForkedFrom.SourcePeer,
+				SourcePeerID: parent.task.ForkedFrom.SourcePeerID,
+				SourceTaskID: parent.task.ID,
+				SourceCwd:    parent.task.Cwd,
 			}
 		}
-		m.mu.RUnlock()
 	}
 	task := core.Task{
 		ID:             taskID,
@@ -1547,7 +1563,14 @@ func (m *Manager) createTaskInternalWithOrigin(parentTaskID, name string, harnes
 		UpdatedAt: now,
 	}
 
-	if err := m.store.CreateTaskAndRun(task, run); err != nil {
+	var err error
+	if topicSlug == "" {
+		err = m.store.CreateTaskAndRun(task, run)
+	} else {
+		err = m.store.CreateTaskAndRunInHQTopic(task, run, topic)
+	}
+	if err != nil {
+		m.mu.Unlock()
 		return core.Task{}, err
 	}
 
@@ -1560,13 +1583,15 @@ func (m *Manager) createTaskInternalWithOrigin(parentTaskID, name string, harnes
 		toolIndex:      make(map[string]int),
 	}
 
-	m.mu.Lock()
 	m.tasks[task.ID] = mt
 	m.linkParent(task.ID, task.ParentTaskID)
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
 
 	m.notify(task.ID, "tasks")
+	if topicSlug != "" {
+		m.notify("", UpdateHQTopics)
+	}
 	return task, nil
 }
 
@@ -2542,6 +2567,17 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 		m.mu.Unlock()
 		return false, nil
 	}
+	t := mt.task
+	now := time.Now()
+	t.Archived = true
+	t.State = core.StateIdle
+	t.AttentionNote = ""
+	t.UpdatedAt = now
+	if err := m.store.UpdateTask(t); err != nil {
+		m.mu.Unlock()
+		return false, err
+	}
+	mt.task = t
 	ad := mt.liveAdapter
 	mt.liveAdapter = nil
 	mt.launching = false
@@ -2553,11 +2589,6 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	mt.dispatchingQueuedAt = time.Time{}
 	mt.queuePaused = false
 	mt.runningSince = time.Time{}
-	now := time.Now()
-	mt.task.Archived = true
-	mt.task.State = core.StateIdle
-	mt.task.AttentionNote = ""
-	mt.task.UpdatedAt = now
 	// Keep the killed session's native transcript(s) out of discovery; they stay on disk.
 	if m.killedNative == nil {
 		m.killedNative = make(map[string]time.Time)
@@ -2570,7 +2601,6 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 			m.killedNative[string(r.Harness)+":"+r.NativeSessionID] = now
 		}
 	}
-	t := mt.task
 	if t.ForkedFrom != nil && t.ForkedFrom.SourcePeerID != "" {
 		if m.archivedPeerNative == nil {
 			m.archivedPeerNative = make(map[string]core.Task)
@@ -2599,9 +2629,8 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	// The sessions above it count it among their running sub-agents until it's gone, so they
 	// hear of it too: unlink it only once they have.
 	defer m.linkParent(taskID, "")
-	err := m.store.UpdateTask(t)
-	m.notify(taskID, "tasks") // it's gone from the list even if saving that failed
-	return true, err
+	m.notify(taskID, "tasks")
+	return true, nil
 }
 
 // CompactTask starts a fresh native thread on the same harness while carrying forward
@@ -3308,6 +3337,10 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	if !force && mt.liveAdapter == nil && mt.nativeID != "" && isExternallyActive(mt.task.ActiveHarness, mt.nativeID) {
 		m.mu.Unlock()
 		return ErrExternalSessionActive
+	}
+
+	if fresh {
+		text = m.firstHQPromptLocked(mt, text)
 	}
 
 	m.openDeliveryLocked(delivery, taskID, text)
@@ -4592,9 +4625,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				queuedDispatch = func() {
 					if clearedHandoffTask != nil {
 						tc := *clearedHandoffTask
-						m.enqueuePersist(func() {
-							_ = m.store.UpdateTask(tc)
-						})
+						m.enqueuePersist(func() { m.saveLatestTask(tc) })
 					}
 					if !qShown {
 						m.enqueuePersist(func() {
@@ -5535,6 +5566,10 @@ func (m *Manager) SortedSnapshots() []TaskSnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	return m.sortedSnapshotsLocked()
+}
+
+func (m *Manager) sortedSnapshotsLocked() []TaskSnapshot {
 	out := make([]TaskSnapshot, 0, len(m.tasks))
 	byParent := m.childrenByParentLocked()
 	for _, mt := range m.tasks {

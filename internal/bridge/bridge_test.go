@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/store"
 )
@@ -34,9 +36,9 @@ func (e *echoAdapter) Resume(_ context.Context, _ string, opts adapter.StartOpti
 	e.lastPerms = opts.Permissions
 	return nil
 }
-func (e *echoAdapter) Cancel(context.Context) error                               { return nil }
-func (e *echoAdapter) Respond(context.Context, core.InputDecision) error          { return nil }
-func (e *echoAdapter) Close() error                                               { return nil }
+func (e *echoAdapter) Cancel(context.Context) error                      { return nil }
+func (e *echoAdapter) Respond(context.Context, core.InputDecision) error { return nil }
+func (e *echoAdapter) Close() error                                      { return nil }
 func (e *echoAdapter) Prompt(_ context.Context, text string) error {
 	go func() {
 		e.events <- core.Event{Type: core.EventTextDelta, Text: "codex-reply: " + text}
@@ -250,5 +252,165 @@ func TestBridgeSpawnWithParentHonorsExplicitCwdAndInheritsAsk(t *testing.T) {
 	snap, ok := mgr.Snapshot(spawned.ID)
 	if !ok || snap.Task.PermissionMode != core.PermAsk {
 		t.Fatalf("expected child spawned from PermAsk parent to inherit PermAsk, got ok=%v mode=%q", ok, snap.Task.PermissionMode)
+	}
+}
+
+func TestBridgeHQTopicsAndMCP(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	mgr.SetBridgeSocketPath("/tmp/test-dxh.sock")
+	var launched *echoAdapter
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		launched = &echoAdapter{h: h, events: make(chan core.Event, 16)}
+		return launched, nil
+	})
+	dir := t.TempDir()
+	parent, err := mgr.CreateTask("Planning HQ", core.HarnessCodex, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, _, err := mgr.SendAgentMessage(ctx, "", parent.ID, "plan", true); err != nil {
+		t.Fatal(err)
+	}
+	token := ""
+	for _, pair := range launched.lastEnv {
+		if value, ok := strings.CutPrefix(pair, TokenEnv+"="); ok {
+			token = value
+		}
+	}
+	if token == "" {
+		t.Fatal("adapter did not receive a bridge token")
+	}
+
+	httpClient := &http.Client{Transport: handlerRoundTripper{h: NewHandler(mgr)}}
+	client := NewClientWithHTTP(httpClient).WithToken(token)
+	child, err := client.SpawnSession(ctx, SpawnRequest{Harness: "codex", ParentSession: parent.ID, TopicSlug: "  Auth OAuth  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topics, err := client.HQTopics(ctx, "", "active")
+	if err != nil || len(topics) != 1 || topics[0].ProjectRoot != dir || topics[0].Slug != "auth-oauth" ||
+		len(topics[0].TaskIDs) != 1 || topics[0].TaskIDs[0] != child.ID {
+		t.Fatal(topics, err)
+	}
+
+	call := func(tool string, args map[string]any, out any) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, failed := callBridgeTool(httpClient, token, tool, raw)
+		if failed {
+			t.Fatalf("%s: %s", tool, result)
+		}
+		if err := json.Unmarshal([]byte(result), out); err != nil {
+			t.Fatal(result, err)
+		}
+	}
+	var topic core.HQTopic
+	call("dxh_hq_topic_set", map[string]any{"slug": "auth-oauth", "status": "blocked", "summary": "Check v0.6.12", "add_decisions": []string{"Use PKCE"}}, &topic)
+	if topic.Status != core.HQTopicBlocked || topic.Summary != "Check v0.6.12" || len(topic.Decisions) != 1 || len(topic.TaskIDs) != 1 {
+		t.Fatal(topic)
+	}
+	var log core.HQTopicEntry
+	call("dxh_hq_log", map[string]any{"topic_slug": "auth-oauth", "summary": "Run /hq", "kind": "decision", "details": "Release v0.6.12"}, &log)
+	if log.ID == 0 || log.Actor != parent.Name || log.TaskID != parent.ID {
+		t.Fatal(log)
+	}
+	var show HQTopicResponse
+	call("dxh_hq_show", map[string]any{"slug": "auth-oauth"}, &show)
+	if show.Topic.EntryCount != 1 || len(show.Entries) != 1 || show.Entries[0] != log {
+		t.Fatal(show)
+	}
+	var hits []core.HQSearchHit
+	call("dxh_hq_search", map[string]any{"q": "v0.6.12", "limit": 1}, &hits)
+	if len(hits) != 1 || len(hits[0].Entries) != 1 || hits[0].Topic.Slug != topic.Slug {
+		t.Fatal(hits)
+	}
+	var index HQIndexResponse
+	call("dxh_hq_index", map[string]any{}, &index)
+	if index.ProjectRoot != dir || !strings.Contains(index.Index, "[blocked] auth-oauth") {
+		t.Fatal(index)
+	}
+	if list, err := client.HQTopics(ctx, "", "done"); err != nil || len(list) != 0 {
+		t.Fatal(list, err)
+	}
+	if list, err := client.HQTopics(ctx, t.TempDir(), "all"); err != nil || len(list) != 0 {
+		t.Fatal(list, err)
+	}
+	if _, err := client.HQTopics(ctx, "", "unknown"); err == nil {
+		t.Fatal("invalid status accepted")
+	}
+	if _, err := client.WithToken("invalid").HQIndex(ctx, dir); err == nil {
+		t.Fatal("invalid bridge token accepted")
+	}
+
+	var spawned SpawnResponse
+	call("dxh_spawn_session", map[string]any{
+		"harness": "codex", "parent_session": parent.ID, "name": "Second worker", "topic": "auth-oauth",
+	}, &spawned)
+	updated, err := client.HQShow(ctx, "", "auth-oauth")
+	if err != nil || updated.Topic.Status != core.HQTopicBlocked || len(updated.Topic.TaskIDs) != 2 || spawned.ID == "" {
+		t.Fatal(updated, spawned, err)
+	}
+}
+
+func TestBridgeReadArchivedHQ(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &echoAdapter{h: h, events: make(chan core.Event, 16)}, nil
+	})
+	root, err := hq.Open(mgr, t.TempDir(), func() []core.Harness { return []core.Harness{core.HarnessCodex} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClientWithHTTP(&http.Client{Transport: handlerRoundTripper{h: NewHandler(mgr)}})
+	ctx := context.Background()
+	if _, err := client.SendMessage(ctx, SendRequest{Session: root, Message: "saved transcript"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		snap, _ := mgr.Snapshot(root)
+		if snap.HQTurnComplete() && snap.LastAssistant != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("HQ turn did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	fresh, err := hq.ClearFresh(mgr, root, nil, nil)
+	if err != nil || fresh == "" {
+		t.Fatal(fresh, err)
+	}
+	res, err := client.ReadSession(ctx, root, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) < 2 || !strings.Contains(res.Items[len(res.Items)-1].Text, "saved transcript") {
+		t.Fatal(res)
+	}
+	if _, err := client.SendMessage(ctx, SendRequest{Session: root, Message: "second prompt"}); err == nil {
+		t.Fatal("archived session accepted a prompt")
 	}
 }

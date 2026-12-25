@@ -143,7 +143,7 @@ func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
 		return false
 	}
 	switch u.Kind {
-	case manager.UpdateRemote:
+	case manager.UpdateRemote, manager.UpdateHQTopics:
 		return false
 	case "usage", "permissions", manager.UpdateSettings, manager.UpdateDraining, "subagent_gc":
 		return true
@@ -1052,6 +1052,10 @@ func (b *peerScopedBackend) CreateTaskFromParked(parkedID, name string, harness 
 }
 
 func (b *peerScopedBackend) SpawnSession(req manager.SpawnRequest) (core.Task, error) {
+	if req.TopicSlug != "" {
+		return core.Task{}, errPeerHQ
+	}
+	req.PermissionMode = ""
 	p, err := b.currentPeer()
 	if err != nil {
 		return core.Task{}, err
@@ -1577,6 +1581,28 @@ func (b *peerScopedBackend) RefreshUsage(ctx context.Context) map[core.Harness]c
 		return nil
 	}
 	return b.conn.RefreshUsage(ctx)
+}
+
+var errPeerHQ = errors.New("HQ topics and history are only available on the host itself")
+
+func (b *peerScopedBackend) ListHQTopics(string) []core.HQTopic { return nil }
+func (b *peerScopedBackend) GetHQTopic(string, string) (core.HQTopic, []core.HQTopicEntry, bool) {
+	return core.HQTopic{}, nil, false
+}
+func (b *peerScopedBackend) ListHQEntries(string, string, int) []core.HQTopicEntry { return nil }
+func (b *peerScopedBackend) SearchHQ(string, string, int) []core.HQSearchHit       { return nil }
+func (b *peerScopedBackend) BuildHQIndex(string) string                            { return "" }
+func (b *peerScopedBackend) UpsertHQTopic(core.HQTopicPatch) (core.HQTopic, error) {
+	return core.HQTopic{}, errPeerHQ
+}
+func (b *peerScopedBackend) DeleteHQTopic(string, string) error             { return errPeerHQ }
+func (b *peerScopedBackend) LinkTaskToHQTopic(string, string, string) error { return errPeerHQ }
+func (b *peerScopedBackend) AddHQEntry(core.HQTopicEntry) (core.HQTopicEntry, error) {
+	return core.HQTopicEntry{}, errPeerHQ
+}
+func (b *peerScopedBackend) ReparentTask(string, string) error { return errPeerHQ }
+func (b *peerScopedBackend) ClearHQFresh(string, map[string]time.Time) (string, error) {
+	return "", errPeerHQ
 }
 
 func (b *peerScopedBackend) SetProviderPermissions(core.ProviderPermissions) (int, error) {

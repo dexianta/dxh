@@ -102,7 +102,7 @@ const { [engine]: playwright } = require('playwright');
     await page.tap('#btnHQDrawer');
     await title(page,'HQ · atlas');
     await send(page,'/hq history checklist');
-    await page.locator('#hqResults button',{hasText:'Coordinator'}).tap();
+    await page.locator('#hqResults button',{hasText:'HQ'}).tap();
     await msg(page).waitFor();
     console.log('Restore, approval, active agent return, drawer and history navigation');
     for (const width of [320,390,768,979,980,1024,1120,1280,1440]) {

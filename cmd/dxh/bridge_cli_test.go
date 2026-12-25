@@ -21,9 +21,11 @@ type cliEchoAdapter struct {
 	events chan core.Event
 }
 
-func (e *cliEchoAdapter) Harness() core.Harness                                      { return e.h }
-func (e *cliEchoAdapter) Events() <-chan core.Event                                  { return e.events }
-func (e *cliEchoAdapter) Start(context.Context, adapter.StartOptions) (string, error) { return "sid-" + string(e.h), nil }
+func (e *cliEchoAdapter) Harness() core.Harness     { return e.h }
+func (e *cliEchoAdapter) Events() <-chan core.Event { return e.events }
+func (e *cliEchoAdapter) Start(context.Context, adapter.StartOptions) (string, error) {
+	return "sid-" + string(e.h), nil
+}
 func (e *cliEchoAdapter) Resume(context.Context, string, adapter.StartOptions) error { return nil }
 func (e *cliEchoAdapter) Cancel(context.Context) error                               { return nil }
 func (e *cliEchoAdapter) Respond(context.Context, core.InputDecision) error          { return nil }
@@ -120,5 +122,48 @@ func TestBridgeCLICommands(t *testing.T) {
 	}
 	if readResp.Session != "codex-rev" || len(readResp.Items) == 0 {
 		t.Fatalf("unexpected read JSON: %+v", readResp)
+	}
+}
+
+func TestBridgeCLIWithHQTopic(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	dir := t.TempDir()
+	client := bridge.NewClientWithHTTP(&http.Client{Transport: cliRoundTripper{h: bridge.NewHandler(mgr)}})
+	var out bytes.Buffer
+	if err := runBridgeSpawn(client, []string{"codex", "--no-parent", "--name", "worker", "--cwd", dir, "--topic", "Auth OAuth", "--json"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var spawned bridge.SpawnResponse
+	if err := json.Unmarshal(out.Bytes(), &spawned); err != nil || spawned.ID == "" {
+		t.Fatal(out.String(), err)
+	}
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"topics", "--status", "active", "--json"}, spawned.ID},
+		{[]string{"topic", "set", "auth-oauth", "--status", "blocked", "--summary", "Needs review",
+			"--decision", "Use PKCE", "--decision", "Require TLS", "--json"}, "Require TLS"},
+		{[]string{"log", "auth-oauth", "Tag v0.6.12", "--kind", "milestone", "--json"}, "Tag v0.6.12"},
+		{[]string{"show", "auth-oauth", "--json"}, "Use PKCE"},
+		{[]string{"search", "v0.6.12", "--limit", "1", "--json"}, "Tag v0.6.12"},
+		{[]string{"index", "--json"}, "[blocked] auth-oauth"},
+	} {
+		out.Reset()
+		if err := runBridgeHQ(client, append(test.args, "--cwd", dir), &out); err != nil {
+			t.Fatal(test.args, err)
+		}
+		if !json.Valid(out.Bytes()) || !strings.Contains(out.String(), test.want) {
+			t.Fatalf("%v: %s", test.args, out.String())
+		}
 	}
 }

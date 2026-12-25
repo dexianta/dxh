@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,6 +132,12 @@ func NewHandler(mgr *manager.Manager) http.Handler {
 	mux.HandleFunc("/read", s.handleReadSession)
 	mux.HandleFunc("/send", s.handleSendMessage)
 	mux.HandleFunc("/spawn", s.handleSpawnSession)
+	mux.HandleFunc("GET /hq/index", s.handleHQIndex)
+	mux.HandleFunc("GET /hq/topics", s.handleHQTopics)
+	mux.HandleFunc("POST /hq/topics", s.handleHQTopicSet)
+	mux.HandleFunc("GET /hq/topic", s.handleHQTopic)
+	mux.HandleFunc("GET /hq/search", s.handleHQSearch)
+	mux.HandleFunc("POST /hq/log", s.handleHQLog)
 	return mux
 }
 
@@ -231,11 +238,24 @@ func (s *Server) handleReadSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := s.mgr.ResolveTask(req.Session)
-	if err != nil {
+	var snap manager.TaskSnapshot
+	var ok bool
+	if err == nil {
+		snap, ok = s.mgr.Snapshot(t.ID)
+		if !ok {
+			snap, ok = s.mgr.ArchivedTaskSnapshot(t.ID)
+		}
+	} else {
+		snap, ok = s.mgr.ArchivedTaskSnapshot(strings.TrimSpace(req.Session))
+	}
+	if !ok {
+		if err == nil {
+			err = fmt.Errorf("session %q not found", req.Session)
+		}
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	snap, _ := s.mgr.Snapshot(t.ID)
+	t = snap.Task
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 12
@@ -314,16 +334,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name          string `json:"name"`
-		Harness       string `json:"harness"`
-		ParentSession string `json:"parent_session"`
-		Cwd           string `json:"cwd"`
-		Model         string `json:"model"`
-		Effort        string `json:"effort"`
-		Prompt        string `json:"prompt"`
-		Wait          bool   `json:"wait"`
-	}
+	var req SpawnRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -339,7 +350,7 @@ func (s *Server) handleSpawnSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		return
 	}
-	spawn := manager.SpawnRequest{Name: req.Name, Harness: h, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort}
+	spawn := manager.SpawnRequest{Name: req.Name, Harness: h, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort, TopicSlug: req.TopicSlug}
 	fromID := ""
 	from := req.ParentSession
 	if isSession {
@@ -507,6 +518,8 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 		args = json.RawMessage(`{}`)
 	}
 	var endpoint string
+	method := http.MethodPost
+	var queryKeys []string
 	switch name {
 	case "dxh_list_sessions":
 		endpoint = "http://dxh/sessions"
@@ -516,14 +529,47 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 		endpoint = "http://dxh/send"
 	case "dxh_spawn_session":
 		endpoint = "http://dxh/spawn"
+	case "dxh_hq_index":
+		method, endpoint = http.MethodGet, "http://dxh/hq/index"
+		queryKeys = []string{"project"}
+	case "dxh_hq_show":
+		method, endpoint = http.MethodGet, "http://dxh/hq/topic"
+		queryKeys = []string{"project", "slug"}
+	case "dxh_hq_search":
+		method, endpoint = http.MethodGet, "http://dxh/hq/search"
+		queryKeys = []string{"project", "q", "limit"}
+	case "dxh_hq_topic_set":
+		endpoint = "http://dxh/hq/topics"
+		queryKeys = []string{"project"}
+	case "dxh_hq_log":
+		endpoint = "http://dxh/hq/log"
+		queryKeys = []string{"project"}
 	default:
 		return "unknown tool: " + name, true
 	}
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(args))
+	if len(queryKeys) > 0 {
+		var params map[string]any
+		if err := json.Unmarshal(args, &params); err != nil {
+			return err.Error(), true
+		}
+		query := make(url.Values)
+		for _, key := range queryKeys {
+			if value, ok := params[key]; ok {
+				query.Set(key, fmt.Sprint(value))
+			}
+		}
+		endpoint += "?" + query.Encode()
+	}
+	var bodyReader io.Reader
+	if method == http.MethodPost {
+		bodyReader = bytes.NewReader(args)
+	}
+	req, err := http.NewRequest(method, endpoint, bodyReader)
 	if err != nil {
 		return err.Error(), true
 	}
+	setBridgeCwd(req)
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		// Identity travels in a header, never in model-controlled tool arguments.
@@ -542,7 +588,7 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 }
 
 func mcpTools() []map[string]any {
-	return []map[string]any{
+	tools := []map[string]any{
 		{
 			"name":        "dxh_list_sessions",
 			"description": "List all active sessions managed by dxh across agy, codex, and claude with their live states.",
@@ -584,6 +630,7 @@ func mcpTools() []map[string]any {
 					"harness":        map[string]any{"type": "string", "enum": []string{"agy", "codex", "claude"}},
 					"parent_session": map[string]any{"type": "string", "description": "Optional parent session name/ID (inherits cwd and links in tree)"},
 					"cwd":            map[string]any{"type": "string", "description": "Working directory if no parent_session"},
+					"topic":          map[string]any{"type": "string", "description": "HQ topic slug to create or link the session to"},
 					"prompt":         map[string]any{"type": "string", "description": "Optional initial prompt to run immediately"},
 					"wait":           map[string]any{"type": "boolean", "description": "Wait for the initial turn reply (default false)"},
 				},
@@ -591,4 +638,5 @@ func mcpTools() []map[string]any {
 			},
 		},
 	}
+	return append(tools, hqMCPTools()...)
 }

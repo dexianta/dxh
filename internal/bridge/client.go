@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -69,6 +71,7 @@ type SpawnRequest struct {
 	Cwd           string `json:"cwd,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Effort        string `json:"effort,omitempty"`
+	TopicSlug     string `json:"topic,omitempty"`
 	Prompt        string `json:"prompt,omitempty"`
 	Wait          bool   `json:"wait,omitempty"`
 }
@@ -120,6 +123,10 @@ func (c *Client) WithToken(token string) *Client {
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
+	return c.requestJSON(ctx, http.MethodPost, path, payload, out)
+}
+
+func (c *Client) requestJSON(ctx context.Context, method, path string, payload any, out any) error {
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -127,15 +134,16 @@ func (c *Client) postJSON(ctx context.Context, path string, payload any, out any
 			return err
 		}
 		body = bytes.NewReader(b)
-	} else {
+	} else if method == http.MethodPost {
 		body = bytes.NewReader([]byte("{}"))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dxh"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, "http://dxh"+path, body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	setBridgeCwd(req)
 	if c.token != "" {
 		req.Header.Set(TokenHeader, c.token)
 	}
@@ -199,5 +207,63 @@ func (c *Client) SendMessage(ctx context.Context, req SendRequest) (SendResponse
 func (c *Client) SpawnSession(ctx context.Context, req SpawnRequest) (SpawnResponse, error) {
 	var out SpawnResponse
 	err := c.postJSON(ctx, "/spawn", req, &out)
+	return out, err
+}
+
+func setBridgeCwd(req *http.Request) {
+	if strings.HasPrefix(req.URL.Path, "/hq/") {
+		if cwd, err := os.Getwd(); err == nil {
+			req.Header.Set("X-Dxh-Cwd", cwd)
+		}
+	}
+}
+
+type HQIndexResponse struct {
+	ProjectRoot string `json:"project_root"`
+	Index       string `json:"index"`
+}
+
+type HQTopicResponse struct {
+	Topic   core.HQTopic        `json:"topic"`
+	Entries []core.HQTopicEntry `json:"entries"`
+}
+
+func (c *Client) HQIndex(ctx context.Context, project string) (HQIndexResponse, error) {
+	var out HQIndexResponse
+	q := url.Values{"project": {project}}
+	err := c.requestJSON(ctx, http.MethodGet, "/hq/index?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) HQTopics(ctx context.Context, project, status string) ([]core.HQTopic, error) {
+	var out []core.HQTopic
+	q := url.Values{"project": {project}, "status": {status}}
+	err := c.requestJSON(ctx, http.MethodGet, "/hq/topics?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) HQTopicSet(ctx context.Context, patch core.HQTopicPatch) (core.HQTopic, error) {
+	var out core.HQTopic
+	err := c.postJSON(ctx, "/hq/topics", patch, &out)
+	return out, err
+}
+
+func (c *Client) HQShow(ctx context.Context, project, slug string) (HQTopicResponse, error) {
+	var out HQTopicResponse
+	q := url.Values{"project": {project}, "slug": {slug}}
+	err := c.requestJSON(ctx, http.MethodGet, "/hq/topic?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) HQSearch(ctx context.Context, project, query string, limit int) ([]core.HQSearchHit, error) {
+	var out []core.HQSearchHit
+	q := url.Values{"project": {project}, "q": {query}, "limit": {strconv.Itoa(limit)}}
+	err := c.requestJSON(ctx, http.MethodGet, "/hq/search?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) HQLog(ctx context.Context, entry core.HQTopicEntry) (core.HQTopicEntry, error) {
+	var out core.HQTopicEntry
+	err := c.postJSON(ctx, "/hq/log", entry, &out)
 	return out, err
 }

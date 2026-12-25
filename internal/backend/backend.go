@@ -51,6 +51,12 @@ type Reads interface {
 	ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage
 	InstalledHarnesses() []core.Harness
 
+	ListHQTopics(projectRoot string) []core.HQTopic
+	GetHQTopic(projectRoot, slug string) (core.HQTopic, []core.HQTopicEntry, bool)
+	ListHQEntries(projectRoot, topicSlug string, limit int) []core.HQTopicEntry
+	SearchHQ(projectRoot, query string, limit int) []core.HQSearchHit
+	BuildHQIndex(projectRoot string) string
+
 	ListParked() []core.ParkedItem
 	GetParked(query string) (core.ParkedItem, bool)
 	PinnedFolders() map[string]time.Time
@@ -104,6 +110,14 @@ type Commands interface {
 	SetSubagentGCHours(hours int) error
 	SetProviderPermissions(p core.ProviderPermissions) (int, error)
 	SetRemoteConfig(serverURL, hostToken string) error
+
+	// HQ topics and history.
+	UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error)
+	DeleteHQTopic(projectRoot, slug string) error
+	LinkTaskToHQTopic(projectRoot, slug, taskID string) error
+	AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error)
+	ReparentTask(taskID, newParentTaskID string) error
+	ClearHQFresh(rootID string, previous map[string]time.Time) (string, error)
 
 	// Organising.
 	RenameTask(taskID, newName string) error

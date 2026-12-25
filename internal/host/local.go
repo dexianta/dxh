@@ -9,6 +9,7 @@ import (
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/remote"
@@ -246,4 +247,9 @@ func (l *Local) UploadAttachments(_ context.Context, images []backend.UploadImag
 		imgs[i] = uploads.Image{Name: im.Name, Data: im.Data}
 	}
 	return uploads.Save(imgs, peer.MaxStreamImages, peer.MaxStreamImageBytes)
+}
+
+// ClearHQFresh replaces a local project's HQ while keeping its unfinished workers.
+func (l *Local) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
+	return hq.ClearFresh(l.Manager, rootID, nil, previous)
 }

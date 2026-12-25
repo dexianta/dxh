@@ -242,6 +242,7 @@ func runBridgeSend(client *bridge.Client, args []string, stdin io.Reader, out io
 func runBridgeSpawn(client *bridge.Client, args []string, stdin io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("spawn", flag.ContinueOnError)
 	name := fs.String("name", "", "Short descriptive name for the new session")
+	topic := fs.String("topic", "", "HQ topic slug to create or link the session to")
 	parent := fs.String("parent", "", "Parent session name or ID (defaults to $DXH_TASK_ID when set)")
 	noParent := fs.Bool("no-parent", false, "Do not inherit $DXH_TASK_ID as parent session")
 	cwd := fs.String("cwd", "", "Working directory (defaults to parent's cwd or current directory)")
@@ -255,7 +256,7 @@ func runBridgeSpawn(client *bridge.Client, args []string, stdin io.Reader, out i
 	}
 	pos := fs.Args()
 	if len(pos) < 1 {
-		return fmt.Errorf("usage: dxh spawn <agy|codex|claude> [prompt...] [--name ...] [--parent ...] [--cwd ...] [--wait] [--json]")
+		return fmt.Errorf("usage: dxh spawn <agy|codex|claude> [prompt...] [--name ...] [--parent ...] [--cwd ...] [--topic <slug>] [--wait] [--json]")
 	}
 	h, ok := core.ParseHarness(pos[0])
 	if !ok {
@@ -294,6 +295,7 @@ func runBridgeSpawn(client *bridge.Client, args []string, stdin io.Reader, out i
 		Cwd:           dir,
 		Model:         strings.TrimSpace(*model),
 		Effort:        strings.TrimSpace(*effort),
+		TopicSlug:     strings.TrimSpace(*topic),
 		Prompt:        prompt,
 		Wait:          *wait,
 	})

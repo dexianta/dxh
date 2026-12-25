@@ -1,5 +1,5 @@
-// Package hq keeps the terminal and paired clients on the same coordinator,
-// session tree and saved history. View state stays with each client.
+// Package hq shares project sessions, worker relationships, and saved history
+// across clients.
 package hq
 
 import (
@@ -13,8 +13,10 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// Keep the Desk preview keys so existing coordinators survive the rename.
-const RootPrefix = "desk.root."
+const (
+	HQRootPrefix = core.HQRootPrefix
+	RootPrefix   = core.LegacyHQRootPrefix // Read compatibility for existing roots.
+)
 
 type Store interface {
 	Setting(string) string
@@ -28,13 +30,46 @@ type Sessions interface {
 	SpawnSession(manager.SpawnRequest) (core.Task, error)
 }
 
+func RootKeys(m Store) []string {
+	var keys []string
+	retired := make(map[string]bool)
+	for _, key := range m.SettingKeysWithPrefix(core.HQRetiredPrefix) {
+		retired[strings.TrimPrefix(key, core.HQRetiredPrefix)] = true
+	}
+	seen := make(map[string]bool)
+	for _, prefix := range []string{HQRootPrefix, RootPrefix} {
+		for _, key := range m.SettingKeysWithPrefix(prefix) {
+			id := rootIDFromKey(key)
+			if id != "" && !seen[key] && !retired[id] {
+				keys = append(keys, key)
+				seen[key] = true
+			}
+		}
+	}
+	return keys
+}
+
+func IsRoot(m Store, taskID string) bool {
+	return taskID != "" && m.Setting(core.HQRetiredPrefix+taskID) == "" &&
+		(m.Setting(HQRootPrefix+taskID) != "" || m.Setting(RootPrefix+taskID) != "")
+}
+
+func rootIDFromKey(key string) string {
+	for _, prefix := range []string{HQRootPrefix, RootPrefix} {
+		if id, ok := strings.CutPrefix(key, prefix); ok {
+			return id
+		}
+	}
+	return ""
+}
+
 func Roots(keys []string, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) map[string]string {
 	if len(keys) == 0 {
 		return nil
 	}
 	marked := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		marked[strings.TrimPrefix(key, RootPrefix)] = true
+		marked[rootIDFromKey(key)] = true
 	}
 	roots := make(map[string]string)
 	for _, s := range snaps {
@@ -80,13 +115,11 @@ func Open(m Sessions, dir string, installed func() []core.Harness) (string, erro
 	}
 	target := ProjectRoot(dir)
 	marked := map[string]bool{}
-	for _, key := range m.SettingKeysWithPrefix(RootPrefix) {
-		marked[strings.TrimPrefix(key, RootPrefix)] = true
+	for _, key := range RootKeys(m) {
+		marked[rootIDFromKey(key)] = true
 	}
 	snaps := m.SortedSnapshots()
-	// Prefer a coordinator already anchored at the exact project root; otherwise
-	// reuse an existing coordinator belonging to the same project root (e.g. from
-	// an earlier worktree HQ) rather than creating a second HQ for the same repo.
+	// Prefer a session anchored at the project root, then one from a worktree.
 	var fallbackID string
 	for _, s := range snaps {
 		if s.Task.Archived || !marked[s.Task.ID] {
@@ -111,7 +144,7 @@ func Open(m Sessions, dir string, installed func() []core.Harness) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("create HQ: %w", err)
 	}
-	if err = m.SaveSetting(RootPrefix+task.ID, "1"); err != nil {
+	if err = m.SaveSetting(HQRootPrefix+task.ID, "1"); err != nil {
 		return "", fmt.Errorf("created a session but could not save HQ: %w", err)
 	}
 	return task.ID, nil
@@ -119,11 +152,15 @@ func Open(m Sessions, dir string, installed func() []core.Harness) (string, erro
 
 // The normal harness metadata envelope keeps these instructions out of the
 // displayed user message. Opening an HQ never starts a paid turn.
-const Instructions = `<ADDITIONAL_METADATA>
-You coordinate this project's DXH HQ. Answer questions directly. For substantial work, split it into named assignments, reuse your workers via dxh send <id> "..." --no-wait or start them via dxh spawn <agy|codex|claude> "..." --name <short-task-name>. Keep the default parent link so they appear in HQ. Use installed harnesses, respect the user's scope and permissions, and avoid overlapping writes. Use dxh sessions and dxh read <id> to check work when needed. Worker replies arrive automatically. Review their work and report decisions, blockers and verified results to the user.
-</ADDITIONAL_METADATA>
+const Instructions = core.HQInstructions
 
-`
+type TopicIndexStore interface {
+	BuildHQIndex(projectRoot string) string
+}
+
+func BuildPromptPrefix(m TopicIndexStore, projectRoot string) string {
+	return core.HQPromptPrefix(m.BuildHQIndex(projectRoot))
+}
 
 // Translate only the original generated title, leaving session names on disk intact.
 func DisplayName(name, cwd string) string {

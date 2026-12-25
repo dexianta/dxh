@@ -11,7 +11,7 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// Only expose the active coordinator tree. A paired client cannot supply
+// Only expose the active HQ tree. A paired client cannot supply
 // arbitrary setting keys or choose which transcripts are saved.
 func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	var out ClientEnvelope
@@ -30,13 +30,17 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		return out, err
 	}
 	snaps := a.mgr.SortedSnapshots()
-	roots := hq.Roots(a.mgr.SettingKeysWithPrefix(hq.RootPrefix), snaps, nil)
+	roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
 	root := roots[msg.TaskID]
 	if root == "" || root != msg.TaskID {
-		return out, fmt.Errorf("open an HQ coordinator first")
+		return out, fmt.Errorf("open HQ first")
 	}
 	out.TaskID = root
-	switch msg.Action {
+	action := msg.Action
+	if action == "clear" && strings.TrimSpace(msg.Text) == "--fresh" {
+		action = "clear_fresh"
+	}
+	switch action {
 	case "history":
 		records, err := hq.History(a.mgr, root)
 		if err != nil {
@@ -49,6 +53,12 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 			hits = hits[:100]
 		}
 		out.HQHistory = hits
+	case "clear_fresh":
+		id, err := hq.ClearFresh(a.mgr, root, nil, msg.HQCleared)
+		if err != nil {
+			return out, err
+		}
+		out.TaskID = id
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
 		if !ok {

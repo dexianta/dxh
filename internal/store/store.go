@@ -119,7 +119,7 @@ func (s *Store) migrate() error {
             original_hash BLOB NOT NULL, created_ms INTEGER NOT NULL, linked_text TEXT NOT NULL,
             PRIMARY KEY(task_id,original_hash,created_ms)
         );`,
-        `CREATE TABLE IF NOT EXISTS session_artifacts (
+		`CREATE TABLE IF NOT EXISTS session_artifacts (
             task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, id TEXT NOT NULL,
             name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
             PRIMARY KEY(task_id,id,name)
@@ -147,6 +147,45 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_parked_updated ON parked_items(updated_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS hq_topics (
+			project_root TEXT NOT NULL,
+			slug TEXT NOT NULL,
+			title TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('active', 'blocked', 'parked', 'done')),
+			summary TEXT NOT NULL,
+			next_step TEXT NOT NULL,
+			decisions TEXT NOT NULL,
+			open_questions TEXT NOT NULL,
+			refs TEXT NOT NULL,
+			keywords TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (project_root, slug)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_hq_topics_updated ON hq_topics(project_root, updated_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS hq_topic_tasks (
+			project_root TEXT NOT NULL,
+			topic_slug TEXT NOT NULL,
+			task_id TEXT NOT NULL,
+			PRIMARY KEY (project_root, topic_slug, task_id),
+			FOREIGN KEY (project_root, topic_slug) REFERENCES hq_topics(project_root, slug) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_hq_topic_tasks_task ON hq_topic_tasks(task_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_hq_topic_tasks_topic ON hq_topic_tasks(project_root, topic_slug);`,
+		`CREATE TABLE IF NOT EXISTS hq_entries (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			project_root TEXT NOT NULL,
+			topic_slug TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK (kind IN ('milestone', 'decision', 'handoff', 'clear', 'note', 'worker')),
+			task_id TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			details TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_hq_entries_topic ON hq_entries(project_root, topic_slug, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_hq_entries_project ON hq_entries(project_root, created_at DESC);`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS hq_search_fts USING fts5(project_root UNINDEXED, topic_slug UNINDEXED, kind UNINDEXED, ref_id UNINDEXED, text);`,
 		`CREATE TABLE IF NOT EXISTS provider_usage (
 			harness TEXT PRIMARY KEY,
 			payload TEXT NOT NULL,
@@ -294,6 +333,15 @@ func (s *Store) CreateTask(t core.Task) error {
 
 // CreateTaskAndRun saves a new task and its first run in the same transaction.
 func (s *Store) CreateTaskAndRun(t core.Task, r core.Run) error {
+	return s.createTaskAndRun(t, r, nil)
+}
+
+// CreateTaskAndRunInHQTopic creates and tags a worker atomically.
+func (s *Store) CreateTaskAndRunInHQTopic(t core.Task, r core.Run, topic core.HQTopic) error {
+	return s.createTaskAndRun(t, r, &topic)
+}
+
+func (s *Store) createTaskAndRun(t core.Task, r core.Run, topic *core.HQTopic) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -304,6 +352,20 @@ func (s *Store) CreateTaskAndRun(t core.Task, r core.Run) error {
 	}
 	if err := insertRun(tx, r); err != nil {
 		return err
+	}
+	if topic != nil {
+		_, exists, err := getHQTopic(tx, topic.ProjectRoot, topic.Slug)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := upsertHQTopic(tx, *topic); err != nil {
+				return err
+			}
+		}
+		if err := linkHQTopicTask(tx, topic.ProjectRoot, topic.Slug, t.ID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

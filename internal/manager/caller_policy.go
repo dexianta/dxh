@@ -52,13 +52,15 @@ func (m *Manager) TaskForBridgeToken(token string) (core.Task, bool) {
 // SpawnRequest describes a bridge spawn. CallerTaskID is the identified calling session
 // ("" for the human user); ParentTaskID optionally links the child under a session.
 type SpawnRequest struct {
-	CallerTaskID string
-	ParentTaskID string
-	Name         string
-	Harness      core.Harness
-	Cwd          string
-	Model        string
-	Effort       string
+	CallerTaskID   string
+	ParentTaskID   string
+	Name           string
+	Harness        core.Harness
+	Cwd            string
+	Model          string
+	Effort         string
+	TopicSlug      string
+	PermissionMode core.PermissionMode
 }
 
 // SpawnSession creates a session for the bridge. A child spawned by a session in "ask"
@@ -67,7 +69,14 @@ type SpawnRequest struct {
 func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 	cwd := strings.TrimSpace(req.Cwd)
 	name := strings.TrimSpace(req.Name)
-	var permMode core.PermissionMode
+	permMode := req.PermissionMode
+	if permMode != "" && permMode != core.PermAuto && permMode != core.PermAsk {
+		return core.Task{}, fmt.Errorf("invalid permission mode %q", permMode)
+	}
+	slug := core.NormalizeHQTopicSlug(req.TopicSlug)
+	if req.TopicSlug != "" && slug == "" {
+		return core.Task{}, fmt.Errorf("invalid HQ topic slug %q", req.TopicSlug)
+	}
 	m.mu.RLock()
 	if m.drain != "" {
 		m.mu.RUnlock()
@@ -97,7 +106,7 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 		}
 	}
 	m.mu.RUnlock()
-	task, err := m.createTaskInternal(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode)
+	task, err := m.createTaskInternalWithTopic(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, nil, slug)
 	if err != nil || strings.TrimSpace(req.Name) == "" {
 		return task, err
 	}

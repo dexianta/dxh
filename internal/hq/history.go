@@ -18,7 +18,13 @@ type Record struct {
 	At                        time.Time
 }
 
-func recordPrefix(root string) string { return "desk.history." + root + "." }
+func recordPrefix(root string) string { return "hq.history." + root + "." }
+
+type TopicStore interface {
+	AddHQEntry(core.HQTopicEntry) (core.HQTopicEntry, error)
+	ListHQTopics(projectRoot string) []core.HQTopic
+}
+
 func excerpt(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -28,20 +34,8 @@ func excerpt(s string) string {
 	}, core.OneLine(s, 320))
 }
 
-func ownTurnComplete(s manager.TaskSnapshot) bool {
-	if s.Task.State != core.StateIdle || s.NeedsReply || s.PendingInput != nil || len(s.BgTasks) > 0 || len(s.QueuedPrompts) > 0 {
-		return false
-	}
-	for _, sub := range s.Subagents {
-		if sub.Status == "running" || sub.Status == "in_progress" {
-			return false
-		}
-	}
-	return true
-}
-
 func CanClear(s manager.TaskSnapshot) bool {
-	return s.RunningSubagents == 0 && ownTurnComplete(s)
+	return s.RunningSubagents == 0 && s.HQTurnComplete()
 }
 
 // Clear saves completed work before returning view-local cutoffs. The original
@@ -52,8 +46,8 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 	var records []Record
 	hidden := map[string]time.Time{}
 	// RunningSubagents also counts independent DXH workers. Those remain
-	// visible separately even when the coordinator has finished its turn.
-	if ownTurnComplete(snap) {
+	// visible separately even when HQ has finished its turn.
+	if snap.HQTurnComplete() {
 		// Cut at the snapshot boundary. New messages may already have arrived
 		// by the time the client saves these excerpts.
 		cutoff := snap.LastMessageAt
@@ -71,7 +65,7 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 				if request == "" {
 					continue
 				}
-				records = append(records, Record{ID: root, Name: "Coordinator", At: item.Timestamp, Request: request})
+				records = append(records, Record{ID: root, Name: "HQ", At: item.Timestamp, Request: request})
 				turn = &records[len(records)-1]
 			case "assistant":
 				if turn != nil {
@@ -82,7 +76,7 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 		hidden[root] = cutoff
 	}
 	for _, s := range workers {
-		if !CanClear(s) {
+		if s.Task.Archived || !CanClear(s) {
 			continue
 		}
 		if at, ok := previous[s.Task.ID]; ok && !s.LastMessageAt.After(at) {
@@ -92,11 +86,16 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 		if result == "" {
 			result = s.Summary
 		}
-		records = append(records, Record{ID: s.Task.ID, Name: excerpt(s.Task.Name), At: s.LastMessageAt, Request: excerpt(s.LastUser), Result: excerpt(result)})
+		records = append(records, Record{ID: s.Task.ID, Name: excerpt(s.Task.Name), At: s.LastMessageAt, Request: excerpt(discover.CleanUserPrompt(s.LastUser)), Result: excerpt(result)})
 		hidden[s.Task.ID] = s.LastMessageAt
 	}
 	if len(records) == 0 {
 		return nil, nil
+	}
+	if topics, ok := m.(TopicStore); ok && strings.TrimSpace(snap.Task.Cwd) != "" {
+		if err := recordHQOutcomes(topics, ProjectRoot(snap.Task.Cwd), root, records); err != nil {
+			return nil, fmt.Errorf("could not save HQ ledger: %w", err)
+		}
 	}
 	raw, err := json.Marshal(records)
 	if err == nil {
@@ -108,10 +107,48 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 	return hidden, nil
 }
 
+func recordHQOutcomes(m TopicStore, root, rootID string, records []Record) error {
+	links := make(map[string]string)
+	for _, topic := range m.ListHQTopics(root) {
+		for _, id := range topic.TaskIDs {
+			links[id] = topic.Slug
+		}
+	}
+	lookup, hasLookup := m.(interface {
+		HQTopicForTask(taskID string) (projectRoot, slug string, ok bool)
+	})
+	for _, record := range records {
+		summary, details := record.Result, record.Request
+		if summary == "" {
+			summary, details = details, ""
+		}
+		if summary == "" {
+			continue
+		}
+		entry := core.HQTopicEntry{ProjectRoot: root, Kind: "clear", TaskID: record.ID,
+			Actor: record.Name, Summary: summary, Details: details, CreatedAt: record.At}
+		if record.ID != rootID {
+			entry.Kind = "worker"
+			entry.TopicSlug = links[record.ID]
+			if hasLookup {
+				if project, slug, ok := lookup.HQTopicForTask(record.ID); ok {
+					entry.ProjectRoot, entry.TopicSlug = project, slug
+				}
+			}
+		}
+		if _, err := m.AddHQEntry(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func History(m Store, root string) ([]Record, error) {
 	var records []Record
 	seen := make(map[Record]bool)
-	for _, key := range m.SettingKeysWithPrefix(recordPrefix(root)) {
+	keys := m.SettingKeysWithPrefix(recordPrefix(root))
+	keys = append(keys, m.SettingKeysWithPrefix("desk.history."+root+".")...)
+	for _, key := range keys {
 		var batch []Record
 		if err := json.Unmarshal([]byte(m.Setting(key)), &batch); err != nil {
 			return nil, err

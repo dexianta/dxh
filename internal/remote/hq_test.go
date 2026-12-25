@@ -187,17 +187,17 @@ func TestHQBrowser(t *testing.T) {
 	// Simulate the coordinator spawning workers only after receiving its first assignment.
 	var root string
 	waitForCondition(t, 14*time.Second, "first HQ turn", func() bool {
-		keys := m.SettingKeysWithPrefix(hq.RootPrefix)
+		keys := m.SettingKeysWithPrefix(hq.HQRootPrefix)
 		if len(keys) != 1 {
 			return false
 		}
-		root = strings.TrimPrefix(keys[0], hq.RootPrefix)
+		root = strings.TrimPrefix(keys[0], hq.HQRootPrefix)
 		s, _ := m.Snapshot(root)
 		return s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "release checklist")
 	})
 	s, _ := m.Snapshot(root)
 	if !strings.Contains(s.LastAssistant, hq.Instructions) {
-		t.Error("coordinator missed its instructions")
+		t.Error("HQ missed its instructions")
 	}
 	hqWorker(t, m, root, "Docs <strong>QA</strong>", "check release notes", false)
 	hqWorker(t, m, root, "Build", "need-approval", true)

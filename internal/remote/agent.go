@@ -2779,7 +2779,7 @@ func (a *Agent) refreshDiscovered() {
 
 func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 	snaps := a.mgr.SortedSnapshots()
-	roots := hq.Roots(a.mgr.SettingKeysWithPrefix(hq.RootPrefix), snaps, nil)
+	roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
 	linkedNative := a.mgr.AllLinkedNativeKeys()
 	seenNative := make(map[string]struct{}, len(snaps)+len(linkedNative))
 	for k := range linkedNative {

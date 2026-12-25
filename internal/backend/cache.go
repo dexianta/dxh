@@ -105,18 +105,19 @@ func methodFromKey(key string) string {
 type cacheDomain uint8
 
 const (
-	domGeneral      cacheDomain = iota // fail-safe default: Counts, OpenSessions, FindTaskByNameOrID, unknown keys
-	domTask                            // per-task reads (SnapshotMeta without view, BackgroundWork, ReadArtifact)
-	domParked                          // ListParked, GetParked
-	domUsage                           // ProviderUsageSnapshot
-	domPerms                           // ProviderPermissions
-	domSettings                        // Theme, Setting, SettingKeysWithPrefix, BackgroundFirst, SubagentGCHours, RemoteConfig
-	domFolders                         // PinnedFolders, ArchivedFolders
-	domSessionMeta                     // AllSessionMeta, SessionMeta
-	domKilledNative                    // KilledNative, IsKilledNative
-	domLinkedNative                    // AllLinkedNativeKeys, AllInterruptedWork
-	domDraining                        // Draining
-	domStatic                          // InstalledHarnesses (TTL-bound)
+	domGeneral cacheDomain = iota // fail-safe default: Counts, OpenSessions, FindTaskByNameOrID, unknown keys
+	domTask                       // per-task reads (SnapshotMeta without view, BackgroundWork, ReadArtifact)
+	domHQTopics
+	domParked       // ListParked, GetParked
+	domUsage        // ProviderUsageSnapshot
+	domPerms        // ProviderPermissions
+	domSettings     // Theme, Setting, SettingKeysWithPrefix, BackgroundFirst, SubagentGCHours, RemoteConfig
+	domFolders      // PinnedFolders, ArchivedFolders
+	domSessionMeta  // AllSessionMeta, SessionMeta
+	domKilledNative // KilledNative, IsKilledNative
+	domLinkedNative // AllLinkedNativeKeys, AllInterruptedWork
+	domDraining     // Draining
+	domStatic       // InstalledHarnesses (TTL-bound)
 	numCacheDomains
 )
 
@@ -129,6 +130,8 @@ func domainForKey(key, taskID string) cacheDomain {
 		method = key[:i]
 	}
 	switch method {
+	case "ListHQTopics", "GetHQTopic", "ListHQEntries", "SearchHQ", "BuildHQIndex":
+		return domHQTopics
 	case "ListParked", "GetParked":
 		return domParked
 	case "ProviderUsageSnapshot":
@@ -175,6 +178,8 @@ func domainAffected(dom cacheDomain, taskID string, u manager.Update) bool {
 			return true
 		}
 		return isTaskUpdateKind(u.Kind) && u.TaskID == taskID
+	case domHQTopics:
+		return u.Kind == manager.UpdateHQTopics || isTaskUpdateKind(u.Kind)
 	case domParked:
 		return u.Kind == "parked" || u.Kind == "tasks"
 	case domUsage:
@@ -204,8 +209,8 @@ type readCache struct {
 	mu         sync.Mutex
 	maxAge     time.Duration
 	listMaxAge time.Duration
-	swr        bool                   // remote client: serve stale cache on background/TTL invalidations & refresh async
-	connGen    uint64                 // bumped on reconnect (clear) so pre-reconnect completions never pollute new link
+	swr        bool                    // remote client: serve stale cache on background/TTL invalidations & refresh async
+	connGen    uint64                  // bumped on reconnect (clear) so pre-reconnect completions never pollute new link
 	gen        [numCacheDomains]uint64 // per-domain invalidation counters
 	entries    map[string]*cacheEntry
 
@@ -217,6 +222,7 @@ type readCache struct {
 	taskEpochs    map[string]uint64
 	epochMeta     uint64
 	epochFolders  uint64
+	epochHQTopics uint64
 	epochParked   uint64
 	epochPerms    uint64
 	epochSettings uint64
@@ -373,6 +379,8 @@ func (rc *readCache) cmdEpochForLocked(method, taskID string) uint64 {
 		return rc.epochTasks + rc.epochMeta
 	case "PinnedFolders", "ArchivedFolders":
 		return rc.epochFolders + rc.epochSettings
+	case "ListHQTopics", "GetHQTopic", "ListHQEntries", "SearchHQ", "BuildHQIndex":
+		return rc.epochHQTopics + rc.epochTasks + rc.epochList
 	case "ListParked", "GetParked":
 		return rc.epochParked + rc.epochTasks
 	case "ProviderUsageSnapshot":
@@ -416,6 +424,22 @@ func (rc *readCache) noteCommand(method string, args []any) {
 		}
 	}
 	switch method {
+	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry",
+		"ReparentTask", "ClearHQFresh", "SpawnSession":
+		rc.epochHQTopics++
+		rc.gen[domHQTopics]++
+		for key, entry := range rc.entries {
+			if entry.domain == domHQTopics {
+				entry.dropped = true
+				delete(rc.entries, key)
+			}
+		}
+	}
+	switch method {
+	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry":
+	case "ClearHQFresh":
+		rc.epochTasks++
+		rc.epochSettings++
 	case "RefreshUsage":
 		rc.epochUsage++
 	case "MarkSessionSeen", "MarkSessionUnread", "DismissSessionQuestion", "ToggleSessionPin":

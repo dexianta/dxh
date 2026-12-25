@@ -89,6 +89,18 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 		a.sendActionResult(clientID, msg.ReqID, false, "task_id and text or image are required", tid, "")
 		return
 	}
+	if text == "/hq clear --fresh" && len(msg.Attachments) == 0 {
+		id, err := a.sentPrompts.once(msg.MsgID, func() (string, error) {
+			return hq.ClearFresh(a.mgr, tid, nil, msg.HQCleared)
+		})
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			return
+		}
+		a.sendActionResult(clientID, msg.ReqID, true, "", id, "Opened fresh HQ")
+		a.sendFullState(clientID, id)
+		return
+	}
 	a.markTaskSeen(tid)
 	spawned := false
 	message, err := a.sentPrompts.once(msg.MsgID, func() (string, error) {
@@ -113,8 +125,8 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 				spawned = true
 				return "Started side sub-agent: " + child.Name, nil
 			}
-			if snap.IsEmpty() && a.mgr.Setting(hq.RootPrefix+tid) != "" {
-				text = hq.Instructions + text
+			if snap.IsEmpty() && hq.IsRoot(a.mgr, tid) {
+				text = hq.BuildPromptPrefix(a.mgr, hq.ProjectRoot(snap.Task.Cwd)) + text
 			}
 		}
 		if len(atts) > 0 {

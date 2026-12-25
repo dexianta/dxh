@@ -39,7 +39,7 @@ func isGlobalFlag(arg string) bool {
 
 func isKnownSubcommand(arg string) bool {
 	switch arg {
-	case "sessions", "ps", "read", "send", "spawn", "mcp", "discover", "attach",
+	case "sessions", "ps", "read", "send", "spawn", "hq", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
 		"server", "relay", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
 		return true
@@ -88,6 +88,11 @@ func main() {
 	case "send":
 		if err := runBridgeSend(bridge.NewClient(""), os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "send error: %v\n", err)
+			os.Exit(1)
+		}
+	case "hq":
+		if err := runBridgeHQ(bridge.NewClient(""), os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 	case "spawn":
@@ -224,7 +229,8 @@ Usage:
   dxh sessions [--json]                     List live sessions on the dxh server (alias: ps)
   dxh read <session> [--limit N] [--json]   Read recent turns from another dxh session
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
-  dxh spawn <harness> [prompt...] [flags]   Spawn a new agy/codex/claude session on the dxh server
+  dxh spawn <harness> [prompt...] [flags]   Spawn an agy/codex/claude session (optional --topic <slug>)
+  dxh hq <index|topics|topic set|show|search|log>   Read or update HQ topics and ledger entries
   dxh discover [flags]                      List all sessions across agy, codex, and claude
   dxh attach <agy|codex|claude> <id>        Import an existing native session into dxh
   dxh mcp                                   Run the cross-harness MCP bridge over stdio

@@ -36,6 +36,11 @@ var paramNames = map[string][]string{
 	"ProviderPermissions":            {"h"},
 	"ProviderUsageSnapshot":          {},
 	"InstalledHarnesses":             {},
+	"ListHQTopics":                   {"projectRoot"},
+	"GetHQTopic":                     {"projectRoot", "slug"},
+	"ListHQEntries":                  {"projectRoot", "topicSlug", "limit"},
+	"SearchHQ":                       {"projectRoot", "query", "limit"},
+	"BuildHQIndex":                   {"projectRoot"},
 	"ListParked":                     {},
 	"GetParked":                      {"query"},
 	"PinnedFolders":                  {},
@@ -77,6 +82,12 @@ var paramNames = map[string][]string{
 	"SetSubagentGCHours":             {"hours"},
 	"SetProviderPermissions":         {"p"},
 	"SetRemoteConfig":                {"serverURL", "hostToken"},
+	"UpsertHQTopic":                  {"patch"},
+	"DeleteHQTopic":                  {"projectRoot", "slug"},
+	"LinkTaskToHQTopic":              {"projectRoot", "slug", "taskID"},
+	"AddHQEntry":                     {"entry"},
+	"ReparentTask":                   {"taskID", "newParentTaskID"},
+	"ClearHQFresh":                   {"rootID", "previous"},
 	"RenameTask":                     {"taskID", "newName"},
 	"KillTask":                       {"taskID"},
 	"SaveNote":                       {"taskID", "text"},
@@ -319,6 +330,48 @@ func (c *Client) InstalledHarnesses() []core.Harness {
 	var r0 []core.Harness
 	if err := c.call(context.Background(), "InstalledHarnesses", nil, &r0); err != nil {
 		c.report("InstalledHarnesses", err)
+	}
+	return r0
+}
+
+func (c *Client) ListHQTopics(projectRoot string) []core.HQTopic {
+	var r0 []core.HQTopic
+	if err := c.call(context.Background(), "ListHQTopics", []any{projectRoot}, &r0); err != nil {
+		c.report("ListHQTopics", err)
+	}
+	return r0
+}
+
+func (c *Client) GetHQTopic(projectRoot string, slug string) (core.HQTopic, []core.HQTopicEntry, bool) {
+	var r0 core.HQTopic
+	var r1 []core.HQTopicEntry
+	var r2 bool
+	if err := c.call(context.Background(), "GetHQTopic", []any{projectRoot, slug}, &r0, &r1, &r2); err != nil {
+		c.report("GetHQTopic", err)
+	}
+	return r0, r1, r2
+}
+
+func (c *Client) ListHQEntries(projectRoot string, topicSlug string, limit int) []core.HQTopicEntry {
+	var r0 []core.HQTopicEntry
+	if err := c.call(context.Background(), "ListHQEntries", []any{projectRoot, topicSlug, limit}, &r0); err != nil {
+		c.report("ListHQEntries", err)
+	}
+	return r0
+}
+
+func (c *Client) SearchHQ(projectRoot string, query string, limit int) []core.HQSearchHit {
+	var r0 []core.HQSearchHit
+	if err := c.call(context.Background(), "SearchHQ", []any{projectRoot, query, limit}, &r0); err != nil {
+		c.report("SearchHQ", err)
+	}
+	return r0
+}
+
+func (c *Client) BuildHQIndex(projectRoot string) string {
+	var r0 string
+	if err := c.call(context.Background(), "BuildHQIndex", []any{projectRoot}, &r0); err != nil {
+		c.report("BuildHQIndex", err)
 	}
 	return r0
 }
@@ -575,6 +628,39 @@ func (c *Client) SetProviderPermissions(p core.ProviderPermissions) (int, error)
 func (c *Client) SetRemoteConfig(serverURL string, hostToken string) error {
 	err := c.call(context.Background(), "SetRemoteConfig", []any{serverURL, hostToken})
 	return err
+}
+
+func (c *Client) UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error) {
+	var r0 core.HQTopic
+	err := c.call(context.Background(), "UpsertHQTopic", []any{patch}, &r0)
+	return r0, err
+}
+
+func (c *Client) DeleteHQTopic(projectRoot string, slug string) error {
+	err := c.call(context.Background(), "DeleteHQTopic", []any{projectRoot, slug})
+	return err
+}
+
+func (c *Client) LinkTaskToHQTopic(projectRoot string, slug string, taskID string) error {
+	err := c.call(context.Background(), "LinkTaskToHQTopic", []any{projectRoot, slug, taskID})
+	return err
+}
+
+func (c *Client) AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error) {
+	var r0 core.HQTopicEntry
+	err := c.call(context.Background(), "AddHQEntry", []any{entry}, &r0)
+	return r0, err
+}
+
+func (c *Client) ReparentTask(taskID string, newParentTaskID string) error {
+	err := c.call(context.Background(), "ReparentTask", []any{taskID, newParentTaskID})
+	return err
+}
+
+func (c *Client) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "ClearHQFresh", []any{rootID, previous}, &r0)
+	return r0, err
 }
 
 func (c *Client) RenameTask(taskID string, newName string) error {
