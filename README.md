@@ -111,23 +111,18 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 </details>
 
-### HQ
+### Topics & Sub-agents
 
-Select a local folder or session in Catalog and press `Q` (or click the top-bar **`◈ HQ`** pill) to switch into HQ mode. In chat, type `/hq`. Each project root has one HQ coordinator shared across the repo and its git worktrees, created on first visit using the first installed harness in DXH’s usual order (`agy`, `codex`, `claude`). Opening HQ sends no prompt. Later visits reopen the same conversation, even if you rename it.
+Every conversation in `dxh` works naturally out of the box—no special mode required. When work spans multiple topics or cross-harness sub-agents, `dxh` keeps optional project-wide **Topics** and an FTS5 searchable history ledger in `~/.dxh/dxh.db` (`dxh topics list|set|show|search|log|index`, plus `dxh spawn ... --topic <slug>`).
 
-Give the coordinator a goal, for example “Review the backend and frontend changes in parallel, then summarize the release risks.” Its first prompt includes instructions to delegate substantial work through `dxh spawn` and review the replies. Each HQ agent is a regular session with its own harness and permissions. Delegation depends on the coordinator following those instructions.
+On plain chats with no active topics, sub-agents, or notes, the top-right hovering box stays completely hidden so the full-width prose canvas and `/pixel` scenes breathe unobstructed. As soon as a thread has topics, cross-harness DXH sub-agents, or native sub-agents, a rounded top-right hovering box (`◈ Topics & Agents │ Notes (N)`) appears automatically (collapsing to a clickable badge below 110 cols). Press `→` or hover with the mouse to inspect any topic, sub-agent, or note in a wide word-wrapped floating detail card; press `Tab` to flip between **Topics & Agents** and **Notes**; press `Enter` on a DXH sub-agent to open its chat (and `←` or `Esc` to step back to the main thread). Unrelated open topics for the repo stay neatly collapsed under **`▸ Other topics (N)`**.
 
-HQ uses a three-section layout on wide terminals (`≥ 124` cols): **Folders** on the left (one row per local project root with rolled-up HQ badges, no individual sessions or sub-agents), the active **dialog** in the middle, and lightweight **session metadata + Coordinator & HQ Agents** on the right (folder path, git branch, harness/model, permission mode, notes count, and live workers newest message first). On narrower terminals, press `←` or `Esc` (in the coordinator) to open the Folders drawer and `→` to open the HQ agents drawer.
+Universal commands work in every thread:
+- **`/topics [history [query] | add <slug> [title]]`** and **`/agents`** — open the floating box, manually add/link a topic, or search the FTS5 topic & history ledger.
+- **`/clear`** / **`/restore`** — reversibly hide completed turns and idle sub-agents in this window without losing context or polluting shared project topics.
+- **`/clear --fresh`** — start an empty thread preserving custom name, worktree, model, effort, and permissions while archiving completed workers and migrating still-running DXH sub-agents and their pending replies forward.
 
-With an empty composer, press `←` or `Esc` in the coordinator to focus **Folders** and switch projects (`↑`/`↓`, `Enter` to open HQ, `b` for the next blocked folder), or `→` to focus the right pane (`↑`/`↓` to inspect work, `Enter` to open an agent, `Esc` or `←` inside an agent to return to the coordinator). Press `Ctrl+P` (or click `Ctrl+P catalog`) to switch back to Catalog mode. Catalog stays focused on regular sessions—hiding HQ coordinators and HQ agents from session lists while showing live HQ status (`◈ HQ ▲N`) in the top bar. Switching views affects only this window. Agents keep running, and another window can stay in Catalog.
-
-In the coordinator, `/clear` or `/hq clear` hides the completed conversation and idle agents in this window. The coordinator keeps its context. Running work and pending decisions stay visible. A new message brings a hidden agent back. Use `/hq restore` to show everything again.
-
-Each clear saves short request and reply excerpts in the local DXH database. Use `/hq history [text]` to search them, even after an agent has been archived. Press `Enter` to open an available session or `Esc` to return. Use `/find` to search the current conversation, including hidden messages.
-
-**On the web and mobile PWA**, open a session and choose **⋯ → Open HQ** or type `/hq`. You can also choose a local folder in the connected host’s Sessions drawer and tap **HQ**. On wide screens (`≥ 1120px`), HQ renders all three panes: a **Folders** rail on the left (with rolled-up HQ status badges and a **Catalog** button), the active dialog in the middle, and lightweight metadata + **Coordinator & Agents** on the right (`≥ 980px`). On narrower screens, tap **Folders** or the agent count to switch project HQs or inspect agents. Tap **← HQ** on a phone or **Coordinator** in the sidebar to return.
-
-The PWA and terminal share coordinators and saved history on the same host. **Clear view** affects only the current window. **History** searches all saved excerpts and shows the newest 100 matches. Use **Restore** to bring back cleared work. HQ requires the updated host and PWA. The relay can stay on its current version.
+**On the web and mobile PWA (`v101`)**, plain chats stay full-width with zero extra chrome; threads with active topics, sub-agents, or notes automatically show a floating inset card (desktop `≥ 980px`) or bottom sheet (phone) with **`◈ Topics & Agents`** | **`Notes (N)`** tabs, deduplicated DXH + native sub-agents, **History**, **Clear view**, **Restore**, and **Fresh thread**.
 
 ## Chat, Side Sub-Agents & Workflow
 
