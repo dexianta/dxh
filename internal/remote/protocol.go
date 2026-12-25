@@ -313,6 +313,13 @@ type TimelineItemView struct {
 	Timestamp time.Time    `json:"timestamp"`
 }
 
+// SubagentView identifies the source of each sub-agent in the mobile dock.
+type SubagentView struct {
+	core.SubagentInfo
+	Origin string `json:"origin,omitempty"` // native or dxh
+	TaskID string `json:"task_id,omitempty"`
+}
+
 // TaskView is the full live state of a single task rendered in the mobile chat view.
 type TaskView struct {
 	ID               string              `json:"id"`
@@ -334,7 +341,7 @@ type TaskView struct {
 	PendingInput     *core.InputRequest  `json:"pending_input,omitempty"`
 	NeedsReply       bool                `json:"needs_reply,omitempty"`
 	Steps            []core.StepItem     `json:"steps,omitempty"`
-	Subagents        []core.SubagentInfo `json:"subagents,omitempty"`
+	Subagents        []SubagentView      `json:"subagents,omitempty"`
 	BgTasks          []core.BgTaskInfo   `json:"bg_tasks,omitempty"`
 	QueuedPrompts    []string            `json:"queued_prompts,omitempty"`
 	ContextTokens    int                 `json:"context_tokens,omitempty"`

@@ -25,7 +25,7 @@ func SubagentParents(snaps []TaskSnapshot) map[string]SubagentParent {
 			continue
 		}
 		root := parent
-		for hops := 0; hops < 16 && root.ParentTaskID != ""; hops++ {
+		for hops := 0; hops < len(byID) && root.ParentTaskID != ""; hops++ {
 			up, ok := byID[root.ParentTaskID]
 			if !ok || up.ID == s.Task.ID {
 				break

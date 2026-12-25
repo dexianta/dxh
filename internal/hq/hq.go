@@ -96,7 +96,53 @@ func Roots(keys []string, snaps []manager.TaskSnapshot, parents map[string]manag
 	return roots
 }
 
-// Serialize HQ lifecycle changes from devices sharing this host.
+// ThreadRoot resolves the top-level ancestor of a task in the current thread tree.
+func ThreadRoot(taskID string, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) string {
+	if parents == nil {
+		parents = manager.SubagentParents(snaps)
+	}
+	if root := parents[taskID].RootID; root != "" {
+		return root
+	}
+	return taskID
+}
+
+// ChildWorkers returns the active descendants, including workers below nested parents.
+func ChildWorkers(rootID string, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) []manager.TaskSnapshot {
+	if rootID == "" {
+		return nil
+	}
+	if parents == nil {
+		parents = manager.SubagentParents(snaps)
+	}
+	threadID := ThreadRoot(rootID, snaps, parents)
+	var byID map[string]string
+	if threadID != rootID {
+		byID = make(map[string]string, len(snaps))
+		for _, s := range snaps {
+			byID[s.Task.ID] = s.Task.ParentTaskID
+		}
+	}
+	var workers []manager.TaskSnapshot
+	for _, s := range snaps {
+		if s.Task.Archived || s.Task.ID == rootID || parents[s.Task.ID].RootID != threadID {
+			continue
+		}
+		if threadID != rootID {
+			ancestor := s.Task.ParentTaskID
+			for hops := 0; ancestor != "" && ancestor != rootID && hops < len(byID); hops++ {
+				ancestor = byID[ancestor]
+			}
+			if ancestor != rootID {
+				continue
+			}
+		}
+		workers = append(workers, s)
+	}
+	return workers
+}
+
+// Serialize thread lifecycle changes from devices sharing this host.
 var openMu sync.Mutex
 
 // ProjectRoot maps worktrees and scratch folders to their logical project root
@@ -105,6 +151,8 @@ func ProjectRoot(dir string) string {
 	return manager.HQProjectRoot(dir)
 }
 
+// Promote records the legacy UI designation for a top-level session.
+// Deprecated: removed in Stage 2/3.
 func Promote(m PromoteSessions, taskID string) error {
 	openMu.Lock()
 	defer openMu.Unlock()
@@ -112,33 +160,13 @@ func Promote(m PromoteSessions, taskID string) error {
 	if !ok || snap.Task.Archived {
 		return fmt.Errorf("session %q is unavailable", taskID)
 	}
-	roots := Roots(RootKeys(m), m.SortedSnapshots(), nil)
-	switch roots[taskID] {
-	case taskID:
-		return nil
-	case "":
-	default:
+	if snap.Task.ParentTaskID != "" {
 		return errors.New("this session is already an agent under an HQ; promote a top-level session instead")
 	}
-
-	hasHistory := snap.HasOlderHistory || snap.LastUser != "" || snap.LastAssistant != ""
-	for _, item := range snap.Timeline {
-		if item.Kind == "user" || item.Kind == "assistant" {
-			hasHistory = true
-			break
-		}
-	}
-	var promotedAt string
-	if hasHistory {
-		at := snap.LastMessageAt
-		if at.IsZero() {
-			at = time.Now()
-		}
-		promotedAt = at.UTC().Format(time.RFC3339Nano)
+	if IsRoot(m, taskID) {
+		return nil
 	}
 	return saveMarkers(m,
-		marker{core.HQPromotedAtPrefix + taskID, promotedAt},
-		marker{core.HQNeedsPromptPrefix + taskID, "1"},
 		marker{core.HQRetiredPrefix + taskID, ""},
 		marker{HQRootPrefix + taskID, "1"},
 	)
@@ -190,6 +218,7 @@ func Open(m Sessions, dir string, installed func() []core.Harness) (string, erro
 }
 
 // Create opens a new HQ thread in dir even when its project already has an HQ.
+// Deprecated: removed in Stage 2/3.
 func Create(m Sessions, dir, name string, installed func() []core.Harness) (string, error) {
 	openMu.Lock()
 	defer openMu.Unlock()
@@ -211,7 +240,7 @@ func create(m Sessions, dir, name string, installed func() []core.Harness) (stri
 	if err != nil {
 		return "", fmt.Errorf("create HQ: %w", err)
 	}
-	if err := saveMarkers(m, marker{core.HQNeedsPromptPrefix + task.ID, "1"}, marker{HQRootPrefix + task.ID, "1"}); err != nil {
+	if err := m.SaveSetting(HQRootPrefix+task.ID, "1"); err != nil {
 		return "", fmt.Errorf("created a session but could not save HQ: %w", err)
 	}
 	return task.ID, nil
@@ -239,14 +268,14 @@ func saveMarkers(m Store, markers ...marker) error {
 
 // The normal harness metadata envelope keeps these instructions out of the
 // displayed user message. Opening an HQ never starts a paid turn.
-const Instructions = core.HQInstructions
+const Instructions = core.TopicsInstructions
 
 type TopicIndexStore interface {
 	BuildHQIndex(projectRoot string) string
 }
 
 func BuildPromptPrefix(m TopicIndexStore, projectRoot string) string {
-	return core.HQPromptPrefix(m.BuildHQIndex(projectRoot))
+	return core.TopicsPromptPrefix(m.BuildHQIndex(projectRoot))
 }
 
 // Translate only the original generated title, leaving session names on disk intact.

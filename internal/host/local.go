@@ -250,6 +250,7 @@ func (l *Local) UploadAttachments(_ context.Context, images []backend.UploadImag
 	return uploads.Save(imgs, peer.MaxStreamImages, peer.MaxStreamImageBytes)
 }
 
+// Deprecated: removed in Stage 2/3.
 func (l *Local) PromoteToHQ(taskID string) error {
 	if err := hq.Promote(l.Manager, taskID); err != nil {
 		return err
@@ -258,11 +259,12 @@ func (l *Local) PromoteToHQ(taskID string) error {
 	return nil
 }
 
+// Deprecated: removed in Stage 2/3.
 func (l *Local) CreateHQ(cwd, name string) (string, error) {
 	return hq.Create(l.Manager, core.ExpandHome(strings.TrimSpace(cwd)), name, l.InstalledHarnesses)
 }
 
-// ClearHQFresh replaces a local HQ thread while keeping its unfinished workers.
+// ClearHQFresh replaces a top-level thread while keeping its unfinished workers.
 func (l *Local) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
 	return hq.ClearFresh(l.Manager, rootID, nil, previous)
 }

@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/store"
 )
 
@@ -148,7 +150,7 @@ func (w *msgWorld) quiet(n int) {
 	}
 }
 
-func TestHQArchiveReroutesUndeliveredReply(t *testing.T) {
+func TestThreadArchiveReroutesUndeliveredReply(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		name := "live outbox"
 		if restart {
@@ -156,14 +158,9 @@ func TestHQArchiveReroutesUndeliveredReply(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			w := newMsgWorld(t)
-			fresh, err := w.mgr.CreateTask("fresh HQ", core.HarnessClaude, w.lead.Cwd)
+			fresh, err := w.mgr.CreateTask("fresh thread", core.HarnessClaude, w.lead.Cwd)
 			if err != nil {
 				t.Fatal(err)
-			}
-			for _, prefix := range []string{core.HQRootPrefix, core.HQNeedsPromptPrefix} {
-				if err := w.mgr.SaveSetting(prefix+fresh.ID, "1"); err != nil {
-					t.Fatal(err)
-				}
 			}
 			old, _ := w.mgr.Snapshot(w.lead.ID)
 			release := w.mgr.HoldHQReplies(w.lead.ID)
@@ -206,8 +203,11 @@ func TestHQArchiveReroutesUndeliveredReply(t *testing.T) {
 			if !ok || s.LastUser != "[Reply from worker]: finished during rollover" {
 				t.Fatalf("fresh HQ did not receive reply: %q", s.LastUser)
 			}
-			if w.mgr.Setting(core.HQNeedsPromptPrefix+fresh.ID) != "1" {
-				t.Fatal("automatic reply consumed the user turn's activation marker")
+			w.mu.Lock()
+			first := w.leads[0]
+			w.mu.Unlock()
+			if !strings.HasPrefix(first, core.TopicsInstructions) {
+				t.Fatal(first)
 			}
 			waitCond(t, 2*time.Second, func() bool {
 				s, _ := w.mgr.Snapshot(fresh.ID)
@@ -225,11 +225,77 @@ func TestHQArchiveReroutesUndeliveredReply(t *testing.T) {
 			w.mu.Lock()
 			prompt := w.leads[1]
 			w.mu.Unlock()
-			if !strings.Contains(prompt, "<HQ_TOPIC_INDEX>") || !strings.HasSuffix(prompt, "review the results") ||
-				w.mgr.Setting(core.HQNeedsPromptPrefix+fresh.ID) != "" {
+			if prompt != "review the results" {
 				t.Fatal(prompt)
 			}
 		})
+	}
+}
+
+func TestTopicsNudgeOnNewTopLevelSessions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	w := newMsgWorld(t)
+	ctx := context.Background()
+	capture := func(id, text string) string {
+		t.Helper()
+		w.mu.Lock()
+		count := len(w.leads)
+		w.mu.Unlock()
+		if err := w.mgr.SendPrompt(id, text); err != nil {
+			t.Fatal(err)
+		}
+		waitCond(t, 3*time.Second, func() bool {
+			snap, _ := w.mgr.Snapshot(id)
+			return snap.Task.State == core.StateIdle && snap.LastUser == core.StripTopicsPromptPrefix(text)
+		}, "the turn to finish")
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if len(w.leads) != count+1 {
+			t.Fatal(w.leads)
+		}
+		return w.leads[count]
+	}
+	if got := capture(w.lead.ID, "quick question"); got != core.TopicsInstructions+"quick question" {
+		t.Fatal(got)
+	}
+	dir := w.lead.Cwd
+	title := "Check & <verify>"
+	for i, status := range []core.HQTopicStatus{
+		core.HQTopicBlocked, core.HQTopicActive, core.HQTopicActive, core.HQTopicActive,
+		core.HQTopicActive, core.HQTopicActive, core.HQTopicActive, core.HQTopicActive,
+		core.HQTopicActive, core.HQTopicParked, core.HQTopicDone,
+	} {
+		if _, err := w.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: dir, Slug: fmt.Sprintf("topic-%02d", i), Title: &title, Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := w.mgr.SpawnSession(SpawnRequest{Harness: core.HarnessClaude, Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := capture(root.ID, core.TopicsPromptPrefix("stale index")+"continue the project")
+	if strings.Count(got, "\n- [") != 8 || !strings.Contains(got, "<PROJECT_TOPICS>\nProject Topics\n- [blocked] topic-00") ||
+		!strings.Contains(got, "Check &amp; &lt;verify&gt;") || !strings.Contains(got, "[active] topic-08") ||
+		strings.Contains(got, "[active] topic-01") || strings.Contains(got, "[parked]") || strings.Contains(got, "stale index") ||
+		!strings.Contains(got, "Done: 1\nRun dxh topics search &lt;query&gt; to find older work.") {
+		t.Fatal(got)
+	}
+	if got := capture(root.ID, "follow up"); got != "follow up" {
+		t.Fatal(got)
+	}
+	child, err := w.mgr.SpawnSession(SpawnRequest{Harness: core.HarnessClaude, ParentTaskID: root.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := capture(child.ID, "worker instructions"); got != "worker instructions" {
+		t.Fatal(got)
+	}
+	imported, err := w.mgr.ImportSession(ctx, discover.Session{Harness: core.HarnessClaude, SessionID: "native-existing", Cwd: dir}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := capture(imported.ID, "resume native conversation"); got != "resume native conversation" {
+		t.Fatal(got)
 	}
 }
 

@@ -193,133 +193,45 @@ func (m *Manager) SearchHQ(projectRoot, query string, limit int) []core.HQSearch
 }
 
 func (m *Manager) BuildHQIndex(projectRoot string) string {
-	return m.BuildHQIndexForRoot(projectRoot, "")
-}
-
-func (m *Manager) BuildHQIndexForRoot(projectRoot, rootID string) string {
-	return m.buildHQIndex(projectRoot, rootID, m.SortedSnapshots)
-}
-
-func (m *Manager) buildHQIndex(projectRoot, rootID string, snapshots func() []TaskSnapshot) string {
 	topics := m.ListHQTopics(projectRoot)
 	if len(topics) == 0 {
 		return ""
 	}
-	live := make(map[string]TaskSnapshot)
-	snaps := snapshots()
-	for _, s := range snaps {
-		if !s.Task.Archived {
-			live[s.Task.ID] = s
-		}
-	}
-	var parents map[string]SubagentParent
-	if rootID != "" {
-		parents = SubagentParents(snaps)
-	}
-	otherHQ := make(map[string]bool)
 
-	const maxLines = 60
-	lines := []string{"HQ Topic Index"}
-	var done []core.HQTopic
-	var omitted int
+	// The store orders topics by status priority and most recent update.
+	const maxOpen = 8
+	lines := []string{"Project Topics"}
+	var open, done int
 	for _, t := range topics {
 		if t.Status == core.HQTopicDone {
-			done = append(done, t)
+			done++
 			continue
 		}
-		if len(lines) >= maxLines-3 {
-			omitted++
+		if open >= maxOpen {
 			continue
 		}
-		line := hqTopicLine(t)
+		line := fmt.Sprintf("- [%s] %s — %s", t.Status, t.Slug, core.OneLine(t.Title, 75))
 		if t.Summary != "" {
 			line += " | " + core.OneLine(t.Summary, 110)
 		}
 		if t.NextStep != "" {
 			line += " | next: " + core.OneLine(t.NextStep, 110)
 		}
-		var workers []string
-		for _, id := range t.TaskIDs {
-			if s, ok := live[id]; ok {
-				state := s.Task.State
-				if s.NeedsReply || s.PendingInput != nil {
-					state = core.StateNeedsInput
-				} else if s.RunningSubagents > 0 || len(s.BgTasks) > 0 {
-					state = core.StateRunning
-				}
-				label := string(state)
-				if owner := parents[id].RootID; owner != "" && owner != rootID {
-					other, checked := otherHQ[owner]
-					if !checked {
-						_, active := live[owner]
-						other = active && m.isHQRoot(owner)
-						otherHQ[owner] = other
-					}
-					if other {
-						label += ", other HQ"
-					}
-				}
-				workers = append(workers, core.OneLine(s.Task.Name, 28)+" ("+label+")")
-			}
-		}
-		if len(workers) > 0 {
-			line += " | workers: " + core.OneLine(strings.Join(workers, ", "), 140)
-		}
 		lines = append(lines, line)
+		open++
 	}
-	if omitted > 0 {
-		lines = append(lines, fmt.Sprintf("%d more open topics. Run dxh hq topics to list them.", omitted))
-	}
-	for _, t := range done[:min(10, len(done), maxLines-2-len(lines))] {
-		lines = append(lines, hqTopicLine(t))
-	}
-	lines = append(lines, fmt.Sprintf("Done (archived topics): %d", len(done)),
-		"Run dxh hq search <query> to find older work.")
+	lines = append(lines, fmt.Sprintf("Done: %d", done),
+		"Run dxh topics search <query> to find older work.")
 	return strings.Join(lines, "\n")
 }
 
-func hqTopicLine(t core.HQTopic) string {
-	return fmt.Sprintf("- [%s] %s — %s", t.Status, t.Slug, core.OneLine(t.Title, 75))
-}
-
-func (m *Manager) isHQRoot(id string) bool {
-	return m.Setting(core.HQRetiredPrefix+id) == "" &&
-		(m.Setting(core.HQRootPrefix+id) != "" || m.Setting(core.LegacyHQRootPrefix+id) != "")
-}
-
-func (m *Manager) firstHQPromptLocked(mt *managedTask, text string) string {
-	id := mt.task.ID
-	key := core.HQNeedsPromptPrefix + id
-	needsPrompt := m.Setting(key) != ""
-	// Existing HQs may predate the activation marker. Linked workers do not count as HQ turns.
-	firstTurn := mt.liveAdapter == nil && mt.nativeID == "" && mt.task.State == core.StateIdle &&
-		!mt.hasOlderHistoryLocked() && countConversationTurns(mt.timeline) == 0
-
-	// Older clients can send their own prefix. Build the index here with the receiving HQ's
-	// identity, and discard stale copies from clients that still thought the HQ was empty.
-	const end = "</ADDITIONAL_METADATA>"
-	instructions := strings.TrimSuffix(core.HQInstructions, end+"\n\n")
-	rest, supplied := strings.CutPrefix(text, instructions)
-	if (!needsPrompt && !firstTurn && !supplied) || !m.isHQRoot(id) {
+func (m *Manager) firstTopicsPromptLocked(mt *managedTask, text string) string {
+	if mt.task.ParentTaskID != "" || mt.liveAdapter != nil || mt.nativeID != "" ||
+		mt.hasOlderHistoryLocked() || len(mt.queuedPrompts) != 0 ||
+		countConversationTurns(mt.timeline) != 0 || mt.task.State != core.StateIdle {
 		return text
 	}
-	if supplied && (strings.HasPrefix(rest, end) || strings.HasPrefix(rest, "<HQ_TOPIC_INDEX>\n")) {
-		if _, body, ok := strings.Cut(rest, end); ok {
-			text = strings.TrimPrefix(body, "\n\n")
-		}
-	}
-
-	if !needsPrompt && !firstTurn {
-		return text
-	}
-	if needsPrompt && m.SaveSetting(key, "") != nil {
-		return text
-	}
-	index := m.buildHQIndex(HQProjectRoot(mt.task.Cwd), id, m.sortedSnapshotsLocked)
-	if index == "" {
-		index = "HQ Topic Index\nNo topics yet."
-	}
-	return core.HQPromptPrefix(index) + text
+	return core.TopicsPromptPrefix(m.BuildHQIndex(HQProjectRoot(mt.task.Cwd))) + text
 }
 
 func (m *Manager) ReparentTask(taskID, newParentTaskID string) error {
@@ -386,20 +298,29 @@ func (m *Manager) ArchivedTaskSnapshot(taskID string) (TaskSnapshot, bool) {
 // HQTurnComplete reports whether this session's own work is clearable,
 // independently of DXH workers linked under it.
 func (s TaskSnapshot) HQTurnComplete() bool {
-	if s.Task.Archived || s.Task.State != core.StateIdle || s.NeedsReply || s.PendingInput != nil ||
-		len(s.BgTasks) > 0 || len(s.QueuedPrompts) > 0 {
+	if s.Task.State != core.StateIdle || s.NeedsReply || !s.CanReplaceThread() {
 		return false
 	}
 	// The catalog hides the reply indicator while a linked worker is running.
 	if s.RunningSubagents > 0 && discover.DetectNeedsReply(s.LastAssistant) {
 		return false
 	}
+	return true
+}
+
+func (s TaskSnapshot) HasRunningNativeSubagents() bool {
 	for _, sub := range s.Subagents {
 		if sub.Status == "running" || sub.Status == "in_progress" {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// CanReplaceThread reports whether the session can be archived without interrupting its own work.
+func (s TaskSnapshot) CanReplaceThread() bool {
+	return !s.Task.Archived && (s.Task.State == core.StateIdle || s.Task.State == core.StateError) &&
+		s.PendingInput == nil && len(s.BgTasks) == 0 && len(s.QueuedPrompts) == 0 && !s.HasRunningNativeSubagents()
 }
 
 // ArchiveHQTask archives a completed session only if its captured transcript
@@ -423,6 +344,12 @@ func (m *Manager) allowHQArchive(taskID string, timelineRev uint64, root bool) f
 			return false
 		}
 		s := m.snapshotOfLocked(mt, false, byParent)
-		return s.TimelineRev == timelineRev && s.HQTurnComplete() && (root || s.RunningSubagents == 0)
+		if s.TimelineRev != timelineRev {
+			return false
+		}
+		if root {
+			return s.Task.ParentTaskID == "" && s.CanReplaceThread()
+		}
+		return s.HQTurnComplete()
 	}
 }

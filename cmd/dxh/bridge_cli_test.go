@@ -125,7 +125,10 @@ func TestBridgeCLICommands(t *testing.T) {
 	}
 }
 
-func TestBridgeCLIWithHQTopic(t *testing.T) {
+func TestBridgeCLITopicsAndHQAlias(t *testing.T) {
+	if !isKnownSubcommand("topics") {
+		t.Fatal("topics must take precedence over a directory of the same name")
+	}
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -147,19 +150,32 @@ func TestBridgeCLIWithHQTopic(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 	for _, test := range []struct {
-		args []string
-		want string
+		alias bool
+		args  []string
+		want  string
 	}{
-		{[]string{"topics", "--status", "active", "--json"}, spawned.ID},
-		{[]string{"topic", "set", "auth-oauth", "--status", "blocked", "--summary", "Needs review",
-			"--decision", "Use PKCE", "--decision", "Require TLS", "--json"}, "Require TLS"},
-		{[]string{"log", "auth-oauth", "Tag v0.6.12", "--kind", "milestone", "--json"}, "Tag v0.6.12"},
-		{[]string{"show", "auth-oauth", "--json"}, "Use PKCE"},
-		{[]string{"search", "v0.6.12", "--limit", "1", "--json"}, "Tag v0.6.12"},
-		{[]string{"index", "--json"}, "[blocked] auth-oauth"},
+		{false, []string{"--json"}, spawned.ID},
+		{false, []string{"list", "--status", "active", "--json"}, spawned.ID},
+		{false, []string{"set", "auth-oauth", "--title", "OAuth", "--status", "blocked", "--summary", "Needs review",
+			"--next", "Confirm expiry", "--decision", "Use PKCE", "--decision", "Require TLS", "--question", "Which provider?",
+			"--ref", "auth.md", "--keyword", "login", "--task", "other-task", "--json"}, "Require TLS"},
+		{false, []string{"log", "auth-oauth", "Tag v0.6.12", "--kind", "milestone", "--details", "Published release", "--json"}, "Tag v0.6.12"},
+		{false, []string{"show", "auth-oauth", "--json"}, "Published release"},
+		{false, []string{"search", "v0.6.12", "--limit", "1", "--json"}, "Tag v0.6.12"},
+		{false, []string{"index", "--json"}, "[blocked] auth-oauth"},
+		{true, []string{"topics", "--status", "blocked", "--json"}, spawned.ID},
+		{true, []string{"topic", "set", "auth-oauth", "--summary", "Ready for staging", "--json"}, "Ready for staging"},
+		{true, []string{"show", "auth-oauth", "--json"}, "Ready for staging"},
+		{true, []string{"search", "v0.6.12", "--limit", "1", "--json"}, "Tag v0.6.12"},
+		{true, []string{"log", "auth-oauth", "Staging starts Monday", "--json"}, "Staging starts Monday"},
+		{true, []string{"index", "--json"}, "[blocked] auth-oauth"},
 	} {
 		out.Reset()
-		if err := runBridgeHQ(client, append(test.args, "--cwd", dir), &out); err != nil {
+		run := runBridgeTopics
+		if test.alias {
+			run = runBridgeHQ
+		}
+		if err := run(client, append(test.args, "--cwd", dir), &out); err != nil {
 			t.Fatal(test.args, err)
 		}
 		if !json.Valid(out.Bytes()) || !strings.Contains(out.String(), test.want) {

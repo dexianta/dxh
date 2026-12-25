@@ -1268,7 +1268,6 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 		if len(byParent[snap.Task.ID]) > 0 {
 			visited := map[string]bool{snap.Task.ID: true}
 			queue := []string{snap.Task.ID}
-			var childInfos []core.SubagentInfo
 			for len(queue) > 0 {
 				cur := queue[0]
 				queue = queue[1:]
@@ -1278,13 +1277,7 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 					}
 					visited[ch.Task.ID] = true
 					queue = append(queue, ch.Task.ID)
-					st := "done"
-					if ch.Task.State == core.StateRunning || ch.RunningSubagents > 0 || len(ch.BgTasks) > 0 {
-						st = "running"
-					} else if ch.Task.State == core.StateError {
-						st = "error"
-					}
-					if st != "running" {
+					if ch.Task.State != core.StateRunning && ch.RunningSubagents == 0 && len(ch.BgTasks) == 0 {
 						continue
 					}
 					act := strings.TrimSpace(ch.Summary)
@@ -1295,21 +1288,19 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 					if ch.LastMessageAt.After(upd) {
 						upd = ch.LastMessageAt
 					}
-					childInfos = append(childInfos, core.SubagentInfo{
-						ID:        ch.Task.ID,
-						Role:      ch.Task.Name,
-						Type:      string(ch.Task.ActiveHarness),
-						Status:    st,
-						Activity:  act,
-						UpdatedAt: upd,
+					v.Subagents = append(v.Subagents, SubagentView{
+						SubagentInfo: core.SubagentInfo{
+							ID:        ch.Task.ID,
+							Role:      ch.Task.Name,
+							Type:      string(ch.Task.ActiveHarness),
+							Status:    "running",
+							Activity:  act,
+							UpdatedAt: upd,
+						},
+						Origin: "dxh",
+						TaskID: ch.Task.ID,
 					})
 				}
-			}
-			if len(childInfos) > 0 {
-				merged := make([]core.SubagentInfo, 0, len(v.Subagents)+len(childInfos))
-				merged = append(merged, v.Subagents...)
-				merged = append(merged, childInfos...)
-				v.Subagents = merged
 			}
 		}
 	}
@@ -3259,6 +3250,10 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 			queued[i] = capText(q, maxQueuedPromptBytes)
 		}
 	}
+	var subagents []SubagentView
+	for _, sub := range s.Subagents {
+		subagents = append(subagents, SubagentView{SubagentInfo: sub, Origin: "native"})
+	}
 	return TaskView{
 		ID:               s.Task.ID,
 		Name:             s.Task.Name,
@@ -3280,7 +3275,7 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		NeedsReply:       s.NeedsReply,
 		ForkedFrom:       s.Task.ForkedFrom,
 		Steps:            s.Steps,
-		Subagents:        s.Subagents,
+		Subagents:        subagents,
 		BgTasks:          s.BgTasks,
 		QueuedPrompts:    queued,
 		ContextTokens:    s.ContextTokens,

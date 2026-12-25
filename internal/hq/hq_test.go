@@ -59,7 +59,7 @@ func (a *ledgerAdapter) Prompt(_ context.Context, text string) error {
 		a.audit <- a
 		return nil
 	}
-	switch text {
+	switch core.StripTopicsPromptPrefix(text) {
 	case "keep running":
 	case "needs input":
 		a.events <- core.Event{Type: core.EventInputRequest, InputReq: &core.InputRequest{ID: "q", Kind: core.InputKindQuestion, Title: "Which region?"}}
@@ -97,17 +97,10 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	root, err := m.SpawnSession(manager.SpawnRequest{
-		Harness: core.HarnessCodex, Cwd: worktree, Name: "Release HQ", Model: "gpt-5.4", Effort: "high", PermissionMode: core.PermAsk,
+		Harness: core.HarnessCodex, Cwd: worktree, Name: "Release planning", Model: "gpt-5.4", Effort: "high", PermissionMode: core.PermAsk,
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	// A persisted legacy marker should survive as data after the active HQ is retired.
-	if err := db.SetSetting(RootPrefix+root.ID, "1"); err != nil {
-		t.Fatal(err)
-	}
-	if opened, err := Open(m, dir, func() []core.Harness { return nil }); err != nil || opened != root.ID {
-		t.Fatal(opened, err)
 	}
 	if err := db.SetSetting("desk.history."+root.ID+".1", `[{"Name":"HQ","Request":"prior saved turn"}]`); err != nil {
 		t.Fatal(err)
@@ -160,18 +153,18 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 		t.Fatal(fresh, err)
 	}
 	if adapters.Load() != 4 {
-		t.Fatalf("fresh HQ started an adapter: %d", adapters.Load())
+		t.Fatalf("fresh thread started an adapter: %d", adapters.Load())
 	}
-	if IsRoot(m, root.ID) || !IsRoot(m, fresh) || m.Setting(HQRootPrefix+fresh) != "1" || m.Setting(RootPrefix+root.ID) != "1" {
-		t.Fatalf("root markers = %v", RootKeys(m))
+	if IsRoot(m, root.ID) || IsRoot(m, fresh) || m.Setting(core.HQNeedsPromptPrefix+fresh) != "" {
+		t.Fatal("rollover created an HQ marker")
 	}
 	s, _ := m.Snapshot(fresh)
 	if s.Task.Cwd != worktree || s.Task.Name != root.Name || !s.Task.CustomName || s.Task.ActiveHarness != root.ActiveHarness ||
 		s.Task.Model != root.Model || s.Task.Effort != root.Effort || s.Task.PermissionMode != root.PermissionMode || s.Live || len(s.Timeline) != 0 {
 		t.Fatalf("fresh session settings: %+v", s)
 	}
-	if m.Setting(core.HQNeedsPromptPrefix+fresh) != "1" {
-		t.Fatal("fresh HQ did not get an activation marker")
+	if m.Setting(historyPreviousPrefix+fresh) != root.ID || !HasHistory(m, fresh) {
+		t.Fatal("fresh thread lost its history lineage")
 	}
 	for _, id := range []string{root.ID, done} {
 		row, err := db.GetTask(id)
@@ -196,10 +189,10 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 	if !ok || len(topic.TaskIDs) != 3 || len(entries) != 1 || entries[0].TaskID != done || entries[0].Kind != "worker" {
 		t.Fatal(topic, entries)
 	}
-	if entries := m.ListHQEntries(dir, "", 10); len(entries) != 1 || entries[0].Kind != "clear" {
+	if entries := m.ListHQEntries(dir, "", 10); len(entries) != 0 {
 		t.Fatal(entries)
 	}
-	if records, err := History(m, root.ID); err != nil || len(records) != 3 {
+	if records, err := History(m, fresh); err != nil || len(records) != 3 {
 		t.Fatal(records, err)
 	}
 	if err := m.SendPrompt(fresh, "summarize changes"); err != nil {
@@ -208,8 +201,7 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 	next := waitHQSnapshot(t, m, fresh, func(s manager.TaskSnapshot) bool {
 		return s.Task.State == core.StateIdle && s.LastAssistant != ""
 	})
-	if !strings.Contains(next.LastAssistant, "<HQ_TOPIC_INDEX>\nHQ Topic Index") ||
-		!strings.Contains(next.LastAssistant, "Live worker (running)") || !strings.Contains(next.LastAssistant, "Blocked worker (needs_input)") {
+	if !strings.Contains(next.LastAssistant, "<PROJECT_TOPICS>\nProject Topics") || !strings.Contains(next.LastAssistant, "auth-oauth") {
 		t.Fatal(next.LastAssistant)
 	}
 	liveWorker.events <- core.Event{Type: core.EventTextDelta, Text: "Audit complete after rollover"}
@@ -217,11 +209,12 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 	waitHQSnapshot(t, m, fresh, func(s manager.TaskSnapshot) bool {
 		return s.Task.State == core.StateIdle && s.LastUser == "[Reply from Live worker]: Audit complete after rollover"
 	})
-	if old, ok := m.ArchivedTaskSnapshot(root.ID); !ok || strings.Contains(fmt.Sprint(old.Timeline), "Audit complete after rollover") {
-		t.Fatalf("unexpected archived HQ transcript: %+v", old.Timeline)
+	if old, ok := m.ArchivedTaskSnapshot(root.ID); !ok || !strings.Contains(fmt.Sprint(old.Timeline), "release planning") ||
+		strings.Contains(fmt.Sprint(old.Timeline), "Audit complete after rollover") {
+		t.Fatalf("unexpected archived transcript: %+v", old.Timeline)
 	}
 	again, err := ClearFresh(m, fresh, nil, nil)
-	if err != nil || !IsRoot(m, again) {
+	if err != nil || again == fresh || !HasHistory(m, again) || m.Setting(historyPreviousPrefix+again) != fresh {
 		t.Fatal(again, err)
 	}
 	if hits := m.SearchHQ(dir, "v0.6.12", 10); len(hits) != 1 || len(hits[0].Entries) != 1 || hits[0].Entries[0].TaskID != done {
@@ -229,113 +222,116 @@ func TestClearFreshKeepsWorkersAndTopicHistory(t *testing.T) {
 	}
 }
 
-func TestPromoteExistingSessionAndClearOnlyNewTurns(t *testing.T) {
+func TestClearRecordsOnlyTopicLinkedWorkInLedger(t *testing.T) {
 	m, _ := newHQManager(t)
 	m.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) {
-		return &ledgerAdapter{id: "promotion", events: make(chan core.Event, 12)}, nil
+		return &ledgerAdapter{id: "ordinary", events: make(chan core.Event, 12)}, nil
 	})
 	dir := t.TempDir()
 	task, err := m.SpawnSession(manager.SpawnRequest{Harness: core.HarnessCodex, Cwd: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn := func(text string) manager.TaskSnapshot {
-		t.Helper()
-		if err := m.SendPrompt(task.ID, text); err != nil {
-			t.Fatal(err)
-		}
-		return waitHQSnapshot(t, m, task.ID, func(s manager.TaskSnapshot) bool {
-			return s.Task.State == core.StateIdle && s.LastUser == text && strings.Contains(s.LastAssistant, text)
-		})
-	}
-	before := turn("private pre-promotion work")
-	if err := Promote(m, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	boundary, err := time.Parse(time.RFC3339Nano, m.Setting(core.HQPromotedAtPrefix+task.ID))
-	if err != nil || boundary.Location() != time.UTC || !boundary.Equal(before.LastMessageAt) ||
-		!IsRoot(m, task.ID) || m.Setting(core.HQNeedsPromptPrefix+task.ID) != "1" {
-		t.Fatalf("promotion markers: boundary=%v, snapshot=%v, err=%v", boundary, before.LastMessageAt, err)
-	}
-	if hidden, err := Clear(m, before, nil, nil); err != nil || len(hidden) != 0 || len(m.ListHQEntries(dir, "", 10)) != 0 {
-		t.Fatal(hidden, err)
-	}
 	worker, err := m.SpawnSession(manager.SpawnRequest{Harness: core.HarnessCodex, ParentTaskID: task.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Promote(m, worker.ID); err == nil || err.Error() != "this session is already an agent under an HQ; promote a top-level session instead" || IsRoot(m, worker.ID) {
+	turn := func(id, text string) manager.TaskSnapshot {
+		t.Helper()
+		if err := m.SendPrompt(id, text); err != nil {
+			t.Fatal(err)
+		}
+		return waitHQSnapshot(t, m, id, func(s manager.TaskSnapshot) bool {
+			return s.Task.State == core.StateIdle && s.LastUser == text && strings.Contains(s.LastAssistant, text)
+		})
+	}
+	private := turn(task.ID, "routine question")
+	workerSnap := turn(worker.ID, "unlinked assignment")
+	previous, err := Clear(m, private, []manager.TaskSnapshot{workerSnap}, nil)
+	if err != nil || len(previous) != 2 || len(m.ListHQEntries(dir, "", 10)) != 0 {
+		t.Fatal(previous, err)
+	}
+	if saved, err := History(m, task.ID); err != nil || len(saved) != 2 {
+		t.Fatal(saved, err)
+	}
+	if _, err := m.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: dir, Slug: "release", LinkTaskIDs: []string{task.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	first := turn("first HQ turn")
-	const instructionsOpening = "<ADDITIONAL_METADATA>\nYou run this project's DXH HQ."
-	if strings.Count(first.LastAssistant, instructionsOpening) != 1 || strings.Count(first.LastAssistant, "<HQ_TOPIC_INDEX>") != 1 ||
-		m.Setting(core.HQNeedsPromptPrefix+task.ID) != "" {
-		t.Fatal(first.LastAssistant)
-	}
-	if err := Promote(m, task.ID); err != nil || m.Setting(core.HQPromotedAtPrefix+task.ID) != boundary.Format(time.RFC3339Nano) {
+	linked := turn(task.ID, "release milestone")
+	if _, err := Clear(m, linked, []manager.TaskSnapshot{workerSnap}, previous); err != nil {
 		t.Fatal(err)
 	}
-	second := turn("second HQ turn")
-	if second.LastAssistant != "Completed: second HQ turn" {
-		t.Fatal(second.LastAssistant)
+	if entries := m.ListHQEntries(dir, "release", 10); len(entries) != 1 || entries[0].Kind != "clear" ||
+		entries[0].TaskID != task.ID || entries[0].Details != "release milestone" {
+		t.Fatal(entries)
 	}
-	if _, err := Clear(m, second, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	entries := m.ListHQEntries(dir, "", 10)
-	if len(entries) != 2 || entries[0].Details != "second HQ turn" || entries[1].Details != "first HQ turn" {
+	if entries := m.ListHQEntries(dir, "", 10); len(entries) != 0 {
 		t.Fatal(entries)
 	}
 }
 
-func TestProjectHQsShareTopicsAndDistinguishWorkers(t *testing.T) {
+func TestClearFreshRejectsBusyThreadsAndChildWorkers(t *testing.T) {
 	m, _ := newHQManager(t)
-	m.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) {
-		return &ledgerAdapter{id: "project-hqs", events: make(chan core.Event, 12)}, nil
-	})
-	dir := t.TempDir()
-	installed := func() []core.Harness { return []core.Harness{core.HarnessCodex} }
-	first, err := Open(m, dir, installed)
+	a := &ledgerAdapter{id: "native-worker", events: make(chan core.Event, 12)}
+	m.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return a, nil })
+	root, err := m.CreateTask("", core.HarnessCodex, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Create(m, dir, "Second HQ", installed)
-	if err != nil || first == second {
-		t.Fatal(first, second, err)
-	}
-	if got, err := Open(m, dir, installed); err != nil || got != second {
-		t.Fatal(got, err)
-	}
-	if _, err := Create(m, t.TempDir(), "Other project HQ", installed); err != nil {
+	worker, err := m.SpawnSession(manager.SpawnRequest{Harness: core.HarnessCodex, ParentTaskID: root.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, worker := range []struct{ hq, name string }{{first, "worker-a"}, {second, "worker-b"}} {
-		if _, err := m.SpawnSession(manager.SpawnRequest{Harness: core.HarnessCodex, ParentTaskID: worker.hq, Name: worker.name, TopicSlug: "Shared topic"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if threads := ProjectHQs(m, dir); len(threads) != 2 || threads[0].Task.ID != second || threads[1].Task.ID != first {
-		t.Fatal(threads)
-	}
-	for _, tc := range []struct{ id, own, other string }{{first, "worker-a", "worker-b"}, {second, "worker-b", "worker-a"}} {
-		index := m.BuildHQIndexForRoot(dir, tc.id)
-		if !strings.Contains(index, "shared-topic") || !strings.Contains(index, tc.own+" (idle)") ||
-			!strings.Contains(index, tc.other+" (idle, other HQ)") {
-			t.Fatal(index)
-		}
-	}
-	// Older windows supply a generic prefix. The manager should replace it with a single,
-	// root-specific index before sending the prompt to the harness.
-	if err := m.SendPrompt(second, BuildPromptPrefix(m, dir)+"review the topic"); err != nil {
+	if _, err := ClearFresh(m, worker.ID, nil, nil); err == nil || !strings.Contains(err.Error(), "top-level") {
 		t.Fatal(err)
 	}
-	snap := waitHQSnapshot(t, m, second, func(s manager.TaskSnapshot) bool {
-		return s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "review the topic")
+	if err := m.SendPrompt(root.ID, "keep running"); err != nil {
+		t.Fatal(err)
+	}
+	waitHQSnapshot(t, m, root.ID, func(s manager.TaskSnapshot) bool { return s.Live && s.Task.State == core.StateRunning })
+	if _, err := ClearFresh(m, root.ID, nil, nil); err == nil || !strings.Contains(err.Error(), "current turn") {
+		t.Fatal(err)
+	}
+	a.events <- core.Event{Type: core.EventBackground, Subagents: []core.SubagentInfo{{ID: "native", Status: "running"}}}
+	a.events <- core.Event{Type: core.EventTurnDone}
+	waitHQSnapshot(t, m, root.ID, func(s manager.TaskSnapshot) bool {
+		return s.Task.State == core.StateIdle && s.HasRunningNativeSubagents()
 	})
-	if strings.Count(snap.LastAssistant, "<HQ_TOPIC_INDEX>") != 1 ||
-		!strings.Contains(snap.LastAssistant, "worker-a (idle, other HQ)") || !strings.Contains(snap.LastAssistant, "worker-b (idle)") {
-		t.Fatal(snap.LastAssistant)
+	if _, err := ClearFresh(m, root.ID, nil, nil); err == nil || !strings.Contains(err.Error(), "native sub-agents") {
+		t.Fatal(err)
+	}
+	a.events <- core.Event{Type: core.EventBackground}
+	waitHQSnapshot(t, m, root.ID, func(s manager.TaskSnapshot) bool { return !s.HasRunningNativeSubagents() })
+	id, err := ClearFresh(m, root.ID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, ok := m.Snapshot(id); !ok || snap.Task.CustomName {
+		t.Fatal(snap.Task)
+	}
+}
+
+func TestThreadRootAndChildWorkers(t *testing.T) {
+	snaps := []manager.TaskSnapshot{
+		{Task: core.Task{ID: "root"}},
+		{Task: core.Task{ID: "child", ParentTaskID: "root"}},
+		{Task: core.Task{ID: "nested", ParentTaskID: "child"}},
+		{Task: core.Task{ID: "archived", ParentTaskID: "child", Archived: true}},
+		{Task: core.Task{ID: "sibling", ParentTaskID: "root"}},
+		{Task: core.Task{ID: "unrelated"}},
+	}
+	parents := manager.SubagentParents(snaps)
+	if root := ThreadRoot("nested", snaps, parents); root != "root" {
+		t.Fatal(root)
+	}
+	if root := ThreadRoot("unrelated", snaps, nil); root != "unrelated" {
+		t.Fatal(root)
+	}
+	if workers := ChildWorkers("root", snaps, nil); len(workers) != 3 {
+		t.Fatal(workers)
+	}
+	if workers := ChildWorkers("child", snaps, parents); len(workers) != 1 || workers[0].Task.ID != "nested" {
+		t.Fatal(workers)
 	}
 }
 
@@ -369,26 +365,17 @@ func TestBuildHQIndexAndPatchFormatting(t *testing.T) {
 	}
 	index := m.BuildHQIndex(root)
 	lines := strings.Split(index, "\n")
-	if len(lines) != 16 || !strings.Contains(lines[1], "[blocked] auth-oauth — Fix authentication | Current state | next: Confirm token expiry") ||
+	if len(lines) != 6 || !strings.Contains(lines[1], "[blocked] auth-oauth — Fix authentication | Current state | next: Confirm token expiry") ||
 		!strings.Contains(lines[2], "[active] active-item") || !strings.Contains(lines[3], "[parked] parked-item") ||
-		!strings.Contains(lines[4], "done-11") || strings.Contains(index, "done-01") ||
-		!strings.Contains(index, "Done (archived topics): 12") || !strings.Contains(index, "dxh hq search <query>") {
+		lines[4] != "Done: 12" || lines[5] != "Run dxh topics search <query> to find older work." {
 		t.Fatal(index)
 	}
 	prefix := BuildPromptPrefix(m, root)
-	if !strings.HasPrefix(prefix, "<ADDITIONAL_METADATA>\nYou run this project's DXH HQ.") ||
-		!strings.Contains(prefix, "<HQ_TOPIC_INDEX>\n") || !strings.HasSuffix(prefix, "</HQ_TOPIC_INDEX>\n</ADDITIONAL_METADATA>\n\n") {
+	if !strings.HasPrefix(prefix, "<ADDITIONAL_METADATA>\nDXH provides optional project Topics.") ||
+		!strings.Contains(prefix, "<PROJECT_TOPICS>\n") || !strings.HasSuffix(prefix, "</PROJECT_TOPICS>\n</ADDITIONAL_METADATA>\n\n") {
 		t.Fatal(prefix)
 	}
 	if empty := BuildPromptPrefix(m, t.TempDir()); empty != Instructions {
 		t.Fatal(empty)
-	}
-	for i := range 60 {
-		if _, err := m.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: root, Slug: fmt.Sprintf("open-%02d", i)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if lines := strings.Split(m.BuildHQIndex(root), "\n"); len(lines) > 60 || !strings.Contains(strings.Join(lines, "\n"), "more open topics") {
-		t.Fatal(lines)
 	}
 }

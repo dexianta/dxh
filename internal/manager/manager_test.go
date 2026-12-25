@@ -324,7 +324,7 @@ func TestManagerAutoApprovePermissionsButPauseQuestions(t *testing.T) {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return newFakeAdapter(h,
 			func(f *fakeAdapter, text string) {
-				if text == "run tool" {
+				if core.StripTopicsPromptPrefix(text) == "run tool" {
 					f.events <- core.Event{
 						Type: core.EventInputRequest,
 						InputReq: &core.InputRequest{
@@ -1717,11 +1717,12 @@ func TestWatchdogAutoEscalatesHungInterruptCancelAndStrandedIdleQueue(t *testing
 			delivered = append(delivered, text)
 			mu.Unlock()
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-			if idx == 1 || text == "hung-cancel-turn" {
+			body := core.StripTopicsPromptPrefix(text)
+			if idx == 1 || body == "hung-cancel-turn" {
 				// Hung turn that ignores Cancel.
 				return
 			}
-			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok:" + text}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "ok:" + body}
 			f.events <- core.Event{Type: core.EventTurnDone}
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
 		}, nil), nil
@@ -2107,7 +2108,8 @@ func TestQueuedPromptPausesOnTurnErrorAndCrashInsteadOfSwallowing(t *testing.T) 
 			delivered = append(delivered, text)
 			mu.Unlock()
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-			if text == "turn1-fail" || text == "turn1-crash" {
+			body := core.StripTopicsPromptPrefix(text)
+			if body == "turn1-fail" || body == "turn1-crash" {
 				turn1Ready <- f
 				return
 			}

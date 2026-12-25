@@ -111,14 +111,19 @@ type Commands interface {
 	SetProviderPermissions(p core.ProviderPermissions) (int, error)
 	SetRemoteConfig(serverURL, hostToken string) error
 
-	// HQ sessions, topics, and history.
+	// Legacy HQ controls.
+	// Deprecated: removed in Stage 2/3.
 	PromoteToHQ(taskID string) error
+	// Deprecated: removed in Stage 2/3.
 	CreateHQ(cwd, name string) (string, error)
+
+	// Project topics and thread history.
 	UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error)
 	DeleteHQTopic(projectRoot, slug string) error
 	LinkTaskToHQTopic(projectRoot, slug, taskID string) error
 	AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error)
 	ReparentTask(taskID, newParentTaskID string) error
+	// ClearHQFresh replaces any top-level thread. The RPC name is kept for compatibility.
 	ClearHQFresh(rootID string, previous map[string]time.Time) (string, error)
 
 	// Organising.

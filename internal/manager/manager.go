@@ -1517,11 +1517,11 @@ func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness
 	}
 	var topic core.HQTopic
 	if topicSlug != "" {
-		topic = newHQTopic(ResolveProjectRootForCwd(cwd), topicSlug)
+		topic = newHQTopic(HQProjectRoot(cwd), topicSlug)
 	}
 	m.mu.Lock()
 	// Hold the session lock until the worker and its parent link are visible together.
-	// An HQ rollover can archive a parent only after its last worker has been moved.
+	// A thread rollover can archive a parent only after its last worker has been moved.
 	if parentTaskID != "" {
 		parent := m.tasks[parentTaskID]
 		if parent == nil {
@@ -2582,7 +2582,7 @@ func (m *Manager) killTaskReplacing(taskID string, allow func(*managedTask) bool
 	if replacementID != "" {
 		if replacementID == taskID || m.tasks[replacementID] == nil {
 			m.mu.Unlock()
-			return false, fmt.Errorf("replacement HQ %q is unavailable", replacementID)
+			return false, fmt.Errorf("replacement thread %q is unavailable", replacementID)
 		}
 		// Record the route before archiving so a restart can resolve the old IDs even if the
 		// asynchronous delivery journal has not caught up yet.
@@ -2996,9 +2996,6 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			model := mt.task.Model
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
-			if qp.delivery == nil && !qp.shown {
-				qp.text = m.firstHQPromptLocked(mt, qp.text)
-			}
 			displayText := formatUserDisplayText(qp.text, qp.attachments)
 			steerWire := qp.text
 			if h := mt.pendingHandoff; h != "" {
@@ -3369,6 +3366,9 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		return ErrExternalSessionActive
 	}
 
+	// Legacy clients may still send their own Topics prefix. The manager owns it
+	// so it can use the current project index and send it only on the first turn.
+	text = core.StripTopicsPromptPrefix(text)
 	m.openDeliveryLocked(delivery, taskID, text)
 
 	// Queue follow-ups when a LOCAL turn is actively running, starting up, or blocked
@@ -3404,8 +3404,9 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		return nil
 	}
 
-	if delivery == nil && !shown {
-		text = m.firstHQPromptLocked(mt, text)
+	wirePrompt := text
+	if !shown {
+		wirePrompt = m.firstTopicsPromptLocked(mt, text)
 	}
 
 	if mt.relaunchWhenQuiet && mt.liveAdapter != nil && mt.task.State != core.StateRunning && !hasBackgroundWorkLocked(mt) {
@@ -3493,9 +3494,8 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 
 	m.notify(taskID, "event")
 
-	wirePrompt := text
 	if handoff != "" {
-		wirePrompt = handoff + "\n\n---\nUser request:\n" + text
+		wirePrompt = handoff + "\n\n---\nUser request:\n" + wirePrompt
 	}
 
 	m.mu.Lock()

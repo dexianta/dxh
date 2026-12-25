@@ -112,7 +112,7 @@ dxh spawn codex "Fix failing test" --model gpt-5.4 --effort high --cwd /path/to/
 
 Useful flags:
 - `dxh send`: `--no-wait`, `--from <label>`, `--timeout 5m`, `--json`
-- `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--wait`, `--timeout 5m`, `--json`
+- `dxh spawn`: `--name <name>`, `--parent <session>`, `--no-parent`, `--cwd <dir>`, `--model <m>`, `--effort <e>`, `--topic <slug>`, `--wait`, `--timeout 5m`, `--json`
 
 When **a session** (not the user) calls the bridge, it is recognised by `DXH_TASK_TOKEN` and by its process tree:
 - **If you are in `ask` mode, children you spawn start in `ask` mode** (with or without `--parent`); the user can switch them like any session. Otherwise children get the provider's defaults.
@@ -126,6 +126,24 @@ When **a session** (not the user) calls the bridge, it is recognised by `DXH_TAS
 - **Ambiguous names are errors**: if two sessions share a name, `dxh send/read` fail with `session "x" is ambiguous … use one of the IDs: …` — retry with the ID from `dxh sessions`.
 - **Unknown `--parent` is an error** (it no longer silently creates an unlinked session). If `$DXH_TASK_ID` is stale, pass `--parent <session>` or `--no-parent`.
 - `unknown DXH_TASK_TOKEN` means your session was killed or dxh restarted.
+
+### Project Topics
+
+Topics are optional shared notes for substantial work in a project and its worktrees. Use them to keep track of the current status, next step, and decisions worth finding later.
+
+```bash
+dxh topics                                      # List project topics
+dxh topics list --status blocked
+dxh topics set auth --summary "OAuth review underway" --next "Check token expiry"
+dxh topics set auth --task <session-id>          # Link an existing session
+dxh spawn codex "Check token expiry" --name token-review --topic auth
+dxh topics log auth "Use PKCE" --kind decision
+dxh topics show auth
+dxh topics search "token expiry" --limit 5
+dxh topics index                                # Short overview of open work
+```
+
+`dxh spawn --topic <slug>` links the new session to the topic and creates the topic if needed. Topics commands accept `--cwd <dir>` and `--json`. Existing `dxh hq` commands remain available as aliases.
 
 ## 5. Standalone CLI Commands
 

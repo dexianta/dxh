@@ -106,7 +106,7 @@ func ParseAgentMessage(text string) (from, body string, ok bool) {
 // ParseAgentMessageDetailed splits an agent message envelope and reports whether it was
 // an automatic one-shot reply ("[Reply from ...]:") rather than a normal message.
 func ParseAgentMessageDetailed(text string) (from, body string, isReply, ok bool) {
-	s := strings.TrimLeft(StripAgentMessageMeta(text), " \t\r\n")
+	s := strings.TrimLeft(StripAgentMessageMeta(StripTopicsPromptPrefix(text)), " \t\r\n")
 	prefix := ""
 	switch {
 	case strings.HasPrefix(s, agentMsgPrefix):

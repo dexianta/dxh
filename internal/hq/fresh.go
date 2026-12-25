@@ -3,7 +3,6 @@ package hq
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -22,46 +21,43 @@ type FreshSessions interface {
 	ReparentTask(taskID, newParentTaskID string) error
 }
 
-// ClearFresh saves completed work and replaces the active HQ with an empty session.
-// A nil workers slice selects all current workers under the HQ.
-func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, previous map[string]time.Time) (newRootID string, err error) {
+// ClearFresh replaces a top-level thread with an empty session and carries its
+// unfinished workers forward. It reads the current tree on the host.
+func ClearFresh(m FreshSessions, rootID string, _ []manager.TaskSnapshot, previous map[string]time.Time) (_ string, err error) {
 	openMu.Lock()
 	defer openMu.Unlock()
 	releaseReplies := m.HoldHQReplies(rootID)
 	defer releaseReplies()
 	root, ok := m.Snapshot(rootID)
-	if !ok || !IsRoot(m, rootID) {
-		return "", fmt.Errorf("open HQ first")
+	if !ok || root.Task.Archived {
+		return "", fmt.Errorf("thread %q is unavailable", rootID)
 	}
-	if !root.HQTurnComplete() {
-		return "", fmt.Errorf("finish the current HQ turn before clearing the session")
+	if root.Task.ParentTaskID != "" {
+		return "", fmt.Errorf("clear from the top-level thread")
 	}
-	current := m.SortedSnapshots()
-	roots := Roots(RootKeys(m), current, nil)
-	// Include workers added since the caller took its snapshot and keep rollover
-	// confined to this HQ's tree.
+	if root.HasRunningNativeSubagents() {
+		return "", fmt.Errorf("wait for native sub-agents to finish before clearing the session")
+	}
+	if !root.CanReplaceThread() {
+		return "", fmt.Errorf("finish the current turn before clearing the session")
+	}
 	var captured []manager.TaskSnapshot
 	complete := make(map[string]bool)
 	parents := make(map[string]string)
-	for _, worker := range append(append([]manager.TaskSnapshot(nil), workers...), current...) {
+	for _, worker := range ChildWorkers(rootID, m.SortedSnapshots(), nil) {
 		id := worker.Task.ID
-		if _, seen := parents[id]; seen || id == rootID || roots[id] != rootID {
-			continue
-		}
 		if snap, ok := m.Snapshot(id); ok && !snap.Task.Archived {
 			captured = append(captured, snap)
 			complete[id] = CanClear(snap)
 			parents[id] = snap.Task.ParentTaskID
 		}
 	}
-	if _, err := Clear(m, root, captured, previous); err != nil {
+	if _, err := saveClear(m, root, captured, previous, true); err != nil {
 		return "", err
 	}
 
-	dir := ProjectRoot(root.Task.Cwd)
-	base := filepath.Base(dir)
-	name := "HQ · " + base
-	if root.Task.CustomName || (root.Task.Name != "" && root.Task.Name != name && root.Task.Name != "Desk · "+base) {
+	var name string
+	if root.Task.CustomName {
 		name = root.Task.Name
 	}
 	task, err := m.SpawnSession(manager.SpawnRequest{
@@ -69,20 +65,13 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 		Model: root.Task.Model, Effort: root.Task.Effort, PermissionMode: root.Task.PermissionMode,
 	})
 	if err != nil {
-		return "", fmt.Errorf("create fresh HQ: %w", err)
+		return "", fmt.Errorf("create fresh thread: %w", err)
 	}
 	var moved []core.Task
-	oldMarker := m.Setting(HQRootPrefix + rootID)
-	retired := false
 	defer func() {
 		if err == nil {
 			return
 		}
-		if retired {
-			err = errors.Join(err, m.SaveSetting(HQRootPrefix+rootID, oldMarker),
-				m.SaveSetting(core.HQRetiredPrefix+rootID, ""))
-		}
-		err = errors.Join(err, m.SaveSetting(historyPreviousPrefix+task.ID, ""))
 		var rollbackErr error
 		for _, worker := range moved {
 			parent := worker.ParentTaskID
@@ -92,12 +81,14 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 			rollbackErr = errors.Join(rollbackErr, m.ReparentTask(worker.ID, parent))
 		}
 		if rollbackErr != nil {
-			err = errors.Join(err, rollbackErr, m.SaveSetting(HQRootPrefix+task.ID, "1"))
+			err = errors.Join(err, rollbackErr)
 			return
 		}
-		err = errors.Join(err, m.SaveSetting(HQRootPrefix+task.ID, ""),
-			m.SaveSetting(core.HQNeedsPromptPrefix+task.ID, ""), m.KillTask(task.ID))
+		err = errors.Join(err, m.SaveSetting(historyPreviousPrefix+task.ID, ""), m.KillTask(task.ID))
 	}()
+	if err := m.SaveSetting(historyPreviousPrefix+task.ID, rootID); err != nil {
+		return "", err
+	}
 
 	// Move surviving branches before archiving their completed parents.
 	for _, worker := range captured {
@@ -131,30 +122,16 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 			return "", err
 		}
 		if !archived {
-			return "", fmt.Errorf("worker %q changed during HQ clear, retry after reviewing its state", id)
+			return "", fmt.Errorf("worker %q changed during clear, retry after reviewing its state", id)
 		}
 	}
 
-	if err := m.SaveSetting(historyPreviousPrefix+task.ID, rootID); err != nil {
-		return "", err
-	}
-	if err := saveMarkers(m, marker{core.HQNeedsPromptPrefix + task.ID, "1"}, marker{HQRootPrefix + task.ID, "1"}); err != nil {
-		return "", err
-	}
-	// Retire an original marker without writing to the legacy key namespace.
-	if err := m.SaveSetting(core.HQRetiredPrefix+rootID, "1"); err != nil {
-		return "", err
-	}
-	retired = true
-	if err := m.SaveSetting(HQRootPrefix+rootID, ""); err != nil {
-		return "", err
-	}
 	archived, err := m.ArchiveHQRoot(rootID, task.ID, root.TimelineRev)
 	if err != nil {
 		return "", err
 	}
 	if !archived {
-		return "", fmt.Errorf("HQ changed during clear, retry after reviewing its state")
+		return "", fmt.Errorf("thread changed during clear, retry after reviewing its state")
 	}
 	return task.ID, nil
 }

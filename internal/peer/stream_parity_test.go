@@ -172,7 +172,7 @@ func TestPeerStreamPromptWithImages(t *testing.T) {
 	agent.mu.Lock()
 	text, atts := agent.texts[0], agent.atts[0]
 	agent.mu.Unlock()
-	if text != "what is this" || len(atts) != 1 {
+	if core.StripTopicsPromptPrefix(text) != "what is this" || len(atts) != 1 {
 		t.Fatalf("session got %q with %d images", text, len(atts))
 	}
 	saved := atts[0]

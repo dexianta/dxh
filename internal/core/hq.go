@@ -95,20 +95,42 @@ const (
 	LegacyHQRootPrefix  = "desk.root."
 )
 
-const HQInstructions = `<ADDITIONAL_METADATA>
-You run this project's DXH HQ. Answer questions directly. Organize substantial work into Topics. Reuse workers with dxh send <id> "..." --no-wait or start named assignments with dxh spawn <agy|codex|claude> "..." --name <short-task> --topic <slug>. Keep the default parent link so workers appear in HQ. Use installed harnesses, respect the user's scope and permissions, and avoid overlapping writes.
-Update quick status with dxh hq topic set <slug> --status <active|blocked|parked|done> --summary "..." --next "...". Use dxh hq index, dxh hq show <slug>, and dxh hq search <query> to scan active and historical work when figuring out what the user is referring to. Record key decisions and outcomes with dxh hq log <slug> "..." when helpful.
-Use dxh sessions and dxh read <id> to check work. Worker replies arrive automatically. Review their work and report decisions, blockers, and verified results to the user.
-</ADDITIONAL_METADATA>
+const topicsPromptStart = "<ADDITIONAL_METADATA>\n" +
+	"DXH provides optional project Topics. For substantial ongoing work, reuse or create a topic with `dxh topics set <slug> --summary \"...\" --next \"...\"`. Record meaningful decisions or milestones with `dxh topics log <slug> \"...\"`. Skip routine questions and small tasks.\n"
 
-`
+const topicsPromptEnd = "</ADDITIONAL_METADATA>\n\n"
 
-func HQPromptPrefix(index string) string {
+const TopicsInstructions = topicsPromptStart + topicsPromptEnd
+
+// HQInstructions is kept for compatibility with the HQ clients.
+const HQInstructions = TopicsInstructions
+
+func TopicsPromptPrefix(index string) string {
 	if index == "" {
-		return HQInstructions
+		return TopicsInstructions
 	}
-	const end = "</ADDITIONAL_METADATA>\n\n"
 	// Topic text may contain literal metadata delimiters.
 	index = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(index)
-	return strings.TrimSuffix(HQInstructions, end) + "<HQ_TOPIC_INDEX>\n" + index + "\n</HQ_TOPIC_INDEX>\n" + end
+	return topicsPromptStart + "<PROJECT_TOPICS>\n" + index + "\n</PROJECT_TOPICS>\n" + topicsPromptEnd
+}
+
+func HQPromptPrefix(index string) string {
+	return TopicsPromptPrefix(index)
+}
+
+// StripTopicsPromptPrefix removes the generated metadata from a prompt.
+func StripTopicsPromptPrefix(text string) string {
+	rest, ok := strings.CutPrefix(text, topicsPromptStart)
+	if !ok {
+		return text
+	}
+	if body, ok := strings.CutPrefix(rest, topicsPromptEnd); ok {
+		return body
+	}
+	if strings.HasPrefix(rest, "<PROJECT_TOPICS>\n") {
+		if _, body, ok := strings.Cut(rest, "\n</PROJECT_TOPICS>\n"+topicsPromptEnd); ok {
+			return body
+		}
+	}
+	return text
 }

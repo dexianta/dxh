@@ -187,7 +187,7 @@ func TestModelPickedMidTurnSurvivesTheOldProcess(t *testing.T) {
 			}
 			f.events <- core.Event{Type: core.EventSessionReady, SessionID: "native-claude", Model: model}
 			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-			if text != "long" {
+			if core.StripTopicsPromptPrefix(text) != "long" {
 				f.events <- core.Event{Type: core.EventTurnDone}
 				f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
 			}

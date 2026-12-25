@@ -24,7 +24,7 @@ func (a *startupIdleAdapter) Start(ctx context.Context, opts adapter.StartOption
 }
 
 func (a *startupIdleAdapter) Prompt(ctx context.Context, text string) error {
-	if text == "first" {
+	if text == core.TopicsInstructions+"first" {
 		close(a.sending)
 		select {
 		case <-a.release:
@@ -92,7 +92,7 @@ func TestStartupIdleKeepsFollowUpBehindFirstPrompt(t *testing.T) {
 				s, _ := m.Snapshot(task.ID)
 				a.mu.Lock()
 				defer a.mu.Unlock()
-				return s.Task.State == core.StateIdle && slices.Equal(a.prompts, []string{"first", "follow-up"})
+				return s.Task.State == core.StateIdle && slices.Equal(a.prompts, []string{core.TopicsInstructions + "first", "follow-up"})
 			})
 		})
 	}
@@ -113,7 +113,7 @@ func TestSendQueuedCodexFollowUpPreservesBackgroundWork(t *testing.T) {
 	cancels := make(chan struct{}, 1)
 	ad := newFakeAdapter(core.HarnessCodex, func(f *fakeAdapter, text string) {
 		f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
-		if text == "start" {
+		if core.StripTopicsPromptPrefix(text) == "start" {
 			f.events <- core.Event{Type: core.EventBackground, BgTasks: []core.BgTaskInfo{{ID: "watch"}}}
 		} else {
 			f.events <- core.Event{Type: core.EventTextDelta, Text: "received " + text}

@@ -13,31 +13,50 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
-const hqUsage = `Usage:
-  dxh hq index
-  dxh hq topics [--status active|blocked|parked|done|all]
-  dxh hq topic set <slug> [--title "..."] [--status active|blocked|parked|done]
+const topicsUsage = `Usage:
+  dxh topics [list] [--status active|blocked|parked|done|all]
+  dxh topics set <slug> [--title "..."] [--status active|blocked|parked|done]
       [--summary "..."] [--next "..."] [--decision "..."] [--question "..."]
       [--ref "..."] [--keyword "..."] [--task <id>]
-  dxh hq show <slug>
-  dxh hq search <query> [--limit N]
-  dxh hq log <slug> "<summary>" [--kind milestone|decision|note|handoff] [--details "..."]
+  dxh topics show <slug>
+  dxh topics search <query> [--limit N]
+  dxh topics log <slug> "<summary>" [--kind milestone|decision|note|handoff] [--details "..."]
+  dxh topics index
 
 All commands accept --cwd <dir> and --json. Use - as the log slug for a general entry.`
 
 func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		fmt.Fprintln(out, hqUsage)
+	if len(args) == 0 || topicsHelp(args[0]) {
+		fmt.Fprintln(out, topicsUsage)
+		fmt.Fprintln(out, "\nLegacy commands include dxh hq topics and dxh hq topic set.")
 		return nil
 	}
-	command, args := args[0], args[1:]
-	if command == "topic" && len(args) > 0 && args[0] == "set" {
-		command, args = "topic set", args[1:]
+	switch {
+	case args[0] == "topics":
+		args = append([]string{"list"}, args[1:]...)
+	case len(args) > 1 && args[0] == "topic" && args[1] == "set":
+		args = args[1:]
+	}
+	return runBridgeTopics(client, args, out)
+}
+
+func topicsHelp(s string) bool { return s == "--help" || s == "-h" || s == "help" }
+
+func runBridgeTopics(client *bridge.Client, args []string, out io.Writer) error {
+	command := "list"
+	if len(args) > 0 {
+		if topicsHelp(args[0]) {
+			fmt.Fprintln(out, topicsUsage)
+			return nil
+		}
+		if !strings.HasPrefix(args[0], "-") {
+			command, args = args[0], args[1:]
+		}
 	}
 
-	fs := flag.NewFlagSet("hq "+command, flag.ContinueOnError)
+	fs := flag.NewFlagSet("topics "+command, flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.Usage = func() { fmt.Fprintln(out, hqUsage) }
+	fs.Usage = func() { fmt.Fprintln(out, topicsUsage) }
 	cwd := fs.String("cwd", "", "Project directory")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	var patch core.HQTopicPatch
@@ -46,9 +65,9 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 	var entry core.HQTopicEntry
 	switch command {
 	case "index", "show":
-	case "topics", "topic set":
+	case "list", "set":
 		fs.StringVar(&status, "status", "", "Topic status")
-		if command == "topic set" {
+		if command == "set" {
 			for _, field := range []struct {
 				flag string
 				dst  **string
@@ -74,7 +93,7 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 		fs.StringVar(&entry.Kind, "kind", "note", "Ledger entry kind")
 		fs.StringVar(&entry.Details, "details", "", "Additional details")
 	default:
-		return fmt.Errorf("unknown HQ command %q\n%s", command, hqUsage)
+		return fmt.Errorf("unknown topics command %q\n%s", command, topicsUsage)
 	}
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		if err == flag.ErrHelp {
@@ -97,7 +116,7 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 	switch command {
 	case "index":
 		if len(pos) != 0 {
-			return fmt.Errorf("usage: dxh hq index [--cwd <dir>] [--json]")
+			return fmt.Errorf("usage: dxh topics index [--cwd <dir>] [--json]")
 		}
 		result, err := client.HQIndex(ctx, dir)
 		if err != nil {
@@ -107,13 +126,13 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 			return writePrettyJSON(out, result)
 		}
 		if result.Index == "" {
-			fmt.Fprintln(out, "No HQ topics")
+			fmt.Fprintln(out, "No project topics")
 		} else {
 			fmt.Fprintln(out, result.Index)
 		}
-	case "topics":
+	case "list":
 		if len(pos) != 0 {
-			return fmt.Errorf("usage: dxh hq topics [--status <status>] [--cwd <dir>] [--json]")
+			return fmt.Errorf("usage: dxh topics list [--status <status>] [--cwd <dir>] [--json]")
 		}
 		topics, err := client.HQTopics(ctx, dir, status)
 		if err != nil {
@@ -125,15 +144,15 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 		for _, t := range topics {
 			printHQTopicLine(out, t)
 		}
-	case "topic set":
+	case "set":
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: dxh hq topic set <slug> [flags]")
+			return fmt.Errorf("usage: dxh topics set <slug> [flags]")
 		}
 		patch.ProjectRoot, patch.Slug = dir, pos[0]
 		if status != "" {
 			value, ok := core.ParseHQTopicStatus(status)
 			if !ok {
-				return fmt.Errorf("invalid HQ topic status %q", status)
+				return fmt.Errorf("invalid topic status %q", status)
 			}
 			patch.Status = &value
 		}
@@ -147,7 +166,7 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 		printHQTopicLine(out, topic)
 	case "show":
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: dxh hq show <slug> [--cwd <dir>] [--json]")
+			return fmt.Errorf("usage: dxh topics show <slug> [--cwd <dir>] [--json]")
 		}
 		result, err := client.HQShow(ctx, dir, pos[0])
 		if err != nil {
@@ -162,7 +181,7 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 		}
 	case "search":
 		if len(pos) == 0 || limit < 1 {
-			return fmt.Errorf("usage: dxh hq search <query> [--limit N] [--cwd <dir>] [--json]")
+			return fmt.Errorf("usage: dxh topics search <query> [--limit N] [--cwd <dir>] [--json]")
 		}
 		hits, err := client.HQSearch(ctx, dir, strings.Join(pos, " "), limit)
 		if err != nil {
@@ -179,12 +198,12 @@ func runBridgeHQ(client *bridge.Client, args []string, out io.Writer) error {
 		}
 	case "log":
 		if len(pos) < 2 {
-			return fmt.Errorf("usage: dxh hq log <slug> \"<summary>\" [flags]")
+			return fmt.Errorf("usage: dxh topics log <slug> \"<summary>\" [flags]")
 		}
 		switch entry.Kind {
 		case "milestone", "decision", "note", "handoff":
 		default:
-			return fmt.Errorf("invalid HQ log kind %q", entry.Kind)
+			return fmt.Errorf("invalid topic log kind %q", entry.Kind)
 		}
 		entry.ProjectRoot, entry.Summary = dir, strings.Join(pos[1:], " ")
 		if pos[0] != "-" {
