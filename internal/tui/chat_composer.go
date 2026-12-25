@@ -19,6 +19,9 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 	case "enter":
 		if len(m.attachments) == 0 && strings.TrimSpace(string(m.inputRunes)) == "<-" {
 			m.inputRunes, m.inputPos = nil, 0
+			if m.inHQWorker() {
+				return true, m.returnToHQ()
+			}
 			return true, m.returnToCatalog()
 		}
 	case "ctrl+s":
@@ -92,6 +95,9 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	}
 	switch key {
 	case "left":
+		if m.inHQWorker() {
+			return true, m.returnToHQ()
+		}
 		return true, m.returnToCatalog()
 	case "right":
 		if m.inHQChat() {

@@ -307,13 +307,25 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("Esc from HQ worker should return to HQ, got mode=%v active=%s", m.mode, m.activeTaskID)
 	}
 
-	for _, key := range []tea.KeyType{tea.KeyLeft, tea.KeyCtrlP} {
-		m.jumpToHQTask(f.runningID)
-		m.scrollFromBottom = 3
-		m.Update(tea.KeyMsg{Type: key})
-		if m.mode != modeCatalog {
-			t.Fatalf("%v from an agent should open Catalog", key)
-		}
+	// ← (empty composer) and typed "<-" + Enter from a sub-agent return to Main; Ctrl+P jumps straight to Catalog.
+	m.jumpToHQTask(f.runningID)
+	m.scrollFromBottom = 3
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatalf("Left from an agent should return to Main, got mode=%v active=%s", m.mode, m.activeTaskID)
+	}
+	m.jumpToHQTask(f.runningID)
+	m.inputRunes = []rune("<-")
+	m.inputPos = 2
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatalf("<- Enter from an agent should return to Main, got mode=%v active=%s", m.mode, m.activeTaskID)
+	}
+	m.jumpToHQTask(f.runningID)
+	m.scrollFromBottom = 3
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if m.mode != modeCatalog {
+		t.Fatalf("Ctrl+P from an agent should open Catalog, got mode=%v", m.mode)
 	}
 	for _, key := range []tea.KeyType{tea.KeyLeft, tea.KeyEsc} {
 		m.jumpToHQTask(f.rootID)

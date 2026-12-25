@@ -155,9 +155,8 @@ func chatKeymap() []keySection {
 			{Keys: "x", Desc: "Delete a note or parked item"},
 		}},
 		{"TOPICS & SUB-AGENTS (floating box)", []keyBinding{
-			{Keys: "← Esc", Desc: "Open Catalog from Main with an empty composer"},
-			{Keys: "←", Desc: "Open Catalog from a sub-agent with an empty composer"},
-			{Keys: "Esc Alt+0", Desc: "Return from a sub-agent to Main"},
+			{Keys: "← Esc", Desc: "Open Catalog from Main · return to Main from a sub-agent (empty composer)"},
+			{Keys: "Alt+0", Desc: "Return from a sub-agent to Main"},
 			{Keys: "g G", Desc: "Select the first or last row"},
 			{Keys: "Enter o Space", Desc: "Open the selected row"},
 			{Keys: "0 c 1–9", Desc: "Return to Main or open a numbered sub-agent"},
