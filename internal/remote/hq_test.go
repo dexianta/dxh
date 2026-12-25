@@ -28,9 +28,25 @@ type hqAdapter struct {
 	id string
 }
 
+const releaseHQReply = "I'll review the release checklist and have the agents verify staging and update the release notes."
+
 func (a *hqAdapter) Start(_ context.Context, _ adapter.StartOptions) (string, error) {
 	a.events <- core.Event{Type: core.EventSessionReady, SessionID: a.id, Timestamp: time.Now()}
 	return a.id, nil
+}
+
+func (a *hqAdapter) Prompt(ctx context.Context, text string) error {
+	switch text {
+	case "wait for staging":
+		a.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()}
+		return nil
+	case core.HQPromptPrefix("HQ Topic Index\nNo topics yet.") + "Review the release checklist":
+		a.events <- core.Event{Type: core.EventTextDelta, Text: releaseHQReply, Timestamp: time.Now()}
+		a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+		return nil
+	default:
+		return a.mockAdapter.Prompt(ctx, text)
+	}
 }
 
 func hqFixture(t *testing.T) (*manager.Manager, string) {
@@ -52,7 +68,7 @@ func hqFixture(t *testing.T) (*manager.Manager, string) {
 	return m, dir
 }
 
-func hqWorker(t *testing.T, m *manager.Manager, parent, name, prompt string, approval bool) string {
+func hqAgent(t *testing.T, m *manager.Manager, parent, name, prompt string, approval bool) string {
 	t.Helper()
 	task, err := m.SpawnSession(manager.SpawnRequest{ParentTaskID: parent, Name: name, Harness: core.HarnessCodex})
 	if err != nil {
@@ -111,22 +127,22 @@ func TestHQRemoteActions(t *testing.T) {
 	if s, _ := m.Snapshot(root); !s.IsEmpty() || s.Task.Name != "HQ · atlas" {
 		t.Fatal("opening HQ started a turn or lost its name")
 	}
-	child := hqWorker(t, m, root, "review", "inspect docs", false)
-	nested := hqWorker(t, m, child, "check", "need-approval", true)
+	child := hqAgent(t, m, root, "review", "inspect docs", false)
+	nested := hqAgent(t, m, child, "check", "need-approval", true)
 	sessions, _ := a.buildSessionList()
 	for _, s := range sessions {
 		if s.TaskID == regular.ID && s.HQRoot != "" {
 			t.Fatal("grouped a lookalike")
 		}
 		if s.TaskID != regular.ID && s.HQRoot != root {
-			t.Fatal("missing nested worker")
+			t.Fatal("missing nested agent")
 		}
 		if s.TaskID == nested && (!s.NeedsInput || s.HQClearable) {
 			t.Fatal("lost approval")
 		}
 	}
 	if _, err := a.hqAction(ClientEnvelope{Action: "clear", TaskID: child}); err == nil {
-		t.Fatal("worker cleared HQ")
+		t.Fatal("agent cleared HQ")
 	}
 	result, err := a.hqAction(ClientEnvelope{Action: "clear", TaskID: root})
 	if err != nil {
@@ -136,11 +152,56 @@ func TestHQRemoteActions(t *testing.T) {
 		t.Fatal("hid pending approval")
 	}
 	if _, ok := result.HQCleared[child]; !ok {
-		t.Fatal("idle worker missing")
+		t.Fatal("idle agent missing")
 	}
 	again, err := a.hqAction(ClientEnvelope{Action: "clear", TaskID: root, HQCleared: result.HQCleared})
 	if err != nil || len(again.HQCleared) != 0 {
 		t.Fatal("repeated clear should be empty")
+	}
+	if _, err := a.hqAction(ClientEnvelope{Action: "promote", TaskID: nested}); err == nil {
+		t.Fatal("promoted an HQ agent")
+	}
+	promoted, err := a.hqAction(ClientEnvelope{Action: "promote", TaskID: regular.ID})
+	if err != nil || promoted.TaskID != regular.ID || promoted.HQRoot != regular.ID || promoted.Cwd != dir ||
+		promoted.Message != "HQ enabled for this thread" || !hq.IsRoot(m, regular.ID) {
+		t.Fatalf("promotion failed: %+v, %v", promoted, err)
+	}
+	created, err := a.hqAction(ClientEnvelope{Action: "create", Cwd: dir, Text: "Planning HQ"})
+	if err != nil || created.TaskID == "" || created.TaskID == root || created.TaskID == regular.ID || created.Cwd != dir {
+		t.Fatalf("could not create another HQ in the project: %+v, %v", created, err)
+	}
+	snap, ok := m.Snapshot(created.TaskID)
+	if !ok || !snap.IsEmpty() || snap.Task.Name != "Planning HQ" {
+		t.Fatal("new HQ should start with the supplied name and an empty transcript")
+	}
+	other := hqAgent(t, m, created.TaskID, "Plan", "draft milestones", false)
+	sessions, _ = a.buildSessionList()
+	want := map[string]string{
+		root: root, regular.ID: regular.ID, created.TaskID: created.TaskID,
+		nested: root, other: created.TaskID,
+	}
+	for _, s := range sessions {
+		if owner, ok := want[s.TaskID]; ok {
+			if s.HQRoot != owner {
+				t.Fatalf("session %s has HQ %q, want %q", s.TaskID, s.HQRoot, owner)
+			}
+			delete(want, s.TaskID)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing HQ sessions: %v", want)
+	}
+	reopened, err := a.hqAction(ClientEnvelope{Action: "open", TaskID: root})
+	if err != nil || reopened.TaskID != root {
+		t.Fatalf("could not reopen the selected HQ: %+v, %v", reopened, err)
+	}
+	separate, err := a.hqAction(ClientEnvelope{Action: "clear", TaskID: created.TaskID})
+	if err != nil || separate.HQCleared[other].IsZero() || !separate.HQCleared[child].IsZero() {
+		t.Fatalf("clear did not stay within the selected HQ: %+v, %v", separate, err)
+	}
+	fresh, err := a.hqAction(ClientEnvelope{Action: "clear_fresh", TaskID: created.TaskID})
+	if err != nil || fresh.TaskID == created.TaskID || !fresh.HQHasHistory || !hq.IsRoot(m, root) || !hq.IsRoot(m, regular.ID) {
+		t.Fatalf("fresh HQ did not preserve the other HQs: %+v, %v", fresh, err)
 	}
 	if err := m.KillTask(child); err != nil {
 		t.Fatal(err)
@@ -159,8 +220,12 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := opened.TaskID
-	worker := hqWorker(t, m, root, "Build", "need-approval", true)
-	topic := core.HQTopicPatch{ProjectRoot: dir, Slug: "release", LinkTaskIDs: []string{worker}}
+	ordinary, err := m.CreateTask("Planning", core.HarnessCodex, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := hqAgent(t, m, root, "Build", "need-approval", true)
+	topic := core.HQTopicPatch{ProjectRoot: dir, Slug: "release", LinkTaskIDs: []string{agent}}
 	if _, err := m.UpsertHQTopic(topic); err != nil {
 		t.Fatal(err)
 	}
@@ -203,15 +268,15 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 	}
 	checkTopic := func(msg ClientEnvelope, status core.HQTopicStatus) bool {
 		return len(msg.HQTopics) == 1 && msg.HQTopics[0].ProjectRoot == dir && msg.HQTopics[0].Slug == topic.Slug &&
-			msg.HQTopics[0].Status == status && len(msg.HQTopics[0].TaskIDs) == 1 && msg.HQTopics[0].TaskIDs[0] == worker
+			msg.HQTopics[0].Status == status && len(msg.HQTopics[0].TaskIDs) == 1 && msg.HQTopics[0].TaskIDs[0] == agent
 	}
 	send(ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)})
-	if got := syncTask(root); !checkTopic(got, core.HQTopicActive) {
+	if got := syncTask(root); got.HQRoot != root || !checkTopic(got, core.HQTopicActive) {
 		t.Fatalf("initial HQ topics: %+v", got.HQTopics)
 	}
-	send(ClientEnvelope{Type: "select_task", TaskID: worker})
-	if got := syncTask(worker); !checkTopic(got, core.HQTopicActive) {
-		t.Fatalf("worker HQ topics: %+v", got.HQTopics)
+	send(ClientEnvelope{Type: "select_task", TaskID: agent})
+	if got := syncTask(agent); got.HQRoot != root || !checkTopic(got, core.HQTopicActive) {
+		t.Fatalf("agent HQ topics: %+v", got.HQTopics)
 	}
 	blocked := core.HQTopicBlocked
 	topic.Status = &blocked
@@ -219,7 +284,7 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
-		return e.TaskID == worker && checkTopic(e, blocked)
+		return e.TaskID == agent && e.HQRoot == root && checkTopic(e, blocked)
 	})
 	statusResult := reply(ClientEnvelope{Type: "hq", Action: "topic_status", ReqID: "status",
 		TaskID: root, TopicSlug: "Release", TopicStatus: "PARKED"}, "hq_result")
@@ -235,9 +300,28 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 	if len(got.Task.Timeline) != 0 || !checkTopic(got, core.HQTopicParked) {
 		t.Fatalf("unexpected fresh state: %+v", got)
 	}
-	snap, ok := m.Snapshot(worker)
+	snap, ok := m.Snapshot(agent)
 	if !ok || snap.Task.ParentTaskID != fresh.TaskID || snap.PendingInput == nil {
-		t.Fatal("fresh HQ lost the pending worker")
+		t.Fatal("fresh HQ lost the pending agent")
+	}
+
+	send(ClientEnvelope{Type: "select_task", TaskID: ordinary.ID})
+	if got := syncTask(ordinary.ID); got.HQRoot != "" || len(got.HQTopics) != 0 || got.HQHasHistory {
+		t.Fatalf("ordinary session received HQ state: %+v", got)
+	}
+	if _, err := m.AddHQEntry(core.HQTopicEntry{ProjectRoot: dir, Summary: "General update"}); err != nil {
+		t.Fatal(err)
+	}
+	promoted := reply(ClientEnvelope{Type: "hq", Action: "promote", ReqID: "promote", TaskID: ordinary.ID}, "hq_result")
+	if promoted.TaskID != ordinary.ID || promoted.HQRoot != ordinary.ID || !promoted.HQHasHistory || !checkTopic(promoted, core.HQTopicParked) {
+		t.Fatalf("unexpected promotion: %+v", promoted)
+	}
+	waitForClientType(t, conn, "task_update", func(e ClientEnvelope) bool {
+		return e.TaskID == ordinary.ID && e.HQRoot == ordinary.ID && e.HQHasHistory && checkTopic(e, core.HQTopicParked)
+	})
+	send(ClientEnvelope{Type: "select_task", TaskID: ordinary.ID})
+	if got := syncTask(ordinary.ID); got.HQRoot != ordinary.ID || !got.HQHasHistory || !checkTopic(got, core.HQTopicParked) {
+		t.Fatalf("could not sync promoted HQ: %+v", got)
 	}
 
 	newDir := filepath.Join(filepath.Dir(dir), "new", "project")
@@ -260,7 +344,7 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 	if len(other.HQTopics) != 0 || len(other.ArchivedFolders) != 1 || other.ArchivedFolders[0] != dir {
 		t.Fatalf("HQ state leaked topics or lost archived folders: %+v", other)
 	}
-	reopened := reply(ClientEnvelope{Type: "hq", Action: "open", ReqID: "reopen", Cwd: dir}, "hq_result")
+	reopened := reply(ClientEnvelope{Type: "hq", Action: "open", ReqID: "reopen", TaskID: fresh.TaskID}, "hq_result")
 	if reopened.TaskID != fresh.TaskID || !checkTopic(reopened, core.HQTopicParked) {
 		t.Fatalf("restored wrong HQ: %+v", reopened)
 	}
@@ -288,12 +372,12 @@ func TestHQRemoteTopicHistory(t *testing.T) {
 	if err != nil || len(root.HQTopics) != 1 {
 		t.Fatalf("open did not include topics: %+v, %v", root, err)
 	}
-	old := []hq.Record{{ID: root.TaskID, Name: "Coordinator", Request: "Earlier readiness notes", At: time.Now().UTC()}}
+	old := []hq.Record{{ID: root.TaskID, Name: "HQ", Request: "Earlier readiness notes", At: time.Now().UTC()}}
 	raw, err := json.Marshal(old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SaveSetting("desk.history."+root.TaskID+".1", string(raw)); err != nil {
+	if err := m.SaveSetting("hq.history."+root.TaskID+".1", string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	recent, err := a.hqAction(ClientEnvelope{Action: "history", TaskID: root.TaskID})
@@ -344,6 +428,18 @@ func TestHQBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.CreateTask("Planning chat", core.HarnessCodex, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveNote(regular.ID, "Release note\nCheck the staging dashboard."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.QuickPark(regular.ID, "Follow up on staging"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveNote("", "General note"); err != nil {
+		t.Fatal(err)
+	}
 	srv := NewServer(ServerConfig{HostToken: "tok", ServePWA: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -354,7 +450,7 @@ func TestHQBrowser(t *testing.T) {
 	}
 	defer a.Stop()
 	waitForCondition(t, 5*time.Second, "registration", func() bool { return a.Status().Connected })
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "testdata/hq.cjs")
 	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+a.Status().ShareURL)
@@ -371,23 +467,18 @@ func TestHQBrowser(t *testing.T) {
 		}
 		t.Log(out.String())
 	}()
-	// Simulate HQ spawning workers after receiving its first assignment.
-	var root string
+	// Simulate HQ spawning agents after receiving its first assignment.
+	root := regular.ID
 	waitForCondition(t, 14*time.Second, "first HQ turn", func() bool {
-		keys := m.SettingKeysWithPrefix(hq.HQRootPrefix)
-		if len(keys) != 1 {
-			return false
-		}
-		root = strings.TrimPrefix(keys[0], hq.HQRootPrefix)
 		s, _ := m.Snapshot(root)
-		return s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "release checklist")
+		return hq.IsRoot(m, root) && s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "release checklist")
 	})
 	s, _ := m.Snapshot(root)
-	if !strings.Contains(s.LastAssistant, hq.Instructions) {
+	if s.LastAssistant != releaseHQReply {
 		t.Error("HQ missed its instructions")
 	}
-	hqWorker(t, m, root, "Docs <strong>QA</strong>", "check release notes", false)
-	build := hqWorker(t, m, root, "Build", "need-approval", true)
+	hqAgent(t, m, root, "Docs <strong>QA</strong>", "check release notes", false)
+	build := hqAgent(t, m, root, "Build", "need-approval", true)
 	title, summary, next := "Release readiness", "Track release verification", "Run staging checks"
 	if _, err := m.UpsertHQTopic(core.HQTopicPatch{
 		ProjectRoot: dir, Slug: "release", Title: &title, Summary: &summary, NextStep: &next, LinkTaskIDs: []string{build},
@@ -402,6 +493,27 @@ func TestHQBrowser(t *testing.T) {
 	if _, err := m.AddHQEntry(core.HQTopicEntry{
 		ProjectRoot: dir, TopicSlug: "release", Kind: "milestone", Summary: "Smoke tests passed across the staging environment",
 	}); err != nil {
+		t.Fatal(err)
+	}
+	var releaseHQ string
+	waitForCondition(t, 20*time.Second, "second HQ in atlas", func() bool {
+		for _, thread := range hq.ProjectHQs(m, dir) {
+			if thread.Task.Name == "Release HQ" {
+				releaseHQ = thread.Task.ID
+				return true
+			}
+		}
+		return false
+	})
+	verify := hqAgent(t, m, releaseHQ, "Verify", "need-approval", true)
+	if _, err := m.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: dir, Slug: "release", LinkTaskIDs: []string{verify}}); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := m.SpawnSession(manager.SpawnRequest{ParentTaskID: releaseHQ, Name: "Watch staging", Harness: core.HarnessCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SendPrompt(watch.ID, "wait for staging"); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {

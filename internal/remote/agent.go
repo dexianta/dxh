@@ -1136,12 +1136,15 @@ func (a *Agent) updateLoop() {
 			}
 			return
 		case u := <-ch:
-			if u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers || u.Kind == manager.UpdateSettings {
-				continue // the host's own state or a setting; no session changed
-			}
-			if u.Kind == manager.UpdateHQTopics || u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked" {
+			switch {
+			case u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers:
+				continue
+			case u.Kind == manager.UpdateSettings:
+				// HQ roots, history markers, and folder preferences live in settings.
+				// Refresh the session list without resending full task views.
+			case u.Kind == manager.UpdateHQTopics || u.TaskID == "" || u.Kind == "tasks" || u.Kind == "parked":
 				dirtyAll = true
-			} else {
+			default:
 				dirtyTasks[u.TaskID] = struct{}{}
 			}
 			if debounce == nil {
@@ -1434,6 +1437,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 		a.sendToClient(cid, ClientEnvelope{
 			Type:            "task_update",
 			TaskID:          tid,
+			HQRoot:          root,
 			HQTopics:        hqState.topics,
 			HQHasHistory:    hqState.hasHistory,
 			DirectURL:       directURL,
@@ -1492,15 +1496,18 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	}
 
 	var hqState remoteHQState
+	var hqRoot string
 	for _, s := range sessions {
 		if s.TaskID == selectedTaskID && s.HQRoot != "" {
-			hqState = a.readHQState(s.HQRoot)
+			hqRoot = s.HQRoot
+			hqState = a.readHQState(hqRoot)
 			break
 		}
 	}
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
 		HQEnabled:       true,
+		HQRoot:          hqRoot,
 		HQTopics:        hqState.topics,
 		HQHasHistory:    hqState.hasHistory,
 		FileLimit:       maxTransferBytes,
@@ -3312,6 +3319,7 @@ func (a *Agent) buildParkedList() []ParkedItemView {
 			Title:         p.Title,
 			Note:          p.Note, // editable on the phone: never send a clipped copy that could be saved back
 			Cwd:           p.Cwd,
+			ProjectRoot:   projectRootForRemoteFolder(p.Cwd),
 			Folder:        shortFolder(p.Cwd),
 			Branch:        p.Branch,
 			SourceHarness: p.SourceHarness,

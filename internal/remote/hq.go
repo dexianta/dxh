@@ -34,11 +34,17 @@ func (a *Agent) readHQState(root string) remoteHQState {
 	}
 }
 
-// Only expose the active HQ tree. A paired client cannot supply
-// arbitrary setting keys or choose which transcripts are saved.
 func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	var out ClientEnvelope
-	if msg.Action == "open" {
+	if msg.Action == "promote" {
+		if err := hq.Promote(a.mgr, msg.TaskID); err != nil {
+			return out, err
+		}
+		out = a.hqThreadResult(msg.TaskID)
+		out.Message = "HQ enabled for this thread"
+		return out, nil
+	}
+	if msg.Action == "create" || (msg.Action == "open" && (msg.Cwd != "" || msg.TaskID == "")) {
 		dir := core.ExpandHome(strings.TrimSpace(msg.Cwd))
 		if dir == "" {
 			dir = a.cfg.DefaultCwd
@@ -52,24 +58,24 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 				return out, fmt.Errorf("create HQ folder: %w", err)
 			}
 		}
-		projectRoot := hq.ProjectRoot(dir)
-		a.folderArchiveMu.Lock()
-		if _, inArchived := a.mgr.ArchivedFolders()[projectRoot]; inArchived {
-			a.mgr.ToggleFolderArchive(projectRoot)
-		}
-		a.folderArchiveMu.Unlock()
-		id, err := hq.Open(a.mgr, dir, func() []core.Harness {
+		installed := func() []core.Harness {
 			return discover.InstalledHarnesses([]core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude})
-		})
+		}
+		var id string
+		var err error
+		if msg.Action == "create" {
+			id, err = hq.Create(a.mgr, dir, strings.TrimSpace(msg.Text), installed)
+		} else {
+			id, err = hq.Open(a.mgr, dir, installed)
+		}
 		if err != nil {
 			return out, err
 		}
-		out.TaskID = id
-		out.Cwd = projectRoot
-		state := a.readHQState(id)
-		out.HQTopics, out.HQHasHistory = state.topics, state.hasHistory
+		out = a.hqThreadResult(id)
+		a.unarchiveHQFolder(out.Cwd)
 		return out, nil
 	}
+	// Resolve the requested HQ thread before reading history or saving cutoffs.
 	root := msg.TaskID
 	if !hq.IsRoot(a.mgr, root) {
 		return out, fmt.Errorf("open HQ first")
@@ -85,6 +91,9 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		action = "clear_fresh"
 	}
 	switch action {
+	case "open":
+		out = a.hqThreadResult(root)
+		a.unarchiveHQFolder(projectRoot)
 	case "history":
 		if query := strings.TrimSpace(msg.Text); query != "" {
 			out.HQHits = a.mgr.SearchHQ(projectRoot, query, 100)
@@ -123,10 +132,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		if err != nil {
 			return out, err
 		}
-		out.TaskID = id
-		out.Cwd = projectRoot
-		state := a.readHQState(id)
-		out.HQTopics, out.HQHasHistory = state.topics, state.hasHistory
+		out = a.hqThreadResult(id)
 	case "topic_status":
 		status, ok := core.ParseHQTopicStatus(msg.TopicStatus)
 		if !ok {
@@ -135,7 +141,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		if _, err := a.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: projectRoot, Slug: msg.TopicSlug, Status: &status}); err != nil {
 			return out, err
 		}
-		out.HQTopics = a.mgr.ListHQTopics(projectRoot)
+		out = a.hqThreadResult(root)
 		out.Message = "Topic status updated"
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
@@ -162,4 +168,22 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		return out, fmt.Errorf("unknown HQ action")
 	}
 	return out, nil
+}
+
+func (a *Agent) hqThreadResult(id string) ClientEnvelope {
+	result := ClientEnvelope{TaskID: id, HQRoot: id}
+	if snap, ok := a.mgr.SnapshotMeta(id); ok {
+		result.Cwd = hq.ProjectRoot(snap.Task.Cwd)
+		state := a.readHQState(id)
+		result.HQTopics, result.HQHasHistory = state.topics, state.hasHistory
+	}
+	return result
+}
+
+func (a *Agent) unarchiveHQFolder(projectRoot string) {
+	a.folderArchiveMu.Lock()
+	defer a.folderArchiveMu.Unlock()
+	if _, archived := a.mgr.ArchivedFolders()[projectRoot]; archived {
+		a.mgr.ToggleFolderArchive(projectRoot)
+	}
 }

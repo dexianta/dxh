@@ -145,6 +145,7 @@ type ClientEnvelope struct {
 	Restarting bool     `json:"restarting,omitempty"`
 
 	HQEnabled    bool                 `json:"hq_enabled,omitempty"`
+	HQRoot       string               `json:"hq_root,omitempty"` // Active HQ tree for state_sync and task_update.
 	HQHistory    []hq.Record          `json:"hq_history,omitempty"`
 	HQHasHistory bool                 `json:"hq_has_history,omitempty"`
 	HQCleared    map[string]time.Time `json:"hq_cleared,omitempty"`
@@ -252,6 +253,7 @@ type ParkedItemView struct {
 	Title         string       `json:"title"`
 	Note          string       `json:"note,omitempty"`
 	Cwd           string       `json:"cwd,omitempty"`
+	ProjectRoot   string       `json:"project_root,omitempty"`
 	Folder        string       `json:"folder,omitempty"`
 	Branch        string       `json:"branch,omitempty"`
 	SourceHarness core.Harness `json:"source_harness,omitempty"`
@@ -262,7 +264,7 @@ type ParkedItemView struct {
 
 // SessionSummary is a compact entry for the mobile Sessions drawer (covering both live tasks and discovered sessions).
 type SessionSummary struct {
-	HQRoot      string     `json:"hq_root,omitempty"`
+	HQRoot      string     `json:"hq_root,omitempty"` // TaskID for an HQ thread, owning HQ's TaskID for an agent.
 	HQMessageAt *time.Time `json:"hq_message_at,omitempty"`
 	HQClearable bool       `json:"hq_clearable,omitempty"`
 

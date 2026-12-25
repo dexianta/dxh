@@ -2204,7 +2204,7 @@ label.ctl-row { cursor: pointer; }
 .folder-kids { margin: 0 0 6px 16px; padding-left: 5px; border-left: 1px solid var(--border); }
 .folder-kids[hidden] { display: none; }
 .folder-empty { padding: 8px 12px; font-size: 13px; color: var(--muted); }
-.folder-empty[hidden], .folder-foot > [hidden] { display: none; }
+.folder-empty[hidden], .folder-foot[hidden], .folder-foot > [hidden] { display: none; }
 .folder-foot { display: flex; align-items: center; gap: 4px; }
 .folder-foot button {
   display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 11px;
@@ -2288,45 +2288,37 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 
 .chat-layout { display: flex; flex: 1; min-height: 0; }
 .chat-layout .main-area { min-width: 0; }
-#modeSwitch[hidden], #hqPanel [hidden], #hqFoldersPanel [hidden], #hqStrip[hidden], #hqRail[hidden], #hqFoldersRail[hidden] { display: none; }
-#modeSwitch { display: flex; flex: none; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
-#modeSwitch button { position: relative; min-height: 36px; min-width: 44px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 12px; font-weight: 650; cursor: pointer; }
-#modeSwitch button[aria-pressed="true"] { color: var(--bright); background: var(--surface-2); }
-#hqModeDot { position: absolute; top: 0; right: 3px; font-size: 9px; color: var(--green); }
-#hqModeDot.waiting { color: var(--amber); }
+#hqStrip [hidden], #hqStrip[hidden], #hqPanel [hidden], #hqRail[hidden] { display: none; }
 #hqStrip { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
-#hqStrip button, #hqPanel button, #hqFoldersPanel button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
-#hqAgents { display: flex; flex: 1; gap: 8px; justify-content: flex-end; align-items: center; min-width: 0; }
-#hqBack { padding: 0; }
-#hqFoldersRail { width: clamp(192px, 18vw, 240px); flex-shrink: 0; border-right: 1px solid var(--border); background: var(--surface); }
+#hqStrip button, .hq-head button, #hq-work button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
+#hqAgents { display: flex; flex: 1; gap: 8px; justify-content: flex-end; align-items: center; min-width: 0; padding: 0; }
+#hqBack { flex: none; padding: 0; }
 #hqRail { width: clamp(264px, 24vw, 356px); flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); }
-#hqDialog, #hqFoldersDialog { border: 1px solid var(--border); border-radius: 20px; margin: auto; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); background: var(--surface); color: var(--text); }
-#hqDialog::backdrop, #hqFoldersDialog::backdrop { background: rgb(0 0 0 / 45%); }
-#hqPanel, #hqFoldersPanel { display: flex; flex-direction: column; height: 100%; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
+#hqDialog { border: 1px solid var(--border); border-radius: 20px 20px 0 0; margin: auto auto 0; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); max-width: 100%; background: var(--surface); color: var(--text); }
+#hqDialog::backdrop { background: rgb(0 0 0 / 45%); }
+#hqPanel { display: flex; flex-direction: column; height: 100%; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
 .hq-head, .hq-actions, .hq-title { display: flex; align-items: center; gap: 8px; }
-.hq-head { min-height: 46px; padding: 0 6px; }
-.hq-head strong { color: var(--bright); font-size: 16px; }
-.hq-head span, .hq-title strong, #hqWaiting, .hq-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.hq-head span { color: var(--muted); font-size: 14px; }
-#hqClose { margin-left: auto; }
-#hqFoldersBtn { margin-left: auto; }
-#hqList, #hqResults, #hqFoldersList { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-#hqPanel .hq-row, #hqFoldersPanel .hq-folder-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
-#hqFoldersPanel .hq-folder-row { display: grid; gap: 3px; flex: 1; min-width: 0; padding: 6px 8px; }
-#hqPanel .hq-row[aria-current="true"], #hqFoldersPanel .hq-folder-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
-#hqPanel .hq-row:is(:hover, :focus-visible), #hqFoldersPanel .hq-folder-row:is(:hover, :focus-visible) { background: var(--surface-2); }
-.hq-folder-line { display: flex; align-items: center; }
-.hq-folder-line.archived .hq-folder-row { color: var(--muted); }
-.hq-folder-name { min-width: 0; font-size: 14px; }
-.hq-folder-badges { display: flex; flex-wrap: wrap; gap: 6px; }
-.hq-folder-badge { font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
-#hqFoldersPanel .hq-folder-action { flex: 0 0 44px; padding: 0; font-size: 17px; color: var(--muted); border-radius: 8px; }
-#hqFoldersPanel .hq-folder-action:is(:hover, :focus-visible) { color: var(--text); background: var(--surface-2); }
-#hqFoldersPanel .hq-folder-action[aria-pressed="true"] { color: var(--amber); }
-#hqNewFolder { margin-left: auto; }
-#hqFoldersClose { margin-left: 0; }
-#hqFolderForm { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 6px; border-bottom: 1px solid var(--border); }
-#hqFolderPath { width: 100%; min-width: 0; padding: 9px; font: 16px var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.hq-head { min-height: 46px; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.hq-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; }
+.hq-tabs button { flex: 1; padding-inline: 8px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.hq-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--bright); }
+#hqClose { flex: none; }
+#hq-work { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#hqList, #hqResults, #hq-notes { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+#hq-notes { padding: 4px; }
+#hq-notes .notes-list { max-height: none; overflow: visible; }
+#notesContent { display: flex; flex-direction: column; gap: 10px; }
+#hq-work .hq-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
+#hq-work .hq-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
+#hq-work .hq-row:is(:hover, :focus-visible) { background: var(--surface-2); }
+.hq-title strong, #hqWaiting { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sess-hq-badge { margin-right: 5px; color: var(--accent); }
+.sess-hq-badge[hidden], .sess-hq-rollup[hidden] { display: none; }
+.sess-hq-rollup { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-left: 20px; margin-top: 3px; font-size: 11.5px; color: var(--muted); }
+.sess-hq-owner { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-hq-wait { color: var(--amber); }
+.sess-hq-working { color: var(--green); }
+#headerActions #btnEnableHQ[hidden] { display: none; }
 .hq-meta { padding: 8px 10px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .hq-meta-path { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hq-meta-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -2334,49 +2326,31 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .hq-meta-pill.warn { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--border)); }
 .hq-title small { margin-left: auto; white-space: nowrap; }
 .hq-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 3px; }
-#hqPanel small, .hq-summary, #hqPanel p, #hqFoldersPanel p { font-size: 13px; color: var(--muted); }
-#hqPanel p, #hqFoldersPanel p { padding: 0 10px; }
+#hq-work small, .hq-summary, #hq-work p { font-size: 13px; color: var(--muted); }
+#hq-work p { padding: 0 10px; }
 .hq-kicker { padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-#hqWaiting, #hqPanel .hq-wait, #hqFoldersPanel .hq-wait { color: var(--amber); }
-#hqPanel .hq-live, #hqFoldersPanel .hq-live { color: var(--green); }
-#hqPanel .hq-error, #hqFoldersPanel .hq-error { color: var(--red); }
-#hqPanel .hq-unread, #hqFoldersPanel .hq-unread { color: var(--accent); }
+#hqWaiting, #hq-work .hq-wait { color: var(--amber); }
+#hq-work .hq-live { color: var(--green); }
+#hq-work .hq-error { color: var(--red); }
+#hq-work .hq-unread { color: var(--accent); }
 .hq-actions { flex-wrap: wrap; justify-content: space-between; gap: 0 6px; padding: 0 4px; border-top: 1px solid var(--border); }
-#hqPanel .hq-actions button { padding: 0 2px; font-size: 13px; }
+#hq-work .hq-actions button { padding: 0 2px; font-size: 13px; }
 .hq-topic { margin: 6px 0; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
 .hq-topic-card { padding: 2px 8px 8px; }
 .hq-topic-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .hq-topic-head strong { min-width: 0; font-size: 14px; }
-#hqPanel .hq-topic-status { flex: none; min-height: 38px; padding: 0 4px; font-size: 12px; }
+#hq-work .hq-topic-status { flex: none; min-height: 38px; padding: 0 4px; font-size: 12px; }
 .hq-topic-status:hover { text-decoration: underline; }
 .hq-topic-agents { margin: 0 4px 4px 10px; padding-left: 3px; border-left: 1px solid var(--border); }
 .hq-history-group { margin: 0 0 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
 .hq-history-group h3, .hq-history-group p { margin: 0 0 6px; }
-#hqPanel .hq-history-group p { padding: 0; white-space: pre-wrap; }
+#hq-work .hq-history-group p { padding: 0; white-space: pre-wrap; }
 .hq-history-entry { padding: 8px 0 2px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-#hqPanel .hq-history-entry small { display: block; margin-bottom: 3px; }
-#hqPanel .hq-history-entry button { text-align: left; }
+#hq-work .hq-history-entry small { display: block; margin-bottom: 3px; }
+#hq-work .hq-history-entry button { text-align: left; }
 #hqQuery { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-size: 16px; margin-bottom: 6px; }
-@media (min-width: 1120px) {
-  #hqFoldersBtn, #hqFoldersClose { display: none; }
-}
-@media (max-width: 1119px) {
-  #hqFoldersRail { display: none; }
-}
 @media (min-width: 980px) {
   #hqStrip, #hqClose { display: none; }
-}
-@media (max-width: 979px) {
-  #hqRail, #hqFoldersBtn { display: none; }
-  .topbar.hq-active #btnDrawer { display: none; }
-  #hqDialog, #hqFoldersDialog { margin-bottom: 0; border-radius: 20px 20px 0 0; max-width: 100%; }
-}
-@media (max-width: 420px) {
-  .topbar.has-modes { gap: 4px; }
-  .topbar.has-modes #btnDrawer, .topbar.has-modes #sessFolder { display: none !important; }
-  .topbar.has-modes .host-bar { min-width: 44px; grid-template-columns: auto auto; justify-content: center; }
-  .topbar.has-modes .host-bar-state { grid-column: auto; }
-  .topbar.has-modes .host-bar-name, .topbar.has-modes #hostBarState { display: none; }
 }
 </style>
 <script>
@@ -2384,7 +2358,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v98';
+const PWA_VERSION = 'v99';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2433,10 +2407,6 @@ const mobileTheme = (() => {
         <span class="sub-meta" id="sessSub">DXH remote control</span>
       </div>
     </div>
-    <div id="modeSwitch" role="group" aria-label="Workspace mode" hidden>
-      <button id="btnModeHQ" type="button" aria-pressed="false">HQ<span id="hqModeDot" aria-hidden="true" hidden></span></button>
-      <button id="btnModeCatalog" type="button" aria-pressed="true">Catalog</button>
-    </div>
     <button class="host-bar" id="hostBar" type="button" aria-label="Switch host" aria-controls="connectSheet">
       <span class="host-dot" id="hostBarDot" aria-hidden="true"></span>
       <span class="host-bar-name" id="hostBarName">No host</span>
@@ -2453,22 +2423,12 @@ const mobileTheme = (() => {
   <div class="conn-banner" id="connBanner" style="display:none"></div>
 
   <div id="hqStrip" hidden>
-    <button id="hqBack" type="button">Folders</button>
+    <button id="hqBack" type="button" hidden>← HQ</button>
     <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-      <span id="hqWaiting"></span><span id="hqCount"></span> ▾
+      <span id="hqCount"></span><span id="hqWaiting"></span><span aria-hidden="true">▾</span>
     </button>
   </div>
   <div class="chat-layout">
-  <aside id="hqFoldersRail" aria-label="HQ folders" hidden>
-    <div id="hqFoldersPanel">
-      <div class="hq-head"><strong id="hqFoldersHeading">Folders</strong><span id="hqFoldersCount"></span><button type="button" id="hqNewFolder" aria-expanded="false" aria-controls="hqFolderForm">+ New</button><button type="button" id="hqFoldersClose">Done</button></div>
-      <form id="hqFolderForm" hidden>
-        <input id="hqFolderPath" type="text" aria-label="New project folder path" placeholder="/path/to/project" spellcheck="false" autocapitalize="off" required>
-        <button type="submit">Create &amp; open</button><button id="hqCancelFolder" type="button">Cancel</button>
-      </form>
-      <div id="hqFoldersList"></div>
-    </div>
-  </aside>
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
@@ -2566,25 +2526,33 @@ const mobileTheme = (() => {
       </div>
     </div>
   </main>
-  <aside id="hqRail" aria-label="HQ topics and agents" hidden>
+  <aside id="hqRail" aria-label="HQ and Notes" hidden>
     <div id="hqPanel">
-      <div class="hq-head"><strong id="hqHeading">Topics &amp; agents</strong><span id="hqFolder"></span><button type="button" id="hqFoldersBtn">Folders</button><button type="button" id="hqClose">Done</button></div>
-      <div class="hq-meta" id="hqMeta" hidden></div>
-      <div id="hqList"></div>
-      <input id="hqQuery" type="search" placeholder="Search topics and history" aria-label="Search HQ history" hidden>
-      <div id="hqResults" hidden></div>
-      <div class="hq-actions">
-        <button id="hqHistory" type="button">History</button>
-        <button id="hqRestore" type="button" hidden>Restore</button>
-        <button id="hqClear" type="button">Clear view</button>
-        <button id="hqFresh" type="button" hidden>Fresh HQ</button>
+      <div class="hq-head">
+        <div class="hq-tabs" role="tablist" aria-label="HQ and Notes">
+          <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true">◈ HQ</button>
+          <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
+        </div>
+        <button type="button" id="hqClose">Done</button>
       </div>
+      <div id="hq-work" role="tabpanel" aria-labelledby="hqTab" tabindex="0">
+        <div class="hq-meta" id="hqMeta" hidden></div>
+        <div id="hqList"></div>
+        <input id="hqQuery" type="search" placeholder="Search topics and history" aria-label="Search HQ history" hidden>
+        <div id="hqResults" hidden></div>
+        <div class="hq-actions">
+          <button id="hqHistory" type="button">History</button>
+          <button id="hqRestore" type="button" hidden>Restore</button>
+          <button id="hqClear" type="button">Clear view</button>
+          <button id="hqFresh" type="button" hidden>Fresh HQ</button>
+        </div>
+      </div>
+      <div id="hq-notes" role="tabpanel" aria-labelledby="hqNotesTab" tabindex="0" hidden></div>
     </div>
   </aside>
   </div>
 </div>
-<dialog id="hqDialog" aria-labelledby="hqHeading"></dialog>
-<dialog id="hqFoldersDialog" aria-labelledby="hqFoldersHeading"></dialog>
+<dialog id="hqDialog" aria-label="HQ and Notes"></dialog>
 
 <div class="backdrop" id="backdrop"></div>
 
@@ -2650,6 +2618,7 @@ const mobileTheme = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
     Git diff
   </button>
+  <button id="btnEnableHQ" type="button" hidden><span aria-hidden="true">◈</span> Enable HQ</button>
   <button id="btnNotesTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
     Notes &amp; Parked <span class="action-count" id="notesBadge" hidden></span>
@@ -2885,27 +2854,29 @@ const mobileTheme = (() => {
     <h3>Notes &amp; Parked</h3>
     <button class="icon-btn" id="btnCloseNotes" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
   </div>
-  <div class="seg-row" id="notesTabSeg">
-    <button class="seg-btn active" type="button" data-tab="note">✎ Notes <span id="notesTabCount"></span></button>
-    <button class="seg-btn" type="button" data-tab="park">❖ Parked <span id="parkedTabCount"></span></button>
-  </div>
-  <div class="field">
-    <label id="noteQuickLabel" for="noteQuickInput">Quick Note</label>
-    <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis"></span>
-      <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>
+  <div id="notesContent">
+    <div class="seg-row" id="notesTabSeg">
+      <button class="seg-btn active" type="button" data-tab="note">✎ Notes <span id="notesTabCount"></span></button>
+      <button class="seg-btn" type="button" data-tab="park">❖ Parked <span id="parkedTabCount"></span></button>
     </div>
-  </div>
-  <div class="field" id="noteEditField" style="display:none">
-    <label for="noteEditInput">Edit note</label>
-    <textarea id="noteEditInput" rows="4"></textarea>
-    <div class="note-card-actions">
-      <button class="queue-btn" id="btnCancelNoteEdit" type="button">Cancel</button>
-      <button class="queue-btn primary" id="btnSaveNoteEdit" type="button">Save changes</button>
+    <div class="field">
+      <label id="noteQuickLabel" for="noteQuickInput">Quick Note</label>
+      <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis"></span>
+        <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>
+      </div>
     </div>
+    <div class="field" id="noteEditField" style="display:none">
+      <label for="noteEditInput">Edit note</label>
+      <textarea id="noteEditInput" rows="4"></textarea>
+      <div class="note-card-actions">
+        <button class="queue-btn" id="btnCancelNoteEdit" type="button">Cancel</button>
+        <button class="queue-btn primary" id="btnSaveNoteEdit" type="button">Save changes</button>
+      </div>
+    </div>
+    <div class="notes-list" id="notesList"></div>
   </div>
-  <div class="notes-list" id="notesList"></div>
 </section>
 
 <section class="sheet" id="usageSheet" aria-label="Usage & Limits">
@@ -3608,7 +3579,7 @@ const mobileTheme = (() => {
     { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
-    { name: 'hq', args: '[history [text] | clear [--fresh] | restore]', desc: 'Open this folder’s HQ', needsArgs: false },
+    { name: 'hq', args: '[new [name] | history [text] | clear [--fresh] | restore]', desc: 'Enable or open HQ', needsArgs: false },
     { name: 'clear', args: '', desc: 'Clear HQ view or start a fresh session', needsArgs: false },
     { name: 'note', args: '[text]', desc: 'Save quick note or open Notes', needsArgs: false },
     { name: 'park', args: '[topic]', desc: 'Park a topic or open Parked list', needsArgs: false },
@@ -6432,6 +6403,10 @@ const mobileTheme = (() => {
     return !!(s && !s.hostOffline && (s.state === 'needs_input' || s.needs_input));
   }
 
+  function hqAgentNeedsAttention(s) {
+    return isYourTurnSession(s) || s.state === 'error';
+  }
+
   let markSeenTimer = null;
   function clearMarkSeenTimer() {
     if (markSeenTimer) { clearTimeout(markSeenTimer); markSeenTimer = null; }
@@ -6551,8 +6526,7 @@ const mobileTheme = (() => {
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
-    const waitingSessions = workspaceSessions().filter(s => hqRoot ? s.hq_root === hqRoot && s.machine === tunnelId : !s.hq_root)
-      .filter(isYourTurnSession).sort(compareSessionRecency);
+    const waitingSessions = workspaceSessions().filter(isYourTurnSession).sort(compareSessionRecency);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -6582,7 +6556,8 @@ const mobileTheme = (() => {
       else if (top > 0) elTimeline.scrollTop = top + elTimeline.scrollHeight - height;
     }
     const notesBadge = $('notesBadge');
-    const totalNotes = state.parked.length;
+    const totalNotes = notesForCurrentView().length;
+    $('btnEnableHQ').hidden = !t || !state.hqEnabled || !!hqRoot;
     notesBadge.textContent = totalNotes > 99 ? '99+' : String(totalNotes);
     notesBadge.hidden = totalNotes === 0;
 
@@ -7438,8 +7413,9 @@ const mobileTheme = (() => {
       el.type = 'button';
       el.className = 'sess-item';
       el.innerHTML =
-        '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"></span><span class="pill"></span><span class="sess-time"></span></div>' +
+        '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"><span class="sess-hq-badge" aria-hidden="true" hidden>◈</span><span class="sess-thread-name"></span></span><span class="pill"></span><span class="sess-time"></span></div>' +
         '<div class="sess-meta"><span class="project"></span></div>' +
+        '<div class="sess-hq-rollup" hidden><span class="sess-hq-wait" hidden></span><span class="sess-hq-working" hidden></span><span class="sess-hq-owner" hidden></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       bindSessionItemGestures(el);
     }
@@ -7462,9 +7438,19 @@ const mobileTheme = (() => {
     clock.textContent = relTime(s.updated_at);
     if (s.updated_at) clock.dataset.relTs = s.updated_at;
     else delete clock.dataset.relTs;
-    el.setAttribute('aria-label', [s.name, status, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
-    const nameEl = el.querySelector('.sess-name');
-    nameEl.textContent = s.name || 'Untitled session';
+    const root = !!s.hq_root && s.hq_root === s.task_id;
+    const waiting = s.hqWaiting ? `▲ ${s.hqWaiting} waiting` : '';
+    const working = s.hqWorking ? `● ${s.hqWorking} working` : '';
+    const owner = s.hqOwner ? 'Agent · ' + s.hqOwner : '';
+    el.querySelector('.sess-hq-badge').hidden = !root;
+    el.querySelector('.sess-thread-name').textContent = s.name || 'Untitled session';
+    el.querySelector('.sess-hq-rollup').hidden = !waiting && !working && !owner;
+    for (const [kind, label] of [['wait', waiting], ['working', working], ['owner', owner]]) {
+      const badge = el.querySelector('.sess-hq-' + kind);
+      badge.hidden = !label;
+      badge.textContent = label;
+    }
+    el.setAttribute('aria-label', [s.name, root ? 'HQ' : owner, status, waiting, working, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
@@ -7748,18 +7734,19 @@ const mobileTheme = (() => {
     section.querySelector('.folder-row-pin').hidden = !f.pinned;
     syncFolderBadges(head, f);
     const kids = section.querySelector('.folder-kids');
-    kids.hidden = !open;
     const all = state.folderShowAll === f.cwd;
-    let shown = [];
+    let shown = rows.filter(s => s.hqOwner && hqAgentNeedsAttention(s));
     if (open) {
-      // Whatever needs you or is running always shows, and so does the session on screen.
-      const busy = rows.filter(x => isYourTurnSession(x) || isWorkingSession(x)).length;
-      shown = all ? rows : rows.filter((x, i) => i < Math.max(FOLDER_ROWS, busy) || (x.task_id && x.task_id === state.selectedTaskId));
+      shown = all ? rows : rows.filter((s, i) => i < FOLDER_ROWS || isYourTurnSession(s) ||
+        isWorkingSession(s) || s.hqWaiting || s.hqWorking || (s.hqOwner && hqAgentNeedsAttention(s)) ||
+        (s.task_id && s.task_id === state.selectedTaskId));
       if (rows.length - shown.length === 1) shown = rows;
     }
+    kids.hidden = !open && !shown.length;
+    section.querySelector('.folder-foot').hidden = !open;
+    section.querySelector('.folder-empty').hidden = !open || rows.length > 0;
     patchSessionList(section.querySelector('.sess-sec-body'), shown, true);
     if (!open) return section;
-    section.querySelector('.folder-empty').hidden = rows.length > 0;
     const more = section.querySelector('.folder-more');
     more.hidden = rows.length === shown.length && !all;
     more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
@@ -7774,14 +7761,27 @@ const mobileTheme = (() => {
   function renderSessions() {
     const choosingHost = renderMachines();
     if (choosingHost) return;
-    const sessions = workspaceSessions(machineFilter).filter(s => !s.hq_root);
+    const sessions = workspaceSessions(machineFilter);
+    const hqKey = (s, id) => JSON.stringify([s.machine, id]);
+    const roots = new Map(sessions.filter(s => s.hq_root && s.hq_root === s.task_id)
+      .map(s => [hqKey(s, s.task_id), s]));
+    for (const s of sessions) {
+      if (!s.hq_root || s.hq_root === s.task_id) continue;
+      const owner = roots.get(hqKey(s, s.hq_root));
+      if (!owner) continue;
+      s.hqOwner = owner.name || 'HQ';
+      s.project_root = sessionProjectRoot(owner);
+      if (hqAgentNeedsAttention(s)) owner.hqWaiting = (owner.hqWaiting || 0) + 1;
+      if (isWorkingSession(s)) owner.hqWorking = (owner.hqWorking || 0) + 1;
+    }
     const rawQ = ($('sessFilter').value || '').trim();
     const q = rawQ.toLowerCase();
     const { folders, canPin } = listFolders(sessions);
     const selFolder = projectRootForCwd(state.selectedFolder);
     const matchedFolders = q ? matchFoldersForSearch(sessions, q, canPin) : [];
     const list = sessions.filter(s => {
-      if (!q) return true;
+      if (!q) return !s.hqOwner || hqAgentNeedsAttention(s) ||
+        (s.machine === tunnelId && s.task_id === state.selectedTaskId);
       return (s.machineName || '').toLowerCase().includes(q)
         || (s.name || '').toLowerCase().includes(q)
         || (s.folder || '').toLowerCase().includes(q)
@@ -7796,12 +7796,12 @@ const mobileTheme = (() => {
     const ordered = [...waiting, ...working, ...recent];
     const sessSig = JSON.stringify([
       selFolder, state.folderShowAll, canPin, availableHosts().length > 1,
-      folders.map(f => [f.cwd, f.pinned]),
+      folders.map(f => [f.cwd, f.count, f.attn, f.unread, f.running, f.pinned]),
       rawQ,
       state.selectedTaskId,
       machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId,
       matchedFolders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned]),
-      ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.hq_root, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+      ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.hq_root, s.hqOwner, s.hqWaiting, s.hqWorking, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
     ]);
     if (sessSig === state.renderedSessionsSig) {
       return;
@@ -8570,9 +8570,7 @@ const mobileTheme = (() => {
 
   // HQ uses ordinary sessions. Only visibility and selection belong to this window.
   const hqWide = matchMedia('(min-width: 980px)');
-  const hqFoldersWide = matchMedia('(min-width: 1120px)');
   const hqDialog = $('hqDialog');
-  const hqFoldersDialog = $('hqFoldersDialog');
   const hqHidden = new Map();
   const hqStatuses = {
     blocked: ['▲', 'Blocked', 'wait', 'active'],
@@ -8580,12 +8578,13 @@ const mobileTheme = (() => {
     parked: ['◐', 'Parked', 'idle', 'done'],
     done: ['✓', 'Done', 'idle', 'active'],
   };
-  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqFoldersSig = '', hqMetaSig = '';
-  let hqTopicsRoot = '', hqShowArchived = false, lastCatalogTaskId = '';
+  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
+  let hqTopicsRoot = '';
+  let hqTab = 'hq';
   const hqRequests = new Map();
 
   function hqSession(id) {
-    return state.sessions.find(s => s.task_id === id);
+    if (id) return state.sessions.find(s => s.task_id === id);
   }
 
   function hqError(action, message) {
@@ -8593,7 +8592,7 @@ const mobileTheme = (() => {
     else showToast(message);
   }
 
-  function receiveHQState(msg, root = hqSession(msg.task_id || msg.task?.id)?.hq_root || '') {
+  function receiveHQState(msg, root = msg.hq_root || hqSession(msg.task_id || msg.task?.id)?.hq_root || '') {
     state.hqTopics = msg.hq_topics || [];
     state.hqHasHistory = !!msg.hq_has_history;
     hqTopicsRoot = root;
@@ -8606,7 +8605,7 @@ const mobileTheme = (() => {
     if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: hqRoot, req_id: req, ...extra})) {
       return hqError(action, 'Host offline');
     }
-    const request = {req, root: hqRoot};
+    const request = {req, root: hqRoot, task: state.selectedTaskId, name: extra.text};
     hqRequests.set(action, request);
     setTimeout(() => {
       if (hqRequests.get(action) !== request) return;
@@ -8615,9 +8614,9 @@ const mobileTheme = (() => {
     }, 12000);
   }
 
-  function openHQ(cwd, create = false) {
-    if (!cwd || cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB) { showToast('Select a project folder first'); return; }
-    hqRequest('open', create ? {cwd, create: true} : {cwd});
+  function enableHQ() {
+    if (!state.task?.id || hqRoot) return;
+    hqRequest('promote', {task_id: state.task.id});
   }
 
   function selectHQ(id) {
@@ -8637,22 +8636,24 @@ const mobileTheme = (() => {
     if (!request || request.req !== msg.req_id) return;
     hqRequests.delete(msg.action);
     if (!msg.ok) return hqError(msg.action, msg.error || 'HQ unavailable');
-    if (msg.action === 'open' || msg.action === 'clear_fresh') {
-      if (msg.action === 'clear_fresh') {
-        hqHidden.delete(request.root);
-        if (state.selectedTaskId !== request.root) return;
-      }
+    if (msg.action === 'promote' || msg.action === 'create' || msg.action === 'clear_fresh') {
+      if (msg.action === 'clear_fresh') hqHidden.delete(request.root);
+      if (state.selectedTaskId !== request.task) return;
       let row = hqSession(msg.task_id);
       if (!row) {
-        // The reply can arrive before the first state update for this session.
-        const folder = msg.cwd ? folderBaseLabel(msg.cwd) : '';
-        row = {task_id: msg.task_id, hq_root: msg.task_id, cwd: msg.cwd, folder, name: folder ? 'HQ · ' + folder : 'HQ'};
+        const folder = folderBaseLabel(msg.cwd);
+        row = {kind: 'task', task_id: msg.task_id, cwd: msg.cwd, folder, name: request.name || 'HQ · ' + folder};
         state.sessions = [...state.sessions, row];
       }
+      row.hq_root = row.task_id;
       receiveHQState(msg, row.task_id);
-      setHQFolderForm(false);
-      openSessionEntry(row);
-      if (msg.action === 'clear_fresh') showToast('Fresh HQ opened');
+      if (msg.action === 'promote') {
+        renderAll();
+        showToast(msg.message || 'HQ enabled for this thread');
+      } else {
+        openSessionEntry(row);
+        if (msg.action === 'clear_fresh') showToast('Fresh HQ opened');
+      }
       return;
     }
     if (msg.task_id !== hqRoot) return;
@@ -8667,27 +8668,25 @@ const mobileTheme = (() => {
       renderAll();
       showToast(msg.message || 'View cleared · Saved in HQ history');
     } else if (msg.action === 'topic_status') {
-      state.hqTopics = msg.hq_topics || [];
-      hqTopicsRoot = hqRoot;
+      receiveHQState(msg, hqRoot);
       renderHQ();
     } else if (msg.action === 'history' && hqHistoryOpen) {
       renderHQHistory(msg);
     }
   }
 
-  function defaultHQFolder() {
-    return [state.selectedFolder, state.task?.cwd, ...state.folders, ...state.pinnedFolders]
-      .find(cwd => cwd && cwd !== OTHER_FOLDER && cwd !== REMOTE_FORKS_TAB);
-  }
-
   function hqCommand(args) {
     const [action, ...rest] = args.trim().split(/\s+/);
     const fresh = action === 'clear' && rest.join(' ') === '--fresh';
     if (!action) {
-      if (!hqRoot) openHQ(defaultHQFolder());
+      if (!hqRoot) enableHQ();
       else if (hqRoot !== state.task.id) selectHQ(hqRoot);
       else if (hqHistoryOpen) showHQHistory(false);
       else showHQPanel();
+    } else if (action === 'new') {
+      const cwd = state.task?.cwd;
+      if (!cwd) { showToast('Select a project folder first'); return; }
+      hqRequest('create', {cwd, text: args.trim().slice(action.length).trim()});
     } else if (action === 'history' && hqRoot) {
       showHQHistory(true, rest.join(' '));
     } else if (hqRoot && (fresh || (!rest.length && (action === 'clear' || action === 'restore')))) {
@@ -8695,21 +8694,41 @@ const mobileTheme = (() => {
         showToast('Return to HQ to clear or restore the view');
         return;
       }
-      if (hqDialog.open) hqDialog.close();
-      if (action === 'clear') {
-        hqRequest(fresh ? 'clear_fresh' : 'clear', {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
-      } else {
-        hqRequests.delete('clear');
-        hqHidden.delete(hqRoot);
-        renderAll();
-        showToast('HQ restored');
-      }
-    } else showToast('Use /hq, /hq history [text], /hq clear [--fresh], or /hq restore');
+      changeHQView(fresh ? 'clear_fresh' : action);
+    } else showToast('Use /hq, /hq new [name], /hq history [text], /hq clear [--fresh], or /hq restore');
   }
 
-  function showHQPanel() {
+  function changeHQView(action) {
+    if (hqDialog.open) hqDialog.close();
+    if (action !== 'restore') {
+      hqRequest(action, {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
+      return;
+    }
+    hqRequests.delete('clear');
+    hqHidden.delete(hqRoot);
+    renderAll();
+    showToast('HQ restored');
+  }
+
+  function setHQTab(tab) {
+    hqTab = tab;
+    const notes = tab === 'notes';
+    for (const [button, selected] of [[$('hqTab'), !notes], [$('hqNotesTab'), notes]]) {
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+    $('hq-work').hidden = notes;
+    $('hq-notes').hidden = !notes;
+    const content = $('notesContent');
+    const container = hqRoot ? $('hq-notes') : elNotes;
+    if (content.parentNode !== container) container.append(content);
+    if (notes) renderNotesSheet();
+  }
+
+  function showHQPanel(tab = 'hq') {
+    setHQTab(tab);
     if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();
-    if (hqWide.matches) $('hqList').querySelector('button')?.focus();
+    $(tab === 'notes' ? 'hqNotesTab' : 'hqTab').focus({preventScroll:true});
   }
 
   function showHQHistory(open, query = '') {
@@ -8718,7 +8737,6 @@ const mobileTheme = (() => {
     hqHistoryOpen = open;
     $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
-    $('hqHeading').textContent = open ? 'HQ history' : 'Topics & agents';
     $('hqHistory').textContent = open ? '← Topics' : 'History';
     if (open) {
       showHQPanel();
@@ -8739,106 +8757,9 @@ const mobileTheme = (() => {
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
     return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
-      <span class="hq-title"><strong>${isHQ ? '◈ HQ' : esc(s.name)}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
+      <span class="hq-title"><strong>${isHQ ? '◈ ' : ''}${esc(s.name || 'HQ')}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
       <small><span class="hq-${style}">${status}</span>${s.harness ? ' · ' + esc(s.harness) : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
-  }
-
-  function hqFolderEntries(activeHQ) {
-    const pinned = new Map(state.pinnedFolders.map((cwd, i) => [normFolderCwd(cwd), i]));
-    const archived = new Set(state.archivedFolders.map(normFolderCwd));
-    const byCwd = new Map();
-    const activeCwd = sessionProjectRoot(activeHQ);
-    const ensure = cwd => {
-      const clean = normFolderCwd(cwd);
-      if (!clean || clean === REMOTE_FORKS_TAB || clean === OTHER_FOLDER) return null;
-      let item = byCwd.get(clean);
-      if (!item) {
-        item = {
-          cwd: clean,
-          label: folderBaseLabel(clean),
-          active: clean === activeCwd,
-          pinned: pinned.has(clean),
-          archived: archived.has(clean),
-          blocked: 0,
-          working: 0,
-          unread: 0,
-          latest: 0,
-        };
-        byCwd.set(clean, item);
-      }
-      return item;
-    };
-
-    for (const cwd of [activeCwd, ...state.folders, ...pinned.keys(), ...archived]) ensure(cwd);
-    const roots = new Map();
-    for (const s of state.sessions) {
-      if (s.hq_root && s.hq_root === s.task_id) roots.set(s.task_id, ensure(sessionProjectRoot(s)));
-    }
-    for (const s of state.sessions) {
-      const it = s.hq_root ? roots.get(s.hq_root) : ensure(sessionProjectRoot(s));
-      if (!it) continue;
-      if (s.hq_root) {
-        if (isYourTurnSession(s) || s.state === 'error') it.blocked++;
-        if (isWorkingSession(s)) it.working++;
-        if (s.unread) it.unread++;
-      }
-      it.latest = Math.max(it.latest, tsMs(s.hq_message_at || s.updated_at));
-    }
-
-    const items = Array.from(byCwd.values());
-    const counts = new Map();
-    for (const it of items) counts.set(it.label, (counts.get(it.label) || 0) + 1);
-    for (const it of items) {
-      if ((counts.get(it.label) || 0) > 1) {
-        const parts = it.cwd.split('/').filter(Boolean);
-        if (parts.length >= 2) it.label = parts[parts.length - 2] + '/' + it.label;
-      }
-    }
-    items.sort((a, b) => {
-      if (a.pinned || b.pinned) return (pinned.get(a.cwd) ?? Infinity) - (pinned.get(b.cwd) ?? Infinity);
-      if (b.latest !== a.latest) return b.latest - a.latest;
-      return a.label.localeCompare(b.label);
-    });
-    return items;
-  }
-
-  function hqFolderRow(f) {
-    const badges = [
-      f.blocked ? `<span class="hq-folder-badge hq-wait" aria-label="${f.blocked} need attention">▲${f.blocked}</span>` : '',
-      f.working ? `<span class="hq-folder-badge hq-live" aria-label="${f.working} working">●${f.working}</span>` : '',
-      f.unread ? '<span class="hq-folder-badge hq-unread" aria-label="Unread">●</span>' : '',
-    ].join('');
-    const archiveLabel = f.archived ? 'Restore' : 'Archive';
-    const pinLabel = f.pinned ? 'Unpin' : 'Pin';
-    return `<div class="hq-folder-line${f.archived ? ' archived' : ''}">
-      <button type="button" class="hq-folder-row" aria-current="${f.active}" title="${esc(f.cwd)}"
-        data-hq-folder="${esc(f.cwd)}"><span class="hq-folder-name">${f.archived ? '⊘ ' : ''}${esc(f.label)}</span>
-        ${badges ? '<span class="hq-folder-badges">' + badges + '</span>' : ''}</button>
-      ${f.archived ? '' : `<button type="button" class="hq-folder-action" data-folder-action="pin" aria-pressed="${f.pinned}"
-        aria-label="${pinLabel} ${esc(f.label)}" title="${pinLabel}">${f.pinned ? '★' : '☆'}</button>`}
-      <button type="button" class="hq-folder-action" data-folder-action="archive" aria-label="${archiveLabel} ${esc(f.label)}" title="${archiveLabel}">
-        ${f.archived ? '↶' : '⊘'}</button>
-    </div>`;
-  }
-
-  function renderHQFolders(activeHQ) {
-    const container = hqFoldersWide.matches ? $('hqFoldersRail') : hqFoldersDialog;
-    if ($('hqFoldersPanel').parentNode !== container) {
-      if (hqFoldersDialog.open) hqFoldersDialog.close();
-      container.append($('hqFoldersPanel'));
-    }
-    const folders = hqFolderEntries(activeHQ);
-    const live = folders.filter(f => !f.archived);
-    const archived = folders.filter(f => f.archived);
-    $('hqFoldersCount').textContent = live.length ? String(live.length) : '';
-    const html = (live.map(hqFolderRow).join('') || '<p>No active folders</p>') + (archived.length ?
-      `<button id="hqArchived" type="button" aria-expanded="${hqShowArchived}" aria-controls="hqArchivedList">Archived (${archived.length})</button>
-      <div id="hqArchivedList"${hqShowArchived ? '' : ' hidden'}>${hqShowArchived ? archived.map(hqFolderRow).join('') : ''}</div>` : '');
-    if (html !== hqFoldersSig) {
-      hqFoldersSig = html;
-      $('hqFoldersList').innerHTML = html;
-    }
   }
 
   function hqPill(text, style = '') {
@@ -8858,8 +8779,6 @@ const mobileTheme = (() => {
     if (t.model) pills.push(hqPill(t.model));
     if (t.effort) pills.push(hqPill(t.effort));
     if (t.permission_mode) pills.push(hqPill(t.permission_mode, t.permission_mode === 'ask' ? 'warn' : ''));
-    const projRoot = sessionProjectRoot(activeHQ);
-    const notesCount = state.parked.filter(p => sessionProjectRoot(p) === projRoot).length;
     const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
     const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
     const blocked = blockedAgents.size + blockedTopics;
@@ -8869,7 +8788,6 @@ const mobileTheme = (() => {
       hqPill(`${live} live`, live ? 'hq-live' : ''),
       hqPill(`▲${blocked} blocked`, blocked ? 'hq-wait' : ''),
       hqPill(`✓${done} done`),
-      hqPill(`${notesCount} ${notesCount === 1 ? 'note' : 'notes'}`),
     ];
 
     const html = (cwd ? `<div class="hq-meta-path" title="${esc(cwd)}">${esc(cwd)}</div>` : '') +
@@ -8880,40 +8798,6 @@ const mobileTheme = (() => {
       hqMetaSig = html;
       metaEl.innerHTML = html;
     }
-  }
-
-  function showHQFoldersPanel() {
-    if (!hqFoldersWide.matches && !hqFoldersDialog.open) hqFoldersDialog.showModal();
-  }
-
-  function setHQFolderForm(open) {
-    $('hqFolderForm').hidden = !open;
-    $('hqNewFolder').setAttribute('aria-expanded', String(open));
-    if (open) {
-      const cwd = sessionProjectRoot(hqSession(hqRoot));
-      const input = $('hqFolderPath');
-      input.value = cwd.slice(0, cwd.lastIndexOf('/') + 1) || '/';
-      input.focus();
-    }
-  }
-
-  function renderHQMode() {
-    const show = state.hqEnabled && !!tunnelId;
-    const inHQ = !!hqRoot && !elDrawer.classList.contains('open');
-    const header = $('modeSwitch').closest('header');
-    header.classList.toggle('has-modes', show);
-    header.classList.toggle('hq-active', !!hqRoot);
-    $('modeSwitch').hidden = !show;
-    $('btnModeHQ').setAttribute('aria-pressed', String(inHQ));
-    $('btnModeCatalog').setAttribute('aria-pressed', String(!inHQ));
-    const sessions = state.sessions.filter(s => s.hq_root);
-    const waiting = sessions.some(isYourTurnSession);
-    const working = sessions.some(isWorkingSession);
-    const dot = $('hqModeDot');
-    dot.hidden = !waiting && !working;
-    dot.textContent = waiting ? '▲' : '●';
-    dot.classList.toggle('waiting', waiting);
-    $('btnModeHQ').setAttribute('aria-label', waiting ? 'HQ, needs you' : working ? 'HQ, working' : 'HQ');
   }
 
   function hqTopicCard(topic, agents, nested) {
@@ -8962,11 +8846,14 @@ const mobileTheme = (() => {
         if (e.kind === 'clear' || e.kind === 'worker') {
           outcomes.add(outcomeKey(e.task_id, e.created_at, e.summary, e.details || ''));
         }
-        const label = e.actor || hqSession(e.task_id)?.name;
-        const open = e.task_id && hqSession(e.task_id) && label
+        const session = hqSession(e.task_id);
+        const owner = session?.hq_root !== hqRoot && hqSession(session?.hq_root);
+        const label = [e.actor || session?.name, owner && owner.task_id !== session.task_id ? owner.name : ''].filter(Boolean).join(' · ');
+        const open = session && label
           ? `<button type="button" class="hq-row" data-hq="${esc(e.task_id)}">${esc(label)}</button>` : '';
+        const kind = e.kind === 'worker' ? 'Agent' : e.kind;
         return `<div class="hq-history-entry">
-          <small>${esc([open ? '' : label, e.kind, relTime(e.created_at)].filter(Boolean).join(' · '))}</small>
+          <small>${esc([open ? '' : label, kind, relTime(e.created_at)].filter(Boolean).join(' · '))}</small>
           ${open}<p>${esc(e.summary)}</p>${e.details ? `<p>${esc(e.details)}</p>` : ''}
         </div>`;
       }).join('');
@@ -8992,8 +8879,8 @@ const mobileTheme = (() => {
     const root = hqSession(state.task?.id)?.hq_root || '';
     const activeHQ = root && hqSession(root);
     const id = activeHQ ? root : '';
-    if (!id && hqSession(state.task?.id)) lastCatalogTaskId = state.task.id;
-    $('hqRail').hidden = $('hqStrip').hidden = $('hqFoldersRail').hidden = !id;
+    $('hqRail').hidden = !id || !hqWide.matches;
+    $('hqStrip').hidden = !id || hqWide.matches;
     const container = hqWide.matches ? $('hqRail') : hqDialog;
     if ($('hqPanel').parentNode !== container) {
       if (hqDialog.open) hqDialog.close();
@@ -9002,27 +8889,23 @@ const mobileTheme = (() => {
     if (id !== hqRoot) {
       hqRoot = id;
       hqSignature = '';
-      hqFoldersSig = '';
       hqMetaSig = '';
       if (hqDialog.open) hqDialog.close();
-      if (hqFoldersDialog.open) hqFoldersDialog.close();
-      if (hqHistoryOpen) return showHQHistory(false);
+      setHQTab('hq');
       $('hqList').replaceChildren();
+      if (hqHistoryOpen) return showHQHistory(false);
     }
-    renderHQMode();
     if (!id) return;
     const hidden = hqHidden.get(id);
     const inHQ = state.task.id === id;
-    $('hqClear').hidden = $('hqFresh').hidden = !inHQ || hqHistoryOpen;
-    $('hqRestore').hidden = !inHQ || hqHistoryOpen || !hidden?.size;
-    $('hqFolder').textContent = activeHQ.folder || activeHQ.cwd || '';
-    $('hqBack').textContent = inHQ ? 'Folders' : '← HQ';
-    renderHQFolders(activeHQ);
+    $('hqClear').hidden = $('hqFresh').hidden = hqHistoryOpen;
+    $('hqRestore').hidden = hqHistoryOpen || !hidden?.size;
+    $('hqBack').hidden = inHQ;
+    $('hqNotesTab').textContent = `Notes (${notesForCurrentView().length})`;
     const topics = hqTopicsRoot === id ? state.hqTopics : [];
-    const linked = new Set(topics.flatMap(t => t.task_ids || []));
-    const agents = state.sessions.filter(s => s.task_id && s.task_id !== id &&
-      (s.hq_root === id || (!s.hq_root && linked.has(s.task_id))) &&
-      (s.task_id === state.task.id || !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id))))
+    const owned = state.sessions.filter(s => s.task_id !== id && s.hq_root === id);
+    const agents = owned.filter(s =>
+      (s.task_id === state.task.id || hqAgentNeedsAttention(s) || !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id))))
       .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
     const assigned = new Set();
     let done = 0;
@@ -9039,11 +8922,12 @@ const mobileTheme = (() => {
     }).join('');
     renderHQMeta(activeHQ, topics, agents, done);
     const general = agents.filter(s => !assigned.has(s.task_id));
-    const waiting = [activeHQ, ...agents].filter(isYourTurnSession).length;
+    const waiting = [activeHQ, ...owned].filter(isYourTurnSession).length;
     $('hqWaiting').textContent = waiting ? waiting + ' waiting' : '';
-    $('hqCount').textContent = (topics.length ? 'Topics' : 'HQ') + ' · ' + agents.length + (agents.length === 1 ? ' agent' : ' agents');
+    $('hqCount').textContent = inHQ ? `◈ HQ · ${owned.length} ${owned.length === 1 ? 'agent' : 'agents'}` : 'HQ | Notes';
+    $('hqAgents').setAttribute('aria-label', inHQ ? [$('hqCount').textContent, $('hqWaiting').textContent].filter(Boolean).join(', ') : 'Open HQ and Notes');
     const history = done || (hqTopicsRoot === id && state.hqHasHistory) || hidden?.size;
-    const html = '<div class="hq-kicker">HQ</div>' + hqRow(activeHQ) + cards +
+    const html = '<div class="hq-kicker">HQ</div>' + hqRow(activeHQ) + (cards ? '<div class="hq-kicker">Topics</div>' + cards : '') +
       (general.length ? `<div class="hq-kicker">Agents</div>${general.map(hqRow).join('')}` : '') +
       (!cards && !general.length && !history ? '<p>Give HQ a goal to start working with agents.</p>' : '') +
       (history ? `<button type="button" data-hq-history>${done ? `✓ ${done} done ${done === 1 ? 'topic' : 'topics'} · ` : ''}History</button>` : '');
@@ -9065,48 +8949,20 @@ const mobileTheme = (() => {
   }
 
   hqWide.addEventListener('change', renderHQ);
-  hqFoldersWide.addEventListener('change', renderHQ);
-  $('btnModeHQ').onclick = () => {
-    if (hqRoot) closeOverlays();
-    else openHQ(defaultHQFolder());
-  };
-  $('btnModeCatalog').onclick = () => {
-    const last = hqSession(lastCatalogTaskId);
-    if (hqRoot && last && !last.hq_root && (!machineFilter || machineFilter === tunnelId)) state.selectedFolder = folderKey(last);
-    openDrawer();
-  };
-  $('hqAgents').onclick = showHQPanel;
-  $('hqFoldersBtn').onclick = () => { if (hqDialog.open) hqDialog.close(); showHQFoldersPanel(); };
-  $('hqFoldersClose').onclick = () => hqFoldersDialog.close();
-  hqFoldersDialog.onclick = ev => { if (ev.target === hqFoldersDialog) hqFoldersDialog.close(); };
-  $('hqNewFolder').onclick = () => setHQFolderForm($('hqFolderForm').hidden);
-  $('hqCancelFolder').onclick = () => {
-    setHQFolderForm(false);
-    $('hqNewFolder').focus();
-  };
-  $('hqFolderForm').onsubmit = ev => {
+  $('hqAgents').onclick = () => showHQPanel(hqTab);
+  $('hqBack').onclick = () => selectHQ(hqRoot);
+  $('hqTab').onclick = () => setHQTab('hq');
+  $('hqNotesTab').onclick = () => setHQTab('notes');
+  $('hqTab').parentElement.addEventListener('keydown', ev => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
     ev.preventDefault();
-    openHQ($('hqFolderPath').value.trim(), true);
-  };
-  $('hqFoldersPanel').onclick = ev => {
-    if (ev.target.id === 'hqArchived') {
-      hqShowArchived = !hqShowArchived;
-      renderHQFolders(hqSession(hqRoot));
-      $('hqArchived')?.focus({preventScroll:true});
-      return;
-    }
-    const line = ev.target.closest('.hq-folder-line');
-    if (!line) return;
-    const cwd = line.querySelector('[data-hq-folder]').dataset.hqFolder;
-    const action = ev.target.closest('[data-folder-action]')?.dataset.folderAction;
-    if (!action) openHQ(cwd);
-    else if (!state.connected || !state.hostOnline) showToast('Host offline');
-    else sendWS({type: 'toggle_folder_' + action, req_id: nextReqId(), cwd});
-  };
-  $('hqBack').onclick = () => state.task.id === hqRoot ? showHQFoldersPanel() : selectHQ(hqRoot);
-  $('hqClear').onclick = () => hqCommand('clear');
-  $('hqFresh').onclick = () => hqCommand('clear --fresh');
-  $('hqRestore').onclick = () => hqCommand('restore');
+    const tab = ev.key === 'Home' ? 'hq' : ev.key === 'End' ? 'notes' : hqTab === 'hq' ? 'notes' : 'hq';
+    setHQTab(tab);
+    $(tab === 'notes' ? 'hqNotesTab' : 'hqTab').focus();
+  });
+  $('hqClear').onclick = () => changeHQView('clear');
+  $('hqFresh').onclick = () => changeHQView('clear_fresh');
+  $('hqRestore').onclick = () => changeHQView('restore');
   $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
   $('hqQuery').oninput = () => {
     clearTimeout(hqTimer);
@@ -9116,7 +8972,7 @@ const mobileTheme = (() => {
   $('hqClose').onclick = () => hqDialog.close();
   hqDialog.onclick = ev => { if (ev.target === hqDialog) hqDialog.close(); };
   hqDialog.onclose = () => { if (hqHistoryOpen && !hqWide.matches) showHQHistory(false); };
-  $('hqPanel').onclick = ev => {
+  $('hq-work').onclick = ev => {
     if (ev.target.closest('[data-hq-history]')) { showHQHistory(true); return; }
     const status = ev.target.closest('[data-topic]');
     if (status) {
@@ -9126,7 +8982,7 @@ const mobileTheme = (() => {
     const row = ev.target.closest('[data-hq]');
     if (row) selectHQ(row.dataset.hq);
   };
-  $('hqPanel').addEventListener('keydown', ev => {
+  $('hq-work').addEventListener('keydown', ev => {
     if (ev.key.toLowerCase() !== 's' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     const status = ev.target.closest('.hq-topic')?.querySelector('[data-topic]');
     if (status) {
@@ -9146,7 +9002,7 @@ const mobileTheme = (() => {
     if (elDrawer.classList.contains('open')) {
       renderSessions();
     }
-    if (elNotes.classList.contains('open')) {
+    if (elNotes.classList.contains('open') || (hqRoot && hqTab === 'notes')) {
       renderNotesSheet();
     }
     if (elControls.classList.contains('open')) {
@@ -9239,7 +9095,6 @@ const mobileTheme = (() => {
 
   function closeOverlays() {
     if (hqDialog.open) hqDialog.close();
-    if (hqFoldersDialog.open) hqFoldersDialog.close();
     catalogOpenAttempt++;
     if (workspaceTarget?.fromDrawer) workspaceTarget = null;
     elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);
@@ -9277,7 +9132,6 @@ const mobileTheme = (() => {
     if (ftb) ftb.classList.remove('active');
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
-    renderHQMode();
     scheduleMarkSeen();
   }
 
@@ -10177,16 +10031,24 @@ const mobileTheme = (() => {
     return true;
   }
 
+  function notesForCurrentView() {
+    if (!hqRoot) return state.parked;
+    const project = sessionProjectRoot(hqSession(state.task?.id) || state.task);
+    return state.parked.filter(p => sessionProjectRoot(p) === project);
+  }
+
   function renderNotesSheet() {
-    const notes = state.parked.filter(p => p.kind === 'note');
-    const parks = state.parked.filter(p => p.kind !== 'note');
+    const itemsForView = notesForCurrentView();
+    const notes = itemsForView.filter(p => p.kind === 'note');
+    const parks = itemsForView.filter(p => p.kind !== 'note');
     $('notesTabCount').textContent = notes.length ? `(${notes.length})` : '';
     $('parkedTabCount').textContent = parks.length ? `(${parks.length})` : '';
     $('notesTabSeg').querySelectorAll('.seg-btn').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === state.notesTab);
     });
     const isNote = state.notesTab === 'note';
-    $('noteEditField').style.display = isNote && state.noteEditID ? '' : 'none';
+    const editingHere = notes.some(p => p.id === state.noteEditID);
+    $('noteEditField').style.display = isNote && editingHere ? '' : 'none';
     $('noteQuickLabel').textContent = isNote ? 'Quick Note' : 'Quick Park Topic';
     $('noteQuickInput').placeholder = isNote ? 'Jot down a note or idea…' : 'Topic or idea to revisit later…';
     $('btnSaveNoteQuick').textContent = isNote ? 'Save Note' : 'Quick Park';
@@ -10253,11 +10115,12 @@ const mobileTheme = (() => {
       btn.onclick = () => {
         const item = state.parked.find(x => x.id === btn.dataset.noteEdit);
         if (!item) return;
-        if (state.noteEditID && state.noteEditID !== item.id) {
+        const editing = notes.some(p => p.id === state.noteEditID);
+        if (editing && state.noteEditID !== item.id) {
           showToast('Save or cancel the current edit first');
           return;
         }
-        if (!state.noteEditID) {
+        if (!editing) {
           state.noteEditID = item.id;
           $('noteEditInput').value = item.note || item.content || '';
         }
@@ -10287,17 +10150,23 @@ const mobileTheme = (() => {
   }
 
   function openNotesSheet(preferredTab) {
-    showTool(elNotes);
+    const items = notesForCurrentView();
     if (preferredTab === 'note' || preferredTab === 'park') {
       state.notesTab = preferredTab;
     } else {
-      const hasNotes = state.parked.some(p => p.kind === 'note');
-      const hasParks = state.parked.some(p => p.kind !== 'note');
+      const hasNotes = items.some(p => p.kind === 'note');
+      const hasParks = items.some(p => p.kind !== 'note');
       if (!hasNotes && hasParks) state.notesTab = 'park';
       else state.notesTab = 'note';
     }
     state.renderedNotesSig = '';
-    renderNotesSheet();
+    if (hqRoot) {
+      closeOverlays();
+      showHQPanel('notes');
+    } else {
+      showTool(elNotes);
+      renderNotesSheet();
+    }
   }
 
   function renderSavedHosts() {
@@ -10957,7 +10826,6 @@ const mobileTheme = (() => {
     state.foldersClosed = false;
     elDrawer.classList.add('open');
     elBackdrop.classList.add('open');
-    renderHQMode();
     renderSessions();
     updateHostUI();
     refreshDirectory();
@@ -12568,6 +12436,10 @@ const mobileTheme = (() => {
     reloadPWAApp();
   };
   $('btnNewTop').onclick = () => openNewSheet();
+  $('btnEnableHQ').onclick = () => {
+    elHeaderActions.close();
+    enableHQ();
+  };
   $('btnNotesTop').onclick = () => openNotesSheet();
   $('btnDrawerNotes').onclick = () => openNotesSheet();
   $('btnDrawerUsage').onclick = () => openUsageSheet(false);
