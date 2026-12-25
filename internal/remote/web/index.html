@@ -9043,8 +9043,8 @@ const mobileTheme = (() => {
     $('hqWaiting').textContent = waiting ? waiting + ' waiting' : '';
     $('hqCount').textContent = (topics.length ? 'Topics' : 'HQ') + ' · ' + agents.length + (agents.length === 1 ? ' agent' : ' agents');
     const history = done || (hqTopicsRoot === id && state.hqHasHistory) || hidden?.size;
-    const html = hqRow(activeHQ) + cards +
-      (general.length ? `<div class="hq-kicker">${topics.length ? 'General agents' : 'Agents'}</div>${general.map(hqRow).join('')}` : '') +
+    const html = '<div class="hq-kicker">HQ</div>' + hqRow(activeHQ) + cards +
+      (general.length ? `<div class="hq-kicker">Agents</div>${general.map(hqRow).join('')}` : '') +
       (!cards && !general.length && !history ? '<p>Give HQ a goal to start working with agents.</p>' : '') +
       (history ? `<button type="button" data-hq-history>${done ? `✓ ${done} done ${done === 1 ? 'topic' : 'topics'} · ` : ''}History</button>` : '');
     if (html !== hqSignature) {

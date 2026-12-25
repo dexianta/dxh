@@ -861,14 +861,19 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 	window := nodes[1+start : 1+start+visible]
 	spare := listBudget - 1 - len(window)
 
-	agentHeading := "AGENTS"
 	general := 0
 	for _, node := range nodes {
-		if node.kind == hqNodeTopic {
-			agentHeading = "GENERAL AGENTS"
-		} else if node.kind == hqNodeAgent && node.topic == nil {
+		if node.kind == hqNodeAgent && node.topic == nil {
 			general++
 		}
+	}
+	hqHead := ""
+	if spare > 0 {
+		hqHead = " " + styleSectionHead.Render("HQ")
+		if nodes[0].session != nil && activeTaskID != nodes[0].session.snap.Task.ID && width >= 28 {
+			hqHead += " " + styleDim.Render("· Esc return")
+		}
+		spare--
 	}
 	sections := make(map[int]string)
 	var hasTopics, hasGeneral bool
@@ -878,7 +883,7 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 			sections[i], hasTopics = "TOPICS", true
 			spare--
 		case node.kind == hqNodeAgent && node.topic == nil && !hasGeneral && spare > 0:
-			sections[i], hasGeneral = fmt.Sprintf("%s (%d)", agentHeading, general), true
+			sections[i], hasGeneral = fmt.Sprintf("AGENTS (%d)", general), true
 			spare--
 		}
 	}
@@ -903,6 +908,9 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, activeTaskID string, width,
 		y := top + len(lines)
 		lines = append(lines, renderHQSideRow(node, width, spin, activeTaskID, m.hqSideFocused && node.key == m.hqSelectionKey, details[node.key])...)
 		hits = append(hits, hqHitRow{yStart: y, yEnd: top + len(lines) - 1, key: node.key})
+	}
+	if hqHead != "" {
+		lines = append(lines, hqHead)
 	}
 	addRow(nodes[0])
 	for i, node := range window {

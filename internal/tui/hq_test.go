@@ -1181,7 +1181,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	pressKey(m, "g")
 	pressKey(m, "down")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "GENERAL AGENTS", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "AGENTS (1)", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
