@@ -82,6 +82,8 @@ var paramNames = map[string][]string{
 	"SetSubagentGCHours":             {"hours"},
 	"SetProviderPermissions":         {"p"},
 	"SetRemoteConfig":                {"serverURL", "hostToken"},
+	"PromoteToHQ":                    {"taskID"},
+	"CreateHQ":                       {"cwd", "name"},
 	"UpsertHQTopic":                  {"patch"},
 	"DeleteHQTopic":                  {"projectRoot", "slug"},
 	"LinkTaskToHQTopic":              {"projectRoot", "slug", "taskID"},
@@ -628,6 +630,17 @@ func (c *Client) SetProviderPermissions(p core.ProviderPermissions) (int, error)
 func (c *Client) SetRemoteConfig(serverURL string, hostToken string) error {
 	err := c.call(context.Background(), "SetRemoteConfig", []any{serverURL, hostToken})
 	return err
+}
+
+func (c *Client) PromoteToHQ(taskID string) error {
+	err := c.call(context.Background(), "PromoteToHQ", []any{taskID})
+	return err
+}
+
+func (c *Client) CreateHQ(cwd string, name string) (string, error) {
+	var r0 string
+	err := c.call(context.Background(), "CreateHQ", []any{cwd, name}, &r0)
+	return r0, err
 }
 
 func (c *Client) UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error) {

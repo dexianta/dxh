@@ -480,6 +480,7 @@ type Manager struct {
 	deliverySeq           atomic.Uint64
 	deliveries            map[uint64]*agentDelivery // open agent messages (agent_messaging.go)
 	outboxMu              sync.Mutex                // one flushOutbox at a time
+	heldHQReplies         map[string]int            // rollover holds, guarded by mu
 	lastAgentMessages     string                    // last saved open messages (persist worker only)
 	restoredAt            time.Time                 // when RecoverInFlightWork took up saved messages
 }
@@ -2561,6 +2562,10 @@ func (m *Manager) KillTask(taskID string) error {
 // killTask is KillTask; when allow is set it is checked under m.mu first and a false leaves
 // the task alone. Reports whether the task was archived.
 func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, error) {
+	return m.killTaskReplacing(taskID, allow, "")
+}
+
+func (m *Manager) killTaskReplacing(taskID string, allow func(*managedTask) bool, replacementID string) (bool, error) {
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if !ok || (allow != nil && !allow(mt)) {
@@ -2573,11 +2578,33 @@ func (m *Manager) killTask(taskID string, allow func(*managedTask) bool) (bool, 
 	t.State = core.StateIdle
 	t.AttentionNote = ""
 	t.UpdatedAt = now
+	var undoSuccessor func() error
+	if replacementID != "" {
+		if replacementID == taskID || m.tasks[replacementID] == nil {
+			m.mu.Unlock()
+			return false, fmt.Errorf("replacement HQ %q is unavailable", replacementID)
+		}
+		// Record the route before archiving so a restart can resolve the old IDs even if the
+		// asynchronous delivery journal has not caught up yet.
+		key := hqReplySuccessorPrefix + taskID
+		previous := m.Setting(key)
+		if err := m.store.SetSetting(key, replacementID); err != nil {
+			m.mu.Unlock()
+			return false, err
+		}
+		undoSuccessor = func() error { return m.store.SetSetting(key, previous) }
+	}
 	if err := m.store.UpdateTask(t); err != nil {
+		if undoSuccessor != nil {
+			err = errors.Join(err, undoSuccessor())
+		}
 		m.mu.Unlock()
 		return false, err
 	}
 	mt.task = t
+	if replacementID != "" {
+		m.migratePendingRepliesLocked(taskID, replacementID)
+	}
 	ad := mt.liveAdapter
 	mt.liveAdapter = nil
 	mt.launching = false
@@ -2969,6 +2996,9 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			model := mt.task.Model
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
+			if qp.delivery == nil && !qp.shown {
+				qp.text = m.firstHQPromptLocked(mt, qp.text)
+			}
 			displayText := formatUserDisplayText(qp.text, qp.attachments)
 			steerWire := qp.text
 			if h := mt.pendingHandoff; h != "" {
@@ -3339,10 +3369,6 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		return ErrExternalSessionActive
 	}
 
-	if fresh {
-		text = m.firstHQPromptLocked(mt, text)
-	}
-
 	m.openDeliveryLocked(delivery, taskID, text)
 
 	// Queue follow-ups when a LOCAL turn is actively running, starting up, or blocked
@@ -3376,6 +3402,10 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 			go m.pollAgyBackgroundAndSteer(taskID)
 		}
 		return nil
+	}
+
+	if delivery == nil && !shown {
+		text = m.firstHQPromptLocked(mt, text)
 	}
 
 	if mt.relaunchWhenQuiet && mt.liveAdapter != nil && mt.task.State != core.StateRunning && !hasBackgroundWorkLocked(mt) {

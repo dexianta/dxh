@@ -437,7 +437,7 @@ func (rc *readCache) noteCommand(method string, args []any) {
 	}
 	switch method {
 	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry":
-	case "ClearHQFresh":
+	case "PromoteToHQ", "CreateHQ", "ClearHQFresh":
 		// The window reindexes HQ as soon as the command returns.
 		rc.epochTasks++
 		rc.epochSettings++

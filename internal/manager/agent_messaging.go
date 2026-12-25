@@ -15,6 +15,8 @@ import (
 
 const maxAutoReplyBytes = 16 * 1024
 
+const hqReplySuccessorPrefix = "hq.reply_successor."
+
 // bgReplyGrace is how long an idle session's background work must have been over before the
 // reply that waited for it is sent (harnesses like Claude start a follow-up turn to report
 // it). needsUserGrace is how long a message must be stuck on the user before its sender is
@@ -241,6 +243,7 @@ func (m *Manager) answersRequest(taskID, requesterID string, mark bool) bool {
 	if !ok {
 		return false
 	}
+	requesterID = m.replyDestinationLocked(requesterID)
 	answers := false
 	for _, d := range slices.Concat(mt.activeDeliveries, mt.deferredDeliveries) {
 		if d.fromTaskID == requesterID && d.mode != core.AgentMsgReply {
@@ -249,6 +252,52 @@ func (m *Manager) answersRequest(taskID, requesterID string, mark bool) bool {
 		}
 	}
 	return answers
+}
+
+// replyDestinationLocked follows a rollover only when the old HQ has gone away.
+func (m *Manager) replyDestinationLocked(id string) string {
+	var seen []string
+	for next := id; next != "" && !slices.Contains(seen, next); {
+		if m.tasks[next] != nil {
+			return next
+		}
+		seen = append(seen, next)
+		next = m.Setting(hqReplySuccessorPrefix + next)
+	}
+	return id
+}
+
+func (m *Manager) migratePendingRepliesLocked(oldRootID, newRootID string) {
+	for _, d := range m.deliveries {
+		if d.mode != core.AgentMsgReply && d.fromTaskID == oldRootID {
+			d.fromTaskID = newRootID
+		}
+		if d.mode == core.AgentMsgReply && d.outbox && d.to == oldRootID {
+			d.to = newRootID
+			d.begun = false // any previous timeline entry belongs to the old root
+		}
+	}
+}
+
+// HoldHQReplies keeps replies in the outbox while ClearFresh prepares the replacement.
+// The outbox lock ensures any dispatch to the old root has finished before it is inspected.
+func (m *Manager) HoldHQReplies(rootID string) func() {
+	m.outboxMu.Lock()
+	m.mu.Lock()
+	if m.heldHQReplies == nil {
+		m.heldHQReplies = make(map[string]int)
+	}
+	m.heldHQReplies[rootID]++
+	m.mu.Unlock()
+	m.outboxMu.Unlock()
+	return func() {
+		m.mu.Lock()
+		if m.heldHQReplies[rootID]--; m.heldHQReplies[rootID] == 0 {
+			delete(m.heldHQReplies, rootID)
+		}
+		m.mu.Unlock()
+		go m.flushOutbox()
+	}
 }
 
 // openDeliveryLocked notes that d is on its way to taskID as text.
@@ -432,6 +481,7 @@ func (m *Manager) settleTask(taskID string, end deliveryEnd) {
 
 // postReplyLocked puts a message from dxh on worker's behalf in the outbox for toTaskID.
 func (m *Manager) postReplyLocked(worker core.Task, toTaskID, body string) {
+	toTaskID = m.replyDestinationLocked(toTaskID)
 	if toTaskID == "" || toTaskID == worker.ID || m.tasks[toTaskID] == nil {
 		return
 	}
@@ -464,7 +514,8 @@ func (m *Manager) flushOutbox() {
 	for _, d := range ready {
 		m.mu.Lock()
 		mt := m.tasks[d.to]
-		if !d.outbox || m.shuttingDown || m.drain == DrainLeaving || m.awaitsPickupLocked(d.to) {
+		if !d.outbox || m.shuttingDown || m.drain == DrainLeaving || m.awaitsPickupLocked(d.to) ||
+			(d.mode == core.AgentMsgReply && m.heldHQReplies[d.to] > 0) {
 			m.mu.Unlock()
 			continue
 		}

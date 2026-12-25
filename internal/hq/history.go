@@ -53,9 +53,13 @@ func Clear(m Store, snap manager.TaskSnapshot, workers []manager.TaskSnapshot, p
 		// Cut at the snapshot boundary. New messages may already have arrived
 		// by the time the client saves these excerpts.
 		cutoff := snap.LastMessageAt
+		effectivePrev := previous[root]
+		if promotedAt, err := time.Parse(time.RFC3339Nano, m.Setting(core.HQPromotedAtPrefix+root)); err == nil && promotedAt.After(effectivePrev) {
+			effectivePrev = promotedAt
+		}
 		var turn *Record
 		for _, item := range snap.Timeline {
-			if !item.Timestamp.After(previous[root]) {
+			if !item.Timestamp.After(effectivePrev) {
 				continue
 			}
 			if item.Timestamp.After(cutoff) {

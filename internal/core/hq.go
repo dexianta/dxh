@@ -88,9 +88,11 @@ type HQSearchHit struct {
 }
 
 const (
-	HQRootPrefix       = "hq.root."
-	HQRetiredPrefix    = "hq.retired."
-	LegacyHQRootPrefix = "desk.root."
+	HQRootPrefix        = "hq.root."
+	HQRetiredPrefix     = "hq.retired."
+	HQNeedsPromptPrefix = "hq.needs_prompt."
+	HQPromotedAtPrefix  = "hq.promoted_at."
+	LegacyHQRootPrefix  = "desk.root."
 )
 
 const HQInstructions = `<ADDITIONAL_METADATA>

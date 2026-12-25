@@ -148,6 +148,91 @@ func (w *msgWorld) quiet(n int) {
 	}
 }
 
+func TestHQArchiveReroutesUndeliveredReply(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		name := "live outbox"
+		if restart {
+			name = "restart with earlier journal"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newMsgWorld(t)
+			fresh, err := w.mgr.CreateTask("fresh HQ", core.HarnessClaude, w.lead.Cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, prefix := range []string{core.HQRootPrefix, core.HQNeedsPromptPrefix} {
+				if err := w.mgr.SaveSetting(prefix+fresh.ID, "1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, _ := w.mgr.Snapshot(w.lead.ID)
+			release := w.mgr.HoldHQReplies(w.lead.ID)
+			releaseFresh := w.mgr.HoldHQReplies(fresh.ID)
+			w.mgr.mu.Lock()
+			w.mgr.postReplyLocked(w.worker, w.lead.ID, "finished during rollover")
+			journal := w.mgr.savedMessagesLocked(true)
+			w.mgr.mu.Unlock()
+			w.mgr.flushOutbox()
+
+			archived, err := w.mgr.ArchiveHQRoot(w.lead.ID, fresh.ID, old.TimelineRev+1)
+			if err != nil || archived {
+				t.Fatalf("archived changed HQ: %v, %v", archived, err)
+			}
+			w.mgr.mu.RLock()
+			after := w.mgr.savedMessagesLocked(true)
+			w.mgr.mu.RUnlock()
+			if after != journal || w.mgr.Setting(hqReplySuccessorPrefix+w.lead.ID) != "" {
+				t.Fatalf("failed rollover changed reply routing: %s", after)
+			}
+
+			archived, err = w.mgr.ArchiveHQRoot(w.lead.ID, fresh.ID, old.TimelineRev)
+			if err != nil || !archived {
+				t.Fatalf("archive HQ: %v, %v", archived, err)
+			}
+			if restart {
+				w.mgr.Close()
+				if err := w.st.SetSetting(agentMessagesSettingKey, journal); err != nil {
+					t.Fatal(err)
+				}
+				w.start()
+			}
+			release()
+			releaseFresh()
+			w.mgr.flushOutbox()
+			if got := w.heard(1); got != "finished during rollover" {
+				t.Fatal(got)
+			}
+			s, ok := w.mgr.Snapshot(fresh.ID)
+			if !ok || s.LastUser != "[Reply from worker]: finished during rollover" {
+				t.Fatalf("fresh HQ did not receive reply: %q", s.LastUser)
+			}
+			if w.mgr.Setting(core.HQNeedsPromptPrefix+fresh.ID) != "1" {
+				t.Fatal("automatic reply consumed the user turn's activation marker")
+			}
+			waitCond(t, 2*time.Second, func() bool {
+				s, _ := w.mgr.Snapshot(fresh.ID)
+				return s.Task.State == core.StateIdle
+			}, "the fresh HQ to finish handling the reply")
+			if err := w.mgr.SendPrompt(fresh.ID, "review the results"); err != nil {
+				t.Fatal(err)
+			}
+			waitCond(t, 2*time.Second, func() bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				return len(w.leads) >= 2
+			}, "the first user turn to reach the fresh HQ")
+			w.quiet(2)
+			w.mu.Lock()
+			prompt := w.leads[1]
+			w.mu.Unlock()
+			if !strings.Contains(prompt, "<HQ_TOPIC_INDEX>") || !strings.HasSuffix(prompt, "review the results") ||
+				w.mgr.Setting(core.HQNeedsPromptPrefix+fresh.ID) != "" {
+				t.Fatal(prompt)
+			}
+		})
+	}
+}
+
 func shortGrace(t *testing.T) {
 	bg, user := bgReplyGrace, needsUserGrace
 	bgReplyGrace, needsUserGrace = 20*time.Millisecond, 20*time.Millisecond

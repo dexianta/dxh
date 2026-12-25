@@ -128,6 +128,13 @@ func (m *Manager) restoreAgentMessagesLocked(raw string) {
 		mt.lastActivity = "Agent message waiting (Enter to send)"
 	}
 	for _, s := range saved.Messages {
+		if s.Mode == core.AgentMsgReply {
+			if to := m.replyDestinationLocked(s.To); to != s.To {
+				s.To, s.Begun = to, false
+			}
+		} else {
+			s.From = m.replyDestinationLocked(s.From)
+		}
 		d := &agentDelivery{
 			id: m.deliverySeq.Add(1), fromTaskID: s.From, fromName: s.FromName, mode: s.Mode,
 			promoted: true, startIdx: -1, since: s.Since,

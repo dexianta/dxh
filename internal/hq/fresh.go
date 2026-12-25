@@ -17,6 +17,8 @@ type FreshSessions interface {
 	Snapshot(taskID string) (manager.TaskSnapshot, bool)
 	KillTask(taskID string) error
 	ArchiveHQTask(taskID string, timelineRev uint64, root bool) (bool, error)
+	ArchiveHQRoot(taskID, newRootID string, timelineRev uint64) (bool, error)
+	HoldHQReplies(rootID string) (release func())
 	ReparentTask(taskID, newParentTaskID string) error
 }
 
@@ -25,6 +27,8 @@ type FreshSessions interface {
 func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, previous map[string]time.Time) (newRootID string, err error) {
 	openMu.Lock()
 	defer openMu.Unlock()
+	releaseReplies := m.HoldHQReplies(rootID)
+	defer releaseReplies()
 	root, ok := m.Snapshot(rootID)
 	if !ok || !IsRoot(m, rootID) {
 		return "", fmt.Errorf("open HQ first")
@@ -55,22 +59,27 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 	}
 
 	dir := ProjectRoot(root.Task.Cwd)
+	base := filepath.Base(dir)
+	name := "HQ · " + base
+	if root.Task.CustomName || (root.Task.Name != "" && root.Task.Name != name && root.Task.Name != "Desk · "+base) {
+		name = root.Task.Name
+	}
 	task, err := m.SpawnSession(manager.SpawnRequest{
-		Name: "HQ · " + filepath.Base(dir), Cwd: dir, Harness: root.Task.ActiveHarness,
+		Name: name, Cwd: root.Task.Cwd, Harness: root.Task.ActiveHarness,
 		Model: root.Task.Model, Effort: root.Task.Effort, PermissionMode: root.Task.PermissionMode,
 	})
 	if err != nil {
 		return "", fmt.Errorf("create fresh HQ: %w", err)
 	}
 	var moved []core.Task
-	marker := m.Setting(HQRootPrefix + rootID)
+	oldMarker := m.Setting(HQRootPrefix + rootID)
 	retired := false
 	defer func() {
 		if err == nil {
 			return
 		}
 		if retired {
-			err = errors.Join(err, m.SaveSetting(HQRootPrefix+rootID, marker),
+			err = errors.Join(err, m.SaveSetting(HQRootPrefix+rootID, oldMarker),
 				m.SaveSetting(core.HQRetiredPrefix+rootID, ""))
 		}
 		err = errors.Join(err, m.SaveSetting(historyPreviousPrefix+task.ID, ""))
@@ -86,7 +95,8 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 			err = errors.Join(err, rollbackErr, m.SaveSetting(HQRootPrefix+task.ID, "1"))
 			return
 		}
-		err = errors.Join(err, m.SaveSetting(HQRootPrefix+task.ID, ""), m.KillTask(task.ID))
+		err = errors.Join(err, m.SaveSetting(HQRootPrefix+task.ID, ""),
+			m.SaveSetting(core.HQNeedsPromptPrefix+task.ID, ""), m.KillTask(task.ID))
 	}()
 
 	// Move surviving branches before archiving their completed parents.
@@ -128,7 +138,7 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 	if err := m.SaveSetting(historyPreviousPrefix+task.ID, rootID); err != nil {
 		return "", err
 	}
-	if err := m.SaveSetting(HQRootPrefix+task.ID, "1"); err != nil {
+	if err := saveMarkers(m, marker{core.HQNeedsPromptPrefix + task.ID, "1"}, marker{HQRootPrefix + task.ID, "1"}); err != nil {
 		return "", err
 	}
 	// Retire an original marker without writing to the legacy key namespace.
@@ -139,7 +149,7 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 	if err := m.SaveSetting(HQRootPrefix+rootID, ""); err != nil {
 		return "", err
 	}
-	archived, err := m.ArchiveHQTask(rootID, root.TimelineRev, true)
+	archived, err := m.ArchiveHQRoot(rootID, task.ID, root.TimelineRev)
 	if err != nil {
 		return "", err
 	}

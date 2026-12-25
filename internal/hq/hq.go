@@ -3,11 +3,14 @@
 package hq
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
@@ -28,6 +31,11 @@ type Sessions interface {
 	Store
 	SortedSnapshots() []manager.TaskSnapshot
 	SpawnSession(manager.SpawnRequest) (core.Task, error)
+}
+
+type PromoteSessions interface {
+	Sessions
+	Snapshot(taskID string) (manager.TaskSnapshot, bool)
 }
 
 func RootKeys(m Store) []string {
@@ -88,23 +96,77 @@ func Roots(keys []string, snaps []manager.TaskSnapshot, parents map[string]manag
 	return roots
 }
 
-// Serialize concurrent opens from paired devices sharing this host.
+// Serialize HQ lifecycle changes from devices sharing this host.
 var openMu sync.Mutex
 
 // ProjectRoot maps worktrees and scratch folders to their logical project root
-// when that root exists on disk, so a repo and its worktrees share one HQ.
+// when that root exists on disk, so a repo and its worktrees share project memory.
 func ProjectRoot(dir string) string {
-	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." {
-		return clean
+	return manager.HQProjectRoot(dir)
+}
+
+func Promote(m PromoteSessions, taskID string) error {
+	openMu.Lock()
+	defer openMu.Unlock()
+	snap, ok := m.Snapshot(taskID)
+	if !ok || snap.Task.Archived {
+		return fmt.Errorf("session %q is unavailable", taskID)
 	}
-	root := manager.ResolveProjectRootForCwd(clean)
-	if root != "" && root != manager.CatalogTabRemoteForks {
-		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			return filepath.Clean(root)
+	roots := Roots(RootKeys(m), m.SortedSnapshots(), nil)
+	switch roots[taskID] {
+	case taskID:
+		return nil
+	case "":
+	default:
+		return errors.New("this session is already an agent under an HQ; promote a top-level session instead")
+	}
+
+	hasHistory := snap.HasOlderHistory || snap.LastUser != "" || snap.LastAssistant != ""
+	for _, item := range snap.Timeline {
+		if item.Kind == "user" || item.Kind == "assistant" {
+			hasHistory = true
+			break
 		}
 	}
-	return clean
+	var promotedAt string
+	if hasHistory {
+		at := snap.LastMessageAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		promotedAt = at.UTC().Format(time.RFC3339Nano)
+	}
+	return saveMarkers(m,
+		marker{core.HQPromotedAtPrefix + taskID, promotedAt},
+		marker{core.HQNeedsPromptPrefix + taskID, "1"},
+		marker{core.HQRetiredPrefix + taskID, ""},
+		marker{HQRootPrefix + taskID, "1"},
+	)
+}
+
+// ProjectHQs returns a project's active HQ threads, most recently active first.
+func ProjectHQs(m Sessions, dir string) []manager.TaskSnapshot {
+	target := ProjectRoot(dir)
+	marked := make(map[string]bool)
+	for _, key := range RootKeys(m) {
+		marked[rootIDFromKey(key)] = true
+	}
+	var threads []manager.TaskSnapshot
+	for _, s := range m.SortedSnapshots() {
+		if !s.Task.Archived && marked[s.Task.ID] && ProjectRoot(s.Task.Cwd) == target {
+			threads = append(threads, s)
+		}
+	}
+	lastActive := func(s manager.TaskSnapshot) time.Time {
+		if s.LastMessageAt.IsZero() {
+			return s.Task.UpdatedAt
+		}
+		return s.LastMessageAt
+	}
+	sort.SliceStable(threads, func(i, j int) bool {
+		return lastActive(threads[i]).After(lastActive(threads[j]))
+	})
+	return threads
 }
 
 func Open(m Sessions, dir string, installed func() []core.Harness) (string, error) {
@@ -114,40 +176,65 @@ func Open(m Sessions, dir string, installed func() []core.Harness) (string, erro
 		return "", fmt.Errorf("HQ folder unavailable: %s", dir)
 	}
 	target := ProjectRoot(dir)
-	marked := map[string]bool{}
-	for _, key := range RootKeys(m) {
-		marked[rootIDFromKey(key)] = true
-	}
-	snaps := m.SortedSnapshots()
+	threads := ProjectHQs(m, target)
 	// Prefer a session anchored at the project root, then one from a worktree.
-	var fallbackID string
-	for _, s := range snaps {
-		if s.Task.Archived || !marked[s.Task.ID] {
-			continue
-		}
-		scwd := filepath.Clean(s.Task.Cwd)
-		if scwd == target {
+	for _, s := range threads {
+		if filepath.Clean(s.Task.Cwd) == target {
 			return s.Task.ID, nil
 		}
-		if fallbackID == "" && ProjectRoot(scwd) == target {
-			fallbackID = s.Task.ID
-		}
 	}
-	if fallbackID != "" {
-		return fallbackID, nil
+	if len(threads) > 0 {
+		return threads[0].Task.ID, nil
+	}
+	return create(m, target, "", installed)
+}
+
+// Create opens a new HQ thread in dir even when its project already has an HQ.
+func Create(m Sessions, dir, name string, installed func() []core.Harness) (string, error) {
+	openMu.Lock()
+	defer openMu.Unlock()
+	return create(m, dir, name, installed)
+}
+
+func create(m Sessions, dir, name string, installed func() []core.Harness) (string, error) {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("HQ folder unavailable: %s", dir)
 	}
 	hs := installed()
 	if len(hs) == 0 {
 		return "", fmt.Errorf("install agy, codex or claude to use HQ")
 	}
-	task, err := m.SpawnSession(manager.SpawnRequest{Name: "HQ · " + filepath.Base(target), Harness: hs[0], Cwd: target})
+	if strings.TrimSpace(name) == "" {
+		name = "HQ · " + filepath.Base(ProjectRoot(dir))
+	}
+	task, err := m.SpawnSession(manager.SpawnRequest{Name: name, Harness: hs[0], Cwd: dir})
 	if err != nil {
 		return "", fmt.Errorf("create HQ: %w", err)
 	}
-	if err = m.SaveSetting(HQRootPrefix+task.ID, "1"); err != nil {
+	if err := saveMarkers(m, marker{core.HQNeedsPromptPrefix + task.ID, "1"}, marker{HQRootPrefix + task.ID, "1"}); err != nil {
 		return "", fmt.Errorf("created a session but could not save HQ: %w", err)
 	}
 	return task.ID, nil
+}
+
+type marker struct{ key, value string }
+
+func saveMarkers(m Store, markers ...marker) error {
+	var undo []marker
+	for _, change := range markers {
+		old := m.Setting(change.key)
+		if old == change.value {
+			continue
+		}
+		if err := m.SaveSetting(change.key, change.value); err != nil {
+			for i := len(undo) - 1; i >= 0; i-- {
+				err = errors.Join(err, m.SaveSetting(undo[i].key, undo[i].value))
+			}
+			return err
+		}
+		undo = append(undo, marker{change.key, old})
+	}
+	return nil
 }
 
 // The normal harness metadata envelope keeps these instructions out of the

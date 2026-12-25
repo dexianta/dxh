@@ -2,6 +2,8 @@ package manager
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +14,21 @@ import (
 )
 
 const UpdateHQTopics = "hq_topics"
+
+// HQProjectRoot resolves the project directory used by the shared HQ ledger.
+func HQProjectRoot(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "." {
+		return clean
+	}
+	root := ResolveProjectRootForCwd(clean)
+	if root != "" && root != CatalogTabRemoteForks {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			return filepath.Clean(root)
+		}
+	}
+	return clean
+}
 
 func (m *Manager) ListHQTopics(projectRoot string) []core.HQTopic {
 	topics, _ := m.store.ListHQTopics(projectRoot)
@@ -176,20 +193,30 @@ func (m *Manager) SearchHQ(projectRoot, query string, limit int) []core.HQSearch
 }
 
 func (m *Manager) BuildHQIndex(projectRoot string) string {
-	return m.buildHQIndex(projectRoot, m.SortedSnapshots)
+	return m.BuildHQIndexForRoot(projectRoot, "")
 }
 
-func (m *Manager) buildHQIndex(projectRoot string, snapshots func() []TaskSnapshot) string {
+func (m *Manager) BuildHQIndexForRoot(projectRoot, rootID string) string {
+	return m.buildHQIndex(projectRoot, rootID, m.SortedSnapshots)
+}
+
+func (m *Manager) buildHQIndex(projectRoot, rootID string, snapshots func() []TaskSnapshot) string {
 	topics := m.ListHQTopics(projectRoot)
 	if len(topics) == 0 {
 		return ""
 	}
 	live := make(map[string]TaskSnapshot)
-	for _, s := range snapshots() {
+	snaps := snapshots()
+	for _, s := range snaps {
 		if !s.Task.Archived {
 			live[s.Task.ID] = s
 		}
 	}
+	var parents map[string]SubagentParent
+	if rootID != "" {
+		parents = SubagentParents(snaps)
+	}
+	otherHQ := make(map[string]bool)
 
 	const maxLines = 60
 	lines := []string{"HQ Topic Index"}
@@ -220,7 +247,19 @@ func (m *Manager) buildHQIndex(projectRoot string, snapshots func() []TaskSnapsh
 				} else if s.RunningSubagents > 0 || len(s.BgTasks) > 0 {
 					state = core.StateRunning
 				}
-				workers = append(workers, core.OneLine(s.Task.Name, 28)+" ("+string(state)+")")
+				label := string(state)
+				if owner := parents[id].RootID; owner != "" && owner != rootID {
+					other, checked := otherHQ[owner]
+					if !checked {
+						_, active := live[owner]
+						other = active && m.isHQRoot(owner)
+						otherHQ[owner] = other
+					}
+					if other {
+						label += ", other HQ"
+					}
+				}
+				workers = append(workers, core.OneLine(s.Task.Name, 28)+" ("+label+")")
 			}
 		}
 		if len(workers) > 0 {
@@ -243,27 +282,44 @@ func hqTopicLine(t core.HQTopic) string {
 	return fmt.Sprintf("- [%s] %s — %s", t.Status, t.Slug, core.OneLine(t.Title, 75))
 }
 
+func (m *Manager) isHQRoot(id string) bool {
+	return m.Setting(core.HQRetiredPrefix+id) == "" &&
+		(m.Setting(core.HQRootPrefix+id) != "" || m.Setting(core.LegacyHQRootPrefix+id) != "")
+}
+
 func (m *Manager) firstHQPromptLocked(mt *managedTask, text string) string {
-	// Linked workers may already be running when the fresh HQ receives its first turn.
-	if mt.liveAdapter != nil || mt.nativeID != "" || mt.hasOlderHistoryLocked() ||
-		len(mt.queuedPrompts) > 0 || countConversationTurns(mt.timeline) > 0 || mt.task.State != core.StateIdle {
-		return text
-	}
 	id := mt.task.ID
-	if m.Setting(core.HQRetiredPrefix+id) != "" ||
-		(m.Setting(core.HQRootPrefix+id) == "" && m.Setting(core.LegacyHQRootPrefix+id) == "") {
+	key := core.HQNeedsPromptPrefix + id
+	needsPrompt := m.Setting(key) != ""
+	// Existing HQs may predate the activation marker. Linked workers do not count as HQ turns.
+	firstTurn := mt.liveAdapter == nil && mt.nativeID == "" && mt.task.State == core.StateIdle &&
+		!mt.hasOlderHistoryLocked() && countConversationTurns(mt.timeline) == 0
+
+	// Older clients can send their own prefix. Build the index here with the receiving HQ's
+	// identity, and discard stale copies from clients that still thought the HQ was empty.
+	const end = "</ADDITIONAL_METADATA>"
+	instructions := strings.TrimSuffix(core.HQInstructions, end+"\n\n")
+	rest, supplied := strings.CutPrefix(text, instructions)
+	if (!needsPrompt && !firstTurn && !supplied) || !m.isHQRoot(id) {
 		return text
 	}
-	// A client may supply either the shared instructions or the full prefix.
-	instructions := strings.TrimSuffix(core.HQInstructions, "</ADDITIONAL_METADATA>\n\n")
-	if rest, ok := strings.CutPrefix(text, instructions); ok {
-		if strings.HasPrefix(rest, "<HQ_TOPIC_INDEX>") {
-			return text
+	if supplied && (strings.HasPrefix(rest, end) || strings.HasPrefix(rest, "<HQ_TOPIC_INDEX>\n")) {
+		if _, body, ok := strings.Cut(rest, end); ok {
+			text = strings.TrimPrefix(body, "\n\n")
 		}
-		text = strings.TrimPrefix(text, core.HQInstructions)
 	}
-	root := ResolveProjectRootForCwd(mt.task.Cwd)
-	return core.HQPromptPrefix(m.buildHQIndex(root, m.sortedSnapshotsLocked)) + text
+
+	if !needsPrompt && !firstTurn {
+		return text
+	}
+	if needsPrompt && m.SaveSetting(key, "") != nil {
+		return text
+	}
+	index := m.buildHQIndex(HQProjectRoot(mt.task.Cwd), id, m.sortedSnapshotsLocked)
+	if index == "" {
+		index = "HQ Topic Index\nNo topics yet."
+	}
+	return core.HQPromptPrefix(index) + text
 }
 
 func (m *Manager) ReparentTask(taskID, newParentTaskID string) error {
@@ -349,12 +405,24 @@ func (s TaskSnapshot) HQTurnComplete() bool {
 // ArchiveHQTask archives a completed session only if its captured transcript
 // and work state are still current.
 func (m *Manager) ArchiveHQTask(taskID string, timelineRev uint64, root bool) (bool, error) {
-	return m.killTask(taskID, func(mt *managedTask) bool {
+	return m.killTask(taskID, m.allowHQArchive(taskID, timelineRev, root))
+}
+
+// ArchiveHQRoot transfers pending replies at the same point the old root is archived.
+func (m *Manager) ArchiveHQRoot(taskID, newRootID string, timelineRev uint64) (bool, error) {
+	// A selected outbox delivery must finish dispatching before we change its destination.
+	m.outboxMu.Lock()
+	defer m.outboxMu.Unlock()
+	return m.killTaskReplacing(taskID, m.allowHQArchive(taskID, timelineRev, true), newRootID)
+}
+
+func (m *Manager) allowHQArchive(taskID string, timelineRev uint64, root bool) func(*managedTask) bool {
+	return func(mt *managedTask) bool {
 		byParent := m.childrenByParentLocked()
 		if len(byParent[taskID]) > 0 {
 			return false
 		}
 		s := m.snapshotOfLocked(mt, false, byParent)
 		return s.TimelineRev == timelineRev && s.HQTurnComplete() && (root || s.RunningSubagents == 0)
-	})
+	}
 }

@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -249,7 +250,19 @@ func (l *Local) UploadAttachments(_ context.Context, images []backend.UploadImag
 	return uploads.Save(imgs, peer.MaxStreamImages, peer.MaxStreamImageBytes)
 }
 
-// ClearHQFresh replaces a local project's HQ while keeping its unfinished workers.
+func (l *Local) PromoteToHQ(taskID string) error {
+	if err := hq.Promote(l.Manager, taskID); err != nil {
+		return err
+	}
+	l.Manager.Notify("", manager.UpdateHQTopics)
+	return nil
+}
+
+func (l *Local) CreateHQ(cwd, name string) (string, error) {
+	return hq.Create(l.Manager, core.ExpandHome(strings.TrimSpace(cwd)), name, l.InstalledHarnesses)
+}
+
+// ClearHQFresh replaces a local HQ thread while keeping its unfinished workers.
 func (l *Local) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
 	return hq.ClearFresh(l.Manager, rootID, nil, previous)
 }

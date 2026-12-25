@@ -1583,9 +1583,11 @@ func (b *peerScopedBackend) RefreshUsage(ctx context.Context) map[core.Harness]c
 	return b.conn.RefreshUsage(ctx)
 }
 
-var errPeerHQ = errors.New("HQ topics and history are only available on the host itself")
+var errPeerHQ = errors.New("HQ sessions, topics and history are only available on the host itself")
 
-func (b *peerScopedBackend) ListHQTopics(string) []core.HQTopic { return nil }
+func (b *peerScopedBackend) PromoteToHQ(string) error                { return errPeerHQ }
+func (b *peerScopedBackend) CreateHQ(string, string) (string, error) { return "", errPeerHQ }
+func (b *peerScopedBackend) ListHQTopics(string) []core.HQTopic      { return nil }
 func (b *peerScopedBackend) GetHQTopic(string, string) (core.HQTopic, []core.HQTopicEntry, bool) {
 	return core.HQTopic{}, nil, false
 }

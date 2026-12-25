@@ -111,7 +111,9 @@ type Commands interface {
 	SetProviderPermissions(p core.ProviderPermissions) (int, error)
 	SetRemoteConfig(serverURL, hostToken string) error
 
-	// HQ topics and history.
+	// HQ sessions, topics, and history.
+	PromoteToHQ(taskID string) error
+	CreateHQ(cwd, name string) (string, error)
 	UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error)
 	DeleteHQTopic(projectRoot, slug string) error
 	LinkTaskToHQTopic(projectRoot, slug, taskID string) error
