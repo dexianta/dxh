@@ -13,10 +13,6 @@ import (
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// hqSplitMinWidth is the narrowest terminal width at which HQ renders the
-// persistent side-by-side right metadata+agents pane next to chat.
-const hqSplitMinWidth = 92
-
 type hqSideTab uint8
 
 const (
@@ -114,21 +110,11 @@ func (m *Model) inHQWorker() bool {
 	return root != "" && root != m.activeTaskID
 }
 
-func (m *Model) hqSplitActive() bool {
-	return m.inHQChat() && m.showSidebar && m.width >= hqSplitMinWidth
-}
-
-func (m *Model) hqSideWidth() int {
-	if !m.hqSplitActive() {
-		return 0
-	}
-	return min(max(32, m.width*28/100), 46)
-}
-
 func (m *Model) clearHQHitboxes() {
 	m.hqSideX, m.hqSideEndX = 0, -1
 	m.hqSideTopY, m.hqSideEndY = 0, -1
 	m.hqSideRows = nil
+	m.hqDetailRect = warpRect{x1: -1, y1: -1}
 	m.hqTabY = -1
 	m.hqBadgeX, m.hqBadgeEndX, m.hqBadgeY = 0, -1, -1
 	m.hqCatalogPillX, m.hqCatalogPillEndX = 0, -1
@@ -205,7 +191,10 @@ func hqSessionKey(rootID, taskID string) string {
 }
 
 func (m *Model) hqSideNodes(rootID string) []hqSideNode {
-	items := m.hqItems(rootID)
+	return m.hqSideNodesForItems(rootID, m.hqItems(rootID))
+}
+
+func (m *Model) hqSideNodesForItems(rootID string, items []hqSessionItem) []hqSideNode {
 	if len(items) == 0 || !items[0].isHQ {
 		return nil
 	}
@@ -240,9 +229,7 @@ func (m *Model) hqSideNodes(rootID string) []hqSideNode {
 
 	groups := [3][]*hqTopicItem{}
 	done := 0
-	hasEntries := false
 	for _, topic := range topics {
-		hasEntries = hasEntries || topic.EntryCount > 0
 		var owned, linked []*hqSessionItem
 		var ownLink, otherHQ bool
 		for _, id := range topic.TaskIDs {
@@ -272,9 +259,9 @@ func (m *Model) hqSideNodes(rootID string) []hqSideNode {
 		live.elapsed = hqCompactAge(topic.UpdatedAt, m.currentNow())
 		switch {
 		case otherHQ && len(linked) > 0:
-			live.linkLabel = "Other HQ and linked sessions"
+			live.linkLabel = "Other main threads and linked sessions"
 		case otherHQ:
-			live.linkLabel = "Other HQ"
+			live.linkLabel = "Other main thread"
 		case len(linked) > 0:
 			live.linkLabel = "Linked sessions"
 		}
@@ -322,10 +309,7 @@ func (m *Model) hqSideNodes(rootID string) []hqSideNode {
 		addAgent(&items[i], nil)
 	}
 	addTopics(groups[2])
-	if done > 0 || hasEntries || len(m.mgr.ListHQEntries(project, "", 1)) > 0 || hq.HasHistory(m.mgr, rootID) {
-		nodes = append(nodes, hqSideNode{kind: hqNodeHistory, key: "history", doneTopics: done})
-	}
-	return nodes
+	return append(nodes, hqSideNode{kind: hqNodeHistory, key: "history", doneTopics: done})
 }
 
 func hqOneLine(text string) string {
@@ -577,20 +561,19 @@ func (m *Model) focusHQSide() {
 	m.showSidebar = true
 	m.sidebarFocused = false
 	m.hqSideFocused = true
-	m.hqDrawerOpen = !m.hqSplitActive()
 }
 
 func (m *Model) blurHQSide() {
-	m.hqSideFocused, m.hqDrawerOpen = false, false
+	m.hqSideFocused = false
 	m.clearHover()
 	m.cancelNoteFloatDelete()
 }
 
 func (m *Model) toggleHQSide() {
-	if m.hqSplitActive() || m.hqDrawerOpen {
+	if m.showSidebar && (m.width >= hqBoxMinExpandedWidth || m.hqSideFocused) {
 		m.showSidebar = false
 		m.blurHQSide()
-	} else if m.width >= hqSplitMinWidth {
+	} else if m.width >= hqBoxMinExpandedWidth {
 		m.showSidebar = true
 	} else {
 		m.focusHQSide()
@@ -607,12 +590,24 @@ func (m *Model) selectHQTab(tab hqSideTab) {
 	m.focusHQSide()
 }
 
+func (m *Model) switchHQTab() {
+	if m.hqSideTab == hqTabHQ {
+		m.selectHQTab(hqTabNotes)
+	} else {
+		m.selectHQTab(hqTabHQ)
+	}
+}
+
 func (m *Model) selectHQNode(nodes []hqSideNode, index int) {
 	if len(nodes) == 0 {
 		m.hqSideCursor, m.hqSelectionKey = 0, ""
 		return
 	}
-	m.hqSideCursor = min(max(0, index), len(nodes)-1)
+	first := 0
+	if !m.inHQWorker() && len(nodes) > 1 {
+		first = 1 // The Main row is only shown while visiting a sub-agent.
+	}
+	m.hqSideCursor = min(max(first, index), len(nodes)-1)
 	m.hqSelectionKey = nodes[m.hqSideCursor].key
 }
 
@@ -693,11 +688,7 @@ func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.clearHover()
 	switch key {
 	case "tab", "shift+tab":
-		if m.hqSideTab == hqTabHQ {
-			m.selectHQTab(hqTabNotes)
-		} else {
-			m.selectHQTab(hqTabHQ)
-		}
+		m.switchHQTab()
 		return m, nil
 	case "q", "ctrl+\\":
 		m.toggleHQSide()
@@ -709,7 +700,16 @@ func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
 		return m.onChatCtrlCIdle()
-	case "esc", "left", "h":
+	case "esc", "c", "0":
+		if m.inHQWorker() {
+			return m, m.returnToHQ()
+		}
+		if key != "esc" {
+			return m, nil
+		}
+		m.blurHQSide()
+		return m, nil
+	case "left", "h":
 		m.blurHQSide()
 		return m, nil
 	case "?":
@@ -739,8 +739,6 @@ func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.selectHQNode(nodes, len(nodes)-1)
 	case "enter", "o", " ":
 		return m, m.openHQSideNode(rootID, node)
-	case "c", "0":
-		return m, m.jumpToHQTask(rootID)
 	case "s":
 		if node.kind == hqNodeTopic {
 			m.cycleHQTopicStatus(node.topic.HQTopic)
@@ -759,7 +757,7 @@ func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.setToast("No blocked topics or agents")
+		m.setToast("No blocked topics or sub-agents")
 	default:
 		if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
 			if agent, ok := hqNumberedAgent(nodes, int(key[0]-'0')); ok {
@@ -794,7 +792,7 @@ func (m *Model) cycleHQTopicStatus(topic core.HQTopic) {
 		next = core.HQTopicDone
 	}
 	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: topic.ProjectRoot, Slug: topic.Slug, Status: &next}); err != nil {
-		m.setErrorToast(err.Error())
+		m.setErrorToast(hqErrorMessage(err))
 		return
 	}
 	m.setToast(fmt.Sprintf("%s · %s", hqOneLine(topic.Title), next))

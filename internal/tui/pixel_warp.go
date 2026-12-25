@@ -220,7 +220,10 @@ func (m *Model) composeWarp(frame string) string {
 	}
 	var keepOut []warpRect
 	if m.hqSideEndY >= m.hqSideTopY && m.hqSideEndX >= m.hqSideX {
-		keepOut = append(keepOut, warpRect{m.hqSideX - 1, m.hqSideEndX + 1, m.hqSideTopY, m.hqSideEndY})
+		keepOut = append(keepOut, warpRect{m.hqSideX, m.hqSideEndX, m.hqSideTopY, m.hqSideEndY})
+	}
+	if m.hqDetailRect.x0 > 0 {
+		keepOut = append(keepOut, m.hqDetailRect)
 	}
 	if m.sidebarEndY >= m.sidebarTopY && m.sidebarEndX >= m.sidebarX && m.sidebarTopY >= top {
 		keepOut = append(keepOut, warpRect{m.sidebarX - 1, m.sidebarEndX + 1, m.sidebarTopY, m.sidebarEndY})
@@ -233,13 +236,9 @@ func (m *Model) composeWarp(frame string) string {
 	// rendered before the HUD so the readout matches the frame.
 	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
 	// HUD: a one-line readout at the bottom-right of the chat pane, if that corner is blank.
-	chatRight := m.width
-	if m.hqSideEndY >= m.hqSideTopY && m.hqSideEndX >= m.hqSideX && m.hqSideX > 0 {
-		chatRight = m.hqSideX - 1
-	}
 	hud := m.warpHUD()
 	hudW := lipgloss.Width(hud)
-	hudX := chatRight - warpHUDGapCols - hudW
+	hudX := m.width - warpHUDGapCols - hudW
 	hudY := bottom
 	if hudX > 0 && pixelRowClear(lines[hudY], hudX-warpTextGapR) && !rectsHit(keepOut, hudX, hudY) && !rectsHit(keepOut, hudX+hudW-1, hudY) {
 		keepOut = append(keepOut, warpRect{hudX - 1, hudX + hudW, hudY, hudY})
@@ -337,13 +336,9 @@ func rectsHit(rs []warpRect, x, y int) bool {
 // full height: the Sessions box and tip card float over it. Narrow screens fall back to the
 // chat's centre.
 func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
-	chatW := m.width
-	if m.hqSideEndY >= m.hqSideTopY && m.hqSideEndX >= m.hqSideX && m.hqSideX > 0 {
-		chatW = m.hqSideX - 1
-	}
-	gutter := timelineLeftGutter(chatW)
-	proseRight := gutter + 2 + min(94, chatW-gutter-6) + 3
-	openL, openR := proseRight, chatW-2
+	gutter := timelineLeftGutter(m.width)
+	proseRight := gutter + 2 + min(94, m.width-gutter-6) + 3
+	openL, openR := proseRight, m.width-2
 	// The Sessions box and tip card float over the scene rather than pushing it down: the
 	// scene keeps the column's full height, and cells under a card are simply not drawn.
 	openTop := top
@@ -353,9 +348,9 @@ func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
 		return pixel.NewAnchor(cx*2+1, cy*4+2, float64(openR-openL)*0.95,
 			float64(openTop)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
 	}
-	cx := float64(chatW) / 2
+	cx := float64(m.width) / 2
 	cy := float64(top+bottom) / 2
-	return pixel.NewAnchor(cx*2, cy*4+2, math.Min(float64(chatW)*0.8, 140),
+	return pixel.NewAnchor(cx*2, cy*4+2, math.Min(float64(m.width)*0.8, 140),
 		float64(top)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
 }
 

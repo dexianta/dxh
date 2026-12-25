@@ -285,21 +285,21 @@ type Model struct {
 	hqVisitTaskID                string // a separately started session opened from HQ
 	hqVisitRootID                string
 	hqRoots                      map[string]string // task ID -> HQ ID
-	hqSideFocused                bool              // true when keyboard focus is on the HQ right pane (metadata & agents)
+	hqSideFocused                bool              // true when keyboard focus is on the Topics/Sub-agents or Notes box
 	hqSideTab                    hqSideTab
 	hqTabY                       int
 	hqTabStart, hqTabEnd         [2]int
 	hqNotesCursor, hqNotesScroll int
 	hqSideCursor                 int        // cursor index in the HQ side nodes
 	hqSideScroll                 int        // scroll offset in the HQ side list
-	hqDrawerOpen                 bool       // narrow-terminal fallback: toggleable HQ worker drawer
-	hqSideX                      int        // left X of HQ side pane (split or narrow drawer)
+	hqSideX                      int        // left X of the floating Topics/Sub-agents box
 	hqSideEndX                   int        // right X (inclusive); < hqSideX when hidden
-	hqSideTopY                   int        // top Y row of HQ side pane
+	hqSideTopY                   int        // top Y row of the floating box
 	hqSideEndY                   int        // bottom Y row (inclusive)
+	hqDetailRect                 warpRect   // bounds of the left-adjacent detail card
 	hqSideRows                   []hqHitRow // mouse hitboxes for HQ side nodes
 	hqHoverKey                   string     // right-pane row key currently under the mouse pointer
-	hqBadgeX                     int        // narrow-mode top-divider hitbox for opening HQ drawer
+	hqBadgeX                     int        // top-divider hitbox for opening the floating box
 	hqBadgeEndX                  int
 	hqBadgeY                     int
 	hqCatalogPillX               int // row-0 hitbox in HQ header for switching to Catalog
@@ -4294,8 +4294,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// If keyboard focus is currently on the HQ side list, handle its navigation.
 	if m.hqSideFocused {
 		if !m.inHQChat() {
-			m.hqSideFocused = false
-			m.hqDrawerOpen = false
+			m.blurHQSide()
 		} else {
 			return m.updateHQSideFocus(msg)
 		}
@@ -4528,6 +4527,12 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// "?" when input is empty opens the shortcuts cheatsheet (matching "? for shortcuts").
 	if key == "?" && len(m.inputRunes) == 0 {
 		m.openHelp(m.mode)
+		return m, nil
+	}
+
+	if (key == "tab" || key == "shift+tab") && len(m.inputRunes) == 0 &&
+		snap.PendingInput == nil && m.inHQChat() {
+		m.switchHQTab()
 		return m, nil
 	}
 
@@ -5084,7 +5089,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.activeTaskID, m.activeHost.Name))
 		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
-	case "hq":
+	case "hq", "topics", "agents":
 		return m, m.hqCommand(snap, args)
 	case "sessions", "catalog":
 		return m, m.returnToCatalog()
@@ -7592,20 +7597,20 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 				if e.HQLive > 0 {
 					rollup = append(rollup, fmt.Sprintf("%s%d", spin, e.HQLive))
 				}
-				rollup = append(rollup, pluralize(e.HQAgents, "agent", "agents"))
+				rollup = append(rollup, pluralize(e.HQAgents, "sub-agent", "sub-agents"))
 				if sub != "" {
 					rollup = append(rollup, sub)
 				}
 				sub = strings.Join(rollup, " · ")
 			} else {
-				owner := strings.TrimPrefix(e.HQRootName, "HQ · ")
+				owner := strings.TrimPrefix(e.HQRootName, "Main · ")
 				if owner == "" {
 					owner = e.ParentName
 				}
 				if owner != "" {
-					sub = strings.TrimSuffix("HQ agent · "+owner+" · "+sub, " · ")
+					sub = strings.TrimSuffix("Sub-agent · "+owner+" · "+sub, " · ")
 				} else {
-					sub = strings.TrimSuffix("HQ agent · "+sub, " · ")
+					sub = strings.TrimSuffix("Sub-agent · "+sub, " · ")
 				}
 			}
 		} else if e.ParentTaskID != "" {
@@ -9304,11 +9309,7 @@ func (m *Model) renderHeader(width int) string {
 		}
 	} else {
 		if inHQWorker {
-			if width >= 68 {
-				back = "Esc · HQ"
-			} else {
-				back = "Esc HQ"
-			}
+			back = "Esc main · → focus"
 		} else if inHQ {
 			back = "Ctrl+P catalog"
 		}
@@ -9350,12 +9351,7 @@ func (m *Model) renderHeader(width int) string {
 		}
 	} else {
 		left = " " + m.brandTitle()
-		if inHQ {
-			hqTag := styleDim.Render(" · ") + stylePromptCaret.Render("◈ HQ")
-			if lipgloss.Width(left)+lipgloss.Width(hqTag)+rightW+1 <= width {
-				left += hqTag
-			}
-		} else {
+		if !inHQ {
 			hint := styleDim.Render(" · ? shortcuts")
 			if width >= 72 && lipgloss.Width(left)+lipgloss.Width(hint)+rightW+1 <= width {
 				left += hint

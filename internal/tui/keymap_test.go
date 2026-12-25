@@ -214,28 +214,36 @@ func TestLogShowsRecentToastsNewestFirst(t *testing.T) {
 }
 
 func TestHQKeymapAndSlashOptions(t *testing.T) {
-	if !keymapHas(catalogKeymap(), "Q") {
-		t.Fatal("Catalog shortcuts should document Q")
-	}
-	for _, token := range []string{"Tab", "←", "Esc", "Alt+0", "Ctrl+P", "/hq", "new", "clear", "--fresh", "history", "restore"} {
-		if !keymapHas(chatKeymap(), token) {
-			t.Errorf("HQ shortcuts should document %q", token)
+	var catalogLabel, chatSection bool
+	for _, section := range catalogKeymap() {
+		for _, binding := range section.Binds {
+			catalogLabel = catalogLabel || (binding.Keys == "Q" && binding.Desc == "Enable/open Topics & sub-agents")
 		}
 	}
-	for _, command := range slashCommands {
-		if command.Name != "hq" {
-			continue
+	for _, section := range chatKeymap() {
+		chatSection = chatSection || section.Title == "TOPICS & SUB-AGENTS (floating box)"
+	}
+	if !catalogLabel || !chatSection {
+		t.Fatal("keymap should label the Catalog shortcut and the floating box")
+	}
+	for _, token := range []string{"Tab", "←", "Esc", "Alt+0", "Ctrl+P", "/hq", "/topics", "/agents", "new", "clear", "--fresh", "history", "restore"} {
+		if !keymapHas(chatKeymap(), token) {
+			t.Errorf("Topics & sub-agents shortcuts should document %q", token)
+		}
+	}
+	for _, name := range []string{"hq", "topics", "agents"} {
+		active, command, _, options := slashArgDropdownState("/" + name + " ")
+		if !active || !isBuiltinSlashCommand(name) || !strings.Contains(command.Desc, "Topics & sub-agents") {
+			t.Fatalf("/%s should offer the Topics & sub-agents commands", name)
 		}
 		values := make(map[string]bool)
-		for _, option := range command.Options {
+		for _, option := range options {
 			values[option.Value] = true
 		}
 		for _, want := range []string{"new", "clear", "clear --fresh", "history", "restore"} {
 			if !values[want] {
-				t.Errorf("/hq options should include %q", want)
+				t.Errorf("/%s options should include %q", name, want)
 			}
 		}
-		return
 	}
-	t.Fatal("/hq missing from slash commands")
 }

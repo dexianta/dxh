@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
@@ -172,12 +173,13 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 	}
 	m := newTestModel(mgr)
 	m.mode = modeChat
+	m.pixelArtOff = true
 	m.setActiveTask(root.ID)
 	f.m = m
 	return f
 }
 
-func TestHQWideSplitLayoutAndLiveWorkerStates(t *testing.T) {
+func TestHQWideFloatingBoxAndLiveWorkerStates(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 
@@ -191,19 +193,16 @@ func TestHQWideSplitLayoutAndLiveWorkerStates(t *testing.T) {
 		}
 	}
 
-	for _, sz := range [][2]int{{92, 24}, {120, 30}, {160, 40}} {
+	for _, sz := range [][2]int{{110, 26}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-		if !m.hqSplitActive() {
-			t.Fatalf("expected hqSplitActive() at %dx%d", sz[0], sz[1])
-		}
 		view := m.View()
 		assertLayoutFits(t, fmt.Sprintf("hq-wide-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
 
 		plain := stripANSI(view)
 		for _, want := range []string{
-			"HQ",
-			"project-hq",
-			"AGENTS (4)",
+			"◈ ",
+			"Notes (0)",
+			"SUB-AGENTS (4)",
 			"deploy-release",
 			"db-migrate",
 			"test-runner",
@@ -224,7 +223,7 @@ func TestHQWideSplitLayoutAndLiveWorkerStates(t *testing.T) {
 		if !strings.Contains(plain, "agy") {
 			t.Errorf("%dx%d: expected agy provider tag in HQ side list:\n%s", sz[0], sz[1], plain)
 		}
-		// HQ workers must not be duplicated into the bottom subagent dock while in wide split mode.
+		// HQ workers must not be duplicated into the bottom subagent dock while in the floating box.
 		if strings.Contains(plain, "subagents active") {
 			t.Errorf("%dx%d: HQ workers should not duplicate into bottom subagent dock:\n%s", sz[0], sz[1], plain)
 		}
@@ -254,7 +253,7 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("Alt+number should open the blocked agent, got activeTaskID=%s", m.activeTaskID)
 	}
 	workerView := stripANSI(m.View())
-	if !strings.Contains(workerView, "Esc · HQ") {
+	if !strings.Contains(workerView, "Esc main · → focus") {
 		t.Fatalf("worker view header should show easy return to HQ:\n%s", workerView)
 	}
 	if !strings.Contains(workerView, "Allow git push origin main?") {
@@ -275,18 +274,19 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 	// Clear HQ draft, press → to focus HQ side list, navigate & inspect, then Enter to open.
 	m.inputRunes, m.inputPos = nil, 0
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if !m.hqSideFocused || m.hqSideCursor != 0 {
-		t.Fatalf("→ on empty composer should focus HQ side list at HQ (0), got focused=%v cursor=%d", m.hqSideFocused, m.hqSideCursor)
+	_ = m.View()
+	if !m.hqSideFocused || m.hqSideCursor != 1 {
+		t.Fatalf("→ on empty composer should focus the first sub-agent, got focused=%v cursor=%d", m.hqSideFocused, m.hqSideCursor)
 	}
 
 	// Move down to the newest agent and verify the floating detail card renders.
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.hqSideCursor != 1 {
-		t.Fatalf("↓ in HQ side list should move to index 1, got %d", m.hqSideCursor)
+	if m.hqSideCursor != 2 {
+		t.Fatalf("↓ in HQ side list should move to the next sub-agent, got %d", m.hqSideCursor)
 	}
 	focusedView := stripANSI(m.View())
 	assertLayoutFits(t, "hq-side-focused", m.View(), 130, 34)
-	if !strings.Contains(focusedView, "╭─ ◈ AGENT") {
+	if !strings.Contains(focusedView, "╭─ ◈ SUB-AGENT") {
 		t.Fatalf("focused HQ side list should render a floating detail card:\n%s", focusedView)
 	}
 
@@ -333,18 +333,14 @@ func TestHQMouseInteraction(t *testing.T) {
 
 	// Find the hitbox for the running worker and click it.
 	var runHit *hqHitRow
-	var rootHit *hqHitRow
 	for i := range m.hqSideRows {
 		h := &m.hqSideRows[i]
 		if h.key == "agent:"+f.runningID {
 			runHit = h
 		}
-		if h.key == "hq:"+f.rootID {
-			rootHit = h
-		}
 	}
-	if runHit == nil || rootHit == nil {
-		t.Fatalf("expected hitboxes for HQ and running worker, got %+v", m.hqSideRows)
+	if runHit == nil {
+		t.Fatalf("expected a hitbox for the running sub-agent, got %+v", m.hqSideRows)
 	}
 
 	clickX := m.hqSideX + 2
@@ -353,75 +349,71 @@ func TestHQMouseInteraction(t *testing.T) {
 		t.Fatalf("clicking worker row should open %s, got %s", f.runningID, m.activeTaskID)
 	}
 
-	// Re-render and click HQ row to return.
-	_ = m.View()
-	m.Update(tea.MouseMsg{X: clickX, Y: rootHit.yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// The Main link should be the first body row once the sub-agent is open.
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "◈ Main · Esc return") {
+		t.Fatalf("missing Main link:\n%s", view)
+	}
+	m.Update(tea.MouseMsg{X: clickX, Y: m.hqSideTopY + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.activeTaskID != f.rootID {
 		t.Fatalf("clicking HQ row should return to %s, got %s", f.rootID, m.activeTaskID)
 	}
+	m.jumpToHQTask(f.runningID)
+	m.focusHQSide()
+	pressKey(m, "g")
+	view = stripANSI(m.View())
+	if !strings.Contains(view, "╭─ ◈ MAIN ·") {
+		t.Fatalf("focused Main link should open a detail card:\n%s", view)
+	}
+	pressKey(m, "esc")
+	if m.activeTaskID != f.rootID || m.hqSideFocused {
+		t.Fatal("Esc from the focused box should return to Main")
+	}
 }
 
-func TestHQNarrowFallbackLayoutAndDrawer(t *testing.T) {
+func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
-
-	for _, sz := range [][2]int{{60, 20}, {72, 22}, {80, 24}, {91, 24}} {
-		m.hqDrawerOpen = false
-		m.hqSideFocused = false
-		m.setActiveTask(f.rootID)
+	for _, sz := range [][2]int{{60, 20}, {76, 24}, {100, 32}, {109, 32}} {
+		m.blurHQSide()
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-		if m.hqSplitActive() {
-			t.Fatalf("expected narrow fallback (hqSplitActive=false) at %dx%d", sz[0], sz[1])
-		}
-
-		// Closed state: persistent top HQ status strip visible and fits cleanly.
 		view := m.View()
-		assertLayoutFits(t, fmt.Sprintf("hq-narrow-closed-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
-		plain := stripANSI(view)
-		if !strings.Contains(plain, "◈ HQ") {
-			t.Fatalf("%dx%d: narrow HQ view missing top HQ badge:\n%s", sz[0], sz[1], plain)
+		assertLayoutFits(t, "Collapsed sub-agents badge", view, sz[0], sz[1])
+		divider := strings.Split(stripANSI(view), "\n")[1]
+		for _, want := range []string{"◈ 4 sub-agents", "▲2", "· →"} {
+			if !strings.Contains(divider, want) {
+				t.Fatalf("%v: badge missing %q in %s", sz, want, divider)
+			}
 		}
-		if m.hqBadgeY != 1 || m.hqBadgeEndX < m.hqBadgeX {
-			t.Fatalf("%dx%d: expected clickable narrow HQ badge hitbox on row 1, got y=%d x=[%d..%d]", sz[0], sz[1], m.hqBadgeY, m.hqBadgeX, m.hqBadgeEndX)
+		if m.hqBadgeY != 1 || !m.onHQBadge(m.hqBadgeX, 1) || m.hqSideEndY >= m.hqSideTopY || len(m.hqSideRows) != 0 {
+			t.Fatalf("%v: collapsed badge should be the only panel hitbox", sz)
 		}
 
-		// Open drawer via → on empty composer; verify workers & blockers visible and layout fits.
 		m.Update(tea.KeyMsg{Type: tea.KeyRight})
-		if !m.hqDrawerOpen || !m.hqSideFocused {
-			t.Fatalf("%dx%d: → should open & focus narrow HQ drawer", sz[0], sz[1])
+		view = m.View()
+		assertLayoutFits(t, "Expanded sub-agents box", view, sz[0], sz[1])
+		if !m.hqSideFocused || m.hqBadgeY != -1 || !m.inHQSideRect(m.hqSideX, 2) {
+			t.Fatalf("%v: Right should open and focus the box", sz)
 		}
-		drawerView := m.View()
-		assertLayoutFits(t, fmt.Sprintf("hq-narrow-drawer-%dx%d", sz[0], sz[1]), drawerView, sz[0], sz[1])
-		drawerPlain := stripANSI(drawerView)
-		if !strings.Contains(drawerPlain, "▲") || !strings.Contains(drawerPlain, "HQ") {
-			t.Fatalf("%dx%d: narrow HQ drawer should list HQ and workers:\n%s", sz[0], sz[1], drawerPlain)
+		want := "◈ Sub-agents"
+		if sz[0] == 109 {
+			want = "◈ Topics/Sub-agents"
 		}
-
-		// Open the most recent agent.
-		newest := m.hqItems(f.rootID)[1].snap.Task.ID
-		m.Update(tea.KeyMsg{Type: tea.KeyDown})
-		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if m.activeTaskID != newest || m.hqDrawerOpen || m.hqSideFocused {
-			t.Fatalf("%dx%d: Enter in narrow drawer should open blocked worker and close drawer, got active=%s open=%v focus=%v", sz[0], sz[1], m.activeTaskID, m.hqDrawerOpen, m.hqSideFocused)
+		header := strings.Split(view, "\n")[m.hqTabY]
+		if label := stripANSI(ansi.Cut(header, m.hqTabStart[hqTabHQ], m.hqTabEnd[hqTabHQ]+1)); label != want {
+			t.Fatalf("%v: tab hitbox covers %q, want %q", sz, label, want)
 		}
-
-		// Narrow worker view fits and Esc returns to HQ.
-		wView := m.View()
-		assertLayoutFits(t, fmt.Sprintf("hq-narrow-worker-%dx%d", sz[0], sz[1]), wView, sz[0], sz[1])
-		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-		if m.activeTaskID != f.rootID {
-			t.Fatalf("%dx%d: Esc in narrow HQ worker should return to HQ, got %s", sz[0], sz[1], m.activeTaskID)
+		pressKey(m, "left")
+		pressKey(m, "tab")
+		if !m.hqNotesFocused() {
+			t.Fatalf("%v: Tab from the composer should open Notes", sz)
 		}
-
-		// Clicking the top HQ badge toggles the drawer open and closed.
+		pressKey(m, "tab")
+		pressKey(m, "left")
 		_ = m.View()
-		m.Update(tea.MouseMsg{X: m.hqBadgeX + 1, Y: m.hqBadgeY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-		if !m.hqDrawerOpen {
-			t.Fatalf("%dx%d: clicking narrow HQ badge should open drawer", sz[0], sz[1])
-		}
-		m.Update(tea.MouseMsg{X: m.hqBadgeX + 1, Y: m.hqBadgeY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-		if m.hqDrawerOpen {
-			t.Fatalf("%dx%d: clicking narrow HQ badge again should close drawer", sz[0], sz[1])
+		click(m, m.hqBadgeX+1, 1)
+		if !m.hqSideFocused {
+			t.Fatalf("%v: clicking the badge should open and focus the box", sz)
 		}
 	}
 }
@@ -498,7 +490,7 @@ func TestCatalogHQShortcut(t *testing.T) {
 		}
 	}
 	pressKey(m, "Q")
-	if m.mode != modeChat || m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || m.toast != "HQ enabled for this thread" {
+	if m.mode != modeChat || m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || m.toast != "Topics & sub-agents enabled" {
 		t.Fatal("Q should promote the selected managed thread in place")
 	}
 
@@ -526,7 +518,7 @@ func TestCatalogHQShortcut(t *testing.T) {
 	}
 }
 
-func TestHQSelectionVisibleInShortDrawer(t *testing.T) {
+func TestHQSelectionVisibleInShortBox(t *testing.T) {
 	m := &Model{hqSideFocused: true}
 	nodes := make([]hqSideNode, 25)
 	for i := range nodes {
@@ -536,42 +528,96 @@ func TestHQSelectionVisibleInShortDrawer(t *testing.T) {
 		nodes[i] = hqSideNode{kind: hqNodeAgent, session: it, key: hqSessionKey("task-00", it.snap.Task.ID)}
 	}
 	nodes[0].kind = hqNodeHQ
-	for budget := 2; budget <= 26; budget++ {
-		for i, node := range nodes {
+	nodes = append(nodes, hqSideNode{kind: hqNodeHistory, key: "history"})
+	for budget := 1; budget <= 26; budget++ {
+		for _, node := range nodes[1:] {
 			m.hqSelectionKey = node.key
-			lines, hits := m.renderHQListBody(nodes, "task-00", 40, budget, 0, "*", true)
+			m.syncHQCursor(nodes)
+			lines, hits := m.renderHQListBody(nodes, 24, 40, budget, 0, "*")
 			visible := map[string]bool{}
 			for _, hit := range hits {
 				if hit.yEnd >= len(lines) {
-					t.Fatalf("budget %d, hit outside drawer: %+v", budget, hit)
+					t.Fatalf("budget %d, hit outside box: %+v", budget, hit)
 				}
 				visible[hit.key] = true
 			}
-			if !visible["hq:task-00"] || !visible[m.hqSelectionKey] {
-				t.Errorf("budget %d, selected %d hidden: %+v", budget, i, hits)
-				break
+			if !visible[node.key] || visible[nodes[0].key] || len(lines) > budget {
+				t.Fatalf("budget %d, selected %s, rendered %d rows: %+v", budget, node.key, len(lines), hits)
 			}
 		}
 	}
 }
 
-func TestHQTwoPaneLayout(t *testing.T) {
+func TestHQFullWidthFloatingBoxLayout(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
-	for _, sz := range [][2]int{{76, 24}, {92, 24}, {100, 32}, {140, 36}, {180, 42}} {
+	for _, sz := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-		view := m.View()
-		assertLayoutFits(t, "HQ chat", view, sz[0], sz[1])
-		if len(strings.Split(view, "\n")) != sz[1] {
-			t.Fatal("HQ frame should fill the window height")
+		m.focusHQSide()
+		for _, tab := range []hqSideTab{hqTabHQ, hqTabNotes} {
+			m.selectHQTab(tab)
+			view := m.View()
+			assertLayoutFits(t, "Floating box with full-width chat", view, sz[0], sz[1])
+			lines := strings.Split(view, "\n")
+			if len(lines) != sz[1] || m.chatPaneWidth() != sz[0] ||
+				strings.Contains(view, "FOLDERS") || !strings.HasPrefix(stripANSI(lines[0]), " ❯ DXH") {
+				t.Fatalf("%v: expected full-width chat from the left edge:\n%s", sz, stripANSI(view))
+			}
+			boxW := min(44, max(32, sz[0]/3))
+			if m.hqSideTopY != 2 || m.hqTabY != 2 || m.hqSideX != sz[0]-boxW-1 ||
+				m.hqSideEndX != sz[0]-2 || m.hqSideEndY >= m.chatComposerTopY ||
+				m.hqSideEndY > m.chatProseEndY || m.hqSideEndY-m.hqSideTopY+1 > 20 {
+				t.Fatalf("%v: unexpected floating box bounds x=%d..%d y=%d..%d", sz, m.hqSideX, m.hqSideEndX, m.hqSideTopY, m.hqSideEndY)
+			}
+			if tab == hqTabNotes && m.hqSideEndY != 4 {
+				t.Fatalf("%v: empty Notes box should have one body row", sz)
+			}
+			for y, corners := range map[int]string{m.hqSideTopY: "╭╮", m.hqSideEndY: "╰╯"} {
+				border := stripANSI(ansi.Cut(lines[y], m.hqSideX, m.hqSideEndX+1))
+				if !strings.HasPrefix(border, string([]rune(corners)[0])+"─") || !strings.HasSuffix(border, string([]rune(corners)[1])) {
+					t.Fatalf("%v: rounded border must match the hitbox: %q", sz, border)
+				}
+			}
+			underBox := m.hqSideEndY + 1
+			if m.inHQSideRect(m.hqSideX+1, underBox) ||
+				strings.Contains(stripANSI(ansi.Cut(lines[underBox], m.hqSideX, m.hqSideEndX+1)), "│") {
+				t.Fatalf("%v: chat below box should have no panel border or hitbox", sz)
+			}
 		}
-		plain := stripANSI(view)
-		if strings.Contains(plain, "FOLDERS") || !strings.HasPrefix(strings.Split(plain, "\n")[0], " ❯ DXH") {
-			t.Fatalf("expected chat at the left edge with no folder rail:\n%s", plain)
+	}
+}
+
+func TestHQPixelSceneExtendsBelowFloatingBox(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.Update(tea.WindowSizeMsg{Width: 180, Height: 42})
+	m.tipsOff = false
+	_ = m.View()
+	if m.tipTopY != m.hqSideEndY+2 || m.tipX != m.hqSideX || m.tipEndY >= m.chatComposerTopY {
+		t.Fatal("tip should float below the unfocused box, above the composer")
+	}
+	m.tipsOff = true
+	snap, _ := m.mgr.Snapshot(f.rootID)
+	m.executeSlashCommand(snap, "pixel", "blackhole")
+	m.pix.Pos, m.pix.Vel = 300, 1.5
+	base := strings.Split(m.viewChat(), "\n")
+	view := m.View()
+	assertLayoutFits(t, "Pixel sky below sub-agents box", view, m.width, m.height)
+	lines := strings.Split(view, "\n")
+	slice := func(line string) string {
+		return stripANSI(ansi.Cut(line, m.hqSideX, m.hqSideEndX+1))
+	}
+	for y := m.hqSideTopY; y <= m.hqSideEndY; y++ {
+		if slice(base[y]) != slice(lines[y]) {
+			t.Fatalf("pixel sky changed box row %d: %q", y, slice(lines[y]))
 		}
-		if m.hqSplitActive() != (sz[0] >= 92) {
-			t.Fatalf("%dx%d: unexpected split state", sz[0], sz[1])
-		}
+	}
+	var sky bool
+	for _, line := range lines[m.hqSideEndY+1 : m.chatProseEndY] {
+		sky = sky || strings.ContainsFunc(slice(line), isBrailleRune)
+	}
+	if !sky || m.pixelStripEndX != m.width-warpHUDGapCols-1 || m.pixelStripTopY <= m.hqSideEndY {
+		t.Fatalf("expected sky and a right-aligned HUD below the box:\n%s", stripANSI(view))
 	}
 }
 
@@ -641,13 +687,13 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			m.blurHQSide()
 			m.hqSelectionKey = hqSessionKey(f.rootID, f.rootID)
 			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-			if !m.hqSplitActive() {
+			if m.width < hqBoxMinExpandedWidth {
 				m.Update(tea.KeyMsg{Type: tea.KeyRight})
 			}
 			view := m.View()
 			assertLayoutFits(t, "HQ topic pane", view, sz[0], sz[1])
 			plain := stripANSI(view)
-			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "▲1", "test-runner", "deploy-release"} {
+			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "▲1", "test-runner", "deploy-rele"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q:\n%s", want, plain)
 				}
@@ -658,16 +704,15 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			pressKey(m, "G")
 			view = m.View()
 			assertLayoutFits(t, "HQ history footer", view, sz[0], sz[1])
-			if !strings.Contains(stripANSI(view), "✓ 1 done topic · / history") || m.hqSelectionKey != "history" {
+			if !strings.Contains(stripANSI(view), "✓ 1 done · / history") || m.hqSelectionKey != "history" {
 				t.Fatalf("history footer inaccessible:\n%s", stripANSI(view))
 			}
 		})
 	}
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
-	pressKey(m, "down")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "AGENTS (1)", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (4)", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -689,9 +734,9 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	addHQTestTopic(t, m, f.cwd, "shipped", "Shipped", core.HQTopicDone)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	pressKey(m, "b")
+	_ = m.View()
 	if m.hqSelectionKey != "topic:release" {
-		t.Fatalf("b selected %q", m.hqSelectionKey)
+		t.Fatalf("focus selected %q instead of the first topic", m.hqSelectionKey)
 	}
 	for _, status := range []core.HQTopicStatus{core.HQTopicActive, core.HQTopicParked, core.HQTopicDone, core.HQTopicActive} {
 		pressKey(m, "s")
@@ -706,7 +751,6 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 		t.Fatalf("b expected blocked agent, selected %q", m.hqSelectionKey)
 	}
 	pressKey(m, "g")
-	pressKey(m, "j")
 	pressKey(m, "/")
 	if m.mode != modeHQHistory || string(m.hqSearch.query) != "release" {
 		t.Fatal("/ did not search the selected topic")
@@ -774,10 +818,11 @@ func TestHQDoneTopicWithSeparatelyLinkedSession(t *testing.T) {
 	m := f.m
 	addHQTestTopic(t, m, f.cwd, "review", "Reviewed", core.HQTopicDone, f.regularID)
 	nodes := m.hqSideNodes(f.rootID)
-	if len(nodes) < 3 || nodes[len(nodes)-2].key != "topic:review" || nodes[len(nodes)-1].key != "agent:"+f.regularID || nodes[len(nodes)-1].number != 0 {
+	topic, linked := nodes[len(nodes)-3], nodes[len(nodes)-2]
+	if topic.key != "topic:review" || linked.key != "agent:"+f.regularID || linked.number != 0 {
 		t.Fatalf("done topic with a live linked session should stay inline: %+v", nodes)
 	}
-	m.openHQSideNode(f.rootID, nodes[len(nodes)-2])
+	m.openHQSideNode(f.rootID, topic)
 	if m.activeTaskID != f.regularID || m.activeHQRootID() != f.rootID || m.hqRootID(f.regularID) != "" {
 		t.Fatal("opening a linked session should keep the HQ view")
 	}
@@ -819,6 +864,10 @@ func TestHQRightPaneHoverPeekAndCompactDensity(t *testing.T) {
 
 	for _, sz := range [][2]int{{100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		m.blurHQSide()
+		if m.width < hqBoxMinExpandedWidth {
+			m.focusHQSide()
+		}
 		baseView := m.View()
 		assertLayoutFits(t, fmt.Sprintf("hq-base-%dx%d", sz[0], sz[1]), baseView, sz[0], sz[1])
 		beforeRows := append([]hqHitRow(nil), m.hqSideRows...)
@@ -870,7 +919,7 @@ func TestHQRightPaneHoverPeekAndCompactDensity(t *testing.T) {
 		agentHoverView := m.View()
 		assertLayoutFits(t, fmt.Sprintf("hq-agent-hover-%dx%d", sz[0], sz[1]), agentHoverView, sz[0], sz[1])
 		plainAgent := stripANSI(agentHoverView)
-		for _, want := range []string{"◈ AGENT", "Click to open", "docs-polish"} {
+		for _, want := range []string{"◈ SUB-AGENT", "Click to open", "docs-polish"} {
 			if !strings.Contains(plainAgent, want) {
 				t.Errorf("%dx%d: agent hover peek card missing %q:\n%s", sz[0], sz[1], want, plainAgent)
 			}
@@ -933,11 +982,11 @@ func TestHQNotesTabActions(t *testing.T) {
 	pressKey(m, "down")
 	hqKey := m.hqSelectionKey
 	pressKey(m, "tab")
-	if view := frame(); m.hqSideTab != hqTabNotes || !strings.Contains(view, "Notes (2)") || strings.Contains(view, "AGENTS (4)") || strings.Contains(view, "An unrelated note") {
+	if view := frame(); m.hqSideTab != hqTabNotes || !strings.Contains(view, "Notes (2)") || strings.Contains(view, "SUB-AGENTS (4)") || strings.Contains(view, "An unrelated note") {
 		t.Fatalf("expected project notes in the right panel:\n%s", view)
 	}
 	clickItem(note.ID)
-	if view := frame(); !strings.Contains(view, "╭─ ✎ Note") || !strings.Contains(view, note.Note) {
+	if view := frame(); !strings.Contains(view, "╭─ ✎ Note") || hqTestDetailText(view, m.hqDetailRect) != note.Note {
 		t.Fatalf("focused note should have a detail card:\n%s", view)
 	}
 	clickTab(hqTabHQ)
@@ -946,7 +995,7 @@ func TestHQNotesTabActions(t *testing.T) {
 	}
 	clickTab(hqTabNotes)
 	noteCursor := m.hqNotesCursor
-	if view := frame(); !strings.Contains(view, note.Note) {
+	if view := frame(); hqTestDetailText(view, m.hqDetailRect) != note.Note {
 		t.Fatal("Notes selection did not survive tab switches")
 	}
 
@@ -991,10 +1040,11 @@ func TestHQNotesTabActions(t *testing.T) {
 	if _, ok := m.mgr.GetParked(note.ID); !ok || m.noteDelConfirmID != "" {
 		t.Fatal("n should cancel deletion")
 	}
-	pressKey(m, "d")
-	pressKey(m, "y")
+	pressKey(m, "x")
+	_ = frame()
+	click(m, m.noteDelYesXStart, m.noteDelYesY)
 	if _, ok := m.mgr.GetParked(note.ID); ok || !m.hqNotesFocused() {
-		t.Fatal("y should delete the selected note and preserve Notes focus")
+		t.Fatal("clicking y in the bottom border should delete the note and preserve Notes focus")
 	}
 
 	pressKey(m, "n")
@@ -1049,12 +1099,10 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 		if m.hqHoverKey != "note:"+hit.parkedID {
 			t.Fatal("Notes hover did not pick the row")
 		}
-		if m.hqSplitActive() {
-			hovered := stripANSI(m.View())
-			items := m.hqProjectNotes(f.cwd)
-			if !strings.Contains(hovered, "╭─ ✎ Note") || !strings.Contains(hovered, items[hit.idx].Title) || m.notesFloatRows[0] != hit {
-				t.Fatal("hovered note should take priority without moving the row")
-			}
+		hovered := stripANSI(m.View())
+		items := m.hqProjectNotes(f.cwd)
+		if !strings.Contains(hovered, "╭─ ✎ Note") || !strings.Contains(hovered, items[hit.idx].Title) || m.notesFloatRows[0] != hit {
+			t.Fatal("hovered note should take priority without moving the row")
 		}
 		pressKey(m, "tab")
 		_ = m.View()
@@ -1080,7 +1128,7 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 			t.Fatal("resize should clear hover")
 		}
 		m.Update(keyMsgFor("ctrl+\\"))
-		if m.hqSideFocused || m.hqDrawerOpen || m.hqSplitActive() {
+		if m.hqSideFocused || m.showSidebar {
 			t.Fatal("Ctrl+backslash should hide the active right panel")
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyRight})
@@ -1109,13 +1157,13 @@ func TestHQDetailWrapAndPanelHeight(t *testing.T) {
 		t.Fatal("missing test topic")
 	}
 	for _, width := range []int{24, 34, 56, 74} {
-		rows := renderHQSideInspect(topic, width, 15, "*")
+		rows := renderHQInlineDetail(hqNodeDetail(topic, "*"), width, 15)
 		assertLayoutFits(t, "Inline detail", strings.Join(rows, "\n"), width, 15)
 		text := strings.Join(strings.Fields(stripANSI(strings.Join(rows, " "))), " ")
 		if !strings.Contains(text, summary) || !strings.Contains(text, next) {
 			t.Fatalf("inline detail should wrap at word boundaries (%d): %s", width, text)
 		}
-		rows = renderHQSideInspect(topic, width, 4, "*")
+		rows = renderHQInlineDetail(hqNodeDetail(topic, "*"), width, 4)
 		if len(rows) != 4 || strings.TrimSpace(stripANSI(rows[3])) != "…" {
 			t.Fatalf("short inline detail should end with an ellipsis (%d): %v", width, rows)
 		}
@@ -1125,29 +1173,22 @@ func TestHQDetailWrapAndPanelHeight(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		m.blurHQSide()
 		m.hqSelectionKey = hqSessionKey(f.rootID, f.rootID)
+		if m.width < hqBoxMinExpandedWidth {
+			m.focusHQSide()
+		}
 		_ = m.View()
 		before := append([]hqHitRow(nil), m.hqSideRows...)
 		m.Update(tea.KeyMsg{Type: tea.KeyRight})
-		pressKey(m, "down")
+		pressKey(m, "g")
 		frame := m.View()
 		assertLayoutFits(t, "Focused wrapped detail", frame, sz[0], sz[1])
-		if len(strings.Split(frame, "\n")) != sz[1] {
-			t.Fatal("focused frame should fill the window")
-		}
-		if !m.hqSplitActive() {
-			continue
-		}
 		cardText := func(view string) string {
-			var card []string
-			for _, row := range strings.Split(view, "\n") {
-				line := stripANSI(clipANSIWidth(row, m.chatPaneWidth()))
-				if left := strings.LastIndex(line, "│"); left >= 0 {
-					if start := strings.LastIndex(line[:left], "│"); start >= 0 {
-						card = append(card, line[start+len("│"):left])
-					}
-				}
+			t.Helper()
+			rect := m.hqDetailRect
+			if rect.x1 != m.hqSideX-2 || rect.y0 < m.hqSideTopY || rect.y1 > m.chatProseEndY {
+				t.Fatalf("%v: detail card must fit to the left of the box: %+v", sz, rect)
 			}
-			return strings.Join(strings.Fields(strings.Join(card, " ")), " ")
+			return hqTestDetailText(view, rect)
 		}
 		if text := cardText(frame); !strings.Contains(text, summary) || !strings.Contains(text, next) {
 			t.Fatalf("%v: keyboard detail should wrap the complete text: %q", sz, text)
@@ -1173,16 +1214,36 @@ func TestHQDetailWrapAndPanelHeight(t *testing.T) {
 		}
 		m.jumpToHQTask(f.rootID)
 	}
-	snap, _ := m.mgr.SnapshotMeta(f.rootID)
+	// At 60 columns the detail wraps inside the same box for both keyboard and mouse.
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
 	m.focusHQSide()
-	for h := 1; h <= 42; h++ {
-		for _, tab := range []hqSideTab{hqTabHQ, hqTabNotes} {
-			m.selectHQTab(tab)
-			rows := m.renderHQSidePane(f.rootID, snap, nodes, nil, 32, h, 0, 0, "*", h%2 == 0)
-			if len(rows) != h {
-				t.Fatalf("tab %d, height %d: rendered %d rows", tab, h, len(rows))
-			}
-			assertLayoutFits(t, "Right panel height", strings.Join(rows, "\n"), 32, h)
+	pressKey(m, "g")
+	view := m.View()
+	assertLayoutFits(t, "Inline topic detail", view, m.width, m.height)
+	if m.hqDetailRect.x1 >= 0 || !strings.Contains(stripANSI(view), "The unified right panel") {
+		t.Fatalf("expected wrapped detail inside the box:\n%s", stripANSI(view))
+	}
+	for _, hit := range m.hqSideRows {
+		if hit.key == "agent:"+f.idleID {
+			m.Update(tea.MouseMsg{X: m.hqSideX + 2, Y: hit.yStart, Action: tea.MouseActionMotion})
+			break
 		}
 	}
+	view = m.View()
+	assertLayoutFits(t, "Inline sub-agent hover", view, m.width, m.height)
+	if !strings.Contains(stripANSI(view), "◈ SUB-AGENT ·") {
+		t.Fatalf("expected inline hover detail:\n%s", stripANSI(view))
+	}
+}
+
+func hqTestDetailText(view string, rect warpRect) string {
+	if rect.x0 <= 0 {
+		return ""
+	}
+	lines := strings.Split(view, "\n")
+	var card []string
+	for _, row := range lines[rect.y0+1 : rect.y1] {
+		card = append(card, stripANSI(ansi.Cut(row, rect.x0+1, rect.x1)))
+	}
+	return strings.Join(strings.Fields(strings.Join(card, " ")), " ")
 }

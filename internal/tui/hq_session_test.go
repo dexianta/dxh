@@ -220,7 +220,6 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	m.Update(managerUpdateMsg{Kind: "tasks"})
 	m.View()
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	pressKey(m, "down")
 	items := m.hqItems(root)
 	if len(items) != 3 || !m.hqSideFocused {
 		t.Fatal("expected to focus worker list")
@@ -298,12 +297,12 @@ func TestHQReopensLegacyRoot(t *testing.T) {
 		t.Fatal("retired root was indexed")
 	}
 	m.openHQ(cwd)
-	if m.activeTaskID != old.ID || m.hqTitle(old) != "HQ · "+filepath.Base(cwd) {
+	if m.activeTaskID != old.ID || m.hqTitle(old) != "Main · "+filepath.Base(cwd) {
 		t.Fatal("expected to reuse the preview HQ")
 	}
 	snap, _ := m.mgr.Snapshot(old.ID)
-	if !isBuiltinSlashCommand("hq") || isBuiltinSlashCommand("desk") {
-		t.Fatal("expected /hq as the only built-in HQ command")
+	if !isBuiltinSlashCommand("hq") || !isBuiltinSlashCommand("topics") || !isBuiltinSlashCommand("agents") || isBuiltinSlashCommand("desk") {
+		t.Fatal("expected /hq, /topics and /agents as built-in commands")
 	}
 	m.executeSlashCommand(snap, "hq", "history prior")
 	if len(m.hqSearch.hits) != 1 || m.hqSearch.hits[0].legacy == nil {
@@ -353,7 +352,7 @@ func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
 	m.jumpToHQTask(f.runningID)
 	worker, _ := m.mgr.Snapshot(f.runningID)
 	m.executeSlashCommand(worker, "hq", "clear --fresh")
-	if m.activeTaskID != f.runningID || m.toast != "Use /hq clear or /hq clear --fresh in HQ" {
+	if m.activeTaskID != f.runningID || m.toast != "Use /hq clear or /hq clear --fresh from Main" {
 		t.Fatalf("fresh clear allowed in a worker: %q", m.toast)
 	}
 	m.jumpToHQTask(f.rootID)
@@ -370,7 +369,7 @@ func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
 	if len(m.hqCleared) != 1 || m.hqCleared[f.regularID].IsZero() || m.hqSideScroll != 0 || m.hqSelectionKey != "hq:"+fresh {
 		t.Fatalf("unexpected view state %v, scroll %d, selection %s", m.hqCleared, m.hqSideScroll, m.hqSelectionKey)
 	}
-	if m.toast != "Fresh HQ ready · Topic index loaded · /hq history to search" {
+	if m.toast != "Fresh thread ready · Topic index loaded · /hq history to search" {
 		t.Fatalf("unexpected toast %q", m.toast)
 	}
 	if work, ok := m.mgr.Snapshot(f.runningID); !ok || work.Task.State != core.StateRunning || work.Task.ParentTaskID != fresh || m.hqRootID(f.runningID) != fresh {
@@ -428,7 +427,7 @@ func TestHQClearFreshReportsBackendError(t *testing.T) {
 		return s.Task.State == core.StateRunning
 	})
 	m.executeSlashCommand(snap, "hq", "clear --fresh")
-	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current HQ turn") {
+	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current turn") {
 		t.Fatalf("unexpected active task or error: %s %q", m.activeTaskID, m.toast)
 	}
 }
@@ -464,7 +463,7 @@ func TestHQThreadsShareTopicsAndKeepTheirOwnAgents(t *testing.T) {
 			case "topic:shared":
 				foundShared = true
 			case "topic:" + tc.otherTopic:
-				foundOther = node.topic.projectOnly && node.topic.linkLabel == "Other HQ" && node.topic.ownedCount == 0 && !node.blocked()
+				foundOther = node.topic.projectOnly && node.topic.linkLabel == "Other main thread" && node.topic.ownedCount == 0 && !node.blocked()
 			case "agent:" + tc.otherAgent:
 				t.Fatalf("another HQ's agent appeared under %s", tc.root)
 			}

@@ -37,7 +37,7 @@ type hqHistoryMatch struct {
 func (m *Model) clearHQ(root string) {
 	snap, ok := m.mgr.Snapshot(root)
 	if !ok {
-		m.setErrorToast("HQ unavailable")
+		m.setErrorToast("Main thread unavailable")
 		return
 	}
 	var workers []manager.TaskSnapshot
@@ -48,7 +48,7 @@ func (m *Model) clearHQ(root string) {
 	}
 	hidden, err := hq.Clear(m.mgr, snap, workers, m.hqCleared)
 	if err != nil {
-		m.setErrorToast(err.Error())
+		m.setErrorToast(hqErrorMessage(err))
 		return
 	}
 	if len(hidden) == 0 {
@@ -88,7 +88,7 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 	action, query, _ := strings.Cut(strings.TrimSpace(args), " ")
 	query = strings.TrimSpace(query)
 	if m.onRemoteHost() {
-		m.setErrorToast("Open HQ on a local project")
+		m.setErrorToast("Open Topics & sub-agents on a local project")
 		return nil
 	}
 	switch action {
@@ -100,25 +100,25 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 			if !m.promoteHQ(s.Task.ID) {
 				return nil
 			}
-			m.setToast("HQ enabled for this thread")
+			m.setToast("Topics & sub-agents enabled")
 		}
 		m.selectHQTab(hqTabHQ)
 		return nil
 	case "new":
 		id, err := m.mgr.CreateHQ(s.Task.Cwd, query)
 		if err != nil {
-			m.setErrorToast(err.Error())
+			m.setErrorToast(hqErrorMessage(err))
 			return nil
 		}
 		m.indexHQSessions(m.mgr.SortedSnapshots())
 		return m.jumpToHQTask(id)
 	}
 	if action == "clear" && (root == "" || root != s.Task.ID || (query != "" && query != "--fresh")) {
-		m.setToast("Use /hq clear or /hq clear --fresh in HQ")
+		m.setToast("Use /hq clear or /hq clear --fresh from Main")
 		return nil
 	}
 	if root == "" {
-		m.setToast("Open an HQ with /hq first")
+		m.setToast("Enable Topics & sub-agents with /hq first")
 		return nil
 	}
 	switch action {
@@ -131,7 +131,7 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 		}
 		newRootID, err := m.mgr.ClearHQFresh(root, m.hqCleared)
 		if err != nil {
-			m.setErrorToast(err.Error())
+			m.setErrorToast(hqErrorMessage(err))
 			return nil
 		}
 		m.forgetHQCleared(root)
@@ -142,16 +142,16 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 		m.hqRoots[newRootID] = newRootID
 		cmd := m.jumpToHQTask(newRootID)
 		m.resetHQViewport()
-		m.setToast("Fresh HQ ready · Topic index loaded · /hq history to search")
+		m.setToast("Fresh thread ready · Topic index loaded · /hq history to search")
 		return cmd
 	case "restore":
 		if query != "" || root != s.Task.ID {
-			m.setToast("Use /hq restore in HQ")
+			m.setToast("Use /hq restore from Main")
 			return nil
 		}
 		m.forgetHQCleared(root)
 		m.resetHQViewport()
-		m.setToast("HQ restored")
+		m.setToast("View restored")
 	default:
 		m.setToast("Use /hq new, /hq clear [--fresh], /hq history [text] or /hq restore")
 	}
@@ -161,7 +161,7 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 func (m *Model) openHQHistory(root, query string) {
 	snap, ok := m.mgr.SnapshotMeta(root)
 	if !ok {
-		m.setErrorToast("HQ unavailable")
+		m.setErrorToast("Main thread unavailable")
 		return
 	}
 	records, err := hq.History(m.mgr, root)
@@ -175,7 +175,7 @@ func (m *Model) openHQHistory(root, query string) {
 	m.toast = ""
 	m.prevMode, m.mode = modeChat, modeHQHistory
 	if err != nil {
-		m.setErrorToast("Could not load saved HQ summaries")
+		m.setErrorToast("Could not load saved summaries")
 	}
 }
 
@@ -371,7 +371,7 @@ func (m *Model) viewHQHistory() string {
 	}
 	width := max(1, m.width-4)
 	lines := []string{
-		"  " + styleBrand.Render(fmt.Sprintf("◈ HQ HISTORY (%d)", len(h.hits))),
+		"  " + styleBrand.Render(fmt.Sprintf("◈ TOPICS & HISTORY (%d)", len(h.hits))),
 		"  / " + truncateLeft(hqOneLine(string(h.query)), max(1, m.width-5)) + "_",
 		styleDivider.Render(strings.Repeat("─", m.width)),
 	}

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -29,7 +30,7 @@ func (m *Model) hqRootID(taskID string) string {
 
 func (m *Model) openHQ(cwd string) tea.Cmd {
 	if m.onRemoteHost() || isPeerCatalogFolder(cwd) {
-		m.setErrorToast("Open HQ on a local project")
+		m.setErrorToast("Open Topics & sub-agents on a local project")
 		return nil
 	}
 	if cwd == "" {
@@ -51,7 +52,7 @@ func (m *Model) openHQ(cwd string) tea.Cmd {
 	}
 	id, err := hq.Open(m.mgr, dir, m.mgr.InstalledHarnesses)
 	if err != nil {
-		m.setErrorToast(err.Error())
+		m.setErrorToast(hqErrorMessage(err))
 		return nil
 	}
 	m.indexHQSessions(m.mgr.SortedSnapshots())
@@ -64,7 +65,7 @@ func (m *Model) openHQ(cwd string) tea.Cmd {
 
 func (m *Model) promoteHQ(taskID string) bool {
 	if err := m.mgr.PromoteToHQ(taskID); err != nil {
-		m.setErrorToast(err.Error())
+		m.setErrorToast(hqErrorMessage(err))
 		return false
 	}
 	m.indexHQSessions(m.mgr.SortedSnapshots())
@@ -73,13 +74,13 @@ func (m *Model) promoteHQ(taskID string) bool {
 
 func (m *Model) openHQFromCatalog(flat []catalogEntry) tea.Cmd {
 	if m.browsingPeerHost() || isPeerCatalogFolder(m.catalogFolder) {
-		m.setToast("Choose This host to open a local HQ")
+		m.setToast("Choose This host to open a local main thread")
 		return nil
 	}
 	if m.catalogCursor >= 0 && m.catalogCursor < len(flat) {
 		sel := flat[m.catalogCursor]
 		if sel.RemoteTaskID != "" {
-			m.setToast("Select a local session to open HQ")
+			m.setToast("Select a local session to open Topics & sub-agents")
 			return nil
 		}
 		if root := m.hqRootID(sel.TaskID); root != "" {
@@ -90,7 +91,7 @@ func (m *Model) openHQFromCatalog(flat []catalogEntry) tea.Cmd {
 				return nil
 			}
 			cmd := m.jumpToHQTask(sel.TaskID)
-			m.setToast("HQ enabled for this thread")
+			m.setToast("Topics & sub-agents enabled")
 			return cmd
 		}
 		if !sel.isToggleRow() && sel.Cwd != "" {
@@ -115,7 +116,37 @@ func (m *Model) hqPrompt(s manager.TaskSnapshot, text string) string {
 	return text
 }
 
-func hqDisplayName(name, cwd string) string { return hq.DisplayName(name, cwd) }
+func hqDisplayName(name, cwd string) string {
+	name = hq.DisplayName(name, cwd)
+	if base := filepath.Base(cwd); name == "HQ · "+base {
+		return "Main · " + base
+	}
+	return name
+}
+
+// The shared backend still uses HQ in its errors. Translate the diagnostic
+// phrases here so the terminal uses the same labels throughout.
+var hqErrorLabels = strings.NewReplacer(
+	"already an agent under an HQ", "already a sub-agent under a main thread",
+	"open HQ first", "open Main first",
+	"install agy, codex or claude to use HQ", "install agy, codex or claude to use Topics & sub-agents",
+	"HQ folder", "Project folder",
+	"current HQ turn", "current turn",
+	"fresh HQ", "fresh thread",
+	"create HQ", "create main thread",
+	"replacement HQ", "replacement main thread",
+	" during HQ clear", " during clear",
+	"HQ changed", "Main thread changed",
+	"HQ ledger", "topic ledger",
+	"HQ history", "topic history",
+	"HQ topic", "topic",
+	"HQ entry", "topic entry",
+	"save HQ", "save Topics & sub-agents",
+)
+
+func hqErrorMessage(err error) string {
+	return hqErrorLabels.Replace(err.Error())
+}
 
 func (m *Model) hqTitle(task core.Task) string {
 	if task.ID != "" && m.hqRootID(task.ID) == task.ID {

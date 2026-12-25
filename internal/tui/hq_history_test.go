@@ -121,7 +121,7 @@ func TestHQHistoryFTSDetailsAndOpeningSessions(t *testing.T) {
 	view := m.View()
 	assertLayoutFits(t, "HQ history detail", view, m.width, m.height)
 	plain := stripANSI(view)
-	for _, want := range []string{"Canary release / release", "Summary: Canary at five percent", "Next: Compare metrics", "Open question: Who signs off?", "Decision: Keep a rollback branch", "branch: release-canary", "ops/config.yml", "Canary telemetry rollout verified", "Latency held steady"} {
+	for _, want := range []string{"◈ TOPICS & HISTORY (2)", "Canary release / release", "Summary: Canary at five percent", "Next: Compare metrics", "Open question: Who signs off?", "Decision: Keep a rollback branch", "branch: release-canary", "ops/config.yml", "Canary telemetry rollout verified", "Latency held steady"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("history missing %q:\n%s", want, plain)
 		}
@@ -164,15 +164,17 @@ func TestHQSlashPromotesAndCreatesSeparateLineage(t *testing.T) {
 	m.jumpToTask(f.regularID)
 	m.inputRunes, m.inputPos = []rune("/hq"), 3
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.toast != "HQ enabled for this thread" {
+	if m.activeTaskID != f.regularID || m.hqRootID(f.regularID) != f.regularID || !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.toast != "Topics & sub-agents enabled" {
 		t.Fatalf("/hq should promote in place and focus HQ, got %q", m.toast)
 	}
-	pressKey(m, "tab")
-	pressKey(m, "esc")
-	m.inputRunes, m.inputPos = []rune("/hq"), 3
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !m.hqSideFocused || m.hqSideTab != hqTabHQ {
-		t.Fatal("/hq in HQ should reveal the HQ tab")
+	for _, alias := range []string{"/topics", "/agents"} {
+		pressKey(m, "tab")
+		pressKey(m, "esc")
+		m.inputRunes, m.inputPos = []rune(alias), len(alias)
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if !m.hqSideFocused || m.hqSideTab != hqTabHQ || m.activeTaskID != f.regularID {
+			t.Fatalf("%s should reveal Topics/Sub-agents on the same thread", alias)
+		}
 	}
 
 	m.jumpToHQTask(f.runningID)
@@ -185,7 +187,7 @@ func TestHQSlashPromotesAndCreatesSeparateLineage(t *testing.T) {
 	m.jumpToHQTask(f.runningID)
 	delete(m.hqRoots, f.runningID)
 	m.executeSlashCommand(worker, "hq", "")
-	if m.activeTaskID != f.runningID || !m.toastErr || !strings.Contains(m.toast, "already an agent") {
+	if m.activeTaskID != f.runningID || !m.toastErr || !strings.Contains(m.toast, "already a sub-agent") {
 		t.Fatalf("promotion should report the existing parent HQ, got %q", m.toast)
 	}
 
@@ -199,14 +201,14 @@ func TestHQSlashPromotesAndCreatesSeparateLineage(t *testing.T) {
 	})
 	m.clearHQ(f.rootID)
 	root, _ := m.mgr.SnapshotMeta(f.rootID)
-	m.inputRunes = []rune("/hq new Follow-up HQ")
+	m.inputRunes = []rune("/topics new Follow-up HQ")
 	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	next, ok := m.mgr.SnapshotMeta(m.activeTaskID)
 	if !ok || next.Task.ID == f.rootID || next.Task.Name != "Follow-up HQ" || next.Task.Cwd != f.cwd || m.hqRootID(next.Task.ID) != next.Task.ID || m.hqRootID(f.rootID) != f.rootID {
 		t.Fatalf("/hq new should create a separate HQ in the same folder, got %+v (%q)", next.Task, m.toast)
 	}
-	m.executeSlashCommand(next, "hq", "history Lineage-specific")
+	m.executeSlashCommand(next, "agents", "history Lineage-specific")
 	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 0 {
 		t.Fatalf("another HQ's standalone history should stay in its lineage: %+v", m.hqSearch.hits)
 	}

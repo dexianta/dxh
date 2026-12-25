@@ -27,7 +27,7 @@ func (m *Model) hqProjectNotes(cwd string) []core.ParkedItem {
 	return notes
 }
 
-func (m *Model) renderHQNotesBody(items []core.ParkedItem, width, budget, x, y int, floating bool) []string {
+func (m *Model) renderHQNotesBody(items []core.ParkedItem, width, budget, x, y int) []string {
 	if budget < 1 {
 		return nil
 	}
@@ -36,19 +36,9 @@ func (m *Model) renderHQNotesBody(items []core.ParkedItem, width, budget, x, y i
 		return []string{" " + styleDim.Render("No notes or parked items")}
 	}
 	m.hqNotesCursor = min(m.hqNotesCursor, len(items)-1)
-	var inspect []string
-	if !floating && m.hqSideFocused && budget >= 6 {
-		inspect = renderHQInlineDetail(hqNoteDetail(items[m.hqNotesCursor]), width, min(10, budget/2))
-	}
-	listBudget := budget - len(inspect)
-	rows, hits, _ := renderFloatingNotesRows("", items, width, listBudget, y, x, m.hqSideFocused, m.hqNotesCursor, &m.hqNotesScroll)
+	rows, hits, _ := renderFloatingNotesRows("", items, width, budget, y, x, m.hqSideFocused, m.hqNotesCursor, &m.hqNotesScroll)
 	m.notesFloatRows = hits
-	if len(inspect) > 0 {
-		for len(rows) < listBudget {
-			rows = append(rows, "")
-		}
-	}
-	return append(rows, inspect...)
+	return rows
 }
 
 func (m *Model) updateHQNotesFocus(msg tea.KeyMsg, items []core.ParkedItem) (tea.Model, tea.Cmd) {
@@ -157,11 +147,7 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return true, m.returnToCatalog()
 	}
 	if m.onHQBadge(msg.X, msg.Y) {
-		if m.hqDrawerOpen {
-			m.blurHQSide()
-		} else {
-			m.focusHQSide()
-		}
+		m.focusHQSide()
 		return true, nil
 	}
 	if !inSide {
@@ -185,6 +171,9 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 	}
 
 	m.clearHover()
+	if m.inHQWorker() && msg.Y == m.hqSideTopY+1 {
+		return true, m.returnToHQ()
+	}
 	if m.hqSideTab == hqTabNotes {
 		m.focusHQSide()
 		for _, hit := range m.notesFloatRows {
@@ -222,9 +211,9 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 }
 
 func hqNoteDetail(item core.ParkedItem) hqDetail {
-	title, text, hint := "❖ Parked", item.Content, "↵ use · v view · d delete"
+	title, text, hint := "❖ Parked", item.Content, "↵ use · v view · x del"
 	if item.Kind == "note" {
-		title, text, hint = "✎ Note", item.Note, "↵ use · v view · e edit · d delete"
+		title, text, hint = "✎ Note", item.Note, "↵ use · v view · e edit · x del"
 	} else {
 		heading, rest, ok := strings.Cut(text, "\n")
 		if ok && strings.TrimPrefix(heading, "# ") == item.Title {
