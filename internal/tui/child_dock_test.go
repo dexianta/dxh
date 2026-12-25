@@ -275,7 +275,7 @@ func TestChatChildTaskDockCoexistenceWithNativeSubagents(t *testing.T) {
 	})
 
 	cwd := t.TempDir()
-	parent, err := mgr.CreateTask("coordinator", core.HarnessAgy, cwd)
+	parent, err := mgr.CreateTask("HQ", core.HarnessAgy, cwd)
 	if err != nil {
 		t.Fatalf("CreateTask parent: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestChatChildTaskDockCoexistenceWithNativeSubagents(t *testing.T) {
 	snap := manager.TaskSnapshot{
 		Task: core.Task{
 			ID:            parent.ID,
-			Name:          "coordinator",
+			Name:          "HQ",
 			Cwd:           cwd,
 			ActiveHarness: core.HarnessAgy,
 			State:         core.StateRunning,

@@ -166,7 +166,7 @@ type catalogEntry struct {
 	ParentName    string // the session that started it
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
 
-	// Set for an HQ-managed session (project coordinator or one of its delegated workers).
+	// Set for an HQ-managed session (HQ or one of its delegated workers).
 	HQRootID   string
 	IsHQRoot   bool
 	HQRootName string
@@ -280,17 +280,19 @@ type Model struct {
 
 	hqCleared             map[string]time.Time
 	hqSearch              hqSearch
-	hqSelectionID         string
-	hqRoots               map[string]string // task ID -> HQ coordinator ID
+	hqSelectionKey        string
+	hqVisitTaskID         string // a separately started session opened from HQ
+	hqVisitRootID         string
+	hqRoots               map[string]string // task ID -> HQ ID
 	hqSideFocused         bool              // true when keyboard focus is on the HQ right pane (metadata & agents)
-	hqSideCursor          int               // cursor index inside hqItems(rootID)
-	hqSideScroll          int               // scroll offset for HQ worker side list
+	hqSideCursor          int               // cursor index in the HQ side nodes
+	hqSideScroll          int               // scroll offset in the HQ side list
 	hqDrawerOpen          bool              // narrow-terminal fallback: toggleable HQ worker drawer
 	hqSideX               int               // left X of HQ side pane (split or narrow drawer)
 	hqSideEndX            int               // right X (inclusive); < hqSideX when hidden
 	hqSideTopY            int               // top Y row of HQ side pane
 	hqSideEndY            int               // bottom Y row (inclusive)
-	hqSideRows            []hqHitRow        // mouse hitboxes for HQ coordinator & worker rows
+	hqSideRows            []hqHitRow        // mouse hitboxes for HQ side nodes
 	hqBadgeX              int               // narrow-mode top-divider hitbox for opening HQ drawer
 	hqBadgeEndX           int
 	hqBadgeY              int
@@ -2661,7 +2663,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 		if ts.IsZero() {
 			ts = s.Task.UpdatedAt
 		}
-		title := m.coordinatorTitle(s.Task)
+		title := m.hqTitle(s.Task)
 		nativeTitle := ""
 		modelName := s.Task.Model
 		effortName := s.Task.Effort
@@ -2739,7 +2741,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 			e.ParentTaskID, e.ParentName, e.ParentRootCwd = s.Task.ParentTaskID, p.Name, p.RootCwd
 		}
 		if !remote && m.hqRootID(s.Task.ID) != "" {
-			// HQ coordinators and their delegated workers live in HQ mode rather than
+			// HQ sessions and their delegated workers live in HQ mode rather than
 			// mixing into Catalog's regular session list; Catalog surfaces HQ status
 			// via its top-bar ◈ HQ mode pill.
 			continue
@@ -3344,6 +3346,7 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.sidebarSection = sidebarSessions
 	m.hqSideFocused = false
 	m.hqDrawerOpen = false
+	m.hqVisitTaskID, m.hqVisitRootID = "", ""
 	m.closeHQFolders()
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
@@ -4364,14 +4367,12 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "alt+0" && m.inHQChat() {
-		return m, m.returnToHQCoordinator()
+		return m, m.returnToHQ()
 	}
 	if strings.HasPrefix(key, "alt+") && len(key) == 5 && key[4] >= '1' && key[4] <= '9' {
 		if m.inHQChat() {
-			idx := int(key[4] - '0')
-			items := m.hqItems(m.activeHQRootID())
-			if idx < len(items) {
-				return m, m.jumpToHQTask(items[idx].snap.Task.ID)
+			if node, ok := hqNumberedAgent(m.hqSideNodes(m.activeHQRootID()), int(key[4]-'0')); ok {
+				return m, m.jumpToHQTask(node.session.snap.Task.ID)
 			}
 			return m, nil
 		}
@@ -4577,7 +4578,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.inHQWorker() {
-			return m, m.returnToHQCoordinator()
+			return m, m.returnToHQ()
 		}
 		if m.inHQChat() {
 			m.focusHQFolders()
@@ -5019,7 +5020,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func isBuiltinSlashCommand(name string) bool {
-	if name == "desk" || name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" || name == "switch" {
+	if name == "catalog" || name == "parked" || name == "notes" || name == "draft" || name == "limits" || name == "quota" || name == "skill" || name == "themes" || name == "self-update" || name == "remote" || name == "server" || name == "parallel" || name == "side" || name == "permissions" || name == "perms" || name == "local" || name == "back" || name == "pull" || name == "switch" {
 		return true
 	}
 	for _, c := range slashCommands {
@@ -5094,7 +5095,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		m.setToast(fmt.Sprintf("⑂ Pulling %s from @%s…", m.activeTaskID, m.activeHost.Name))
 		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
-	case "hq", "desk":
+	case "hq":
 		return m, m.hqCommand(snap, args)
 	case "sessions", "catalog":
 		return m, m.returnToCatalog()
@@ -7607,7 +7608,7 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		}
 		if e.HQRootID != "" {
 			if e.IsHQRoot {
-				sub = strings.TrimSuffix("HQ coordinator · "+sub, " · ")
+				sub = strings.TrimSuffix("HQ · "+sub, " · ")
 			} else {
 				owner := strings.TrimPrefix(e.HQRootName, "HQ · ")
 				if owner == "" {
@@ -9316,9 +9317,9 @@ func (m *Model) renderHeader(width int) string {
 	} else {
 		if inHQWorker {
 			if width >= 68 {
-				back = "Esc · coordinator"
+				back = "Esc · HQ"
 			} else {
-				back = "← Esc coord"
+				back = "← Esc HQ"
 			}
 		} else if inHQ {
 			back = "Ctrl+P catalog"
@@ -10058,7 +10059,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	hSuffix := " " + hPill
 	hSuffixW := lipgloss.Width(hSuffix)
 	availLeft := width - rightW - 2 // at least 2-space breathing gap before right
-	name := strings.TrimSpace(m.coordinatorTitle(snap.Task))
+	name := strings.TrimSpace(m.hqTitle(snap.Task))
 	cwd := shortenPath(snap.Task.Cwd)
 	if !remote && snap.Task.ForkedFrom != nil {
 		if snap.Task.ForkedFrom.IsRemote() {

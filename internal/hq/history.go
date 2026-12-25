@@ -20,6 +20,8 @@ type Record struct {
 
 func recordPrefix(root string) string { return "hq.history." + root + "." }
 
+const historyPreviousPrefix = "hq.history.previous."
+
 type TopicStore interface {
 	AddHQEntry(core.HQTopicEntry) (core.HQTopicEntry, error)
 	ListHQTopics(projectRoot string) []core.HQTopic
@@ -143,11 +145,26 @@ func recordHQOutcomes(m TopicStore, root, rootID string, records []Record) error
 	return nil
 }
 
+func historyKeys(m Store, root string) []string {
+	var keys []string
+	seen := make(map[string]bool)
+	for root != "" && !seen[root] {
+		seen[root] = true
+		keys = append(keys, m.SettingKeysWithPrefix(recordPrefix(root))...)
+		keys = append(keys, m.SettingKeysWithPrefix("desk.history."+root+".")...)
+		root = m.Setting(historyPreviousPrefix + root)
+	}
+	return keys
+}
+
+func HasHistory(m Store, root string) bool {
+	return len(historyKeys(m, root)) > 0
+}
+
 func History(m Store, root string) ([]Record, error) {
 	var records []Record
 	seen := make(map[Record]bool)
-	keys := m.SettingKeysWithPrefix(recordPrefix(root))
-	keys = append(keys, m.SettingKeysWithPrefix("desk.history."+root+".")...)
+	keys := historyKeys(m, root)
 	for _, key := range keys {
 		var batch []Record
 		if err := json.Unmarshal([]byte(m.Setting(key)), &batch); err != nil {

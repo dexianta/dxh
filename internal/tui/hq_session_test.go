@@ -27,7 +27,7 @@ func TestHQSessionsAcrossWindows(t *testing.T) {
 	m.openHQ(cwd)
 	root := m.activeTaskID
 	if root == regular.ID || root == "" || m.mode != modeChat || m.hqRootID(root) != root || len(m.inputRunes) != 0 {
-		t.Fatal("expected a separate coordinator chat")
+		t.Fatal("expected a separate HQ chat")
 	}
 	if err := m.mgr.RenameTask(root, "Release"); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestHQSessionsAcrossWindows(t *testing.T) {
 	}
 	other.openHQ(cwd)
 	if other.activeTaskID != root || m.activeTaskID != regular.ID || len(other.mgr.SortedSnapshots()) != 4 {
-		t.Fatal("opening HQ should reuse the renamed coordinator without switching other windows")
+		t.Fatal("opening HQ should reuse the renamed HQ without switching other windows")
 	}
 	other.jumpToTask(worker.ID)
 	snap, _ := other.mgr.Snapshot(worker.ID)
@@ -71,6 +71,10 @@ func TestHQFirstPrompt(t *testing.T) {
 	if !ok || !s.IsEmpty() {
 		t.Fatal("opening HQ should not send anything")
 	}
+	addHQTestTopic(t, m, s.Task.Cwd, "deployment", "Deployment", core.HQTopicActive)
+	if prompt := m.hqPrompt(s, "plan the release"); !strings.Contains(prompt, "<HQ_TOPIC_INDEX>\nHQ Topic Index") || !strings.Contains(prompt, "deployment") {
+		t.Fatalf("TUI prefix missing Topic Index: %q", prompt)
+	}
 	prompts := make(chan string, 2)
 	m.testManager().SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(st *stubAdapter, text string) {
@@ -81,11 +85,11 @@ func TestHQFirstPrompt(t *testing.T) {
 	m.sendPromptText(s, "plan the release", nil)
 	select {
 	case p := <-prompts:
-		if !strings.Contains(p, "dxh spawn") || discover.CleanUserPrompt(p) != "plan the release" {
-			t.Fatalf("bad coordinator prompt: %q", p)
+		if !strings.Contains(p, "dxh spawn") || !strings.Contains(p, "<HQ_TOPIC_INDEX>") || discover.CleanUserPrompt(p) != "plan the release" {
+			t.Fatalf("bad HQ prompt: %q", p)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("no coordinator prompt")
+		t.Fatal("no HQ prompt")
 	}
 	worker, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: s.Task.ID, Name: "test worker", Harness: core.HarnessClaude})
 	if err != nil {
@@ -98,7 +102,7 @@ func TestHQFirstPrompt(t *testing.T) {
 	select {
 	case p := <-prompts:
 		if p != "check" {
-			t.Fatalf("worker got coordinator instructions: %q", p)
+			t.Fatalf("worker got HQ instructions: %q", p)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no worker prompt")
@@ -106,13 +110,13 @@ func TestHQFirstPrompt(t *testing.T) {
 	m.openCatalog()
 	m.openHQ(s.Task.Cwd)
 	if m.activeTaskID != s.Task.ID {
-		t.Fatal("wrong coordinator")
+		t.Fatal("wrong HQ")
 	}
 	if got, _ := m.mgr.SnapshotMeta(worker.ID); got.Task.State != core.StateRunning {
 		t.Fatalf("worker state %s after mode switch", got.Task.State)
 	}
 	if got, _ := m.mgr.SnapshotMeta(s.Task.ID); m.hqPrompt(got, "continue") != "continue" {
-		t.Fatal("repeated coordinator instructions")
+		t.Fatal("repeated HQ instructions")
 	}
 }
 
@@ -122,7 +126,7 @@ func TestHQMissingHarness(t *testing.T) {
 	cwd := t.TempDir()
 	m.openHQ(cwd)
 	if len(m.mgr.SortedSnapshots()) != 0 {
-		t.Fatal("missing harness must not create a coordinator")
+		t.Fatal("missing harness must not create a HQ")
 	}
 }
 
@@ -148,7 +152,7 @@ func TestHQLocalScopeAndHarness(t *testing.T) {
 	}
 	m.openHQ(cwd)
 	if m.activeTaskID == s.Task.ID || m.hqRootID(s.Task.ID) != "" {
-		t.Fatal("killed coordinator was reused")
+		t.Fatal("killed HQ was reused")
 	}
 }
 
@@ -192,7 +196,7 @@ func TestHQCatalogRoundTrip(t *testing.T) {
 	m.width = 128
 	pressKey(m, "esc")
 	if m.mode != modeChat || !m.hqFoldersFocused {
-		t.Fatal("Esc in HQ coordinator should focus HQ folders rather than leaving HQ mode")
+		t.Fatal("Esc in HQ should focus HQ folders rather than leaving HQ mode")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
@@ -245,7 +249,7 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	}
 	pressKey(m, "esc")
 	if m.activeTaskID != root || m.mode != modeChat {
-		t.Fatal("Esc from worker should open the coordinator")
+		t.Fatal("Esc from worker should open the HQ")
 	}
 	m.width = 40
 	if frame := stripANSI(m.View()); !strings.Contains(frame, "▲") {
@@ -270,33 +274,47 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 	}
 }
 
-func TestHQReopensDeskPreview(t *testing.T) {
+func TestHQReopensLegacyRoot(t *testing.T) {
 	m := newSearchTestModel(t)
 	cwd := t.TempDir()
 	old, err := m.mgr.CreateTask("Desk · "+filepath.Base(cwd), core.HarnessClaude, cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.mgr.SaveSetting("desk.root."+old.ID, "1"); err != nil {
+	if err := m.mgr.SaveSetting(core.LegacyHQRootPrefix+old.ID, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.mgr.SaveSetting("desk.history."+old.ID+".1", `[{"Name":"Release","Request":"prior work"}]`); err != nil {
 		t.Fatal(err)
 	}
+	m.indexHQSessions(m.mgr.SortedSnapshots())
+	if m.hqRootID(old.ID) != old.ID {
+		t.Fatal("legacy root was not indexed")
+	}
+	retired, err := m.mgr.CreateTask("Previous HQ", core.HarnessClaude, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{core.HQRootPrefix, core.LegacyHQRootPrefix, core.HQRetiredPrefix} {
+		if err := m.mgr.SaveSetting(prefix+retired.ID, "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.indexHQSessions(m.mgr.SortedSnapshots())
+	if m.hqRootID(retired.ID) != "" {
+		t.Fatal("retired root was indexed")
+	}
 	m.openHQ(cwd)
-	if m.activeTaskID != old.ID || m.coordinatorTitle(old) != "HQ · "+filepath.Base(cwd) {
-		t.Fatal("expected to reuse the preview coordinator")
+	if m.activeTaskID != old.ID || m.hqTitle(old) != "HQ · "+filepath.Base(cwd) {
+		t.Fatal("expected to reuse the preview HQ")
 	}
 	snap, _ := m.mgr.Snapshot(old.ID)
-	for _, cmd := range []string{"hq", "desk"} {
-		if !isBuiltinSlashCommand(cmd) {
-			t.Fatalf("/%s not recognized", cmd)
-		}
-		m.executeSlashCommand(snap, cmd, "history prior")
-		if len(m.hqSearch.matches()) != 1 {
-			t.Fatalf("/%s did not find saved history", cmd)
-		}
-		pressKey(m, "esc")
+	if !isBuiltinSlashCommand("hq") || isBuiltinSlashCommand("desk") {
+		t.Fatal("expected /hq as the only built-in HQ command")
+	}
+	m.executeSlashCommand(snap, "hq", "history prior")
+	if len(m.hqSearch.hits) != 1 || m.hqSearch.hits[0].legacy == nil {
+		t.Fatal("/hq did not find saved history")
 	}
 }
 
@@ -307,14 +325,14 @@ func TestHQWorktreesShareProjectRootHQ(t *testing.T) {
 	if err := os.MkdirAll(wtDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Opening HQ from a worktree creates one coordinator anchored at the project root.
+	// Opening HQ from a worktree creates one HQ anchored at the project root.
 	m.openHQ(wtDir)
 	first := m.activeTaskID
 	snap, ok := m.mgr.SnapshotMeta(first)
 	if !ok || snap.Task.Cwd != repoDir || snap.Task.Name != "HQ · dxh" {
 		t.Fatalf("expected HQ anchored at project root %s, got %+v", repoDir, snap.Task)
 	}
-	// Opening HQ from the main checkout reuses the exact same coordinator.
+	// Opening HQ from the main checkout reuses the exact same HQ.
 	m.openHQ(repoDir)
 	if m.activeTaskID != first {
 		t.Fatalf("expected repo checkout to reuse worktree HQ %s, got %s", first, m.activeTaskID)
@@ -323,5 +341,96 @@ func TestHQWorktreesShareProjectRootHQ(t *testing.T) {
 	folders := m.hqFolderItems(first)
 	if len(folders) != 1 || folders[0].cwd != repoDir {
 		t.Fatalf("expected 1 folder entry at %s, got %+v", repoDir, folders)
+	}
+}
+
+func TestHQClearFreshRollsOverAndPrefixesFirstTurn(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := NewModel(socketBackendForTest(f.m.mgr))
+	addHQTestTopic(t, m, f.cwd, "release", "Release rollout", core.HQTopicActive, f.runningID, f.idleID)
+	if err := m.mgr.SaveSetting("desk.history."+f.rootID+".1", `[{"Name":"HQ","Request":"prior legacy rollout"}]`); err != nil {
+		t.Fatal(err)
+	}
+
+	m.jumpToHQTask(f.runningID)
+	worker, _ := m.mgr.Snapshot(f.runningID)
+	m.executeSlashCommand(worker, "hq", "clear --fresh")
+	if m.activeTaskID != f.runningID || m.toast != "Use /hq clear or /hq clear --fresh in HQ" {
+		t.Fatalf("fresh clear allowed in a worker: %q", m.toast)
+	}
+	m.jumpToHQTask(f.rootID)
+	m.hqCleared = map[string]time.Time{f.rootID: time.Time{}, f.regularID: time.Now()}
+	m.hqSideScroll = 3
+	m.inputRunes = []rune("/hq clear --fresh")
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	fresh := m.activeTaskID
+	if fresh == f.rootID || fresh == "" || m.mode != modeChat || m.hqRootID(fresh) != fresh || m.hqRootID(f.rootID) != "" {
+		t.Fatalf("expected the new HQ to open and replace the old root: %s, %v, %q", fresh, m.hqRoots, m.toast)
+	}
+	if len(m.hqCleared) != 1 || m.hqCleared[f.regularID].IsZero() || m.hqSideScroll != 0 || m.hqSelectionKey != "hq:"+fresh {
+		t.Fatalf("unexpected view state %v, scroll %d, selection %s", m.hqCleared, m.hqSideScroll, m.hqSelectionKey)
+	}
+	if m.toast != "Fresh HQ ready · Topic index loaded · /hq history to search" {
+		t.Fatalf("unexpected toast %q", m.toast)
+	}
+	if work, ok := m.mgr.Snapshot(f.runningID); !ok || work.Task.State != core.StateRunning || work.Task.ParentTaskID != fresh || m.hqRootID(f.runningID) != fresh {
+		t.Fatalf("running worker was not migrated: %+v", work.Task)
+	}
+	for _, id := range []string{f.idleID, f.rootID} {
+		if archived, ok := f.mgr.ArchivedTaskSnapshot(id); !ok || !archived.Task.Archived {
+			t.Fatalf("expected archived task %s", id)
+		}
+	}
+	entries := m.mgr.ListHQEntries(f.cwd, "release", 10)
+	if len(entries) != 1 || entries[0].TaskID != f.idleID || entries[0].Kind != "worker" {
+		t.Fatalf("finished work missing from ledger: %+v", entries)
+	}
+	newRoot, ok := m.mgr.Snapshot(fresh)
+	if !ok || newRoot.Live || newRoot.NativeID != "" || len(newRoot.Timeline) > 0 {
+		t.Fatal("HQ should open with an empty transcript")
+	}
+
+	m.executeSlashCommand(newRoot, "hq", "history prior legacy")
+	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 1 || m.hqSearch.hits[0].legacy == nil {
+		t.Fatal("history from the previous HQ was lost")
+	}
+	pressKey(m, "esc")
+	prompts := make(chan string, 1)
+	f.mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(st *stubAdapter, text string) {
+			prompts <- text
+			st.events <- core.Event{Type: core.EventTurnDone}
+		}}, nil
+	})
+	if prompt := m.hqPrompt(newRoot, "Check the rollout"); !strings.Contains(prompt, "<HQ_TOPIC_INDEX>") {
+		t.Fatalf("TUI prefix missing for fresh HQ with running workers: %q", prompt)
+	}
+	m.sendPromptText(newRoot, "Check the rollout", nil)
+	select {
+	case prompt := <-prompts:
+		if strings.Count(prompt, "<HQ_TOPIC_INDEX>") != 1 || !strings.Contains(prompt, "HQ Topic Index") ||
+			!strings.Contains(prompt, "Release rollout") || !strings.Contains(prompt, "test-runner (running)") ||
+			discover.CleanUserPrompt(prompt) != "Check the rollout" {
+			t.Fatalf("bad fresh HQ prompt: %q", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no fresh HQ prompt")
+	}
+}
+
+func TestHQClearFreshReportsBackendError(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	if err := f.mgr.SendPrompt(f.rootID, "RUN_ME"); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitForTaskSnapshot(t, f.mgr, f.rootID, "HQ running", func(s manager.TaskSnapshot) bool {
+		return s.Task.State == core.StateRunning
+	})
+	m.executeSlashCommand(snap, "hq", "clear --fresh")
+	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current HQ turn") {
+		t.Fatalf("unexpected active task or error: %s %q", m.activeTaskID, m.toast)
 	}
 }

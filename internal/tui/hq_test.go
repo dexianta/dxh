@@ -20,7 +20,7 @@ type hqFixture struct {
 	mgr       *manager.Manager
 	m         *Model
 	cwd       string
-	coordID   string
+	rootID    string
 	blockedID string
 	runningID string
 	errorID   string
@@ -83,12 +83,12 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 	})
 
 	cwd := t.TempDir()
-	coord, err := mgr.CreateTask("project-hq", core.HarnessClaude, cwd)
+	root, err := mgr.CreateTask("project-hq", core.HarnessClaude, cwd)
 	if err != nil {
-		t.Fatalf("CreateTask coord: %v", err)
+		t.Fatalf("CreateTask root: %v", err)
 	}
 	blocked, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: coord.ID,
+		ParentTaskID: root.ID,
 		Name:         "deploy-release",
 		Harness:      core.HarnessCodex,
 		Cwd:          cwd,
@@ -100,7 +100,7 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 		t.Fatalf("SetPermissionMode blocked: %v", err)
 	}
 	running, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: coord.ID,
+		ParentTaskID: root.ID,
 		Name:         "test-runner",
 		Harness:      core.HarnessAgy,
 		Cwd:          cwd,
@@ -109,7 +109,7 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 		t.Fatalf("SpawnSession running: %v", err)
 	}
 	errored, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: coord.ID,
+		ParentTaskID: root.ID,
 		Name:         "db-migrate",
 		Harness:      core.HarnessClaude,
 		Cwd:          cwd,
@@ -118,7 +118,7 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 		t.Fatalf("SpawnSession errored: %v", err)
 	}
 	idle, err := mgr.SpawnSession(manager.SpawnRequest{
-		ParentTaskID: coord.ID,
+		ParentTaskID: root.ID,
 		Name:         "docs-polish",
 		Harness:      core.HarnessCodex,
 		Cwd:          cwd,
@@ -160,19 +160,19 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 	f := &hqFixture{
 		mgr:       mgr,
 		cwd:       cwd,
-		coordID:   coord.ID,
+		rootID:    root.ID,
 		blockedID: blocked.ID,
 		runningID: running.ID,
 		errorID:   errored.ID,
 		idleID:    idle.ID,
 		regularID: regular.ID,
 	}
-	if err := mgr.SaveSetting(hqRootPrefix+coord.ID, "1"); err != nil {
+	if err := mgr.SaveSetting(core.HQRootPrefix+root.ID, "1"); err != nil {
 		t.Fatal(err)
 	}
 	m := newTestModel(mgr)
 	m.mode = modeChat
-	m.setActiveTask(coord.ID)
+	m.setActiveTask(root.ID)
 	f.m = m
 	return f
 }
@@ -181,9 +181,9 @@ func TestHQWideSplitLayoutAndLiveWorkerStates(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 
-	items := m.hqItems(f.coordID)
-	if len(items) != 5 || items[0].snap.Task.ID != f.coordID {
-		t.Fatal("expected pinned coordinator and 4 agents")
+	items := m.hqItems(f.rootID)
+	if len(items) != 5 || items[0].snap.Task.ID != f.rootID {
+		t.Fatal("expected pinned HQ and 4 agents")
 	}
 	for i := 2; i < len(items); i++ {
 		if items[i].snap.LastMessageAt.After(items[i-1].snap.LastMessageAt) {
@@ -202,9 +202,8 @@ func TestHQWideSplitLayoutAndLiveWorkerStates(t *testing.T) {
 		plain := stripANSI(view)
 		for _, want := range []string{
 			"HQ",
-			"COORDINATOR",
 			"project-hq",
-			"HQ AGENTS (4)",
+			"AGENTS (4)",
 			"deploy-release",
 			"db-migrate",
 			"test-runner",
@@ -238,11 +237,11 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 130, Height: 34})
 	_ = m.View()
 
-	// Type a draft on the coordinator to verify it survives inspecting a worker and returning.
+	// Type a draft on the HQ to verify it survives inspecting a worker and returning.
 	m.inputRunes = []rune("follow up with release notes")
 	m.inputPos = len(m.inputRunes)
 	index := func(id string) string {
-		for i, it := range m.hqItems(f.coordID) {
+		for i, it := range m.hqItems(f.rootID) {
 			if it.snap.Task.ID == id {
 				return fmt.Sprint(i)
 			}
@@ -255,29 +254,29 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("Alt+number should open the blocked agent, got activeTaskID=%s", m.activeTaskID)
 	}
 	workerView := stripANSI(m.View())
-	if !strings.Contains(workerView, "Esc · coordinator") {
-		t.Fatalf("worker view header should show easy return to coordinator:\n%s", workerView)
+	if !strings.Contains(workerView, "Esc · HQ") {
+		t.Fatalf("worker view header should show easy return to HQ:\n%s", workerView)
 	}
 	if !strings.Contains(workerView, "Allow git push origin main?") {
 		t.Fatalf("opened blocked worker should show its pending permission prompt:\n%s", workerView)
 	}
 
-	// Alt+0 returns straight to coordinator even while typing in worker composer.
+	// Alt+0 returns straight to HQ even while typing in worker composer.
 	m.inputRunes = []rune("worker draft")
 	m.inputPos = len(m.inputRunes)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0"), Alt: true})
-	if m.activeTaskID != f.coordID {
-		t.Fatalf("Alt+0 should return to coordinator, got %s", m.activeTaskID)
+	if m.activeTaskID != f.rootID {
+		t.Fatalf("Alt+0 should return to HQ, got %s", m.activeTaskID)
 	}
 	if string(m.inputRunes) != "follow up with release notes" {
-		t.Fatalf("coordinator draft should be preserved, got %q", string(m.inputRunes))
+		t.Fatalf("HQ draft should be preserved, got %q", string(m.inputRunes))
 	}
 
-	// Clear coordinator draft, press → to focus HQ side list, navigate & inspect, then Enter to open.
+	// Clear HQ draft, press → to focus HQ side list, navigate & inspect, then Enter to open.
 	m.inputRunes, m.inputPos = nil, 0
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	if !m.hqSideFocused || m.hqSideCursor != 0 {
-		t.Fatalf("→ on empty composer should focus HQ side list at coordinator (0), got focused=%v cursor=%d", m.hqSideFocused, m.hqSideCursor)
+		t.Fatalf("→ on empty composer should focus HQ side list at HQ (0), got focused=%v cursor=%d", m.hqSideFocused, m.hqSideCursor)
 	}
 
 	// Move down to the newest agent and verify inline inspect preview renders.
@@ -287,13 +286,13 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 	}
 	focusedView := stripANSI(m.View())
 	assertLayoutFits(t, "hq-side-focused", m.View(), 130, 34)
-	if !strings.Contains(focusedView, "INSPECT · HQ AGENT") {
+	if !strings.Contains(focusedView, "INSPECT · AGENT") {
 		t.Fatalf("focused HQ side list should render inline inspect preview:\n%s", focusedView)
 	}
 
 	// b should find a blocker even if recent messages moved it down.
 	m.Update(key('b'))
-	target := m.hqItems(f.coordID)[m.hqSideCursor]
+	target := m.hqItems(f.rootID)[m.hqSideCursor]
 	if !target.blocked() {
 		t.Fatal("b missed blockers")
 	}
@@ -302,10 +301,10 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatal("Enter should open selected agent")
 	}
 
-	// Esc on empty worker composer returns directly to coordinator (not Catalog!).
+	// Esc on empty worker composer returns directly to HQ (not Catalog!).
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.mode != modeChat || m.activeTaskID != f.coordID {
-		t.Fatalf("Esc from HQ worker should return to coordinator, got mode=%v active=%s", m.mode, m.activeTaskID)
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatalf("Esc from HQ worker should return to HQ, got mode=%v active=%s", m.mode, m.activeTaskID)
 	}
 
 	// Open a worker via → + number quick-jump, then return via ← on empty composer.
@@ -315,11 +314,11 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("number should open the running agent (%s), got %s", f.runningID, m.activeTaskID)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
-	if m.mode != modeChat || m.activeTaskID != f.coordID {
-		t.Fatalf("← on empty composer in HQ worker should return to coordinator, got mode=%v active=%s", m.mode, m.activeTaskID)
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatalf("← on empty composer in HQ worker should return to HQ, got mode=%v active=%s", m.mode, m.activeTaskID)
 	}
 
-	// Ctrl+P from a worker jumps directly to Catalog; Esc from coordinator also returns to Catalog.
+	// Ctrl+P from a worker jumps directly to Catalog; Esc from HQ also returns to Catalog.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(index(f.blockedID)), Alt: true})
 	if m.activeTaskID != f.blockedID {
 		t.Fatalf("expected worker active before Ctrl+P")
@@ -329,12 +328,12 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 		t.Fatalf("Ctrl+P from HQ worker should return to Catalog, got mode=%v", m.mode)
 	}
 
-	// Return to coordinator and verify Esc stays in HQ mode (focusing Left Folders),
+	// Return to HQ and verify Esc stays in HQ mode (focusing Left Folders),
 	// while Ctrl+P switches explicitly back to Catalog.
-	m.jumpToHQTask(f.coordID)
+	m.jumpToHQTask(f.rootID)
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.mode != modeChat || !m.hqFoldersFocused {
-		t.Fatalf("Esc from HQ coordinator should focus HQ folders (stay in HQ mode), got mode=%v foldersFocused=%v", m.mode, m.hqFoldersFocused)
+		t.Fatalf("Esc from HQ should focus HQ folders (stay in HQ mode), got mode=%v foldersFocused=%v", m.mode, m.hqFoldersFocused)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.hqFoldersFocused || m.mode != modeChat {
@@ -342,7 +341,7 @@ func TestHQKeyboardNavigationInspectOpenAndEasyReturn(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if m.mode != modeCatalog {
-		t.Fatalf("Ctrl+P from HQ coordinator should switch to Catalog, got mode=%v", m.mode)
+		t.Fatalf("Ctrl+P from HQ should switch to Catalog, got mode=%v", m.mode)
 	}
 }
 
@@ -354,18 +353,18 @@ func TestHQMouseInteraction(t *testing.T) {
 
 	// Find the hitbox for the running worker and click it.
 	var runHit *hqHitRow
-	var coordHit *hqHitRow
+	var rootHit *hqHitRow
 	for i := range m.hqSideRows {
 		h := &m.hqSideRows[i]
-		if h.taskID == f.runningID {
+		if h.key == "agent:"+f.runningID {
 			runHit = h
 		}
-		if h.taskID == f.coordID {
-			coordHit = h
+		if h.key == "hq:"+f.rootID {
+			rootHit = h
 		}
 	}
-	if runHit == nil || coordHit == nil {
-		t.Fatalf("expected hitboxes for coordinator and running worker, got %+v", m.hqSideRows)
+	if runHit == nil || rootHit == nil {
+		t.Fatalf("expected hitboxes for HQ and running worker, got %+v", m.hqSideRows)
 	}
 
 	clickX := m.hqSideX + 2
@@ -374,11 +373,11 @@ func TestHQMouseInteraction(t *testing.T) {
 		t.Fatalf("clicking worker row should open %s, got %s", f.runningID, m.activeTaskID)
 	}
 
-	// Re-render and click coordinator row to return.
+	// Re-render and click HQ row to return.
 	_ = m.View()
-	m.Update(tea.MouseMsg{X: clickX, Y: coordHit.yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.activeTaskID != f.coordID {
-		t.Fatalf("clicking coordinator row should return to %s, got %s", f.coordID, m.activeTaskID)
+	m.Update(tea.MouseMsg{X: clickX, Y: rootHit.yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.activeTaskID != f.rootID {
+		t.Fatalf("clicking HQ row should return to %s, got %s", f.rootID, m.activeTaskID)
 	}
 }
 
@@ -389,7 +388,7 @@ func TestHQNarrowFallbackLayoutAndDrawer(t *testing.T) {
 	for _, sz := range [][2]int{{60, 20}, {72, 22}, {80, 24}, {91, 24}} {
 		m.hqDrawerOpen = false
 		m.hqSideFocused = false
-		m.setActiveTask(f.coordID)
+		m.setActiveTask(f.rootID)
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		if m.hqSplitActive() {
 			t.Fatalf("expected narrow fallback (hqSplitActive=false) at %dx%d", sz[0], sz[1])
@@ -414,24 +413,24 @@ func TestHQNarrowFallbackLayoutAndDrawer(t *testing.T) {
 		drawerView := m.View()
 		assertLayoutFits(t, fmt.Sprintf("hq-narrow-drawer-%dx%d", sz[0], sz[1]), drawerView, sz[0], sz[1])
 		drawerPlain := stripANSI(drawerView)
-		if !strings.Contains(drawerPlain, "▲") || !strings.Contains(drawerPlain, "COORDINATOR") {
-			t.Fatalf("%dx%d: narrow HQ drawer should list coordinator and workers:\n%s", sz[0], sz[1], drawerPlain)
+		if !strings.Contains(drawerPlain, "▲") || !strings.Contains(drawerPlain, "HQ") {
+			t.Fatalf("%dx%d: narrow HQ drawer should list HQ and workers:\n%s", sz[0], sz[1], drawerPlain)
 		}
 
 		// Open the most recent agent.
-		newest := m.hqItems(f.coordID)[1].snap.Task.ID
+		newest := m.hqItems(f.rootID)[1].snap.Task.ID
 		m.Update(tea.KeyMsg{Type: tea.KeyDown})
 		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		if m.activeTaskID != newest || m.hqDrawerOpen || m.hqSideFocused {
 			t.Fatalf("%dx%d: Enter in narrow drawer should open blocked worker and close drawer, got active=%s open=%v focus=%v", sz[0], sz[1], m.activeTaskID, m.hqDrawerOpen, m.hqSideFocused)
 		}
 
-		// Narrow worker view fits and Esc returns to coordinator.
+		// Narrow worker view fits and Esc returns to HQ.
 		wView := m.View()
 		assertLayoutFits(t, fmt.Sprintf("hq-narrow-worker-%dx%d", sz[0], sz[1]), wView, sz[0], sz[1])
 		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-		if m.activeTaskID != f.coordID {
-			t.Fatalf("%dx%d: Esc in narrow HQ worker should return to coordinator, got %s", sz[0], sz[1], m.activeTaskID)
+		if m.activeTaskID != f.rootID {
+			t.Fatalf("%dx%d: Esc in narrow HQ worker should return to HQ, got %s", sz[0], sz[1], m.activeTaskID)
 		}
 
 		// Clicking the top HQ badge toggles the drawer open and closed.
@@ -454,7 +453,7 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 	m.catalogGroupIdx = 0 // default inbox
 
 	// Catalog stays focused on regular sessions & ordinary sub-agents, hiding HQ
-	// coordinators and HQ workers from the session list while surfacing HQ status
+	// HQ sessions and HQ workers from the session list while surfacing HQ status
 	// in the top-bar ◈ HQ switcher pill.
 	if _, err := m.mgr.SpawnSession(manager.SpawnRequest{ParentTaskID: f.regularID, Name: "ordinary-agent", Harness: core.HarnessClaude}); err != nil {
 		t.Fatal(err)
@@ -480,8 +479,8 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 		if !strings.Contains(plain, "◈ HQ") || !strings.Contains(plain, "▲2") {
 			t.Fatalf("%dx%d: Catalog header missing ◈ HQ mode pill with blocked count (▲2):\n%s", sz[0], sz[1], plain)
 		}
-		if strings.Contains(plain, "HQ agent ·") || strings.Contains(plain, "HQ coordinator") {
-			t.Fatalf("%dx%d: Catalog rows should not leak HQ coordinators/agents:\n%s", sz[0], sz[1], plain)
+		if strings.Contains(plain, "HQ agent ·") {
+			t.Fatalf("%dx%d: Catalog rows should not leak HQ sessions/agents:\n%s", sz[0], sz[1], plain)
 		}
 	}
 
@@ -492,8 +491,8 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 		t.Fatalf("expected clickable top-bar ◈ HQ pill hitbox, got [%d..%d]", m.catalogHQPillX, m.catalogHQPillEndX)
 	}
 	m.Update(tea.MouseMsg{X: m.catalogHQPillX + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.mode != modeChat || m.activeTaskID != f.coordID {
-		t.Fatalf("clicking top-bar ◈ HQ pill should open HQ coordinator %s, got mode=%v active=%s", f.coordID, m.mode, m.activeTaskID)
+	if m.mode != modeChat || m.activeTaskID != f.rootID {
+		t.Fatalf("clicking top-bar ◈ HQ pill should open HQ %s, got mode=%v active=%s", f.rootID, m.mode, m.activeTaskID)
 	}
 
 	// Clicking "Ctrl+P catalog" in HQ mode switches cleanly back to Catalog.
@@ -507,7 +506,7 @@ func TestCatalogHQGroupingAndVisibleAttention(t *testing.T) {
 	}
 
 	// Legacy Catalog behavior returns when a task is no longer marked as HQ.
-	if err := m.mgr.SaveSetting(hqRootPrefix+f.coordID, ""); err != nil {
+	if err := m.mgr.SaveSetting(core.HQRootPrefix+f.rootID, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, legacyGroups, _ := m.buildCatalog()
@@ -585,24 +584,26 @@ func TestCatalogHQShortcutCallsOpenHQForSelectedProject(t *testing.T) {
 
 func TestHQSelectionVisibleInShortDrawer(t *testing.T) {
 	m := &Model{hqSideFocused: true}
-	items := make([]hqSessionItem, 25)
-	for i := range items {
-		items[i].snap.Task.ID = fmt.Sprintf("task-%02d", i)
-		items[i].title = items[i].snap.Task.ID
-		items[i].isCoordinator = i == 0
+	nodes := make([]hqSideNode, 25)
+	for i := range nodes {
+		it := &hqSessionItem{}
+		it.snap.Task.ID = fmt.Sprintf("task-%02d", i)
+		it.title = it.snap.Task.ID
+		nodes[i] = hqSideNode{kind: hqNodeAgent, session: it, key: hqSessionKey("task-00", it.snap.Task.ID)}
 	}
+	nodes[0].kind = hqNodeHQ
 	for budget := 2; budget <= 26; budget++ {
-		for i := range items {
-			m.hqSelectionID = items[i].snap.Task.ID
-			lines, hits := m.renderHQListBody(items, "task-00", 40, budget, 0, "*", true)
+		for i, node := range nodes {
+			m.hqSelectionKey = node.key
+			lines, hits := m.renderHQListBody(nodes, "task-00", 40, budget, 0, "*")
 			visible := map[string]bool{}
 			for _, hit := range hits {
 				if hit.yEnd >= len(lines) {
 					t.Fatalf("budget %d, hit outside drawer: %+v", budget, hit)
 				}
-				visible[hit.taskID] = true
+				visible[hit.key] = true
 			}
-			if !visible["task-00"] || !visible[m.hqSelectionID] {
+			if !visible["hq:task-00"] || !visible[m.hqSelectionKey] {
 				t.Errorf("budget %d, selected %d hidden: %+v", budget, i, hits)
 				break
 			}
@@ -631,7 +632,7 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 	m.gitCache = map[string]gitStatusInfo{
 		f.cwd: {Branch: "feat/hq-3pane", Dirty: true},
 	}
-	if _, err := f.mgr.SaveNote(f.coordID, "Release checklist note"); err != nil {
+	if _, err := f.mgr.SaveNote(f.rootID, "Release checklist note"); err != nil {
 		t.Fatalf("SaveNote: %v", err)
 	}
 
@@ -649,7 +650,7 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 		plain := stripANSI(view)
 
 		// Verify Left folders header, Right lightweight metadata (git branch + notes), and agents.
-		for _, want := range []string{"FOLDERS", "feat/hq-3pane*", "1 note", "COORDINATOR", "HQ AGENTS (4)"} {
+		for _, want := range []string{"FOLDERS", "feat/hq-3pane*", "1 note", "HQ", "AGENTS (4)"} {
 			if !strings.Contains(plain, want) {
 				t.Errorf("%dx%d: 3-pane HQ view missing %q:\n%s", sz[0], sz[1], want, plain)
 			}
@@ -671,7 +672,7 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 	}
 
 	// Verify pinned folder ranks first and active folder rolls up its 2 blockers.
-	folders := m.hqFolderItems(f.coordID)
+	folders := m.hqFolderItems(f.rootID)
 	if len(folders) != 3 {
 		t.Fatalf("expected 3 local folders in HQ list, got %d: %+v", len(folders), folders)
 	}
@@ -688,12 +689,12 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 		t.Fatalf("expected active folder with rolled-up blocked=2 workers=4, got %+v", activeFolder)
 	}
 
-	// 2. Keyboard navigation: ← on empty coordinator composer focuses Left Folders, Enter switches HQ.
+	// 2. Keyboard navigation: ← on empty HQ composer focuses Left Folders, Enter switches HQ.
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
 	_ = m.View()
 	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 	if !m.hqFoldersFocused {
-		t.Fatal("← on empty coordinator composer should focus HQ folders pane")
+		t.Fatal("← on empty HQ composer should focus HQ folders pane")
 	}
 	targetIdx := -1
 	for i, it := range folders {
@@ -712,8 +713,8 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 		t.Fatal("Enter in HQ folders pane should unfocus back to chat")
 	}
 	secondRoot := m.activeTaskID
-	if secondRoot == "" || secondRoot == f.coordID || m.hqRootID(secondRoot) != secondRoot {
-		t.Fatalf("expected new HQ coordinator for secondDir, got %s", secondRoot)
+	if secondRoot == "" || secondRoot == f.rootID || m.hqRootID(secondRoot) != secondRoot {
+		t.Fatalf("expected new HQ for secondDir, got %s", secondRoot)
 	}
 	if snap, ok := f.mgr.SnapshotMeta(secondRoot); !ok || snap.Task.Cwd != secondDir {
 		t.Fatalf("expected secondDir HQ cwd=%s, got %+v", secondDir, snap.Task.Cwd)
@@ -732,8 +733,8 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 		t.Fatalf("missing mouse hitbox for %s in %+v", f.cwd, m.hqFoldersRows)
 	}
 	m.Update(tea.MouseMsg{X: m.hqFoldersX + 2, Y: origHit.yStart, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	if m.activeTaskID != f.coordID {
-		t.Fatalf("clicking original folder in left pane should reopen %s, got %s", f.coordID, m.activeTaskID)
+	if m.activeTaskID != f.rootID {
+		t.Fatalf("clicking original folder in left pane should reopen %s, got %s", f.rootID, m.activeTaskID)
 	}
 
 	// 4. Medium (100x26) & narrow (76x22) show folder drawer on ← and fit cleanly.
@@ -784,7 +785,7 @@ func TestHQFolderPinKeepsSelection(t *testing.T) {
 		if _, pinned := f.mgr.PinnedFolders()[target]; pinned != wantPin {
 			t.Fatalf("pin state = %v, want %v", pinned, wantPin)
 		}
-		if m.hqFoldersSelectionCwd != target || m.hqFoldersCursor != wantIndex || m.activeTaskID != f.coordID {
+		if m.hqFoldersSelectionCwd != target || m.hqFoldersCursor != wantIndex || m.activeTaskID != f.rootID {
 			t.Fatalf("selection = %q at %d, want %q at %d in original HQ", m.hqFoldersSelectionCwd, m.hqFoldersCursor, target, wantIndex)
 		}
 	}
@@ -849,8 +850,8 @@ func TestHQFolderArchiveRestoreAndOpen(t *testing.T) {
 	}
 
 	m.Update(key('-'))
-	folders := m.hqFolderItems(f.coordID)
-	if len(folders) != 2 || m.hqFoldersSelectionCwd != next || m.hqFoldersCursor != 0 || !m.hqFoldersFocused || m.activeTaskID != f.coordID {
+	folders := m.hqFolderItems(f.rootID)
+	if len(folders) != 2 || m.hqFoldersSelectionCwd != next || m.hqFoldersCursor != 0 || !m.hqFoldersFocused || m.activeTaskID != f.rootID {
 		t.Fatalf("archiving should hide the folder and select the next row, got folders=%+v selection=%q", folders, m.hqFoldersSelectionCwd)
 	}
 	if _, ok := f.mgr.ArchivedFolders()[target]; !ok {
@@ -858,7 +859,7 @@ func TestHQFolderArchiveRestoreAndOpen(t *testing.T) {
 	}
 
 	m.Update(key('a'))
-	folders = m.hqFolderItems(f.coordID)
+	folders = m.hqFolderItems(f.rootID)
 	if !m.hqFoldersShowArchived || len(folders) != 4 || folders[0].cwd != next || folders[1].cwd != f.cwd ||
 		folders[2].cwd != target || !folders[2].archived || !folders[2].pinned ||
 		folders[3].cwd != archivedOnly || !folders[3].archived {
@@ -900,12 +901,12 @@ func TestHQFolderArchiveActive(t *testing.T) {
 		f := newHQTestFixture(t)
 		m := f.m
 		next, other := t.TempDir(), t.TempDir()
-		stale := filepath.Join(t.TempDir(), "stale-coordinator")
+		stale := filepath.Join(t.TempDir(), "stale-HQ")
 		task, err := f.mgr.CreateTask("missing project HQ", core.HarnessCodex, stale)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.mgr.SaveSetting(hqRootPrefix+task.ID, "1"); err != nil {
+		if err := f.mgr.SaveSetting(core.HQRootPrefix+task.ID, "1"); err != nil {
 			t.Fatal(err)
 		}
 		m.indexHQSessions(f.mgr.SortedSnapshots())
@@ -932,7 +933,7 @@ func TestHQFolderArchiveActive(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: 70, Height: 24})
 		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 		m.Update(key('-'))
-		if m.activeTaskID != f.coordID || !m.hqFoldersFocused || len(m.hqFolderItems(f.coordID)) != 0 {
+		if m.activeTaskID != f.rootID || !m.hqFoldersFocused || len(m.hqFolderItems(f.rootID)) != 0 {
 			t.Fatal("archiving the last HQ folder should stay in HQ with an empty rail")
 		}
 		if view := stripANSI(m.View()); !strings.Contains(view, "a then H to restore") {
@@ -943,11 +944,11 @@ func TestHQFolderArchiveActive(t *testing.T) {
 			t.Fatalf("showing archived folders should select the current HQ, got %q", m.hqFoldersSelectionCwd)
 		}
 		m.Update(key('H'))
-		if _, ok := f.mgr.ArchivedFolders()[f.cwd]; ok || m.activeTaskID != f.coordID {
+		if _, ok := f.mgr.ArchivedFolders()[f.cwd]; ok || m.activeTaskID != f.rootID {
 			t.Fatal("H should restore the current HQ without switching")
 		}
 		m.Update(key('-'))
-		if folders := m.hqFolderItems(f.coordID); len(folders) != 1 || !folders[0].archived || m.activeTaskID != f.coordID {
+		if folders := m.hqFolderItems(f.rootID); len(folders) != 1 || !folders[0].archived || m.activeTaskID != f.rootID {
 			t.Fatalf("archiving while archived rows are shown should keep the active HQ and its row, got %+v", folders)
 		}
 	})
@@ -980,7 +981,7 @@ func TestHQFolderCreateAndOpen(t *testing.T) {
 			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("cancelled"), Paste: true})
 			m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 			if m.hqFolderNewMode || len(m.hqFolderNewBuf) != 0 || !m.hqFoldersFocused ||
-				m.hqFoldersDrawerOpen != (tc.width < hqFoldersSplitMinWidth) || m.activeTaskID != f.coordID {
+				m.hqFoldersDrawerOpen != (tc.width < hqFoldersSplitMinWidth) || m.activeTaskID != f.rootID {
 				t.Fatal("Esc should discard input and return focus to the folder rail or drawer")
 			}
 			if _, err := os.Stat(filepath.Join(scope, "cancelled")); !os.IsNotExist(err) {
@@ -1025,7 +1026,7 @@ func TestHQFolderCreateChecksScopeAndPath(t *testing.T) {
 		m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.path), Paste: true})
 		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if !m.hqFolderNewMode || m.activeTaskID != f.coordID || !m.toastErr || !strings.Contains(m.toast, tc.message) {
+		if !m.hqFolderNewMode || m.activeTaskID != f.rootID || !m.toastErr || !strings.Contains(m.toast, tc.message) {
 			t.Fatalf("%q: expected editable prompt and error %q, got %q", tc.path, tc.message, m.toast)
 		}
 	}
@@ -1039,7 +1040,7 @@ func TestHQFolderCreateChecksScopeAndPath(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(f.cwd), Paste: true})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.activeTaskID != f.coordID || m.hqFolderNewMode || m.hqFoldersFocused {
+	if m.activeTaskID != f.rootID || m.hqFolderNewMode || m.hqFoldersFocused {
 		t.Fatal("entering an existing folder should open its existing HQ")
 	}
 }
@@ -1086,5 +1087,216 @@ func TestHQFolderActionsFitRailAndDrawer(t *testing.T) {
 		if !keymapHas(chatKeymap(), shortcut) {
 			t.Errorf("HQ keymap is missing %q", shortcut)
 		}
+	}
+}
+
+func addHQTestTopic(t *testing.T, m *Model, project, slug, title string, status core.HQTopicStatus, agents ...string) core.HQTopic {
+	t.Helper()
+	topic, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: project, Slug: slug, Title: &title, Status: &status, LinkTaskIDs: agents,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return topic
+}
+
+func TestHQTopicQuickStatus(t *testing.T) {
+	blocked := &hqSessionItem{snap: manager.TaskSnapshot{Task: core.Task{State: core.StateError}}, summary: "Agent error"}
+	working := &hqSessionItem{working: true, summary: "Running tests"}
+	unread := &hqSessionItem{unread: true, summary: "Reported result"}
+	tests := []struct {
+		name    string
+		topic   core.HQTopic
+		agents  []*hqSessionItem
+		state   hqTopicState
+		summary string
+	}{
+		{"blocker before summary", core.HQTopic{Status: core.HQTopicBlocked, Summary: "Old update", OpenQuestions: []string{"Who can approve?"}}, []*hqSessionItem{working}, "blocked", "Who can approve?"},
+		{"agent blocker before working", core.HQTopic{Status: core.HQTopicActive}, []*hqSessionItem{working, unread, blocked}, "blocked", "Agent error"},
+		{"working with summary", core.HQTopic{Status: core.HQTopicParked, Summary: "Halfway through"}, []*hqSessionItem{unread, working}, "working", "Halfway through"},
+		{"working activity", core.HQTopic{Status: core.HQTopicActive}, []*hqSessionItem{working}, "working", "Running tests"},
+		{"unread with next step", core.HQTopic{Status: core.HQTopicDone, NextStep: "Review result"}, []*hqSessionItem{unread}, "unread", "Next: Review result"},
+		{"parked with decision", core.HQTopic{Status: core.HQTopicParked, Decisions: []string{"Old", "Use staging"}}, nil, "parked", "Use staging"},
+		{"done with ref", core.HQTopic{Status: core.HQTopicDone, Refs: []string{"main"}}, nil, "done", "main"},
+		{"no metadata", core.HQTopic{Status: core.HQTopicActive}, nil, "active", "Active · no summary yet"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			it := buildHQTopicItem(tc.topic, tc.agents)
+			if it.state != tc.state || it.summary != tc.summary {
+				t.Fatalf("got %s, %q, want %s, %q", it.state, it.summary, tc.state, tc.summary)
+			}
+		})
+	}
+}
+
+func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	release := addHQTestTopic(t, m, f.cwd, "release", "Release rollout", core.HQTopicBlocked, f.blockedID, f.runningID)
+	plan := addHQTestTopic(t, m, f.cwd, "plan", "Planning", core.HQTopicParked)
+	addHQTestTopic(t, m, f.cwd, "shipped", "Shipped release", core.HQTopicDone)
+	addHQTestTopic(t, m, f.cwd, "verified", "Verified docs", core.HQTopicDone, f.idleID)
+	summary, next, planNext := "Canary is ready", "Run canary", "Read agreed scope"
+	for _, patch := range []core.HQTopicPatch{
+		{ProjectRoot: f.cwd, Slug: release.Slug, Summary: &summary, NextStep: &next, AddQuestions: []string{"Who can approve?"}, AddDecisions: []string{"Keep old config", "Use staging", "Limit to 5%"}, AddRefs: []string{"branch: release"}},
+		{ProjectRoot: f.cwd, Slug: plan.Slug, NextStep: &planNext},
+	} {
+		if _, err := m.mgr.UpsertHQTopic(patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.mgr.AddHQEntry(core.HQTopicEntry{ProjectRoot: f.cwd, TopicSlug: release.Slug, Kind: "note", Summary: "Release checklist"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sz := range [][2]int{{140, 40}, {100, 32}, {76, 24}} {
+		t.Run(fmt.Sprintf("%dx%d", sz[0], sz[1]), func(t *testing.T) {
+			m.hqSideFocused, m.hqDrawerOpen = false, false
+			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			if !m.hqSplitActive() {
+				m.Update(tea.KeyMsg{Type: tea.KeyRight})
+			}
+			view := m.View()
+			assertLayoutFits(t, "HQ topic pane", view, sz[0], sz[1])
+			plain := stripANSI(view)
+			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "▲1", "test-runner", "deploy-release"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("missing %q:\n%s", want, plain)
+				}
+			}
+			if !m.hqSideFocused {
+				m.Update(tea.KeyMsg{Type: tea.KeyRight})
+			}
+			pressKey(m, "G")
+			view = m.View()
+			assertLayoutFits(t, "HQ history footer", view, sz[0], sz[1])
+			if !strings.Contains(stripANSI(view), "✓ 1 done topic · / history") || m.hqSelectionKey != "history" {
+				t.Fatalf("history footer inaccessible:\n%s", stripANSI(view))
+			}
+		})
+	}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	pressKey(m, "g")
+	pressKey(m, "down")
+	plain := stripANSI(m.View())
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "GENERAL AGENTS", "db-migrate", "Verified docs", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "Shipped release") || strings.Contains(plain, "Keep old config") {
+		t.Fatal("expected done topic in footer and two most recent decisions in inspect")
+	}
+	nodes := m.hqSideNodes(f.rootID)
+	if len(nodes) < 4 || nodes[0].kind != hqNodeHQ || nodes[1].key != "topic:release" || nodes[2].topic != nodes[1].topic || nodes[3].topic != nodes[1].topic {
+		t.Fatalf("nested nodes must follow their topic: %+v", nodes)
+	}
+}
+
+func TestHQTopicNavigationAndMouse(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicBlocked, f.blockedID, f.runningID)
+	addHQTestTopic(t, m, f.cwd, "empty", "Empty topic", core.HQTopicParked)
+	addHQTestTopic(t, m, f.cwd, "shipped", "Shipped", core.HQTopicDone)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	pressKey(m, "b")
+	if m.hqSelectionKey != "topic:release" {
+		t.Fatalf("b selected %q", m.hqSelectionKey)
+	}
+	for _, status := range []core.HQTopicStatus{core.HQTopicActive, core.HQTopicParked, core.HQTopicDone, core.HQTopicActive} {
+		pressKey(m, "s")
+		_ = m.View()
+		topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release")
+		if !ok || topic.Status != status || m.hqSelectionKey != "topic:release" || !strings.Contains(m.toast, string(status)) {
+			t.Fatalf("status cycle to %s failed: %+v, %q, %q", status, topic, m.hqSelectionKey, m.toast)
+		}
+	}
+	pressKey(m, "b")
+	if m.hqSelectionKey != "agent:"+f.blockedID {
+		t.Fatalf("b expected blocked agent, selected %q", m.hqSelectionKey)
+	}
+	pressKey(m, "g")
+	pressKey(m, "j")
+	pressKey(m, "/")
+	if m.mode != modeHQHistory || string(m.hqSearch.query) != "release" {
+		t.Fatal("/ did not search the selected topic")
+	}
+	pressKey(m, "esc")
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	agents := m.hqSideNodes(f.rootID)
+	for _, node := range agents {
+		if node.kind == hqNodeAgent && node.session.snap.Task.ID == f.runningID {
+			pressKey(m, fmt.Sprint(node.number))
+			break
+		}
+	}
+	if m.activeTaskID != f.runningID {
+		t.Fatal("number did not open the nested agent")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	pressKey(m, "0")
+	if m.activeTaskID != f.rootID {
+		t.Fatal("0 did not open HQ")
+	}
+
+	click := func(key string, secondLine bool) {
+		t.Helper()
+		_ = m.View()
+		for _, hit := range m.hqSideRows {
+			if hit.key == key {
+				y := hit.yStart
+				if secondLine {
+					y = hit.yEnd
+				}
+				m.Update(tea.MouseMsg{X: m.hqSideX + 2, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+				return
+			}
+		}
+		t.Fatalf("no hitbox for %s", key)
+	}
+	click("topic:release", true)
+	if !m.hqSideFocused || m.hqSelectionKey != "topic:release" || m.activeTaskID != f.rootID {
+		t.Fatal("first click did not focus the topic")
+	}
+	click("topic:release", false)
+	if m.activeTaskID != f.blockedID {
+		t.Fatal("second click did not open the most urgent linked agent")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	pressKey(m, "c")
+	if m.activeTaskID != f.rootID {
+		t.Fatal("c did not open HQ")
+	}
+	click("topic:empty", false)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeHQHistory || string(m.hqSearch.query) != "empty" {
+		t.Fatal("Enter on a topic without an agent did not open its history")
+	}
+	pressKey(m, "esc")
+	click("history", false)
+	if m.mode != modeHQHistory || len(m.hqSearch.query) != 0 {
+		t.Fatal("clicking the footer did not open history")
+	}
+}
+
+func TestHQDoneTopicWithSeparatelyLinkedSession(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	addHQTestTopic(t, m, f.cwd, "review", "Reviewed", core.HQTopicDone, f.regularID)
+	nodes := m.hqSideNodes(f.rootID)
+	if len(nodes) < 3 || nodes[1].key != "topic:review" || nodes[2].key != "agent:"+f.regularID {
+		t.Fatalf("done topic with a live linked session should stay inline: %+v", nodes)
+	}
+	m.openHQSideNode(f.rootID, nodes[1])
+	if m.activeTaskID != f.regularID || m.activeHQRootID() != f.rootID || m.hqRootID(f.regularID) != "" {
+		t.Fatal("opening a linked session should keep the HQ view")
+	}
+	pressKey(m, "esc")
+	if m.activeTaskID != f.rootID {
+		t.Fatal("Esc from a linked session should return to HQ")
 	}
 }

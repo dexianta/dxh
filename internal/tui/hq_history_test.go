@@ -14,19 +14,19 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 	m.width, m.height = 120, 28
-	if err := m.mgr.SendPrompt(f.coordID, "Explain the deployment checklist"); err != nil {
+	if err := m.mgr.SendPrompt(f.rootID, "Explain the deployment checklist"); err != nil {
 		t.Fatal(err)
 	}
-	waitForTaskSnapshot(t, f.mgr, f.coordID, "reply", func(s manager.TaskSnapshot) bool { return s.Task.State == core.StateIdle && s.LastAssistant != "" })
-	snap, _ := m.mgr.Snapshot(f.coordID)
+	waitForTaskSnapshot(t, f.mgr, f.rootID, "reply", func(s manager.TaskSnapshot) bool { return s.Task.State == core.StateIdle && s.LastAssistant != "" })
+	snap, _ := m.mgr.Snapshot(f.rootID)
 	if view := stripANSI(m.View()); !strings.Contains(view, "deployment checklist") {
 		t.Fatal("missing initial chat")
 	}
 	m.executeSlashCommand(snap, "clear", "")
-	if m.activeTaskID != f.coordID || len(m.hqItems(f.coordID)) != 4 {
-		t.Fatalf("expected same coordinator, two blockers and one active agent, got %d sessions (%s)", len(m.hqItems(f.coordID)), m.toast)
+	if m.activeTaskID != f.rootID || len(m.hqItems(f.rootID)) != 4 {
+		t.Fatalf("expected same HQ, two blockers and one active agent, got %d sessions (%s)", len(m.hqItems(f.rootID)), m.toast)
 	}
-	for _, item := range m.hqItems(f.coordID) {
+	for _, item := range m.hqItems(f.rootID) {
 		if item.snap.Task.ID == f.idleID {
 			t.Fatal("completed agent remains visible")
 		}
@@ -34,15 +34,15 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 	if view := stripANSI(m.View()); strings.Contains(view, "deployment checklist") || strings.Contains(view, "docs-polish") {
 		t.Fatalf("clear left old work visible:\n%s", view)
 	}
-	if s, _ := m.mgr.Snapshot(f.coordID); len(s.Timeline) != len(snap.Timeline) {
+	if s, _ := m.mgr.Snapshot(f.rootID); len(s.Timeline) != len(snap.Timeline) {
 		t.Fatal("clear changed transcript")
 	}
 	if s, _ := m.mgr.Snapshot(f.blockedID); s.PendingInput == nil {
 		t.Fatal("lost approval")
 	}
 	m.executeSlashCommand(snap, "hq", "history CHECKLIST")
-	if m.mode != modeHQHistory || len(m.hqSearch.matches()) != 1 {
-		t.Fatal("expected one matching coordinator turn")
+	if m.mode != modeHQHistory || len(m.hqSearch.hits) != 1 {
+		t.Fatal("expected one matching HQ turn")
 	}
 	if view := stripANSI(m.View()); !strings.Contains(view, "Completed worker pass.") {
 		t.Fatalf("missing summary: %s", view)
@@ -59,7 +59,7 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 	other := windowOn(testLocal(m))
 	other.openHQ(f.cwd)
 	other.executeSlashCommand(snap, "hq", "history docs-polish")
-	if hits := other.hqSearch.matches(); len(hits) != 1 || hits[0].ID != f.idleID {
+	if hits := other.hqSearch.hits; len(hits) != 1 || hits[0].entry == nil || hits[0].entry.TaskID != f.idleID {
 		t.Fatal("missing agent history in another window")
 	}
 	other.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -71,8 +71,8 @@ func TestHQClearSearchAndRestore(t *testing.T) {
 func TestHQClearedAgentReturnsOnNewMessage(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
-	m.clearHQ(f.coordID)
-	if len(m.hqItems(f.coordID)) != 4 {
+	m.clearHQ(f.rootID)
+	if len(m.hqItems(f.rootID)) != 4 {
 		t.Fatal(m.toast)
 	}
 	if err := m.mgr.SendPrompt(f.idleID, "Check another file"); err != nil {
@@ -82,7 +82,78 @@ func TestHQClearedAgentReturnsOnNewMessage(t *testing.T) {
 		return s.LastUser == "Check another file" && s.Task.State == core.StateIdle
 	})
 	waitFor(t, "new activity first", func() bool {
-		items := m.hqItems(f.coordID)
+		items := m.hqItems(f.rootID)
 		return len(items) == 5 && items[1].snap.Task.ID == f.idleID
 	})
+}
+
+func TestHQHistoryFTSDetailsAndOpeningSessions(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	release := addHQTestTopic(t, m, f.cwd, "release", "Canary release", core.HQTopicActive, f.runningID, f.idleID)
+	summary, next := "Canary at five percent", "Compare metrics"
+	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: f.cwd, Slug: release.Slug, Summary: &summary, NextStep: &next,
+		AddQuestions: []string{"Who signs off?"}, AddDecisions: []string{"Keep a rollback branch"},
+		AddRefs: []string{"branch: release-canary", "ops/config.yml"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addEntry := func(entry core.HQTopicEntry) {
+		t.Helper()
+		entry.ProjectRoot = f.cwd
+		if _, err := m.mgr.AddHQEntry(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addEntry(core.HQTopicEntry{TopicSlug: release.Slug, Kind: "note", TaskID: f.runningID, Summary: "Canary telemetry rollout verified", Details: "Latency held steady"})
+	addEntry(core.HQTopicEntry{TopicSlug: release.Slug, Kind: "note", TaskID: f.idleID, Summary: "Drained the dry run", Details: "Staging looked stable"})
+	archived := addHQTestTopic(t, m, f.cwd, "closed", "Closed migration", core.HQTopicDone, "older-task-id")
+	addEntry(core.HQTopicEntry{TopicSlug: archived.Slug, Kind: "note", TaskID: "older-task-id", Summary: "Liquibase checksum baseline"})
+	addEntry(core.HQTopicEntry{Kind: "note", Summary: "General operator note"})
+
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	root, _ := m.mgr.Snapshot(f.rootID)
+	m.executeSlashCommand(root, "hq", "history canar rollout")
+	if len(m.hqSearch.hits) != 2 || m.hqSearch.hits[0].topic.Slug != release.Slug || m.hqSearch.hits[1].entry == nil {
+		t.Fatalf("expected FTS prefix and term matching across the ledger: %+v", m.hqSearch.hits)
+	}
+	view := m.View()
+	assertLayoutFits(t, "HQ history detail", view, m.width, m.height)
+	plain := stripANSI(view)
+	for _, want := range []string{"Canary release / release", "Summary: Canary at five percent", "Next: Compare metrics", "Open question: Who signs off?", "Decision: Keep a rollback branch", "branch: release-canary", "ops/config.yml", "Canary telemetry rollout verified", "Latency held steady"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("history missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "Staging looked stable") {
+		t.Fatal("entry that did not match appeared in search detail")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.activeTaskID != f.runningID || m.mode != modeChat {
+		t.Fatal("Enter should open the live agent from the matching entry")
+	}
+
+	m.jumpToHQTask(f.rootID)
+	m.executeSlashCommand(root, "hq", "history release")
+	if len(m.hqSearch.hits) < 3 || len(m.hqSearch.hits[0].entries) != 2 {
+		t.Fatal("an exact slug should include its ledger")
+	}
+	pressKey(m, "esc")
+	m.executeSlashCommand(root, "hq", "history liqui")
+	pressKey(m, "down")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeHQHistory || !strings.Contains(m.toast, "Session archived · older-task-id") {
+		t.Fatalf("expected archived task with ID in toast: %q", m.toast)
+	}
+	pressKey(m, "esc")
+
+	m.executeSlashCommand(root, "hq", "history")
+	if view := stripANSI(m.View()); !strings.Contains(view, "General operator note") || !strings.Contains(view, "Closed migration") {
+		t.Fatalf("blank history should browse topics and entries: %s", view)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("no such topic")})
+	if len(m.hqSearch.hits) != 0 || m.hqSearch.cursor != 0 {
+		t.Fatal("editing the query did not refresh search")
+	}
 }

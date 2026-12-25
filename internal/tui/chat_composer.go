@@ -105,7 +105,7 @@ func (m *Model) chatNavigationKey(key string) (bool, tea.Cmd) {
 	switch key {
 	case "left":
 		if m.inHQWorker() {
-			return true, m.returnToHQCoordinator()
+			return true, m.returnToHQ()
 		}
 		if m.inHQChat() {
 			m.focusHQFolders()

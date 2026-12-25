@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,7 +26,44 @@ const hqFoldersSplitMinWidth = 124
 type hqHitRow struct {
 	yStart int
 	yEnd   int
-	taskID string
+	key    string
+}
+
+type hqNodeKind uint8
+
+const (
+	hqNodeHQ hqNodeKind = iota
+	hqNodeTopic
+	hqNodeAgent
+	hqNodeHistory
+)
+
+type hqSideNode struct {
+	kind       hqNodeKind
+	key        string
+	session    *hqSessionItem
+	topic      *hqTopicItem
+	number     int
+	lastChild  bool
+	doneTopics int
+}
+
+type hqTopicState string
+
+const (
+	hqTopicWorking hqTopicState = "working"
+	hqTopicUnread  hqTopicState = "unread"
+)
+
+type hqTopicItem struct {
+	core.HQTopic
+	state   hqTopicState
+	agents  []*hqSessionItem
+	blocked int
+	working int
+	unread  int
+	summary string
+	elapsed string
 }
 
 type hqFolderHitRow struct {
@@ -37,7 +75,7 @@ type hqFolderHitRow struct {
 type hqFolderItem struct {
 	cwd      string
 	label    string
-	rootID   string // existing HQ coordinator ID for this folder, or "" if not yet opened
+	rootID   string // existing HQ ID for this folder, or "" if not yet opened
 	active   bool
 	archived bool
 	pinned   bool
@@ -50,17 +88,16 @@ type hqFolderItem struct {
 }
 
 type hqSessionItem struct {
-	snap          manager.TaskSnapshot
-	isCoordinator bool
-	title         string
-	provider      core.Harness
-	working       bool
-	unread        bool
-	needsReply    bool
-	failed        bool
-	attn          attention
-	summary       string
-	elapsed       string
+	snap       manager.TaskSnapshot
+	isHQ       bool
+	title      string
+	provider   core.Harness
+	working    bool
+	unread     bool
+	needsReply bool
+	attn       attention
+	summary    string
+	elapsed    string
 }
 
 func (it hqSessionItem) blocked() bool {
@@ -72,10 +109,16 @@ func (it hqSessionItem) canClear() bool {
 }
 
 func (m *Model) activeHQRootID() string {
-	if m.mgr == nil || m.activeTaskID == "" {
+	if m.mgr == nil || m.activeTaskID == "" || m.onRemoteHost() {
 		return ""
 	}
-	return m.hqRootID(m.activeTaskID)
+	if root := m.hqRootID(m.activeTaskID); root != "" {
+		return root
+	}
+	if m.activeTaskID == m.hqVisitTaskID && m.hqRootID(m.hqVisitRootID) == m.hqVisitRootID {
+		return m.hqVisitRootID
+	}
+	return ""
 }
 
 func hqProjectRoot(dir string) string {
@@ -179,7 +222,7 @@ func (m *Model) clearHQHitboxes() {
 	m.hqCatalogPillX, m.hqCatalogPillEndX = 0, -1
 }
 
-// hqFleetCounts aggregates blocked, working, unread and coordinator counts across
+// hqFleetCounts aggregates blocked, working, unread and HQ counts across
 // all local non-archived HQ trees in scope (used by Catalog's top-bar ◈ HQ pill).
 func (m *Model) hqFleetCounts() (blocked, working, unread, roots int) {
 	if m.mgr == nil || m.onRemoteHost() {
@@ -230,7 +273,7 @@ func (m *Model) inHQFoldersRect(x, y int) bool {
 }
 
 // hqFolderItems returns the folder-only list for HQ mode: one row per local project
-// folder with rolled-up HQ coordinator + worker status (no individual sessions or sub-agents).
+// folder with rolled-up HQ + worker status (no individual sessions or sub-agents).
 func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 	if m.mgr == nil {
 		return nil
@@ -281,7 +324,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		return it
 	}
 
-	// 1. Include HQ coordinator folders, normalized to project root so a repo and
+	// 1. Include HQ folders, normalized to project root so a repo and
 	// its worktrees appear once.
 	if activeCwd != "" {
 		if it := ensure(activeCwd); it != nil {
@@ -304,7 +347,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 		}
 	}
 
-	// Roll up HQ coordinator + worker status into each HQ folder entry.
+	// Roll up HQ + worker status into each HQ folder entry.
 	for _, s := range snaps {
 		if s.Task.Archived || s.Task.ID == "" {
 			continue
@@ -446,7 +489,7 @@ func (m *Model) hqFolderItems(activeRootID string) []hqFolderItem {
 	return out
 }
 
-// hqItems returns the ordered sessions belonging to HQ rootID: the coordinator
+// hqItems returns the ordered sessions belonging to HQ rootID: the HQ
 // first (index 0), followed by all non-archived delegated worker sessions sorted by
 // last message time, newest first. Blockers remain reachable with b.
 func (m *Model) hqItems(rootID string) []hqSessionItem {
@@ -457,70 +500,32 @@ func (m *Model) hqItems(rootID string) []hqSessionItem {
 	metaFor := m.sessionMetaLookup()
 	now := m.currentNow()
 
-	makeItem := func(s manager.TaskSnapshot, isCoord bool) hqSessionItem {
-		working := s.Task.State == core.StateRunning || countRunningSubagents(s.Subagents) > 0 || len(s.BgTasks) > 0
-		unread, needsReply := false, false
-		if !working && !s.IsEmpty() && s.Task.State != core.StateNeedsInput {
-			unread, needsReply = m.sessionUnreadOrQuestionWithMeta(s, metaFor)
-		}
-		failed := s.Task.State == core.StateError
-		attn := attnNone
-		switch {
-		case failed:
-			attn = attnError
-		case s.Task.State == core.StateNeedsInput:
-			attn = attnApproval
-		case needsReply:
-			attn = attnQuestion
-		case unread:
-			attn = attnUnread
-		}
-		title := strings.Join(strings.Fields(m.coordinatorTitle(s.Task)), " ")
-		if title == "" {
-			title = s.Task.ID
-		}
-		summary := hqSessionSummary(s, working, needsReply, unread)
-		return hqSessionItem{
-			snap:          s,
-			isCoordinator: isCoord,
-			title:         title,
-			provider:      s.Task.ActiveHarness,
-			working:       working,
-			unread:        unread,
-			needsReply:    needsReply,
-			failed:        failed,
-			attn:          attn,
-			summary:       summary,
-			elapsed:       childTaskElapsed(s, now),
-		}
-	}
-
-	var coord *hqSessionItem
+	var rootItem *hqSessionItem
 	var workers []hqSessionItem
 	for _, s := range snaps {
 		if s.Task.ID == rootID {
 			if cutoff, ok := m.hqCleared[rootID]; ok && s.Task.State == core.StateIdle && !s.LastMessageAt.After(cutoff) {
 				s.LastUser, s.LastAssistant, s.Summary = "", "", ""
 			}
-			it := makeItem(s, true)
-			coord = &it
+			it := m.hqSessionItem(s, true, metaFor, now)
+			rootItem = &it
 			continue
 		}
 		if s.Task.Archived || s.Task.ID == "" {
 			continue
 		}
 		if m.hqRootID(s.Task.ID) == rootID {
-			it := makeItem(s, false)
+			it := m.hqSessionItem(s, false, metaFor, now)
 			if at, ok := m.hqCleared[s.Task.ID]; ok && s.Task.ID != m.activeTaskID && it.canClear() && !s.LastMessageAt.After(at) {
 				continue
 			}
 			workers = append(workers, it)
 		}
 	}
-	if coord == nil {
+	if rootItem == nil {
 		if s, ok := m.mgr.SnapshotMeta(rootID); ok {
-			it := makeItem(s, true)
-			coord = &it
+			it := m.hqSessionItem(s, true, metaFor, now)
+			rootItem = &it
 		}
 	}
 
@@ -535,11 +540,254 @@ func (m *Model) hqItems(rootID string) []hqSessionItem {
 		return a.Task.ID < b.Task.ID
 	})
 	out := make([]hqSessionItem, 0, len(workers)+1)
-	if coord != nil {
-		out = append(out, *coord)
+	if rootItem != nil {
+		out = append(out, *rootItem)
 	}
 	out = append(out, workers...)
 	return out
+}
+
+func hqSessionKey(rootID, taskID string) string {
+	if taskID == rootID {
+		return "hq:" + taskID
+	}
+	return "agent:" + taskID
+}
+
+func (m *Model) hqSideNodes(rootID string) []hqSideNode {
+	items := m.hqItems(rootID)
+	if len(items) == 0 || !items[0].isHQ {
+		return nil
+	}
+	project := hq.ProjectRoot(items[0].snap.Task.Cwd)
+	topics := m.mgr.ListHQTopics(project)
+	byID := make(map[string]*hqSessionItem, len(items)-1)
+	for i := 1; i < len(items); i++ {
+		byID[items[i].snap.Task.ID] = &items[i]
+	}
+	// A topic can also link to a session that was started separately.
+	var linkedIDs []string
+	seenLink := make(map[string]bool)
+	for _, topic := range topics {
+		for _, id := range topic.TaskIDs {
+			if id != "" && byID[id] == nil && m.hqRootID(id) == "" && !seenLink[id] {
+				linkedIDs = append(linkedIDs, id)
+				seenLink[id] = true
+			}
+		}
+	}
+	if len(linkedIDs) > 0 {
+		metaFor, now := m.sessionMetaLookup(), m.currentNow()
+		for _, snap := range m.mgr.SnapshotRows(linkedIDs) {
+			if !snap.Task.Archived && m.matchesScopeDir(snap.Task.Cwd) {
+				it := m.hqSessionItem(snap, false, metaFor, now)
+				byID[snap.Task.ID] = &it
+			}
+		}
+	}
+	nodes := []hqSideNode{{kind: hqNodeHQ, key: hqSessionKey(rootID, rootID), session: &items[0]}}
+	assigned := make(map[string]bool)
+	done, number := 0, 0
+	hasEntries := false
+	for _, topic := range topics {
+		hasEntries = hasEntries || topic.EntryCount > 0
+		var agents []*hqSessionItem
+		for _, id := range topic.TaskIDs {
+			if it := byID[id]; it != nil {
+				agents = append(agents, it)
+			}
+		}
+		if topic.Status == core.HQTopicDone && len(agents) == 0 {
+			done++
+			continue
+		}
+		sort.SliceStable(agents, func(i, j int) bool {
+			return hqSessionNewer(agents[i].snap, agents[j].snap)
+		})
+		live := buildHQTopicItem(topic, agents)
+		live.elapsed = relativeAgeAt(topic.UpdatedAt, m.currentNow())
+		nodes = append(nodes, hqSideNode{kind: hqNodeTopic, key: "topic:" + topic.Slug, topic: &live})
+		parent := len(nodes) - 1
+		for _, agent := range agents {
+			id := agent.snap.Task.ID
+			if assigned[id] {
+				continue
+			}
+			assigned[id] = true
+			number++
+			nodes = append(nodes, hqSideNode{kind: hqNodeAgent, key: hqSessionKey(rootID, id), session: agent, topic: &live, number: number})
+		}
+		if parent < len(nodes)-1 {
+			nodes[len(nodes)-1].lastChild = true
+		}
+	}
+	for i := 1; i < len(items); i++ {
+		agent := &items[i]
+		id := agent.snap.Task.ID
+		if !assigned[id] {
+			number++
+			nodes = append(nodes, hqSideNode{kind: hqNodeAgent, key: hqSessionKey(rootID, id), session: agent, number: number})
+		}
+	}
+	if done > 0 || hasEntries || len(m.mgr.ListHQEntries(project, "", 1)) > 0 || hq.HasHistory(m.mgr, rootID) {
+		nodes = append(nodes, hqSideNode{kind: hqNodeHistory, key: "history", doneTopics: done})
+	}
+	return nodes
+}
+
+func hqOneLine(text string) string {
+	return stripTerminalControl(strings.Join(strings.Fields(text), " "))
+}
+
+func buildHQTopicItem(topic core.HQTopic, agents []*hqSessionItem) hqTopicItem {
+	it := hqTopicItem{HQTopic: topic, agents: agents, state: hqTopicState(topic.Status)}
+	it.summary = hqOneLine(topic.Summary)
+	var blocker, activity string
+	for _, agent := range agents {
+		switch {
+		case agent.blocked():
+			it.blocked++
+			if blocker == "" {
+				blocker = agent.summary
+			}
+		case agent.working:
+			it.working++
+			if activity == "" {
+				activity = agent.summary
+			}
+		case agent.unread:
+			it.unread++
+		}
+	}
+	switch {
+	case topic.Status == core.HQTopicBlocked || it.blocked > 0:
+		it.state = hqTopicState(core.HQTopicBlocked)
+		if len(topic.OpenQuestions) > 0 {
+			blocker = topic.OpenQuestions[0]
+		}
+		if blocker != "" {
+			it.summary = hqOneLine(blocker)
+		}
+	case it.working > 0:
+		it.state = hqTopicWorking
+		if it.summary == "" {
+			it.summary = hqOneLine(activity)
+		}
+	case it.unread > 0:
+		it.state = hqTopicUnread
+	}
+	if it.summary == "" {
+		switch {
+		case topic.NextStep != "":
+			it.summary = "Next: " + hqOneLine(topic.NextStep)
+		case len(topic.Decisions) > 0:
+			it.summary = hqOneLine(topic.Decisions[len(topic.Decisions)-1])
+		case len(topic.Refs) > 0:
+			it.summary = hqOneLine(topic.Refs[0])
+		default:
+			it.summary = "Active · no summary yet"
+		}
+	}
+	return it
+}
+
+func (n hqSideNode) blocked() bool {
+	switch n.kind {
+	case hqNodeTopic:
+		return n.topic.state == hqTopicState(core.HQTopicBlocked)
+	case hqNodeAgent:
+		return n.session.blocked()
+	}
+	return false
+}
+
+func hqNumberedAgent(nodes []hqSideNode, number int) (hqSideNode, bool) {
+	for _, node := range nodes {
+		if node.kind == hqNodeAgent && node.number == number {
+			return node, true
+		}
+	}
+	return hqSideNode{}, false
+}
+
+func hqSessionNewer(a, b manager.TaskSnapshot) bool {
+	lastActivity := func(s manager.TaskSnapshot) time.Time {
+		if s.LastMessageAt.IsZero() {
+			return s.Task.UpdatedAt
+		}
+		return s.LastMessageAt
+	}
+	at, bt := lastActivity(a), lastActivity(b)
+	if !at.Equal(bt) {
+		return at.After(bt)
+	}
+	return a.Task.ID < b.Task.ID
+}
+
+func urgentHQAgent(agents []*hqSessionItem) *hqSessionItem {
+	priority := func(it *hqSessionItem) int {
+		switch {
+		case it.blocked():
+			return 3
+		case it.working:
+			return 2
+		case it.unread:
+			return 1
+		}
+		return 0
+	}
+	var best *hqSessionItem
+	for _, agent := range agents {
+		if best == nil || priority(agent) > priority(best) ||
+			(priority(agent) == priority(best) && hqSessionNewer(agent.snap, best.snap)) {
+			best = agent
+		}
+	}
+	return best
+}
+
+func (m *Model) hqSessionItem(s manager.TaskSnapshot, isHQ bool, metaFor func(string) core.SessionMeta, now time.Time) hqSessionItem {
+	working := s.Task.State == core.StateRunning || countRunningSubagents(s.Subagents) > 0 || len(s.BgTasks) > 0
+	unread, needsReply := false, false
+	if !working && !s.IsEmpty() && s.Task.State != core.StateNeedsInput {
+		unread, needsReply = m.sessionUnreadOrQuestionWithMeta(s, metaFor)
+	}
+	failed := s.Task.State == core.StateError
+	attn := attnNone
+	switch {
+	case failed:
+		attn = attnError
+	case s.Task.State == core.StateNeedsInput:
+		attn = attnApproval
+	case needsReply:
+		attn = attnQuestion
+	case unread:
+		attn = attnUnread
+	}
+	title := hqOneLine(m.hqTitle(s.Task))
+	if title == "" {
+		title = s.Task.ID
+	}
+	summary := hqSessionSummary(s, working, needsReply, unread)
+	elapsed := relativeAgeAt(s.LastMessageAt, now)
+	if s.LastMessageAt.IsZero() {
+		elapsed = relativeAgeAt(s.Task.UpdatedAt, now)
+	}
+	if s.Task.State == core.StateRunning || (s.Task.State == core.StateNeedsInput && !s.RunningSince.IsZero()) {
+		elapsed = childTaskElapsed(s, now)
+	}
+	return hqSessionItem{
+		snap:       s,
+		isHQ:       isHQ,
+		title:      title,
+		provider:   s.Task.ActiveHarness,
+		working:    working,
+		unread:     unread,
+		needsReply: needsReply,
+		attn:       attn,
+		summary:    summary,
+		elapsed:    elapsed,
+	}
 }
 
 func hqSessionSummary(s manager.TaskSnapshot, working, needsReply, unread bool) string {
@@ -596,7 +844,7 @@ func hqSessionSummary(s manager.TaskSnapshot, working, needsReply, unread bool) 
 
 func hqWorkerCounts(items []hqSessionItem) (blocked, working, unread, workers int) {
 	for _, it := range items {
-		if it.isCoordinator {
+		if it.isHQ {
 			continue
 		}
 		workers++
@@ -636,14 +884,14 @@ func (m *Model) focusHQSide() {
 	if rootID == "" {
 		return
 	}
-	items := m.hqItems(rootID)
+	nodes := m.hqSideNodes(rootID)
 	m.closeHQFolders()
 	m.hqSideFocused = true
 	if !m.hqSplitActive() {
 		m.hqDrawerOpen = true
 	}
-	m.hqSelectionID = m.activeTaskID
-	m.syncHQCursor(items)
+	m.hqSelectionKey = hqSessionKey(rootID, m.activeTaskID)
+	m.syncHQCursor(nodes)
 }
 
 func (m *Model) focusHQFolders() {
@@ -695,32 +943,42 @@ func (m *Model) syncHQFoldersCursor(items []hqFolderItem) {
 	m.selectHQFolder(items, 0)
 }
 
-// Track focus by ID when a change of state moves the selected row.
-func (m *Model) syncHQCursor(items []hqSessionItem) {
-	m.hqSideCursor = 0
-	for i, it := range items {
-		if it.snap.Task.ID == m.hqSelectionID {
-			m.hqSideCursor = i
+func (m *Model) selectHQNode(nodes []hqSideNode, index int) {
+	if len(nodes) == 0 {
+		m.hqSideCursor, m.hqSelectionKey = 0, ""
+		return
+	}
+	m.hqSideCursor = min(max(0, index), len(nodes)-1)
+	m.hqSelectionKey = nodes[m.hqSideCursor].key
+}
+
+func (m *Model) syncHQCursor(nodes []hqSideNode) {
+	for i, node := range nodes {
+		if node.key == m.hqSelectionKey {
+			m.selectHQNode(nodes, i)
 			return
 		}
 	}
+	m.selectHQNode(nodes, 0)
 }
 
 func (m *Model) jumpToHQTask(taskID string) tea.Cmd {
-	m.hqSideFocused = false
-	m.hqDrawerOpen = false
+	m.hqSideFocused, m.hqDrawerOpen = false, false
 	m.closeHQFolders()
 	if taskID == "" {
 		return nil
 	}
-	if taskID == m.activeTaskID {
-		m.mode = modeChat
-		return nil
+	rootID := m.hqRootID(taskID)
+	visitRootID := m.activeHQRootID()
+	cmd := m.jumpToTask(taskID)
+	if rootID == "" && visitRootID != "" {
+		m.hqVisitTaskID, m.hqVisitRootID = taskID, visitRootID
 	}
-	return m.jumpToTask(taskID)
+	m.hqSelectionKey = hqSessionKey(rootID, taskID)
+	return cmd
 }
 
-func (m *Model) returnToHQCoordinator() tea.Cmd {
+func (m *Model) returnToHQ() tea.Cmd {
 	rootID := m.activeHQRootID()
 	if rootID == "" || rootID == m.activeTaskID {
 		return nil
@@ -769,95 +1027,98 @@ func (m *Model) nextHQBlocker() string {
 
 func (m *Model) updateHQSideFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rootID := m.activeHQRootID()
-	if rootID == "" {
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
+	nodes := m.hqSideNodes(rootID)
+	if len(nodes) == 0 {
+		m.hqSideFocused, m.hqDrawerOpen = false, false
 		return m, nil
 	}
-	items := m.hqItems(rootID)
-	if len(items) == 0 {
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
-		return m, nil
-	}
-	m.syncHQCursor(items)
-	defer func() { m.hqSelectionID = items[m.hqSideCursor].snap.Task.ID }()
+	m.syncHQCursor(nodes)
+	node := nodes[m.hqSideCursor]
 	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		return m.onChatCtrlCIdle()
 	case "esc", "left", "h", "tab", "shift+tab":
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
-		return m, nil
-	case "ctrl+\\":
-		m.hqSideFocused = false
-		if m.width < hqSplitMinWidth {
-			m.hqDrawerOpen = false
-		} else {
-			m.showSidebar = false
-		}
-		return m, nil
-	case "q":
-		m.hqSideFocused = false
+		m.hqSideFocused, m.hqDrawerOpen = false, false
+	case "q", "ctrl+\\":
 		if m.hqSplitActive() {
 			m.showSidebar = false
-		} else {
-			m.hqDrawerOpen = false
 		}
-		return m, nil
+		m.hqSideFocused, m.hqDrawerOpen = false, false
 	case "ctrl+p":
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
 		return m, m.returnToCatalog()
 	case "?":
-		m.hqSideFocused = false
-		m.hqDrawerOpen = false
+		m.hqSideFocused, m.hqDrawerOpen = false, false
 		m.openHelp(modeChat)
-		return m, nil
 	case "up", "k":
-		if m.hqSideCursor > 0 {
-			m.hqSideCursor--
-		}
-		return m, nil
+		m.selectHQNode(nodes, m.hqSideCursor-1)
 	case "down", "j":
-		if m.hqSideCursor < len(items)-1 {
-			m.hqSideCursor++
-		}
-		return m, nil
+		m.selectHQNode(nodes, m.hqSideCursor+1)
 	case "home", "g":
-		m.hqSideCursor = 0
-		return m, nil
+		m.selectHQNode(nodes, 0)
 	case "end", "G":
-		m.hqSideCursor = len(items) - 1
-		return m, nil
+		m.selectHQNode(nodes, len(nodes)-1)
 	case "enter", "o", " ":
-		target := items[m.hqSideCursor]
-		return m, m.jumpToHQTask(target.snap.Task.ID)
+		return m, m.openHQSideNode(rootID, node)
 	case "c", "0":
 		return m, m.jumpToHQTask(rootID)
+	case "s":
+		if node.kind == hqNodeTopic {
+			m.cycleHQTopicStatus(node.topic.HQTopic)
+		}
+	case "/", "H":
+		query := ""
+		if node.kind == hqNodeTopic {
+			query = node.topic.Slug
+		}
+		m.openHQHistory(rootID, query)
 	case "b":
-		// Jump cursor to the next blocked item in the HQ side list.
-		for step := 1; step <= len(items); step++ {
-			idx := (m.hqSideCursor + step) % len(items)
-			if items[idx].blocked() {
-				m.hqSideCursor = idx
+		for step := 1; step <= len(nodes); step++ {
+			i := (m.hqSideCursor + step) % len(nodes)
+			if nodes[i].blocked() {
+				m.selectHQNode(nodes, i)
 				return m, nil
 			}
 		}
-		m.setToast("No blocked HQ agents")
-		return m, nil
+		m.setToast("No blocked topics or agents")
 	default:
 		if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-			// 1..9 open worker #1..#9 directly (index 1..9 when coordinator is at index 0).
-			idx := int(key[0] - '0')
-			if idx < len(items) {
-				m.hqSideCursor = idx
-				return m, m.jumpToHQTask(items[idx].snap.Task.ID)
+			if agent, ok := hqNumberedAgent(nodes, int(key[0]-'0')); ok {
+				return m, m.jumpToHQTask(agent.session.snap.Task.ID)
 			}
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) openHQSideNode(rootID string, node hqSideNode) tea.Cmd {
+	switch node.kind {
+	case hqNodeHQ, hqNodeAgent:
+		return m.jumpToHQTask(node.session.snap.Task.ID)
+	case hqNodeTopic:
+		if agent := urgentHQAgent(node.topic.agents); agent != nil {
+			return m.jumpToHQTask(agent.snap.Task.ID)
+		}
+		m.openHQHistory(rootID, node.topic.Slug)
+	case hqNodeHistory:
+		m.openHQHistory(rootID, "")
+	}
+	return nil
+}
+
+func (m *Model) cycleHQTopicStatus(topic core.HQTopic) {
+	next := core.HQTopicActive
+	switch topic.Status {
+	case core.HQTopicActive:
+		next = core.HQTopicParked
+	case core.HQTopicParked:
+		next = core.HQTopicDone
+	}
+	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: topic.ProjectRoot, Slug: topic.Slug, Status: &next}); err != nil {
+		m.setErrorToast(err.Error())
+		return
+	}
+	m.setToast(fmt.Sprintf("%s · %s", hqOneLine(topic.Title), next))
 }
 
 func (m *Model) updateHQFoldersFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1013,17 +1274,13 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		if m.inHQSideRect(msg.X, msg.Y) {
-			rootID := m.activeHQRootID()
-			items := m.hqItems(rootID)
-			if len(items) > 0 {
-				m.syncHQCursor(items)
-				if msg.Button == tea.MouseButtonWheelUp {
-					m.hqSideCursor = max(0, m.hqSideCursor-1)
-				} else {
-					m.hqSideCursor = min(len(items)-1, m.hqSideCursor+1)
-				}
-				m.hqSelectionID = items[m.hqSideCursor].snap.Task.ID
+			nodes := m.hqSideNodes(m.activeHQRootID())
+			m.syncHQCursor(nodes)
+			delta := 1
+			if msg.Button == tea.MouseButtonWheelUp {
+				delta = -1
 			}
+			m.selectHQNode(nodes, m.hqSideCursor+delta)
 			return true, nil
 		}
 		return false, nil
@@ -1084,10 +1341,24 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 	// Clicking inside the HQ side pane (split or narrow drawer).
 	if m.inHQSideRect(msg.X, msg.Y) {
 		for _, hit := range m.hqSideRows {
-			if msg.Y >= hit.yStart && msg.Y <= hit.yEnd {
-				m.hqSelectionID = hit.taskID
-				return true, m.jumpToHQTask(hit.taskID)
+			if msg.Y < hit.yStart || msg.Y > hit.yEnd {
+				continue
 			}
+			rootID := m.activeHQRootID()
+			nodes := m.hqSideNodes(rootID)
+			for i, node := range nodes {
+				if node.key != hit.key {
+					continue
+				}
+				if node.kind != hqNodeTopic || (m.hqSideFocused && m.hqSelectionKey == node.key) {
+					return true, m.openHQSideNode(rootID, node)
+				}
+				m.closeHQFolders()
+				m.hqSideFocused = true
+				m.selectHQNode(nodes, i)
+				return true, nil
+			}
+			return true, nil
 		}
 		m.hqSideFocused = true
 		m.closeHQFolders()
@@ -1132,7 +1403,7 @@ func (m *Model) openHQFromCatalog(flat []catalogEntry) tea.Cmd {
 		return m.openHQ(m.scopeDir)
 	}
 	// If no regular session is highlighted (e.g. only HQ sessions exist), jump to
-	// the first blocked HQ or the most recent active HQ coordinator.
+	// the first blocked HQ or the most recent active HQ.
 	folders := m.hqFolderItems("")
 	for _, f := range folders {
 		if f.blocked > 0 && f.rootID != "" {

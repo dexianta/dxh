@@ -231,7 +231,16 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
-	{Name: "hq", Args: "[clear|history [text]|restore]", Desc: "Open HQ or search cleared work", Details: "Clear this view, search saved summaries, or restore hidden work.", Options: []slashArgOption{{Value: "clear", Desc: "Hide finished work in this window"}, {Value: "history", Desc: "Search cleared work"}, {Value: "restore", Desc: "Show hidden work again"}}},
+	{
+		Name: "hq", Args: "[clear [--fresh]|history [text]|restore]", Desc: "Open HQ or manage project work",
+		Details: "Clear this view, start a fresh HQ, search topics and ledger entries, or restore hidden work.",
+		Options: []slashArgOption{
+			{Value: "clear", Desc: "Hide finished work in this window & save to ledger"},
+			{Value: "clear --fresh", Desc: "Archive finished work & start a fresh HQ with Topic Index"},
+			{Value: "history", Desc: "Search topics & historical work"},
+			{Value: "restore", Desc: "Show hidden work again"},
+		},
+	},
 	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
 	{Name: "rename", Args: "<new-name>", Desc: "Rename the current session", Details: "Updates the display name in Catalog, sidebar, and mobile. Example: /rename auth refactor"},
 	{Name: "auto", Desc: "Enable auto-approve permissions (with side-effect guard)", Details: "Shortcut for /permission auto on the active task.", HiddenWhenEmpty: true},

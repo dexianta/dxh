@@ -6,18 +6,30 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
-// A clear changes this window's view only. Save short excerpts separately so
-// searches still work after an idle agent is swept or the window closes.
+const hqHistoryLimit = 100
+
 type hqSearch struct {
-	records []hq.Record
-	query   []rune
-	cursor  int
+	project      string
+	records      []hq.Record
+	query        []rune
+	hits         []hqHistoryMatch
+	cursor       int
+	detailScroll int
+	detailRows   int
+}
+
+type hqHistoryMatch struct {
+	topic   *core.HQTopic
+	entries []core.HQTopicEntry
+	entry   *core.HQTopicEntry
+	legacy  *hq.Record
 }
 
 func (m *Model) clearHQ(root string) {
@@ -28,7 +40,7 @@ func (m *Model) clearHQ(root string) {
 	}
 	var workers []manager.TaskSnapshot
 	for _, it := range m.hqItems(root) {
-		if !it.isCoordinator && it.canClear() {
+		if !it.isHQ && it.canClear() {
 			workers = append(workers, it.snap)
 		}
 	}
@@ -55,17 +67,33 @@ func (m *Model) resetHQViewport() {
 	m.tlCache = timelineRenderCache{}
 	m.scrollFromBottom, m.hqSideScroll = 0, 0
 	m.scrollAnchorTaskID = ""
-	m.hqSelectionID = m.activeTaskID
+	m.hqSelectionKey = hqSessionKey(m.activeHQRootID(), m.activeTaskID)
+}
+
+func (m *Model) forgetHQCleared(root string) {
+	for id := range m.hqCleared {
+		if m.hqRootID(id) == root {
+			delete(m.hqCleared, id)
+		}
+	}
 }
 
 func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 	root := m.hqRootID(s.Task.ID)
-	action, q, _ := strings.Cut(strings.TrimSpace(args), " ")
+	if s.Task.ID == m.activeTaskID {
+		root = m.activeHQRootID()
+	}
+	action, query, _ := strings.Cut(strings.TrimSpace(args), " ")
+	query = strings.TrimSpace(query)
 	if action == "" {
 		if root != "" {
 			return m.jumpToHQTask(root)
 		}
 		return m.openHQ(s.Task.Cwd)
+	}
+	if action == "clear" && (root == "" || root != s.Task.ID || (query != "" && query != "--fresh")) {
+		m.setToast("Use /hq clear or /hq clear --fresh in HQ")
+		return nil
 	}
 	if root == "" {
 		m.setToast("Open an HQ with /hq first")
@@ -73,38 +101,107 @@ func (m *Model) hqCommand(s manager.TaskSnapshot, args string) tea.Cmd {
 	}
 	switch action {
 	case "history":
-		records, err := hq.History(m.mgr, root)
-		if err != nil {
-			m.setErrorToast("Could not load HQ history")
-			return nil
-		}
-		m.hqSearch = hqSearch{query: []rune(strings.TrimSpace(q)), records: records}
-		m.toast = ""
-		m.prevMode, m.mode = modeChat, modeHQHistory
-	case "clear", "restore":
-		if q != "" || root != s.Task.ID {
-			m.setToast("Use /hq clear or /hq restore in the coordinator")
-			return nil
-		}
-		if action == "clear" {
+		m.openHQHistory(root, query)
+	case "clear":
+		if query == "" {
 			m.clearHQ(root)
 			return nil
 		}
-		for id := range m.hqCleared {
-			if m.hqRootID(id) == root {
-				delete(m.hqCleared, id)
-			}
+		newRootID, err := m.mgr.ClearHQFresh(root, m.hqCleared)
+		if err != nil {
+			m.setErrorToast(err.Error())
+			return nil
 		}
+		m.forgetHQCleared(root)
+		m.indexHQSessions(m.mgr.SortedSnapshots())
+		if m.hqRoots == nil {
+			m.hqRoots = make(map[string]string)
+		}
+		m.hqRoots[newRootID] = newRootID
+		cmd := m.jumpToHQTask(newRootID)
+		m.resetHQViewport()
+		m.setToast("Fresh HQ ready · Topic index loaded · /hq history to search")
+		return cmd
+	case "restore":
+		if query != "" || root != s.Task.ID {
+			m.setToast("Use /hq restore in HQ")
+			return nil
+		}
+		m.forgetHQCleared(root)
 		m.resetHQViewport()
 		m.setToast("HQ restored")
 	default:
-		m.setToast("Use /hq, /hq clear, /hq history [text] or /hq restore")
+		m.setToast("Use /hq clear [--fresh], /hq history [text] or /hq restore")
 	}
 	return nil
 }
 
-func (h *hqSearch) matches() []hq.Record {
-	return hq.Search(h.records, string(h.query))
+func (m *Model) openHQHistory(root, query string) {
+	snap, ok := m.mgr.SnapshotMeta(root)
+	if !ok {
+		m.setErrorToast("HQ unavailable")
+		return
+	}
+	records, err := hq.History(m.mgr, root)
+	m.hqSearch = hqSearch{project: hq.ProjectRoot(snap.Task.Cwd), query: []rune(query), records: records}
+	m.refreshHQHistory()
+	m.hqSideFocused, m.hqDrawerOpen = false, false
+	m.closeHQFolders()
+	m.toast = ""
+	m.prevMode, m.mode = modeChat, modeHQHistory
+	if err != nil {
+		m.setErrorToast("Could not load saved HQ summaries")
+	}
+}
+
+func (m *Model) refreshHQHistory() {
+	h := &m.hqSearch
+	query := strings.TrimSpace(string(h.query))
+	var groups []core.HQSearchHit
+	if query == "" {
+		for _, topic := range m.mgr.ListHQTopics(h.project) {
+			groups = append(groups, core.HQSearchHit{Topic: topic})
+		}
+		groups = append(groups, core.HQSearchHit{Entries: m.mgr.ListHQEntries(h.project, "", hqHistoryLimit)})
+	} else {
+		groups = m.mgr.SearchHQ(h.project, query, hqHistoryLimit)
+		// A slug opens its ledger even when individual entries do not contain the slug.
+		for i, hit := range groups {
+			if hit.Topic.Slug != "" && strings.EqualFold(hit.Topic.Slug, query) {
+				hit.Entries = m.mgr.ListHQEntries(h.project, hit.Topic.Slug, hqHistoryLimit)
+				copy(groups[1:i+1], groups[:i])
+				groups[0] = hit
+				break
+			}
+		}
+	}
+
+	type outcome struct{ task, summary, request string }
+	seen := make(map[outcome]bool)
+	h.hits = nil
+	for _, group := range groups {
+		var topic *core.HQTopic
+		if group.Topic.Slug != "" {
+			topic = &group.Topic
+			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entries: group.Entries})
+		}
+		for i := range group.Entries {
+			entry := &group.Entries[i]
+			h.hits = append(h.hits, hqHistoryMatch{topic: topic, entry: entry, entries: group.Entries})
+			seen[outcome{entry.TaskID, hqOneLine(entry.Summary), hqOneLine(entry.Details)}] = true
+		}
+	}
+	for _, r := range hq.Search(h.records, query) {
+		summary, request := hqOneLine(r.Result), hqOneLine(r.Request)
+		if summary == "" {
+			summary, request = request, ""
+		}
+		r.Name = hqDisplayName(r.Name, h.project)
+		if !seen[outcome{r.ID, summary, request}] {
+			h.hits = append(h.hits, hqHistoryMatch{legacy: &r})
+		}
+	}
+	h.cursor, h.detailScroll = 0, 0
 }
 
 func (m *Model) updateHQHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -113,71 +210,243 @@ func (m *Model) updateHQHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "ctrl+c":
 		m.mode = modeChat
 	case "up":
-		h.cursor = max(0, h.cursor-1)
+		h.cursor, h.detailScroll = max(0, h.cursor-1), 0
 	case "down":
-		h.cursor = max(0, min(h.cursor+1, len(h.matches())-1))
+		h.cursor, h.detailScroll = min(h.cursor+1, max(0, len(h.hits)-1)), 0
+	case "pgup":
+		h.detailScroll = max(0, h.detailScroll-max(1, h.detailRows-1))
+	case "pgdown":
+		h.detailScroll += max(1, h.detailRows-1)
 	case "enter":
-		matches := h.matches()
-		if h.cursor >= len(matches) {
-			return m, nil
+		if h.cursor < len(h.hits) {
+			return m, m.openHQHistoryMatch(h.hits[h.cursor])
 		}
-		r := matches[h.cursor]
-		if _, ok := m.mgr.SnapshotMeta(r.ID); !ok {
-			m.setToast("Session archived · summary retained")
-			return m, nil
-		}
-		delete(m.hqCleared, r.ID)
-		cmd := m.jumpToHQTask(r.ID)
-		m.resetHQViewport()
-		return m, cmd
 	default:
+		before := string(h.query)
 		h.query = editLineBuf(h.query, msg)
-		h.cursor = 0
+		if string(h.query) != before {
+			m.refreshHQHistory()
+		}
 	}
 	return m, nil
 }
 
-func (m *Model) viewHQHistory() string {
-	h := &m.hqSearch
-	hits := h.matches()
-	width := max(1, m.width-4)
-	lines := []string{styleBrand.Render(fmt.Sprintf("  ◈ HQ HISTORY (%d)", len(hits))), "  / " + stripTerminalControl(string(h.query)) + "_", styleDivider.Render(strings.Repeat("─", m.width))}
-	// Leave room for the selected request and result below the list.
-	rows := max(1, (m.height-5)/2)
-	start := max(0, h.cursor-rows+1)
-	for i := start; i < min(start+rows, len(hits)); i++ {
-		r := hits[i]
-		line := r.At.Local().Format("Jan 02 15:04") + "  " + r.Name + " · " + r.Request
-		if i == h.cursor {
-			lines = append(lines, stylePromptCaret.Render("▸ "+line))
-		} else {
-			lines = append(lines, "  "+line)
+func (m *Model) hqHistoryEntries(hit hqHistoryMatch) []core.HQTopicEntry {
+	if hit.topic != nil && len(hit.entries) == 0 && hit.topic.EntryCount > 0 {
+		return m.mgr.ListHQEntries(m.hqSearch.project, hit.topic.Slug, hqHistoryLimit)
+	}
+	return hit.entries
+}
+
+func (m *Model) openHQHistoryMatch(hit hqHistoryMatch) tea.Cmd {
+	var preferred string
+	switch {
+	case hit.entry != nil:
+		preferred = hit.entry.TaskID
+	case hit.legacy != nil:
+		preferred = hit.legacy.ID
+	}
+	id := ""
+	archivedID := preferred
+	if preferred != "" {
+		if s, ok := m.mgr.SnapshotMeta(preferred); ok && !s.Task.Archived {
+			id = preferred
 		}
 	}
-	if len(hits) == 0 {
-		lines = append(lines, "  No saved summaries match.")
-	} else {
-		r := hits[h.cursor]
-		lines = append(lines, "")
-		for _, txt := range []string{r.Result, r.Request} {
-			for _, line := range wrapPlain(txt, width) {
-				lines = append(lines, "  "+styleMuted.Render(line))
+	if id == "" && hit.topic != nil {
+		metaFor, now := m.sessionMetaLookup(), m.currentNow()
+		var agents []*hqSessionItem
+		seen := make(map[string]bool)
+		add := func(taskID string) {
+			if taskID == "" || seen[taskID] {
+				return
+			}
+			seen[taskID] = true
+			if s, ok := m.mgr.SnapshotMeta(taskID); ok && !s.Task.Archived {
+				it := m.hqSessionItem(s, false, metaFor, now)
+				agents = append(agents, &it)
+			} else if archivedID == "" {
+				archivedID = taskID
 			}
 		}
+		for _, entry := range m.hqHistoryEntries(hit) {
+			add(entry.TaskID)
+		}
+		if len(agents) == 0 {
+			for _, taskID := range hit.topic.TaskIDs {
+				add(taskID)
+			}
+		}
+		if agent := urgentHQAgent(agents); agent != nil {
+			id = agent.snap.Task.ID
+		}
+	}
+	if id == "" {
+		if archivedID != "" {
+			m.setToast("Session archived · " + archivedID)
+		} else {
+			m.setToast("No sessions linked")
+		}
+		return nil
+	}
+	delete(m.hqCleared, id)
+	cmd := m.jumpToHQTask(id)
+	m.resetHQViewport()
+	return cmd
+}
+
+func (hit hqHistoryMatch) label() (title, summary string, at time.Time) {
+	switch {
+	case hit.entry != nil:
+		e := hit.entry
+		title = hqDisplayName(e.Actor, e.ProjectRoot)
+		if hit.topic != nil {
+			title = hit.topic.Slug
+		} else if title == "" {
+			title = e.Kind
+		}
+		return title, e.Summary, e.CreatedAt
+	case hit.legacy != nil:
+		r := hit.legacy
+		summary = r.Request
+		if summary == "" {
+			summary = r.Result
+		}
+		return r.Name, summary, r.At
+	default:
+		t := hit.topic
+		title = t.Title
+		if !strings.EqualFold(t.Title, t.Slug) {
+			title += " / " + t.Slug
+		}
+		return title, buildHQTopicItem(*t, nil).summary, t.UpdatedAt
+	}
+}
+
+func (m *Model) viewHQHistory() string {
+	h := &m.hqSearch
+	if m.width <= 0 || m.height <= 0 {
+		return ""
+	}
+	width := max(1, m.width-4)
+	lines := []string{
+		"  " + styleBrand.Render(fmt.Sprintf("◈ HQ HISTORY (%d)", len(h.hits))),
+		"  / " + truncateLeft(hqOneLine(string(h.query)), max(1, m.width-5)) + "_",
+		styleDivider.Render(strings.Repeat("─", m.width)),
+	}
+	if len(h.hits) == 0 {
+		lines = append(lines, "  No topics or entries match.")
+	} else {
+		rows := min(8, max(1, (m.height-6)/2), len(h.hits))
+		start := max(0, h.cursor-rows+1)
+		for i, hit := range h.hits[start : start+rows] {
+			title, summary, at := hit.label()
+			icon, badge := "·", styleDim
+			if hit.topic != nil {
+				icon, badge = hqTopicGlyph(hqTopicState(hit.topic.Status), "")
+			}
+			if hit.entry != nil {
+				icon, badge = "↳", styleDim
+			}
+			bar, textStyle := "  ", styleText
+			if start+i == h.cursor {
+				bar, textStyle = stylePromptCaret.Render("▸")+" ", styleSelectName
+			}
+			row := bar + badge.Render(icon) + " "
+			stamp := ""
+			if !at.IsZero() && width >= 28 {
+				stamp = "  " + at.Local().Format("Jan 02 15:04")
+			}
+			row += textStyle.Render(truncateDisplay(hqOneLine(title+" · "+summary), max(1, width-lipgloss.Width(stamp))))
+			lines = append(lines, padStyledWidth(row, m.width-lipgloss.Width(stamp))+styleDim.Render(stamp))
+		}
+		lines = append(lines, styleDivider.Render(strings.Repeat("─", m.width)))
+		detail := m.hqHistoryDetail(h.hits[h.cursor], width)
+		h.detailRows = max(0, m.height-len(lines)-1)
+		h.detailScroll = min(h.detailScroll, max(0, len(detail)-h.detailRows))
+		end := min(len(detail), h.detailScroll+h.detailRows)
+		lines = append(lines, detail[h.detailScroll:end]...)
 	}
 	for len(lines) < m.height-1 {
 		lines = append(lines, "")
 	}
-	lines = lines[:m.height-1]
-	hint := "  ↑↓ select · Enter open session · Esc back"
+	hint := "  ↑↓ select · Enter open session · PgUp/PgDn details · Esc back"
 	if m.toast != "" {
 		hint = "  " + m.toast
 	}
-	lines = append(lines, styleDim.Render(hint))
+	lines = append(lines[:m.height-1], styleDim.Render(hint))
 	for i, line := range lines {
 		lines[i] = clipANSIWidth(line, m.width)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m *Model) hqHistoryDetail(hit hqHistoryMatch, width int) []string {
+	var lines []string
+	add := func(label, text string) {
+		if text == "" {
+			return
+		}
+		if label != "" {
+			text = label + ": " + text
+		}
+		for _, paragraph := range strings.Split(text, "\n") {
+			for _, line := range wrapPlain(stripTerminalControl(paragraph), width) {
+				lines = append(lines, "  "+styleMuted.Render(line))
+			}
+		}
+	}
+	addEntry := func(entry core.HQTopicEntry) {
+		label := entry.Kind
+		if entry.Actor != "" {
+			label = hqDisplayName(entry.Actor, entry.ProjectRoot) + " · " + label
+		}
+		if !entry.CreatedAt.IsZero() {
+			label += " · " + entry.CreatedAt.Local().Format("Jan 02 15:04")
+		}
+		if entry.TaskID != "" {
+			label += " · " + entry.TaskID
+		}
+		add(label, entry.Summary)
+		add("", entry.Details)
+	}
+	if hit.legacy != nil {
+		add("Summary", hit.legacy.Result)
+		add("Request", hit.legacy.Request)
+		return lines
+	}
+	if hit.entry != nil {
+		addEntry(*hit.entry)
+	}
+	if t := hit.topic; t != nil {
+		glyph, st := hqTopicGlyph(hqTopicState(t.Status), "")
+		lines = append(lines, "  "+st.Render(glyph+" "+string(t.Status))+" · "+styleBold.Render(hqOneLine(t.Title))+" · "+t.Slug)
+		add("Summary", t.Summary)
+		add("Next", t.NextStep)
+		for _, question := range t.OpenQuestions {
+			add("Open question", question)
+		}
+		for _, decision := range t.Decisions {
+			add("Decision", decision)
+		}
+		for _, ref := range t.Refs {
+			add("Ref", ref)
+		}
+		entries := m.hqHistoryEntries(hit)
+		entryCount := len(entries)
+		if hit.entry != nil {
+			entryCount--
+		}
+		if entryCount > 0 {
+			lines = append(lines, "", "  "+styleSectionHead.Render(pluralize(entryCount, "ledger entry", "ledger entries")))
+			for _, entry := range entries {
+				if hit.entry == nil || entry.ID != hit.entry.ID {
+					addEntry(entry)
+				}
+			}
+		}
+	}
+	return lines
 }
 
 func (m *Model) visibleHQTimeline(snap manager.TaskSnapshot) manager.TaskSnapshot {

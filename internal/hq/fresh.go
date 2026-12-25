@@ -73,6 +73,7 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 			err = errors.Join(err, m.SaveSetting(HQRootPrefix+rootID, marker),
 				m.SaveSetting(core.HQRetiredPrefix+rootID, ""))
 		}
+		err = errors.Join(err, m.SaveSetting(historyPreviousPrefix+task.ID, ""))
 		var rollbackErr error
 		for _, worker := range moved {
 			parent := worker.ParentTaskID
@@ -124,6 +125,9 @@ func ClearFresh(m FreshSessions, rootID string, workers []manager.TaskSnapshot, 
 		}
 	}
 
+	if err := m.SaveSetting(historyPreviousPrefix+task.ID, rootID); err != nil {
+		return "", err
+	}
 	if err := m.SaveSetting(HQRootPrefix+task.ID, "1"); err != nil {
 		return "", err
 	}

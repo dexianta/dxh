@@ -425,7 +425,7 @@ func (rc *readCache) noteCommand(method string, args []any) {
 	}
 	switch method {
 	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry",
-		"ReparentTask", "ClearHQFresh", "SpawnSession":
+		"ReparentTask", "SpawnSession":
 		rc.epochHQTopics++
 		rc.gen[domHQTopics]++
 		for key, entry := range rc.entries {
@@ -438,8 +438,12 @@ func (rc *readCache) noteCommand(method string, args []any) {
 	switch method {
 	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry":
 	case "ClearHQFresh":
+		// The window reindexes HQ as soon as the command returns.
 		rc.epochTasks++
 		rc.epochSettings++
+		rc.epochHQTopics++
+		rc.invalidateLocked(manager.Update{Kind: manager.UpdateSettings})
+		rc.invalidateLocked(manager.Update{Kind: "tasks"})
 	case "RefreshUsage":
 		rc.epochUsage++
 	case "MarkSessionSeen", "MarkSessionUnread", "DismissSessionQuestion", "ToggleSessionPin":
@@ -607,6 +611,10 @@ func (rc *readCache) lastAnswer(key string) ([]json.RawMessage, bool) {
 func (rc *readCache) invalidate(u manager.Update) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	rc.invalidateLocked(u)
+}
+
+func (rc *readCache) invalidateLocked(u manager.Update) {
 	for d := cacheDomain(0); d < numCacheDomains; d++ {
 		if d == domTask {
 			continue

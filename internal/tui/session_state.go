@@ -62,6 +62,7 @@ func (m *Model) setActiveTask(nextID string) {
 	}
 
 	m.activeTaskID = nextID
+	m.hqVisitTaskID, m.hqVisitRootID = "", ""
 	if m.hqRootID(nextID) == "" {
 		m.hqSideFocused = false
 		m.hqDrawerOpen = false
