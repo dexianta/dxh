@@ -299,6 +299,9 @@ type Model struct {
 	hqFoldersScroll       int              // scroll offset for HQ folders list
 	hqFoldersDrawerOpen   bool             // medium/narrow fallback: toggleable HQ folders drawer
 	hqFoldersSelectionCwd string           // selected folder cwd in HQ folders list
+	hqFoldersShowArchived bool             // include archived projects in the folder list
+	hqFolderNewMode       bool             // prompt for a folder path in the rail or drawer
+	hqFolderNewBuf        []rune           // editable path for the new-folder prompt
 	hqFoldersX            int              // left X of HQ folders pane (split or drawer)
 	hqFoldersEndX         int              // right X (inclusive); < hqFoldersX when hidden
 	hqFoldersTopY         int              // top Y row of HQ folders pane
@@ -2481,32 +2484,43 @@ func (m *Model) toggleFolderPin(cwd string) {
 }
 
 // toggleFolderArchive archives a project folder (its tab leaves the folder bar and its
-// sessions move to the ⊘ Archived tab) or restores an archived one.
-func (m *Model) toggleFolderArchive(cwd string) {
+// sessions move to the ⊘ Archived tab) or restores an archived one. It returns the new archive state.
+func (m *Model) toggleFolderArchive(cwd string) bool {
 	if isPeerCatalogFolder(cwd) {
 		m.setToast("Archive this folder from its host")
-		return
+		return false
 	}
 	if cwd == "" || isVirtualFolderTab(cwd) {
 		m.setToast("Select a project folder (or one of its sessions) to archive")
-		return
+		return false
 	}
 	root := projectRootForTab(cwd)
 	label := filepath.Base(shortenPath(root))
 	if label == "" || label == "." {
 		label = shortenPath(root)
 	}
-	if m.mgr.ToggleFolderArchive(root) {
+	label = truncateDisplay(label, 28)
+	archived := m.mgr.ToggleFolderArchive(root)
+	if archived {
 		if !isVirtualFolderTab(m.catalogFolder) && m.catalogFolder != "" && projectRootForTab(m.catalogFolder) == root {
 			m.catalogFolder = ""
 		}
-		m.setToast("⊘ Archived folder: " + truncateDisplay(label, 28) + " · restore from the ⊘ Archived tab (H)")
+		if m.mode == modeChat && m.inHQChat() {
+			hint := "a then H to restore"
+			if m.hqFoldersShowArchived {
+				hint = "H restores"
+			}
+			m.setToast("⊘ Archived · " + hint + " · " + label)
+		} else {
+			m.setToast("⊘ Archived folder: " + label + " · restore from the ⊘ Archived tab (H)")
+		}
 	} else {
-		m.setToast("Restored folder: " + truncateDisplay(label, 28))
+		m.setToast("Restored folder: " + label)
 	}
 	if _, _, flat := m.buildCatalog(); m.catalogCursor >= len(flat) {
 		m.catalogCursor = max(0, len(flat)-1)
 	}
+	return archived
 }
 
 // archiveTargetCwd picks the folder H / - acts on: the selected session's folder, else the
@@ -3330,8 +3344,7 @@ func (m *Model) openCatalog() tea.Cmd {
 	m.sidebarSection = sidebarSessions
 	m.hqSideFocused = false
 	m.hqDrawerOpen = false
-	m.hqFoldersFocused = false
-	m.hqFoldersDrawerOpen = false
+	m.closeHQFolders()
 	m.catalogSearchMode = false
 	// A search is transient: coming back to the Catalog starts from the full inbox.
 	var clearSearch tea.Cmd
@@ -4277,8 +4290,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// If keyboard focus is currently on the HQ folders left pane, handle its navigation.
 	if m.hqFoldersFocused {
 		if !m.inHQChat() {
-			m.hqFoldersFocused = false
-			m.hqFoldersDrawerOpen = false
+			m.closeHQFolders()
 		} else {
 			return m.updateHQFoldersFocus(msg)
 		}

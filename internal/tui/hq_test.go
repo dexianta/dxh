@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -762,6 +764,327 @@ func TestHQThreePaneFoldersAndRightMetadata(t *testing.T) {
 		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 		if m.hqFoldersDrawerOpen || m.hqFoldersFocused {
 			t.Fatalf("%dx%d: Esc should close folders drawer", sz[0], sz[1])
+		}
+	}
+}
+
+func TestHQFolderPinKeepsSelection(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	if _, err := f.mgr.CreateTask("another project", core.HarnessCodex, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	target := m.hqFoldersSelectionCwd
+
+	check := func(wantPin bool, wantIndex int) {
+		t.Helper()
+		if _, pinned := f.mgr.PinnedFolders()[target]; pinned != wantPin {
+			t.Fatalf("pin state = %v, want %v", pinned, wantPin)
+		}
+		if m.hqFoldersSelectionCwd != target || m.hqFoldersCursor != wantIndex || m.activeTaskID != f.coordID {
+			t.Fatalf("selection = %q at %d, want %q at %d in original HQ", m.hqFoldersSelectionCwd, m.hqFoldersCursor, target, wantIndex)
+		}
+	}
+
+	m.Update(key('*'))
+	check(true, 0)
+	m.Update(key('P'))
+	check(false, 1)
+
+	// Right-click a row that was not selected, in both the wide rail and narrow drawer.
+	m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	for _, tc := range []struct {
+		width, wantIndex int
+		wantPin          bool
+	}{{140, 0, true}, {70, 1, false}} {
+		m.Update(tea.WindowSizeMsg{Width: tc.width, Height: 28})
+		if tc.width < hqFoldersSplitMinWidth {
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+			m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		}
+		view := m.View()
+		var row *hqFolderHitRow
+		for i := range m.hqFoldersRows {
+			if m.hqFoldersRows[i].cwd == target {
+				row = &m.hqFoldersRows[i]
+				break
+			}
+		}
+		if row == nil {
+			t.Fatalf("%d: missing mouse hitbox for %q:\n%s", tc.width, target, stripANSI(view))
+		}
+		_, before := f.mgr.PinnedFolders()[target]
+		click := tea.MouseMsg{X: m.hqFoldersX + 2, Y: row.yStart, Button: tea.MouseButtonRight}
+		click.Action = tea.MouseActionRelease
+		m.Update(click)
+		if _, after := f.mgr.PinnedFolders()[target]; after != before {
+			t.Fatal("right release toggled pin")
+		}
+		click.Action = tea.MouseActionPress
+		m.Update(click)
+		check(tc.wantPin, tc.wantIndex)
+	}
+}
+
+func TestHQFolderArchiveRestoreAndOpen(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	target, next, archivedOnly := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{target, next} {
+		if _, err := f.mgr.CreateTask("another project", core.HarnessCodex, dir); err != nil {
+			t.Fatal(err)
+		}
+		f.mgr.ToggleFolderPin(dir)
+	}
+	f.mgr.ToggleFolderArchive(archivedOnly)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	if m.hqFoldersSelectionCwd != target {
+		t.Fatalf("expected first pin to be selected, got %q", m.hqFoldersSelectionCwd)
+	}
+
+	m.Update(key('-'))
+	folders := m.hqFolderItems(f.coordID)
+	if len(folders) != 2 || m.hqFoldersSelectionCwd != next || m.hqFoldersCursor != 0 || !m.hqFoldersFocused || m.activeTaskID != f.coordID {
+		t.Fatalf("archiving should hide the folder and select the next row, got folders=%+v selection=%q", folders, m.hqFoldersSelectionCwd)
+	}
+	if _, ok := f.mgr.ArchivedFolders()[target]; !ok {
+		t.Fatal("folder archive was not persisted")
+	}
+
+	m.Update(key('a'))
+	folders = m.hqFolderItems(f.coordID)
+	if !m.hqFoldersShowArchived || len(folders) != 4 || folders[0].cwd != next || folders[1].cwd != f.cwd ||
+		folders[2].cwd != target || !folders[2].archived || !folders[2].pinned ||
+		folders[3].cwd != archivedOnly || !folders[3].archived {
+		t.Fatalf("expected archived folders, including a folder with only archive metadata, after active folders: %+v", folders)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(key('H'))
+	if _, ok := f.mgr.ArchivedFolders()[target]; ok || m.hqFoldersSelectionCwd != target || m.hqFoldersCursor != 0 {
+		t.Fatalf("H should restore the selected folder to its pinned position, got %q at %d", m.hqFoldersSelectionCwd, m.hqFoldersCursor)
+	}
+
+	m.Update(key('H'))
+	if m.hqFoldersSelectionCwd != target || m.hqFoldersCursor != 2 {
+		t.Fatalf("archiving while visible should keep selection on %q, got %q at %d", target, m.hqFoldersSelectionCwd, m.hqFoldersCursor)
+	}
+	m.Update(key('-'))
+	if _, ok := f.mgr.ArchivedFolders()[target]; ok {
+		t.Fatal("- should restore an archived folder")
+	}
+	m.Update(key('-'))
+	m.Update(key('a'))
+	if m.hqFoldersShowArchived || m.hqFoldersSelectionCwd != f.cwd {
+		t.Fatalf("hiding archived rows should move selection back to current HQ, got %q", m.hqFoldersSelectionCwd)
+	}
+	m.Update(key('a'))
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, ok := f.mgr.ArchivedFolders()[target]; ok {
+		t.Fatal("opening an archived folder should restore it")
+	}
+	if m.activeHQRootID() != m.activeTaskID || m.activeTaskCwd() != target || m.hqFoldersFocused || m.hqFoldersDrawerOpen {
+		t.Fatalf("Enter should restore and open the selected folder, got %q", m.activeTaskCwd())
+	}
+}
+
+func TestHQFolderArchiveActive(t *testing.T) {
+	t.Run("switch to first remaining folder", func(t *testing.T) {
+		f := newHQTestFixture(t)
+		m := f.m
+		next, other := t.TempDir(), t.TempDir()
+		stale := filepath.Join(t.TempDir(), "stale-coordinator")
+		task, err := f.mgr.CreateTask("missing project HQ", core.HarnessCodex, stale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.mgr.SaveSetting(hqRootPrefix+task.ID, "1"); err != nil {
+			t.Fatal(err)
+		}
+		m.indexHQSessions(f.mgr.SortedSnapshots())
+		f.mgr.ToggleFolderPin(stale)
+		for _, dir := range []string{next, other} {
+			if _, err := f.mgr.CreateTask("another project", core.HarnessCodex, dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.mgr.ToggleFolderPin(next)
+		m.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		m.Update(key('H'))
+		if m.mode != modeChat || m.activeTaskCwd() != next || m.activeHQRootID() != m.activeTaskID {
+			t.Fatalf("expected HQ in first remaining folder %q, got %q", next, m.activeTaskCwd())
+		}
+		if _, ok := f.mgr.ArchivedFolders()[f.cwd]; !ok {
+			t.Fatal("previous HQ folder was not archived")
+		}
+	})
+	t.Run("keep last HQ and offer restore", func(t *testing.T) {
+		f := newHQTestFixture(t)
+		m := f.m
+		m.Update(tea.WindowSizeMsg{Width: 70, Height: 24})
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		m.Update(key('-'))
+		if m.activeTaskID != f.coordID || !m.hqFoldersFocused || len(m.hqFolderItems(f.coordID)) != 0 {
+			t.Fatal("archiving the last HQ folder should stay in HQ with an empty rail")
+		}
+		if view := stripANSI(m.View()); !strings.Contains(view, "a then H to restore") {
+			t.Fatalf("missing restore guidance in last-folder view:\n%s", view)
+		}
+		m.Update(key('a'))
+		if m.hqFoldersSelectionCwd != f.cwd {
+			t.Fatalf("showing archived folders should select the current HQ, got %q", m.hqFoldersSelectionCwd)
+		}
+		m.Update(key('H'))
+		if _, ok := f.mgr.ArchivedFolders()[f.cwd]; ok || m.activeTaskID != f.coordID {
+			t.Fatal("H should restore the current HQ without switching")
+		}
+		m.Update(key('-'))
+		if folders := m.hqFolderItems(f.coordID); len(folders) != 1 || !folders[0].archived || m.activeTaskID != f.coordID {
+			t.Fatalf("archiving while archived rows are shown should keep the active HQ and its row, got %+v", folders)
+		}
+	})
+}
+
+func TestHQFolderCreateAndOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		key   tea.KeyMsg
+		width int
+	}{
+		{"+", key('+'), 140},
+		{"ctrl+n", tea.KeyMsg{Type: tea.KeyCtrlN}, 76},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHQTestFixture(t)
+			m := f.m
+			scope := filepath.Dir(f.cwd)
+			m.SetScopeDir(scope)
+			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: 28})
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+			m.Update(tc.key)
+			if !m.hqFolderNewMode || !m.hqFoldersFocused || string(m.hqFolderNewBuf) != m.resolveNewFolderCandidate("") {
+				t.Fatalf("expected prefilled new-folder prompt, got %q", string(m.hqFolderNewBuf))
+			}
+
+			// Edit the prefilled path with ordinary keys and verify Esc discards it.
+			m.Update(key('x'))
+			m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("cancelled"), Paste: true})
+			m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if m.hqFolderNewMode || len(m.hqFolderNewBuf) != 0 || !m.hqFoldersFocused ||
+				m.hqFoldersDrawerOpen != (tc.width < hqFoldersSplitMinWidth) || m.activeTaskID != f.coordID {
+				t.Fatal("Esc should discard input and return focus to the folder rail or drawer")
+			}
+			if _, err := os.Stat(filepath.Join(scope, "cancelled")); !os.IsNotExist(err) {
+				t.Fatalf("cancelled path should not exist, got %v", err)
+			}
+
+			m.Update(tc.key)
+			m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+			relative := filepath.Join("new", "project folder")
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(relative), Paste: true})
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			dir := filepath.Join(scope, relative)
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				t.Fatalf("expected newly created directory %q, got %v", dir, err)
+			}
+			if m.mode != modeChat || m.activeHQRootID() != m.activeTaskID || m.activeTaskCwd() != dir ||
+				m.hqFolderNewMode || m.hqFoldersFocused || m.hqFoldersDrawerOpen {
+				t.Fatalf("expected to open HQ at %q and close new-folder prompt, got %q", dir, m.activeTaskCwd())
+			}
+		})
+	}
+}
+
+func TestHQFolderCreateChecksScopeAndPath(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.SetScopeDir(f.cwd)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m.Update(key('+'))
+
+	outside := filepath.Join(t.TempDir(), "outside-scope")
+	file := filepath.Join(f.cwd, "existing-file")
+	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, message string }{
+		{"", "Enter a folder path"},
+		{outside, "Choose a folder in this window"},
+		{file, "Create folder error"},
+	} {
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.path), Paste: true})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if !m.hqFolderNewMode || m.activeTaskID != f.coordID || !m.toastErr || !strings.Contains(m.toast, tc.message) {
+			t.Fatalf("%q: expected editable prompt and error %q, got %q", tc.path, tc.message, m.toast)
+		}
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("out-of-scope path should not exist, got %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
+		t.Fatalf("existing file should stay intact, got %q, %v", data, err)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(f.cwd), Paste: true})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.activeTaskID != f.coordID || m.hqFolderNewMode || m.hqFoldersFocused {
+		t.Fatal("entering an existing folder should open its existing HQ")
+	}
+}
+
+func TestHQFolderActionsFitRailAndDrawer(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	archived := filepath.Join(t.TempDir(), "old-project")
+	f.mgr.ToggleFolderArchive(archived)
+	for _, sz := range [][2]int{{60, 20}, {100, 26}, {124, 28}, {160, 32}} {
+		t.Run(fmt.Sprintf("%dx%d", sz[0], sz[1]), func(t *testing.T) {
+			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+			m.Update(key('a'))
+			frame := m.View()
+			assertLayoutFits(t, "folder actions", frame, sz[0], sz[1])
+			for _, want := range []string{"pin", "new", "arch", "⊘ old-project"} {
+				if !strings.Contains(stripANSI(frame), want) {
+					t.Errorf("missing %q in folder view:\n%s", want, stripANSI(frame))
+				}
+			}
+
+			m.Update(key('+'))
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(strings.Repeat("長", 45) + "leaf"), Paste: true})
+			frame = m.View()
+			assertLayoutFits(t, "new HQ folder prompt", frame, sz[0], sz[1])
+			for _, want := range []string{"+ …", "leaf_", "Esc cancel"} {
+				if !strings.Contains(stripANSI(frame), want) {
+					t.Errorf("missing %q in new folder view:\n%s", want, stripANSI(frame))
+				}
+			}
+			for _, hit := range m.hqFoldersRows {
+				row := strings.Split(stripANSI(frame), "\n")[hit.yStart]
+				if strings.Contains(row, "leaf_") {
+					t.Fatalf("folder hit overlaps the prompt row: %+v", hit)
+				}
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			m.Update(key('a'))
+			m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		})
+	}
+	for _, shortcut := range []string{"*", "P", "right-click", "+", "Ctrl+N", "-", "H", "a"} {
+		if !keymapHas(chatKeymap(), shortcut) {
+			t.Errorf("HQ keymap is missing %q", shortcut)
 		}
 	}
 }

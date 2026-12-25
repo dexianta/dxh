@@ -182,8 +182,7 @@ func (m *Model) overlayHQFoldersDrawer(mainLines []string, rootID string, paneW,
 	}
 	availH := overlayLimitY - topY + 1
 	if availH < 4 {
-		m.hqFoldersFocused = false
-		m.hqFoldersDrawerOpen = false
+		m.closeHQFolders()
 		return
 	}
 	drawerW := min(paneW-2, 52)
@@ -222,7 +221,7 @@ func (m *Model) renderHQMediumFolderDivider(rootID string, width int, spin strin
 	}
 	otherBlocked := 0
 	for _, f := range folders {
-		if !f.active && f.blocked > 0 {
+		if !f.archived && !f.active && f.blocked > 0 {
 			otherBlocked += f.blocked
 		}
 	}
@@ -375,12 +374,16 @@ func (m *Model) renderHQFoldersPane(rootID string, width, height int, spin strin
 	}
 	topDiv := divStyle.Render(strings.Repeat("─", width))
 	botDiv := styleDivider.Render(strings.Repeat("─", width))
-	hint := " " + styleKeyHint.Render("←") + styleDim.Render(" pick · ") + styleKeyHint.Render("Ctrl+P") + styleDim.Render(" cat")
+	nav := "← pick · Ctrl+P cat"
 	if m.hqFoldersFocused {
-		hint = " " + styleKeyHint.Render("↑↓") + styleDim.Render(" · ") + styleKeyHint.Render("↵") + styleDim.Render(" open · ") + styleKeyHint.Render("→")
+		nav = "↵ open · " + m.hqFolderArchivedHint()
 	}
-
-	bodyBudget := max(1, height-4)
+	footer := []string{botDiv}
+	if !m.hqFolderNewMode {
+		footer = append(footer, " "+styleDim.Render(nav))
+	}
+	footer = append(footer, " "+styleDim.Render(m.hqFolderFooterHint(width-1)))
+	bodyBudget := max(1, height-2-len(footer))
 	bodyLines, hits := m.renderHQFoldersBody(folders, width, bodyBudget, 2, spin)
 	m.hqFoldersRows = hits
 
@@ -390,14 +393,11 @@ func (m *Model) renderHQFoldersPane(rootID string, width, height int, spin strin
 	for _, ln := range bodyLines {
 		out = append(out, padStyledWidth(clipANSIWidth(ln, width), width))
 	}
-	for len(out) < height-2 {
+	for len(out) < height-len(footer) {
 		out = append(out, strings.Repeat(" ", width))
 	}
-	if len(out) < height-1 {
-		out = append(out, botDiv)
-	}
-	if len(out) < height {
-		out = append(out, padStyledWidth(clipANSIWidth(hint, width), width))
+	for _, line := range footer {
+		out = append(out, padStyledWidth(clipANSIWidth(line, width), width))
 	}
 	if len(out) > height {
 		out = out[:height]
@@ -416,11 +416,7 @@ func (m *Model) renderHQFoldersDrawer(rootID string, boxW, maxHeight int, spin s
 	topFill := max(0, innerW-1-lipgloss.Width(topLabel))
 	topBorder := bStyle.Render("╭─") + topLabel + bStyle.Render(strings.Repeat("─", topFill)+"╮")
 
-	hintText := "↵ open HQ · ↑↓ pick · b blocked · Esc"
-	if innerW < 40 {
-		hintText = "↵ open · ↑↓ · Esc"
-	}
-	botLabel := " " + styleDim.Render(truncateDisplay(hintText, max(6, innerW-3))) + " "
+	botLabel := " " + styleDim.Render(m.hqFolderFooterHint(innerW-3)) + " "
 	botFill := max(0, innerW-1-lipgloss.Width(botLabel))
 	botBorder := bStyle.Render("╰─") + botLabel + bStyle.Render(strings.Repeat("─", botFill)+"╯")
 
@@ -437,15 +433,57 @@ func (m *Model) renderHQFoldersDrawer(rootID string, boxW, maxHeight int, spin s
 	return out
 }
 
+func (m *Model) hqFolderArchivedHint() string {
+	if m.hqFoldersShowArchived {
+		return "a hide ⊘"
+	}
+	return "a archived"
+}
+
+func (m *Model) hqFolderFooterHint(width int) string {
+	if m.hqFolderNewMode {
+		for _, hint := range []string{"↵ create HQ · Esc cancel", "↵ HQ · Esc cancel", "↵ · Esc"} {
+			if lipgloss.Width(hint) <= width {
+				return hint
+			}
+		}
+		return ""
+	}
+	const actions = "* pin · + new · - arch"
+	archived := m.hqFolderArchivedHint()
+	for _, hint := range []string{
+		"↵ open · " + actions + " · " + archived,
+		actions + " · " + archived,
+		actions,
+		"* pin + new - arch a⊘",
+		"*pin +new -arch a⊘",
+		"* + - a",
+	} {
+		if lipgloss.Width(hint) <= width {
+			return hint
+		}
+	}
+	return ""
+}
+
 func (m *Model) renderHQFoldersBody(folders []hqFolderItem, width, budget, startY int, spin string) ([]string, []hqFolderHitRow) {
+	var lines []string
+	if m.hqFolderNewMode {
+		path := truncateLeft(stripTerminalControl(string(m.hqFolderNewBuf)), width-4)
+		lines = append(lines, " "+stylePromptCaret.Render("+ ")+styleText.Render(path)+stylePromptCaret.Render("_"))
+	}
+	listBudget := budget - len(lines)
+	if listBudget <= 0 {
+		return lines, nil
+	}
 	if len(folders) == 0 {
-		return []string{" " + styleDim.Render("No folders")}, nil
+		return append(lines, " "+styleDim.Render("No folders")), nil
 	}
 	m.syncHQFoldersCursor(folders)
 
-	maxVisible := max(1, budget)
-	if maxVisible < len(folders) && budget >= 3 {
-		maxVisible = max(1, budget-2)
+	maxVisible := listBudget
+	if maxVisible < len(folders) && listBudget >= 3 {
+		maxVisible = listBudget - 2
 	}
 	if m.hqFoldersCursor < m.hqFoldersScroll {
 		m.hqFoldersScroll = m.hqFoldersCursor
@@ -460,17 +498,16 @@ func (m *Model) renderHQFoldersBody(folders []hqFolderItem, width, budget, start
 		m.hqFoldersScroll = 0
 	}
 
-	var lines []string
 	var hits []hqFolderHitRow
 	start := m.hqFoldersScroll
-	if start > 0 && budget >= 3 {
+	if start > 0 && listBudget >= 3 {
 		lines = append(lines, " "+styleDim.Render(fmt.Sprintf("↑ %d more", start)))
 	}
 	rendered := 0
 	for i := start; i < len(folders); i++ {
 		moreAfter := i < len(folders)-1
 		reserve := 0
-		if moreAfter && budget >= 3 {
+		if moreAfter && listBudget >= 3 {
 			reserve = 1
 		}
 		if len(lines)+1+reserve > budget {
@@ -514,18 +551,26 @@ func renderHQFolderRow(f hqFolderItem, selected bool, width int, spin string) st
 	bar := sp(1)
 	if selected {
 		bar = bg(styleSelectBar).Render("▌")
-	} else if f.active {
+	} else if f.active && !f.archived {
 		bar = stylePromptCaret.Render("▸")
 	}
 
-	pin := ""
+	prefix := ""
+	if f.archived {
+		prefix = bg(styleDim).Render("⊘") + sp(1)
+	}
 	if f.pinned {
-		pin = bg(styleWarnBadge).Render("★") + sp(1)
+		pinStyle := styleWarnBadge
+		if f.archived {
+			pinStyle = styleDim
+		}
+		prefix += bg(pinStyle).Render("★") + sp(1)
 	}
 
 	// Rolled-up HQ status badge: blocked > working > unread.
 	badge := ""
 	switch {
+	case f.archived:
 	case f.blocked > 0:
 		badge = bg(styleWarnBadge).Render(fmt.Sprintf("▲%d", f.blocked))
 	case f.working > 0:
@@ -539,7 +584,7 @@ func renderHQFolderRow(f hqFolderItem, selected bool, width int, spin string) st
 	}
 	rightW := lipgloss.Width(right)
 
-	lead := bar + sp(1) + pin
+	lead := bar + sp(1) + prefix
 	labelAvail := width - lipgloss.Width(lead) - rightW
 	if labelAvail < 4 && rightW > 0 {
 		right = ""
@@ -548,7 +593,9 @@ func renderHQFolderRow(f hqFolderItem, selected bool, width int, spin string) st
 	}
 
 	lblStyle := styleMuted
-	if selected {
+	if f.archived {
+		lblStyle = styleDim
+	} else if selected {
 		lblStyle = styleSelectName
 	} else if f.active {
 		lblStyle = styleBold
