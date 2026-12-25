@@ -17,6 +17,44 @@ type remoteHQState struct {
 	hasHistory bool
 }
 
+const (
+	openMainThreadMessage = "Open a thread with Topics & sub-agents enabled first"
+	freshThreadMessage    = "Fresh thread ready · Topic index loaded"
+)
+
+// The shared HQ package also serves clients with their own UI copy.
+var remoteHQErrorCopy = strings.NewReplacer(
+	"open HQ first", openMainThreadMessage,
+	"this session is already an agent under an HQ; promote a top-level session instead", "This session is already a sub-agent. Enable Topics & sub-agents from a main thread.",
+	"HQ folder unavailable", "Project folder unavailable",
+	"install agy, codex or claude to use HQ", "Install agy, codex or claude to use topics and sub-agents",
+	"create fresh HQ:", "Could not start a fresh thread:",
+	"create HQ:", "Could not create the thread:",
+	"created a session but could not save HQ:", "Could not enable topics and sub-agents for the new thread:",
+	"finish the current HQ turn", "Finish the current turn in Main",
+	"during HQ clear", "while clearing the view",
+	"HQ changed during clear", "Main changed while clearing the view",
+	"could not save HQ ledger", "Could not save topic history",
+	"could not save HQ history", "Could not save thread history",
+	"replacement HQ", "replacement thread",
+	"HQ topic slug", "topic slug",
+)
+
+func remoteHQDisplayName(name, cwd string) string {
+	name = hq.DisplayName(name, cwd)
+	if folder, ok := strings.CutPrefix(name, "HQ · "); ok && (folder == filepath.Base(cwd) || folder == filepath.Base(hq.ProjectRoot(cwd))) {
+		return "Main · " + folder
+	}
+	return name
+}
+
+func remoteHQHistoryLabel(name string) string {
+	if name == "HQ" || name == "Coordinator" {
+		return "Main"
+	}
+	return name
+}
+
 func (a *Agent) readHQState(root string) remoteHQState {
 	snap, ok := a.mgr.SnapshotMeta(root)
 	if !ok {
@@ -41,7 +79,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 			return out, err
 		}
 		out = a.hqThreadResult(msg.TaskID)
-		out.Message = "HQ enabled for this thread"
+		out.Message = "Topics & sub-agents enabled"
 		return out, nil
 	}
 	if msg.Action == "create" || (msg.Action == "open" && (msg.Cwd != "" || msg.TaskID == "")) {
@@ -55,7 +93,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		dir = filepath.Clean(dir)
 		if msg.Create {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return out, fmt.Errorf("create HQ folder: %w", err)
+				return out, fmt.Errorf("could not create the project folder: %w", err)
 			}
 		}
 		installed := func() []core.Harness {
@@ -78,11 +116,11 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	// Resolve the requested HQ thread before reading history or saving cutoffs.
 	root := msg.TaskID
 	if !hq.IsRoot(a.mgr, root) {
-		return out, fmt.Errorf("open HQ first")
+		return out, fmt.Errorf("%s", openMainThreadMessage)
 	}
 	rootSnap, ok := a.mgr.SnapshotMeta(root)
 	if !ok || rootSnap.Task.Archived {
-		return out, fmt.Errorf("HQ unavailable")
+		return out, fmt.Errorf("Main thread unavailable")
 	}
 	projectRoot := hq.ProjectRoot(rootSnap.Task.Cwd)
 	out.TaskID = root
@@ -109,16 +147,21 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 				})
 			}
 		}
+		for i := range out.HQHits {
+			for j := range out.HQHits[i].Entries {
+				entry := &out.HQHits[i].Entries[j]
+				if entry.Kind == "clear" {
+					entry.Actor = remoteHQHistoryLabel(entry.Actor)
+				}
+			}
+		}
 		records, err := hq.History(a.mgr, root)
 		if err != nil {
-			out.Message = "Could not load earlier HQ summaries"
+			out.Message = "Could not load earlier thread summaries"
 			return out, nil
 		}
 		for i := range records {
-			// The first history format stored the generated HQ label as a title.
-			if records[i].Name == "Coordinator" {
-				records[i].Name = "HQ"
-			}
+			records[i].Name = remoteHQHistoryLabel(records[i].Name)
 		}
 		hits := hq.Search(records, msg.Text)
 		// Search covers all records, and the reply includes the newest matches.
@@ -133,10 +176,11 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 			return out, err
 		}
 		out = a.hqThreadResult(id)
+		out.Message = freshThreadMessage
 	case "topic_status":
 		status, ok := core.ParseHQTopicStatus(msg.TopicStatus)
 		if !ok {
-			return out, fmt.Errorf("invalid HQ topic status")
+			return out, fmt.Errorf("Invalid topic status")
 		}
 		if _, err := a.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: projectRoot, Slug: msg.TopicSlug, Status: &status}); err != nil {
 			return out, err
@@ -146,7 +190,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
 		if !ok {
-			return out, fmt.Errorf("HQ unavailable")
+			return out, fmt.Errorf("Main thread unavailable")
 		}
 		snaps := a.mgr.SortedSnapshots()
 		roots := hq.Roots(hq.RootKeys(a.mgr), snaps, nil)
@@ -165,7 +209,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 			out.Message = "No completed work to clear"
 		}
 	default:
-		return out, fmt.Errorf("unknown HQ action")
+		return out, fmt.Errorf("Unknown topics and sub-agents action")
 	}
 	return out, nil
 }

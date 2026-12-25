@@ -94,10 +94,10 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 			return hq.ClearFresh(a.mgr, tid, nil, msg.HQCleared)
 		})
 		if err != nil {
-			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+			a.sendActionResult(clientID, msg.ReqID, false, remoteHQErrorCopy.Replace(err.Error()), tid, "")
 			return
 		}
-		a.sendActionResult(clientID, msg.ReqID, true, "", id, "Opened fresh HQ")
+		a.sendActionResult(clientID, msg.ReqID, true, "", id, freshThreadMessage)
 		a.sendFullState(clientID, id)
 		return
 	}

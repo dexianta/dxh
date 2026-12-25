@@ -1,5 +1,6 @@
 // DXH_DEVICE_BROWSER=1 go test ./internal/remote -run TestHQBrowser
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const engine = process.env.DXH_HQ_BROWSER || 'chromium';
 const { [engine]: playwright } = require('playwright');
 
@@ -15,7 +16,7 @@ const { [engine]: playwright } = require('playwright');
   const msg = p => p.locator('#timelineInner .user-bubble', {hasText: 'Review the release checklist'});
   const toast = (p, text) => p.locator('#toast.show', {hasText: text}).waitFor();
   const shots = process.env.DXH_HQ_SHOTS;
-  const shot = (p, suffix) => shots ? p.screenshot({path: shots + '-' + suffix + '.png'}) : Promise.resolve();
+  const shot = (p, name) => shots ? p.screenshot({path: path.join(shots, name + '.png')}) : Promise.resolve();
   const send = async (p, text) => {
     await p.fill('#promptInput', text);
     await p.click('#btnSend');
@@ -42,8 +43,8 @@ const { [engine]: playwright } = require('playwright');
     await p.locator(container + ' #notesList').waitFor();
     assert.equal(await p.locator(container + ' #hqList').isVisible(), false);
   };
-  const showHQ = async (p, container) => {
-    const tab = p.locator(container + ' #hqTab');
+  const showTopics = async (p, container) => {
+    const tab = p.locator(container).getByRole('tab', {name: 'Topics and sub-agents'});
     await tab.click();
     assert.equal(await tab.getAttribute('aria-selected'), 'true');
     await p.locator(container + ' #hqList').waitFor();
@@ -67,8 +68,8 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('#timelineInner .user-bubble', {hasText: 'Context before promotion'}).waitFor();
     await phone.fill('#promptInput', 'keep this draft');
     await phone.click('#btnHeaderActions');
-    await phone.click('#btnEnableHQ');
-    await toast(phone, 'HQ enabled for this thread');
+    await phone.getByRole('button', {name: 'Enable Topics & Sub-agents', exact: true}).click();
+    await toast(phone, 'Topics & sub-agents enabled');
     await phone.locator('#hqStrip').waitFor();
     await title(phone, 'Project chat');
     assert.equal(await phone.inputValue('#promptInput'), 'keep this draft');
@@ -77,9 +78,11 @@ const { [engine]: playwright } = require('playwright');
     await msg(phone).waitFor();
     assert.equal((await msg(phone).innerText()).includes('ADDITIONAL_METADATA'), false);
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
+    await phone.locator('#hqCount', {hasText: '◈ 2 sub-agents'}).waitFor();
     assert.equal(await phone.locator('#attnBadge').textContent(), '1');
 
     await phone.click('#btnDrawer');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v100');
     assert.equal(await session(phone, 'Project chat').locator('.sess-hq-badge').textContent(), '◈');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -89,12 +92,24 @@ const { [engine]: playwright } = require('playwright');
     await phone.fill('#sessFilter', 'Docs');
     await session(phone, 'Docs <strong>QA</strong>').waitFor();
     await phone.fill('#sessFilter', '');
+    const filter = phone.getByRole('button', {name: 'Sub-agents', exact: true});
+    await filter.click();
+    assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+    await session(phone, 'Docs <strong>QA</strong>').waitFor();
+    assert.equal(await session(phone, 'Project chat').count(), 0);
+    await filter.click();
     await phone.click('#btnCloseDrawer');
 
-    await phone.fill('#promptInput', 'draft in HQ');
+    await phone.fill('#promptInput', 'draft in Main');
     await phone.click('#hqAgents');
     await release(phone).locator('[data-hq]', {hasText: 'Build'}).waitFor();
     await agent(phone, 'Docs <strong>QA</strong>').waitFor();
+    const phoneList = phone.locator('#hqList');
+    assert.deepEqual(await phoneList.locator('.hq-kicker').allInnerTexts(), ['TOPICS', 'SUB-AGENTS']);
+    const actions = phone.locator('.hq-actions');
+    await actions.getByRole('button', {name: 'History', exact: true}).waitFor();
+    await actions.getByRole('button', {name: 'Clear view', exact: true}).waitFor();
+    await actions.getByRole('button', {name: 'Fresh thread', exact: true}).waitFor();
     await release(phone).locator('[data-topic]').press('s');
     await release(phone).getByRole('button', {name: 'Release readiness · Parked. Set done'}).waitFor();
     await showNotes(phone, '#hqDialog[open]');
@@ -103,19 +118,23 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('.note-card summary', {hasText: 'Release note'}).click();
     await phone.locator('.note-card-text', {hasText: 'Check the staging dashboard.'}).waitFor();
     await shot(phone, 'phone-notes');
-    await showHQ(phone, '#hqDialog[open]');
+    await showTopics(phone, '#hqDialog[open]');
     await shot(phone, 'phone');
     await agent(phone, 'Build').click();
     await title(phone, 'Build');
     await phone.getByRole('button', {name: 'Allow once'}).waitFor();
     assert.equal(await phone.inputValue('#promptInput'), '');
+    await phone.getByRole('button', {name: '← Main', exact: true}).waitFor();
     await phone.click('#hqAgents');
     await phone.locator('#hqDialog[open] #hqFresh').waitFor();
+    assert.equal(await phoneList.locator('.hq-kicker').first().innerText(), 'MAIN');
+    await phoneList.getByRole('button', {name: /← Project chat/}).waitFor();
+    await shot(phone, 'phone-sub-agent');
     await showNotes(phone, '#hqDialog[open]');
     await phone.click('#hqClose');
     await phone.click('#hqBack');
     await title(phone, 'Project chat');
-    assert.equal(await phone.inputValue('#promptInput'), 'draft in HQ');
+    assert.equal(await phone.inputValue('#promptInput'), 'draft in Main');
     console.log('Unified drawer, promotion in place, mobile tabs, approval and draft verified');
 
     await desktop.goto(process.env.DXH_TEST_LINK);
@@ -145,48 +164,52 @@ const { [engine]: playwright } = require('playwright');
     await desktop.locator('#hqRail #hqList').waitFor();
     assert.equal(await desktop.locator('#notesList').isVisible(), false);
 
-    await send(desktop, '/hq new Release HQ');
-    await title(desktop, 'Release HQ');
+    await send(desktop, '/hq new Release thread');
+    await title(desktop, 'Release thread');
     await release(desktop).locator('[data-hq]', {hasText: 'Verify'}).waitFor();
     assert.equal(await agent(desktop, 'Build').count(), 0);
     assert.equal(await agent(desktop, 'Docs').count(), 0);
     assert.equal(await desktop.locator('#timelineInner .user-bubble').count(), 0);
     await desktop.click('#btnDrawer');
-    for (const name of ['Project chat', 'Release HQ']) {
+    for (const name of ['Project chat', 'Release thread']) {
       assert.equal(await session(desktop, name).locator('.sess-hq-badge').textContent(), '◈');
       await session(desktop, name).locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     }
-    await session(desktop, 'Release HQ').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
+    await session(desktop, 'Release thread').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(desktop, 'Build').waitFor();
     await session(desktop, 'Verify').waitFor();
     await session(desktop, 'Planning chat').click();
     await title(desktop, 'Planning chat');
     assert.equal(await desktop.locator('#hqRail').isVisible(), false);
-    await send(desktop, '/hq');
-    await toast(desktop, 'HQ enabled for this thread');
+    await send(desktop, '/topics');
+    await toast(desktop, 'Topics & sub-agents enabled');
     await desktop.locator('#hqRail').waitFor();
     await title(desktop, 'Planning chat');
+    await desktop.locator('#timelineInner').getByText(/Give this thread a goal to organize topics and sub-agents/).waitFor();
     await openSession(desktop, 'Project chat');
     await release(desktop).locator('[data-hq]', {hasText: 'Build'}).waitFor();
     assert.equal(await agent(desktop, 'Verify').count(), 0);
-    console.log('Desktop tabs, scoped Notes, and independent HQs in one project verified');
+    console.log('Desktop tabs, scoped Notes, and independent threads in one project verified');
 
     await phone.click('#hqAgents');
-    await showHQ(phone, '#hqDialog[open]');
+    await showTopics(phone, '#hqDialog[open]');
     await phone.click('#hqClear');
     await msg(phone).waitFor({state: 'detached'});
     await msg(desktop).waitFor();
     await phone.click('#hqAgents');
     await agent(phone, 'Build').waitFor();
+    await actions.getByRole('button', {name: 'Restore', exact: true}).waitFor();
     assert.equal(await agent(phone, 'Docs').isVisible(), false);
     await phone.click('#hqClose');
-    await desktop.click('#hqHistory');
-    await desktop.fill('#hqQuery', 'smoke staging');
+    await send(desktop, '/agents history smoke staging');
+    await desktop.getByRole('heading', {name: 'Topics & history'}).waitFor();
+    await desktop.getByPlaceholder('Search topics and history').waitFor();
     const hit = desktop.locator('#hqResults section', {hasText: 'Smoke tests passed across the staging environment'});
     await hit.waitFor();
     for (const text of ['Release readiness', 'Parked', 'Run staging checks', 'Use the staging environment', 'docs/release.md']) {
       assert((await hit.innerText()).includes(text), text + ' missing from the topic history');
     }
+    await shot(desktop, 'desktop-history');
     await desktop.fill('#hqQuery', 'RELEASE NOTES');
     await desktop.locator('#hqResults button', {hasText: 'Docs'}).waitFor();
     await desktop.fill('#hqQuery', 'no such task');
@@ -209,17 +232,28 @@ const { [engine]: playwright } = require('playwright');
       await desktop.locator('#drawer').evaluate(async el => {
         await Promise.all(el.getAnimations().map(animation => animation.finished));
       });
-      await checkWidth(desktop, width, ['html', '#drawer', '#sessList', '.sess-item']);
+      await checkWidth(desktop, width, ['html', '#drawer', '#btnSubagentFilter', '#sessList', '.sess-item']);
       await desktop.click('#btnCloseDrawer');
+      await desktop.waitForFunction(() => document.querySelector('#drawer').getBoundingClientRect().right <= 0 &&
+        getComputedStyle(document.querySelector('#backdrop')).opacity === '0');
       if (narrow) await desktop.click('#hqAgents');
-      await showHQ(desktop, panel);
-      await checkWidth(desktop, width, ['html', '.topbar', '.main-area', '#promptInput', '#hqPanel', '#hqList', '#hqMeta']);
+      await showTopics(desktop, panel);
+      await checkWidth(desktop, width, ['html', '.topbar', '.main-area', '#promptInput', '#hqRail', '#hqPanel', '.hq-tabs', '#hqTab', '#hqNotesTab', '#hqList', '#hqMeta', '.hq-actions']);
+      if (!narrow) {
+        const [top, right, bottom] = await desktop.locator('#hqRail').evaluate(rail => {
+          const box = rail.getBoundingClientRect();
+          const layout = rail.parentElement.getBoundingClientRect();
+          return [box.top - layout.top, layout.right - box.right, layout.bottom - box.bottom];
+        });
+        assert(top > 0 && right > 0 && bottom > 0, 'panel should be inset at ' + width);
+      }
+      if (width === 320 || width === 980) await shot(desktop, 'width-' + width);
       await showNotes(desktop, panel);
       await checkWidth(desktop, width, ['html', '#hqPanel', '#hq-notes', '#notesList', '#noteQuickInput']);
-      await showHQ(desktop, panel);
+      await showTopics(desktop, panel);
       if (narrow) await desktop.click('#hqClose');
     }
-    console.log('Drawer, chat, HQ and Notes fit all eight widths');
+    console.log('Drawer, chat, topics, sub-agents and Notes fit all eight widths');
 
     await phone.click('#hqAgents');
     await agent(phone, 'Build').click();
@@ -229,13 +263,14 @@ const { [engine]: playwright } = require('playwright');
     await title(phone, 'Project chat');
     await phone.locator('#hqWaiting', {hasText: 'waiting'}).waitFor({state: 'hidden'});
     await send(phone, '/hq clear --fresh');
-    await toast(phone, 'Fresh HQ opened');
+    await toast(phone, 'Fresh thread ready · Topic index loaded');
     await msg(phone).waitFor({state: 'detached'});
     await phone.click('#hqAgents');
     await phone.click('#hqHistory');
     await phone.locator('#hqResults', {hasText: 'release checklist'}).waitFor();
+    assert.doesNotMatch(await phone.locator('#hqPanel').innerText(), /\bHQ\b/);
     assert.deepEqual(errors, []);
-    console.log('View clear, restore, history search, and Fresh HQ verified');
+    console.log('View clear, restore, history search, and Fresh thread verified');
   } catch (e) {
     for (const p of [phone, desktop]) console.error(await p.evaluate(() => document.body.innerText.slice(0, 900)));
     throw e;

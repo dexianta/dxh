@@ -131,8 +131,11 @@ func TestHQRemoteActions(t *testing.T) {
 	nested := hqAgent(t, m, child, "check", "need-approval", true)
 	sessions, _ := a.buildSessionList()
 	for _, s := range sessions {
-		if s.TaskID == regular.ID && s.HQRoot != "" {
-			t.Fatal("grouped a lookalike")
+		if s.TaskID == regular.ID && (s.HQRoot != "" || s.Name != regular.Name) {
+			t.Fatal("changed an ordinary session with a similar name")
+		}
+		if s.TaskID == root && s.Name != "Main · atlas" {
+			t.Fatalf("generated thread title is %q", s.Name)
 		}
 		if s.TaskID != regular.ID && s.HQRoot != root {
 			t.Fatal("missing nested agent")
@@ -163,15 +166,15 @@ func TestHQRemoteActions(t *testing.T) {
 	}
 	promoted, err := a.hqAction(ClientEnvelope{Action: "promote", TaskID: regular.ID})
 	if err != nil || promoted.TaskID != regular.ID || promoted.HQRoot != regular.ID || promoted.Cwd != dir ||
-		promoted.Message != "HQ enabled for this thread" || !hq.IsRoot(m, regular.ID) {
+		promoted.Message != "Topics & sub-agents enabled" || !hq.IsRoot(m, regular.ID) {
 		t.Fatalf("promotion failed: %+v, %v", promoted, err)
 	}
-	created, err := a.hqAction(ClientEnvelope{Action: "create", Cwd: dir, Text: "Planning HQ"})
+	created, err := a.hqAction(ClientEnvelope{Action: "create", Cwd: dir, Text: "Planning thread"})
 	if err != nil || created.TaskID == "" || created.TaskID == root || created.TaskID == regular.ID || created.Cwd != dir {
 		t.Fatalf("could not create another HQ in the project: %+v, %v", created, err)
 	}
 	snap, ok := m.Snapshot(created.TaskID)
-	if !ok || !snap.IsEmpty() || snap.Task.Name != "Planning HQ" {
+	if !ok || !snap.IsEmpty() || snap.Task.Name != "Planning thread" {
 		t.Fatal("new HQ should start with the supplied name and an empty transcript")
 	}
 	other := hqAgent(t, m, created.TaskID, "Plan", "draft milestones", false)
@@ -271,12 +274,22 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 			msg.HQTopics[0].Status == status && len(msg.HQTopics[0].TaskIDs) == 1 && msg.HQTopics[0].TaskIDs[0] == agent
 	}
 	send(ClientEnvelope{Type: "auth", Token: DeriveRelayAuthToken(secret)})
-	if got := syncTask(root); got.HQRoot != root || !checkTopic(got, core.HQTopicActive) {
+	if got := syncTask(root); got.HQRoot != root || !checkTopic(got, core.HQTopicActive) || got.Task.Name != "Main · atlas" {
 		t.Fatalf("initial HQ topics: %+v", got.HQTopics)
 	}
 	send(ClientEnvelope{Type: "select_task", TaskID: agent})
 	if got := syncTask(agent); got.HQRoot != root || !checkTopic(got, core.HQTopicActive) {
 		t.Fatalf("agent HQ topics: %+v", got.HQTopics)
+	}
+	send(ClientEnvelope{Type: "hq", Action: "promote", ReqID: "promote-agent", TaskID: agent})
+	if got := waitForClientType(t, conn, "hq_result", func(e ClientEnvelope) bool { return e.ReqID == "promote-agent" }); got.OK ||
+		got.Error != "This session is already a sub-agent. Enable Topics & sub-agents from a main thread." {
+		t.Fatalf("unexpected promotion error: %+v", got)
+	}
+	send(ClientEnvelope{Type: "hq", Action: "history", ReqID: "history-ordinary", TaskID: ordinary.ID})
+	if got := waitForClientType(t, conn, "hq_result", func(e ClientEnvelope) bool { return e.ReqID == "history-ordinary" }); got.OK ||
+		got.Error != "Open a thread with Topics & sub-agents enabled first" {
+		t.Fatalf("unexpected history error: %+v", got)
 	}
 	blocked := core.HQTopicBlocked
 	topic.Status = &blocked
@@ -292,7 +305,8 @@ func TestHQRemoteSyncAndActions(t *testing.T) {
 		t.Fatalf("updated topics: %+v", statusResult.HQTopics)
 	}
 	fresh := reply(ClientEnvelope{Type: "hq", Action: "clear_fresh", ReqID: "fresh", TaskID: root}, "hq_result")
-	if fresh.TaskID == "" || fresh.TaskID == root || !checkTopic(fresh, core.HQTopicParked) {
+	if fresh.TaskID == "" || fresh.TaskID == root || !checkTopic(fresh, core.HQTopicParked) ||
+		fresh.Message != "Fresh thread ready · Topic index loaded" {
 		t.Fatalf("unexpected fresh HQ: %+v", fresh)
 	}
 	send(ClientEnvelope{Type: "select_task", TaskID: fresh.TaskID})
@@ -362,7 +376,7 @@ func TestHQRemoteTopicHistory(t *testing.T) {
 	}
 	for _, entry := range []core.HQTopicEntry{
 		{ProjectRoot: dir, TopicSlug: "release", Kind: "decision", Summary: "Checklist verified against all staging routes"},
-		{ProjectRoot: dir, Summary: "General update"},
+		{ProjectRoot: dir, Kind: "clear", Actor: "HQ", Summary: "General update"},
 	} {
 		if _, err := m.AddHQEntry(entry); err != nil {
 			t.Fatal(err)
@@ -382,7 +396,7 @@ func TestHQRemoteTopicHistory(t *testing.T) {
 	}
 	recent, err := a.hqAction(ClientEnvelope{Action: "history", TaskID: root.TaskID})
 	if err != nil || len(recent.HQHits) != 2 || len(recent.HQHits[0].Entries) != 1 || len(recent.HQHits[1].Entries) != 1 ||
-		recent.HQHits[0].Topic.Slug != "release" || recent.HQHits[1].Entries[0].TopicSlug != "" || len(recent.HQHistory) != 1 {
+		recent.HQHits[0].Topic.Slug != "release" || recent.HQHits[1].Entries[0].TopicSlug != "" || recent.HQHits[1].Entries[0].Actor != "Main" || len(recent.HQHistory) != 1 {
 		t.Fatalf("expected topic, general ledger, and legacy history: %+v, %v", recent, err)
 	}
 	search, err := a.hqAction(ClientEnvelope{Action: "history", TaskID: root.TaskID, Text: "check stag"})
@@ -391,7 +405,7 @@ func TestHQRemoteTopicHistory(t *testing.T) {
 		t.Fatalf("expected a prefix search hit from the indexed ledger: %+v, %v", search, err)
 	}
 	legacy, err := a.hqAction(ClientEnvelope{Action: "history", TaskID: root.TaskID, Text: "earlier readiness"})
-	if err != nil || len(legacy.HQHits) != 0 || len(legacy.HQHistory) != 1 || legacy.HQHistory[0].Name != "HQ" {
+	if err != nil || len(legacy.HQHits) != 0 || len(legacy.HQHistory) != 1 || legacy.HQHistory[0].Name != "Main" {
 		t.Fatalf("expected a legacy-only match: %+v, %v", legacy, err)
 	}
 }
@@ -399,7 +413,7 @@ func TestHQRemoteTopicHistory(t *testing.T) {
 func TestHQHistoryFitsRemoteFrame(t *testing.T) {
 	reply := ClientEnvelope{
 		Type: "hq_result", Action: "history", OK: true,
-		HQHistory: []hq.Record{{Name: "HQ", Request: "Earlier notes"}},
+		HQHistory: []hq.Record{{Name: "Main", Request: "Earlier notes"}},
 		HQHits: []core.HQSearchHit{{
 			Topic: core.HQTopic{Slug: "release"},
 			Entries: []core.HQTopicEntry{
@@ -498,7 +512,7 @@ func TestHQBrowser(t *testing.T) {
 	var releaseHQ string
 	waitForCondition(t, 20*time.Second, "second HQ in atlas", func() bool {
 		for _, thread := range hq.ProjectHQs(m, dir) {
-			if thread.Task.Name == "Release HQ" {
+			if thread.Task.Name == "Release thread" {
 				releaseHQ = thread.Task.ID
 				return true
 			}

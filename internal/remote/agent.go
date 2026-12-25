@@ -1252,7 +1252,7 @@ func (a *Agent) markTaskSeen(taskID string) {
 
 func (a *Agent) buildTaskView(snap manager.TaskSnapshot) TaskView {
 	v := snapshotToTaskView(snap)
-	if name := hq.DisplayName(v.Name, v.Cwd); name != v.Name && hq.IsRoot(a.mgr, v.ID) {
+	if name := remoteHQDisplayName(v.Name, v.Cwd); name != v.Name && hq.IsRoot(a.mgr, v.ID) {
 		v.Name = name
 	}
 	// Include live descendant child tasks (spawned via dxh spawn / /sub / MCP) in the
@@ -1589,7 +1589,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		reply, err := a.hqAction(msg)
 		reply.Type, reply.ReqID, reply.Action = "hq_result", msg.ReqID, msg.Action
 		if err != nil {
-			reply.Error = err.Error()
+			reply.Error = remoteHQErrorCopy.Replace(err.Error())
 		} else {
 			reply.OK = true
 		}
@@ -2888,7 +2888,7 @@ func (a *Agent) buildSessionList() ([]SessionSummary, []string) {
 			stamp := s.LastMessageAt
 			at = &stamp
 			if root == s.Task.ID {
-				name = hq.DisplayName(name, s.Task.Cwd)
+				name = remoteHQDisplayName(name, s.Task.Cwd)
 			}
 		}
 		out = append(out, SessionSummary{
