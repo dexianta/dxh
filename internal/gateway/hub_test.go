@@ -51,6 +51,10 @@ func (p *portal) dial(c *http.Cookie, host, origin string, status int) *websocke
 	}
 	p.t.Cleanup(func() { conn.CloseNow() })
 	conn.SetReadLimit(remote.MaxHostFrameBytes)
+	var first remote.ClientEnvelope
+	if err := wsjson.Read(ctx, conn, &first); err != nil || first.Type != "authed" || first.TunnelID != host || !first.HostOnline || !first.Online || first.HostName != "Laptop" {
+		p.t.Fatalf("expected authed before any state, got %q for %q (%v)", first.Type, first.HostName, err)
+	}
 	return conn
 }
 
@@ -69,16 +73,42 @@ func readType(t *testing.T, c *websocket.Conn, typ string) {
 	}
 }
 
+func revoked(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	for {
+		var env remote.ClientEnvelope
+		if err := wsjson.Read(ctx, c, &env); err != nil {
+			t.Fatal("missing revoked frame", err)
+		}
+		if env.Type != "revoked" {
+			continue
+		}
+		if env.Reason == "" {
+			t.Fatal("missing revocation reason")
+		}
+		if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+			t.Fatal("expected normal close after revoked", err)
+		}
+		return
+	}
+}
+
 func kicked(t *testing.T, c *websocket.Conn) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	for {
-		if _, _, err := c.Read(ctx); err != nil {
+		var env remote.ClientEnvelope
+		if err := wsjson.Read(ctx, c, &env); err != nil {
 			if ctx.Err() != nil {
 				t.Fatal("socket still open")
 			}
 			return
+		}
+		if env.Type == "revoked" {
+			t.Fatal("unexpected revocation on transient disconnect")
 		}
 	}
 }
@@ -164,7 +194,7 @@ func TestAgentEndToEnd(t *testing.T) {
 	keep := p.dial(c2, a.HostID, p.url, 101)
 	readType(t, keep, "state_sync")
 	p.check("/api/gateway/auth/logout", "{}", c, 200)
-	kicked(t, client)
+	revoked(t, client)
 	p.dial(c, a.HostID, p.url, 401)
 	waitFor(t, func() bool { return hostA.Status().ClientCount == 1 })
 	if err = wsjson.Write(t.Context(), keep, remote.ClientEnvelope{Type: "ping"}); err != nil {
@@ -180,8 +210,8 @@ func TestAgentEndToEnd(t *testing.T) {
 	if err = admin.RevokeHost(b.HostID); err != nil {
 		t.Fatal(err)
 	}
-	kicked(t, keep)
-	kicked(t, bClient)
+	revoked(t, keep)
+	revoked(t, bClient)
 	waitFor(t, func() bool { return !hostA.Status().Connected && !hostB.Status().Connected })
 	p.dial(c2, a.HostID, p.url, 401)
 	p.dial(other, b.HostID, p.url, 403)
@@ -246,13 +276,16 @@ func TestHostReplacementAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	kicked(t, next)
-	kicked(t, browser)
+	revoked(t, browser)
 	p.check(hostsPath, "", cookie, 401)
 	next = connect()
+	browser = p.dial(p.signIn(alice), e.HostID, p.url, 101)
+	readType(t, next, "client_joined")
 	if err = p.RevokeHost(e.HostID); err != nil {
 		t.Fatal(err)
 	}
 	kicked(t, next)
+	revoked(t, browser)
 	if _, err = remote.ProbeServer(ctx, p.url, e.HostSecret, false); err == nil {
 		t.Fatal("credential still valid")
 	}
@@ -278,6 +311,21 @@ func TestOutOfBandRevocationOnRequest(t *testing.T) {
 	readType(t, conn, "registered")
 	client := p.dial(cookie, e.HostID, p.url, 101)
 	readType(t, conn, "client_joined")
+	if err = client.Close(websocket.StatusNormalClosure, "done"); err != nil {
+		t.Fatal(err)
+	}
+	readType(t, conn, "client_left")
+	client = p.dial(cookie, e.HostID, p.url, 101)
+	readType(t, conn, "client_joined")
+	if _, err = admin.db.Exec("UPDATE gateway_sessions SET expires_at=0 WHERE token_hash=?", hash(cookie.Value)); err != nil {
+		t.Fatal(err)
+	}
+	p.Sync()
+	revoked(t, client)
+	readType(t, conn, "client_left")
+	cookie = p.signIn(alice)
+	client = p.dial(cookie, e.HostID, p.url, 101)
+	readType(t, conn, "client_joined")
 	if err = admin.ChangeUser(alice, "revoke"); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +336,7 @@ func TestOutOfBandRevocationOnRequest(t *testing.T) {
 	if count != 0 {
 		t.Fatal("request did not sync revocation")
 	}
-	kicked(t, client)
+	revoked(t, client)
 	readType(t, conn, "client_left")
 	if err = admin.RevokeHost(e.HostID); err != nil {
 		t.Fatal(err)

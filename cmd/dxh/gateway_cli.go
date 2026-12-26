@@ -156,7 +156,13 @@ func runGateway(args []string, out io.Writer) error {
 			return writePrettyJSON(out, users)
 		}
 		for _, u := range users {
-			fmt.Fprintf(out, "%s\t%s\t%s\t%q\n", u.Email, u.Role, u.Status, u.Name)
+			hosts := fmt.Sprintf("%d hosts", u.HostCount)
+			if u.HostCount == 0 {
+				hosts = "0 hosts (pending setup)"
+			} else if u.HostCount == 1 {
+				hosts = "1 host"
+			}
+			fmt.Fprintf(out, "%s\t%s\t%s\t%q\t%s\tlast_login=%s\n", u.Email, u.Role, u.Status, u.Name, hosts, gatewayTime(u.LastLoginAt))
 		}
 	case "user disable", "user enable", "user revoke", "user rm":
 		return db.ChangeUser(arg, strings.TrimPrefix(op, "user "))
@@ -187,12 +193,25 @@ func runGateway(args []string, out io.Writer) error {
 			if h.RevokedAt != 0 {
 				status = "revoked"
 			}
-			fmt.Fprintf(out, "%s\t%s\t%s\t%q\n", h.ID, h.Email, status, h.Name)
+			fmt.Fprintf(out, "%s\t%s\t%s\t%q\tlast_seen=%s\n", h.ID, h.Email, status, h.Name, gatewayTime(h.LastSeen))
 		}
 	case "host revoke":
 		return db.RevokeHost(arg)
 	}
 	return nil
+}
+
+func gatewayTime(unix int64) string {
+	if unix == 0 {
+		return "never"
+	}
+	return time.Unix(unix, 0).UTC().Format(time.RFC3339)
+}
+
+func gatewayHTTPServer(h http.Handler, listen string) *http.Server {
+	srv := remote.NewHTTPServer(h)
+	srv.Addr = listen
+	return srv
 }
 
 func serveGateway(cfg gateway.Config, listen string, out io.Writer) error {
@@ -201,9 +220,7 @@ func serveGateway(cfg gateway.Config, listen string, out io.Writer) error {
 		return err
 	}
 	defer s.Close()
-	srv := remote.NewHTTPServer(s)
-	srv.Addr = listen
-	srv.ReadTimeout = 15 * time.Second
+	srv := gatewayHTTPServer(s, listen)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -262,7 +279,6 @@ func joinGateway(args []string, out io.Writer) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", base)
 	client := http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {

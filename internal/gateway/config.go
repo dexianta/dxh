@@ -29,6 +29,9 @@ func (c *Config) defaults() error {
 		!(u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")) {
 		return errors.New("public URL must be an HTTPS origin (HTTP allowed on localhost or 127.0.0.1)")
 	}
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
 	c.PublicURL = u.Scheme + "://" + strings.ToLower(u.Host)
 	switch c.RegistrationMode {
 	case "":

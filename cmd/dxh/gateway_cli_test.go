@@ -38,7 +38,9 @@ func TestGatewayCLI(t *testing.T) {
 	path := t.TempDir() + "/gateway.db"
 	ts := httptest.NewUnstartedServer(nil)
 	url := "http://" + ts.Listener.Addr().String()
-	srv, err := gateway.NewServer(gateway.Config{DBPath: path, PublicURL: url})
+	// The OS user joins over loopback behind the public HTTPS proxy.
+	const publicURL = "https://portal.example.org"
+	srv, err := gateway.NewServer(gateway.Config{DBPath: path, PublicURL: publicURL + ":443"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,14 +65,17 @@ func TestGatewayCLI(t *testing.T) {
 	}
 	email := "user@example.org"
 	cmd := run("host", "token", email, "--name", "Work Mac", "--ttl", "1h", "--db", path)
-	if !strings.Contains(cmd, "dxh gateway join "+url+" --token dxgj_") {
+	if !strings.Contains(cmd, "dxh gateway join "+publicURL+" --token dxgj_") {
 		t.Fatal("missing join command")
 	}
 	raw := regexp.MustCompile("dxgj_[A-Za-z0-9_-]+").FindString(cmd)
-	if s := run("user", "list", "--json"); !strings.Contains(s, email) {
+	if s := run("user", "list"); !strings.Contains(s, "0 hosts (pending setup)") || !strings.Contains(s, "last_login=never") {
+		t.Fatal(s)
+	}
+	if s := run("user", "list", "--json"); !strings.Contains(s, email) || !strings.Contains(s, `"host_count": 0`) || strings.Contains(s, "last_login_at") {
 		t.Fatal("missing pre-provisioned user")
 	}
-	if s := run("user", "add", email, "--admin", "--name", "User", "--invite"); !strings.Contains(s, url) {
+	if s := run("user", "add", email, "--admin", "--name", "User", "--invite"); !strings.Contains(s, publicURL) {
 		t.Fatal("missing invite")
 	}
 	var users []gateway.User
@@ -119,7 +124,16 @@ func TestGatewayCLI(t *testing.T) {
 	if strings.Contains(data, secret) || json.Unmarshal([]byte(data), &hosts) != nil || len(hosts) != 1 || hosts[0].Name != "Work Mac" {
 		t.Fatal("invalid host list")
 	}
+	if s := run("user", "list"); !strings.Contains(s, "1 host") || strings.Contains(s, "pending setup") {
+		t.Fatal(s)
+	}
+	if s := run("host", "list"); hosts[0].LastSeen == 0 || !strings.Contains(s, "last_seen="+time.Unix(hosts[0].LastSeen, 0).UTC().Format(time.RFC3339)) {
+		t.Fatal(s)
+	}
 	run("host", "revoke", hosts[0].ID)
+	if s := run("user", "list"); !strings.Contains(s, "0 hosts (pending setup)") {
+		t.Fatal(s)
+	}
 	if !strings.Contains(run("host", "list"), "revoked") {
 		t.Fatal("host not revoked")
 	}
@@ -148,5 +162,12 @@ func TestGatewayCLIRejectsInsecure(t *testing.T) {
 		if err := runGateway(args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
+	}
+}
+
+func TestGatewayHTTPServerTimeouts(t *testing.T) {
+	srv := gatewayHTTPServer(nil, ":8787")
+	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 || srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 120*time.Second {
+		t.Fatalf("unexpected gateway timeouts: read=%s write=%s headers=%s idle=%s", srv.ReadTimeout, srv.WriteTimeout, srv.ReadHeaderTimeout, srv.IdleTimeout)
 	}
 }

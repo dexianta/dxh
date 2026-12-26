@@ -21,13 +21,14 @@ type hub struct {
 }
 type liveHost struct {
 	*socket
-	id, uid string
-	clients map[string]*liveClient
+	id, uid, name string
+	clients       map[string]*liveClient
 }
 type liveClient struct {
 	*socket
-	sid     string
-	expires int64
+	revokeCh chan string
+	sid      string
+	expires  int64
 }
 type socket struct {
 	conn   *websocket.Conn
@@ -64,19 +65,38 @@ func (p *socket) send(data []byte) {
 	// Drop the slow socket, never silently discard an ordered command.
 	p.cancel()
 }
-func (p *socket) envelope(env remote.HostEnvelope) {
+func (p *socket) envelope(env any) {
 	b, err := json.Marshal(env)
 	if err == nil {
 		p.send(b)
 	}
 }
 
-func (p *socket) writeLoop(heartbeat func()) {
+func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 	defer p.cancel()
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
+	// A terminal frame takes priority over queued snapshots. The reader stays
+	// alive until the writer has sent it and initiated the close handshake.
+	finish := func(reason string) {
+		b, _ := json.Marshal(remote.ClientEnvelope{Type: "revoked", Reason: reason})
+		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
+		defer cancel()
+		if p.conn.Write(ctx, websocket.MessageText, b) == nil {
+			_ = p.conn.Close(websocket.StatusNormalClosure, "revoked")
+		}
+	}
 	for {
 		select {
+		case reason := <-revokeCh:
+			finish(reason)
+			return
+		default:
+		}
+		select {
+		case reason := <-revokeCh:
+			finish(reason)
+			return
 		case <-p.ctx.Done():
 			return
 		case b := <-p.out:
@@ -102,6 +122,10 @@ func (p *socket) writeLoop(heartbeat func()) {
 }
 
 func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
+	if !s.limit.allow("host-ws:"+s.ip(r), 60) {
+		reject(w, 429)
+		return
+	}
 	if len(r.Header.Values("Origin")) > 0 && !s.sameOrigin(r) {
 		reject(w, 403)
 		return
@@ -123,7 +147,7 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(data, &reg) != nil || reg.Type != "register" || reg.Protocol != remote.ProtocolVersion {
 		return
 	}
-	h := &liveHost{socket: p, id: host.ID, uid: host.UserID, clients: make(map[string]*liveClient)}
+	h := &liveHost{socket: p, id: host.ID, uid: host.UserID, name: host.Name, clients: make(map[string]*liveClient)}
 	harnesses := []byte("[]")
 	if len(reg.Harnesses) > 0 {
 		harnesses, _ = json.Marshal(reg.Harnesses)
@@ -140,13 +164,13 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if old := s.online[h.id]; old != nil {
-		s.dropHost(old)
+		s.dropHost(old, "")
 	}
 	s.online[h.id] = h
 	h.envelope(remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id})
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.dropHost(h); s.mu.Unlock() }()
-	go p.writeLoop(func() {
+	defer func() { s.mu.Lock(); s.dropHost(h, ""); s.mu.Unlock() }()
+	go p.writeLoop(nil, func() {
 		_, _ = s.store.db.Exec("UPDATE gateway_hosts SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now(), h.id)
 	})
 	for {
@@ -171,7 +195,7 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		case "relay":
 			for id, c := range h.clients {
 				if c.expires <= now() {
-					h.detach(id)
+					h.detach(id, "Session expired")
 					continue
 				}
 				if (env.ClientID == "" || env.ClientID == id) && len(env.Payload) > 0 {
@@ -179,7 +203,7 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case "revoke_client":
-			h.detach(env.ClientID)
+			h.detach(env.ClientID, "Access revoked by host")
 		case "ping":
 			h.envelope(remote.HostEnvelope{Type: "pong"})
 		}
@@ -221,17 +245,19 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.close()
 	cid := token()
-	c := &liveClient{socket: p, sid: a.ID, expires: a.expires}
+	c := &liveClient{socket: p, sid: a.ID, expires: a.expires, revokeCh: make(chan string, 1)}
 	s.mu.Lock()
 	if s.online[id] != h || len(h.clients) >= 32 || !s.validHost(h) || !s.validClient(h, c) {
 		s.mu.Unlock()
 		return
 	}
 	h.clients[cid] = c
+	// Queue authorization before client_joined can trigger a state_sync.
+	c.envelope(remote.ClientEnvelope{Type: "authed", TunnelID: h.id, HostOnline: true, Online: true, HostName: h.name})
 	h.envelope(remote.HostEnvelope{Type: "client_joined", ClientID: cid, ClientCount: len(h.clients), E2E: false})
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); h.detach(cid); s.mu.Unlock() }()
-	go p.writeLoop(nil)
+	defer func() { s.mu.Lock(); h.detach(cid, ""); s.mu.Unlock() }()
+	go p.writeLoop(c.revokeCh, nil)
 	for {
 		_, b, err := p.conn.Read(p.ctx)
 		if err != nil {
@@ -245,24 +271,39 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		s.mu.Lock()
-		if h.clients[cid] != c || c.expires <= now() {
-			s.mu.Unlock()
-			return
+		if h.clients[cid] == c {
+			if c.expires <= now() {
+				h.detach(cid, "Session expired")
+			} else {
+				h.send(frame)
+			}
 		}
-		h.send(frame)
 		s.mu.Unlock()
 	}
 }
 
-func (h *liveHost) detach(id string) {
+// Removing membership stops routing immediately. Only authorization failures
+// terminate with "revoked", so a transient host disconnect remains retryable.
+func (c *liveClient) disconnect(reason string) {
+	if reason == "" {
+		c.cancel()
+		return
+	}
+	select {
+	case c.revokeCh <- reason:
+	default:
+	}
+}
+
+func (h *liveHost) detach(id, reason string) {
 	if c := h.clients[id]; c != nil {
 		delete(h.clients, id)
-		c.cancel()
+		c.disconnect(reason)
 		h.envelope(remote.HostEnvelope{Type: "client_left", ClientID: id, ClientCount: len(h.clients)})
 	}
 }
 
-func (s *Server) dropHost(h *liveHost) {
+func (s *Server) dropHost(h *liveHost, reason string) {
 	if s.online[h.id] != h {
 		return
 	}
@@ -270,7 +311,7 @@ func (s *Server) dropHost(h *liveHost) {
 	h.cancel()
 	for id, c := range h.clients {
 		delete(h.clients, id)
-		c.cancel()
+		c.disconnect(reason)
 	}
 }
 
@@ -282,7 +323,7 @@ func (s *Server) RevokeUser(uid string) error {
 	defer s.mu.Unlock()
 	for _, h := range s.online {
 		if h.uid == uid {
-			s.dropHost(h)
+			s.dropHost(h, "User access revoked")
 		}
 	}
 	return err
@@ -293,7 +334,7 @@ func (s *Server) RevokeHost(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h := s.online[id]; h != nil {
-		s.dropHost(h)
+		s.dropHost(h, "Host access revoked")
 	}
 	return err
 }
@@ -305,7 +346,7 @@ func (s *Server) RevokeSession(sid string) error {
 	for _, h := range s.online {
 		for id, c := range h.clients {
 			if c.sid == sid {
-				h.detach(id)
+				h.detach(id, "Session revoked")
 			}
 		}
 	}
@@ -343,12 +384,12 @@ func (s *Server) syncChanges(force bool) {
 	}
 	for _, h := range s.online {
 		if !s.validHost(h) {
-			s.dropHost(h)
+			s.dropHost(h, "Host access revoked")
 			continue
 		}
 		for id, c := range h.clients {
 			if !s.validClient(h, c) {
-				h.detach(id)
+				h.detach(id, "Session expired or revoked")
 			}
 		}
 	}

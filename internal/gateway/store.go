@@ -105,11 +105,13 @@ func hash(v string) string     { h := sha256.Sum256([]byte(v)); return hex.Encod
 func now() int64               { return time.Now().Unix() }
 
 type User struct {
-	ID     string `json:"id"`
-	Email  string `json:"email"`
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	Status string `json:"status"`
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	Status      string `json:"status"`
+	HostCount   int    `json:"host_count"`
+	LastLoginAt int64  `json:"last_login_at,omitempty"`
 }
 
 type Host struct {
@@ -142,7 +144,9 @@ func (s *Store) AddUser(email, name string, admin bool) error {
 }
 
 func (s *Store) Users() ([]User, error) {
-	rows, err := s.db.Query("SELECT id,email,name,role,status FROM gateway_users ORDER BY email")
+	rows, err := s.db.Query(`SELECT u.id,u.email,u.name,u.role,u.status,
+ (SELECT count(*) FROM gateway_hosts h WHERE h.user_id=u.id AND h.revoked_at IS NULL),
+ coalesce(u.last_login_at,0) FROM gateway_users u ORDER BY u.email`)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +154,7 @@ func (s *Store) Users() ([]User, error) {
 	users := []User{}
 	for rows.Next() {
 		var u User
-		if err = rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Status); err != nil {
+		if err = rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Status, &u.HostCount, &u.LastLoginAt); err != nil {
 			return nil, err
 		}
 		users = append(users, u)

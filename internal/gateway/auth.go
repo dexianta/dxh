@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +127,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]bool{"authenticated": false})
 		return
 	}
-	jsonResponse(w, map[string]any{"authenticated": true, "user": a.User})
+	u := a.User
+	jsonResponse(w, map[string]any{"authenticated": true, "user": map[string]string{
+		"id": u.ID, "email": u.Email, "name": u.Name, "status": u.Status, "role": u.Role,
+	}})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -157,12 +161,16 @@ func (s *Server) startEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := emailAddress(input.Email)
-	if !s.limit.allow("mail:"+s.ip(r), 30) || !s.limit.allow("email:"+email, 5) {
+	if !s.limit.allow("mail:"+s.ip(r), 30) {
 		reject(w, 429)
 		return
 	}
 	if email == "" {
 		ok(w)
+		return
+	}
+	if !s.limit.allow("email:"+email, 5) {
+		reject(w, 429)
 		return
 	}
 	var status string
@@ -216,17 +224,30 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	s.consume(w, r, emailAddress(in.Email), in.Code, "")
 }
 
+// A scanner may follow the emailed link. Only a same-origin POST redeems it.
+func (s *Server) magicLink(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("token")
+	if raw == "" {
+		http.Redirect(w, r, "/?auth_error=invalid_link", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/?magic="+url.QueryEscape(raw), http.StatusSeeOther)
+}
+
 func (s *Server) magic(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.emailEnabled() {
 		reject(w, 404)
 		return
 	}
-	raw := r.URL.Query().Get("token")
-	if raw == "" {
+	var input struct{ Token string }
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Token == "" {
 		reject(w, 401)
 		return
 	}
-	s.consume(w, r, "", "", raw)
+	s.consume(w, r, "", "", input.Token)
 }
 
 func (s *Server) consume(w http.ResponseWriter, r *http.Request, email, code, magic string) {
@@ -259,45 +280,45 @@ func (s *Server) consume(w http.ResponseWriter, r *http.Request, email, code, ma
 		reject(w, 500)
 		return
 	}
-	s.login(w, r, tx, email, "", "", magic != "")
+	if err := s.login(w, r, tx, email, "", ""); errors.Is(err, errDenied) {
+		reject(w, 403)
+	} else if err != nil {
+		reject(w, 500)
+	} else {
+		ok(w)
+	}
 }
 
 // login commits identity binding, challenge consumption and session issuance together.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, tx *sql.Tx, email, name, sub string, redirect bool) {
+func (s *Server) login(w http.ResponseWriter, r *http.Request, tx *sql.Tx, email, name, sub string) error {
 	var uid, status, bound string
 	err := tx.QueryRow("SELECT id,status,coalesce(google_sub,'') FROM gateway_users WHERE email=?", email).Scan(&uid, &status, &bound)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		reject(w, 500)
-		return
+		return err
 	}
 	if !s.cfg.allowed(email, err == nil) || status == "disabled" || sub != "" && bound != "" && bound != sub {
-		reject(w, 403)
-		return
+		return errDenied
 	}
 	if uid == "" {
 		uid = token()
 		if _, err = tx.Exec("INSERT INTO gateway_users(id,email,name,created_at,updated_at) VALUES(?,?,?,?,?)", uid, email, name, now(), now()); err != nil {
-			reject(w, 500)
-			return
+			return err
 		}
 	}
 	// The unique index also rejects a subject already linked to a different address.
 	_, err = tx.Exec(`UPDATE gateway_users SET google_sub=coalesce(google_sub,nullif(?,'')),last_login_at=?,updated_at=?,
  name=CASE WHEN name='' THEN ? ELSE name END WHERE id=?`, sub, now(), now(), name, uid)
 	if err != nil {
-		reject(w, 403)
-		return
+		return errDenied
 	}
 	raw := token()
 	_, err = tx.Exec("INSERT INTO gateway_sessions(id,token_hash,user_id,user_agent,ip,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)", token(), hash(raw), uid, r.UserAgent(), s.ip(r), time.Now().Add(s.cfg.SessionTTL).Unix(), now(), now())
-	if err != nil || tx.Commit() != nil {
-		reject(w, 500)
-		return
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	http.SetCookie(w, s.cookie("session", raw, s.cfg.SessionTTL))
-	if redirect {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	ok(w)
+	return nil
 }

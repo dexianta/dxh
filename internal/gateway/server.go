@@ -88,7 +88,8 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/gateway/auth/me", s.me)
 	mux.HandleFunc("POST /api/gateway/auth/email/start", s.startEmail)
 	mux.HandleFunc("POST /api/gateway/auth/email/verify", s.verifyEmail)
-	mux.HandleFunc("GET /api/gateway/auth/magic", s.magic)
+	mux.HandleFunc("GET /api/gateway/auth/magic", s.magicLink)
+	mux.HandleFunc("POST /api/gateway/auth/magic", s.magic)
 	mux.HandleFunc("GET /api/gateway/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET "+callbackPath, s.googleCallback)
 	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)
@@ -131,7 +132,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.Method == "POST" && !s.sameOrigin(r) {
+	// Enrollment authenticates with a one-time token. Native callers have no
+	// browser origin, but any supplied Origin must still match the portal.
+	nativeJoin := r.URL.Path == "/api/gateway/hosts/join" && len(r.Header.Values("Origin")) == 0
+	if r.Method == "POST" && !nativeJoin && !s.sameOrigin(r) {
 		reject(w, 403)
 		return
 	}
@@ -152,6 +156,10 @@ func (s *Server) Close() {
 }
 
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	if !s.limit.allow("join:"+s.ip(r), 20) {
+		reject(w, 429)
+		return
+	}
 	var in struct {
 		Token   string `json:"token"`
 		Name    string `json:"host_name"`
@@ -197,12 +205,16 @@ func (s *Server) hostAuth(r *http.Request) (Host, error) {
 	if !ok || !strings.HasPrefix(secret, "dxgh_") {
 		return h, errDenied
 	}
-	err := s.store.db.QueryRow(`SELECT h.id,h.user_id FROM gateway_hosts h JOIN gateway_users u ON h.user_id=u.id
- WHERE h.secret_hash=? AND h.revoked_at IS NULL AND u.status='active'`, hash(secret)).Scan(&h.ID, &h.UserID)
+	err := s.store.db.QueryRow(`SELECT h.id,h.user_id,h.name FROM gateway_hosts h JOIN gateway_users u ON h.user_id=u.id
+ WHERE h.secret_hash=? AND h.revoked_at IS NULL AND u.status='active'`, hash(secret)).Scan(&h.ID, &h.UserID, &h.Name)
 	return h, err
 }
 
 func (s *Server) hostCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.limit.allow("host-check:"+s.ip(r), 120) {
+		reject(w, 429)
+		return
+	}
 	if _, err := s.hostAuth(r); err != nil {
 		reject(w, 401)
 		return

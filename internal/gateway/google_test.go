@@ -36,9 +36,16 @@ func TestGoogle(t *testing.T) {
 			reject(w, 400)
 			return
 		}
-		claims := map[string]any{"iss": "issuer", "aud": "client", "sub": "subject", "nonce": parts[0], "email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1}
+		claims := map[string]any{"iss": "https://accounts.google.com", "aud": "client", "sub": "subject", "nonce": parts[0], "email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1}
 		alg := "RS256"
 		switch parts[2] {
+		case "bare":
+			claims["iss"] = "accounts.google.com"
+		case "skew":
+			claims["nbf"] = now() + 30
+		case "exchange":
+			http.Error(w, "private details", 400)
+			return
 		case "nonce", "iss", "aud":
 			claims[parts[2]] = "unexpected"
 		case "unverified":
@@ -70,16 +77,16 @@ func TestGoogle(t *testing.T) {
 	})
 	fake := httptest.NewServer(mux)
 	defer fake.Close()
-	p := setup(t, Config{GoogleIssuer: "issuer", GoogleClientID: "client", GoogleClientSecret: "secret", GoogleTokenURL: fake.URL + "/token", GoogleJWKSURL: fake.URL + "/jwks", GoogleAuthURL: fake.URL + "/auth"})
+	p := setup(t, Config{GoogleClientID: "client", GoogleClientSecret: "secret", GoogleTokenURL: fake.URL + "/token", GoogleJWKSURL: fake.URL + "/jwks", GoogleAuthURL: fake.URL + "/auth"})
 	if err := p.store.AddUser(alice, "", false); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct {
-		kind   string
-		status int
-	}{
-		{"state", 401}, {"nonce", 401}, {"iss", 401}, {"aud", 401}, {"signature", 401}, {"algorithm", 401}, {"unverified", 401}, {"expired", 401}, {"future", 401},
-		{"valid", 303}, {"valid", 303}, {"takeover", 403}, {"rebind", 403},
+	const failed = "/?auth_error=signin_failed"
+	const denied = "/?auth_error=not_authorized"
+	for _, test := range []struct{ kind, location string }{
+		{"state", failed}, {"nonce", failed}, {"iss", failed}, {"aud", failed}, {"signature", failed}, {"algorithm", failed},
+		{"unverified", failed}, {"expired", failed}, {"future", failed}, {"exchange", failed}, {"error", failed}, {"cancel", "/?auth_error=access_denied"},
+		{"valid", "/"}, {"bare", "/"}, {"skew", "/"}, {"takeover", denied}, {"rebind", denied},
 	} {
 		t.Run(test.kind, func(t *testing.T) {
 			w := p.request("/api/gateway/auth/google/start", "", nil)
@@ -100,11 +107,17 @@ func TestGoogle(t *testing.T) {
 				state = "bad"
 			}
 			path := callbackPath + "?state=" + state + "&code=" + q.Get("nonce") + "." + q.Get("code_challenge") + "." + test.kind
-			w = p.request(path, "", c)
-			if w.Code != test.status {
-				t.Fatalf("HTTP %d want %d", w.Code, test.status)
+			if test.kind == "cancel" {
+				path = callbackPath + "?state=" + state + "&error=access_denied&error_description=private"
 			}
-			if p.request(path, "", c).Code != 401 {
+			if test.kind == "error" {
+				path += "&error=server_error&error_description=private"
+			}
+			w = p.request(path, "", c)
+			if w.Code != 303 || w.Header().Get("Location") != test.location || strings.Contains(w.Body.String(), "private") {
+				t.Fatalf("got %d %q, want redirect to %q", w.Code, w.Header().Get("Location"), test.location)
+			}
+			if replay := p.request(path, "", c); replay.Code != 303 || replay.Header().Get("Location") != failed {
 				t.Fatal("callback replay")
 			}
 			var session *http.Cookie
@@ -113,7 +126,7 @@ func TestGoogle(t *testing.T) {
 					session = cookie
 				}
 			}
-			if (session != nil) != (test.status == 303) {
+			if (session != nil) != (test.location == "/") {
 				t.Fatal("unexpected session issuance")
 			}
 			if session != nil && !strings.Contains(p.request(mePath, "", session).Body.String(), alice) {

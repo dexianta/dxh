@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -80,34 +81,43 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
+	failed := func() { http.Redirect(w, r, "/?auth_error=signin_failed", http.StatusSeeOther) }
 	if s.cfg.GoogleClientID == "" {
-		reject(w, 404)
+		failed()
 		return
 	}
 	clear := s.cookie("oauth", "", 0)
 	c, err := r.Cookie(clear.Name)
 	http.SetCookie(w, clear)
 	if err != nil || !s.google.take(c.Value) {
-		reject(w, 401)
+		failed()
 		return
 	}
 	parts := strings.Split(c.Value, ".")
 	q := r.URL.Query()
-	if len(parts) != 3 || parts[0] != q.Get("state") || q.Get("code") == "" {
-		reject(w, 401)
+	if len(parts) != 3 || parts[0] != q.Get("state") {
+		failed()
+		return
+	}
+	if q.Get("error") == "access_denied" {
+		http.Redirect(w, r, "/?auth_error=access_denied", http.StatusSeeOther)
+		return
+	}
+	if q.Has("error") || q.Get("code") == "" {
+		failed()
 		return
 	}
 	form := url.Values{"client_id": {s.cfg.GoogleClientID}, "client_secret": {s.cfg.GoogleClientSecret},
 		"grant_type": {"authorization_code"}, "redirect_uri": {s.cfg.PublicURL + callbackPath}, "code": {q.Get("code")}, "code_verifier": {parts[2]}}
 	req, err := http.NewRequestWithContext(r.Context(), "POST", s.cfg.GoogleTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		reject(w, 500)
+		failed()
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := providerClient.Do(req)
 	if err != nil {
-		reject(w, 502)
+		failed()
 		return
 	}
 	defer res.Body.Close()
@@ -115,21 +125,27 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		IDToken string `json:"id_token"`
 	}
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&reply) != nil {
-		reject(w, 401)
+		failed()
 		return
 	}
 	claims, err := s.verifyJWT(r.Context(), reply.IDToken, parts[1])
 	if err != nil {
-		reject(w, 401)
+		failed()
 		return
 	}
 	tx, err := s.store.db.Begin()
 	if err != nil {
-		reject(w, 500)
+		failed()
 		return
 	}
 	defer tx.Rollback()
-	s.login(w, r, tx, emailAddress(claims.Email), claims.Name, claims.Sub, true)
+	if err = s.login(w, r, tx, emailAddress(claims.Email), claims.Name, claims.Sub); errors.Is(err, errDenied) {
+		http.Redirect(w, r, "/?auth_error=not_authorized", http.StatusSeeOther)
+	} else if err != nil {
+		failed()
+	} else {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
 }
 
 type googleClaims struct {
@@ -160,8 +176,12 @@ func (s *Server) verifyJWT(ctx context.Context, raw, nonce string) (googleClaims
 		return claims, errDenied
 	}
 	data, err := decode(parts[1])
-	if err != nil || json.Unmarshal(data, &claims) != nil || claims.Iss != s.cfg.GoogleIssuer || claims.Aud != s.cfg.GoogleClientID ||
-		claims.Exp <= now() || claims.Nbf > now() || claims.Nonce != nonce || !claims.Verified || claims.Sub == "" || emailAddress(claims.Email) == "" {
+	if err != nil || json.Unmarshal(data, &claims) != nil {
+		return claims, errDenied
+	}
+	validIssuer := claims.Iss == s.cfg.GoogleIssuer || (s.cfg.GoogleIssuer == "https://accounts.google.com" && claims.Iss == "accounts.google.com")
+	if !validIssuer || claims.Aud != s.cfg.GoogleClientID ||
+		claims.Exp <= now() || claims.Nbf > now()+30 || claims.Nonce != nonce || !claims.Verified || claims.Sub == "" || emailAddress(claims.Email) == "" {
 		return claims, errDenied
 	}
 	return claims, nil

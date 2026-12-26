@@ -15,6 +15,7 @@ import (
 
 const (
 	startPath  = "/api/gateway/auth/email/start"
+	magicPath  = "/api/gateway/auth/magic"
 	verifyPath = "/api/gateway/auth/email/verify"
 	hostsPath  = "/api/gateway/hosts"
 	mePath     = "/api/gateway/auth/me"
@@ -112,6 +113,40 @@ func (p *portal) signIn(email string) *http.Cookie {
 	return p.check(verifyPath, verify(email, code), nil, 200).Result().Cookies()[0]
 }
 
+func magicBody(link string) string {
+	return fmt.Sprintf(`{"token":%q}`, strings.TrimPrefix(link, magicPath+"?token="))
+}
+
+func TestMagicPrefetch(t *testing.T) {
+	p := setup(t, Config{})
+	if w := p.check(magicPath, "", nil, 303); w.Header().Get("Location") != "/?auth_error=invalid_link" {
+		t.Fatal("missing invalid link redirect")
+	}
+	if w := p.check(magicPath+"?token=a%2Bb%26x%3D1", "", nil, 303); w.Header().Get("Location") != "/?magic=a%2Bb%26x%3D1" {
+		t.Fatal("unescaped token")
+	}
+	code, link := p.challenge(alice)
+	for range 2 {
+		w := p.check(link, "", nil, 303)
+		if w.Header().Get("Location") != "/?magic="+strings.TrimPrefix(link, magicPath+"?token=") || len(w.Result().Cookies()) != 0 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatal("unsafe magic redirect")
+		}
+	}
+	for _, origin := range []string{"", "https://evil.example.org"} {
+		r := httptest.NewRequest("POST", magicPath, strings.NewReader(magicBody(link)))
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatalf("unexpected magic POST status %d", w.Code)
+		}
+	}
+	p.check(verifyPath, verify(alice, code), nil, 200)
+	p.check(magicPath, magicBody(link), nil, 401)
+}
+
 func TestEmailLogin(t *testing.T) {
 	p := setup(t, Config{PublicURL: "https://portal.example.org/"})
 	code, link := p.challenge("Alice@Example.org")
@@ -123,24 +158,25 @@ func TestEmailLogin(t *testing.T) {
 	if cookie.Name != "__Host-dxh-gw-session" || !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || cookie.Domain != "" || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != 604800 {
 		t.Fatal("insecure cookie")
 	}
-	p.check(link, "", nil, 401)
+	p.check(magicPath, magicBody(link), nil, 401)
 	p.check(verifyPath, verify(alice, code), nil, 401)
 	if !strings.Contains(p.check(mePath, "", cookie, 200).Body.String(), alice) {
 		t.Fatal("wrong session")
 	}
 	code, link = p.challenge(alice)
-	w := p.check(link, "", nil, 303)
-	if w.Header().Get("Location") != "/" || len(w.Result().Cookies()) != 1 {
+	p.check(link, "", nil, 303)
+	w := p.check(magicPath, magicBody(link), nil, 200)
+	if strings.TrimSpace(w.Body.String()) != `{"ok":true}` || len(w.Result().Cookies()) != 1 {
 		t.Fatal("magic login")
 	}
-	p.check(link, "", nil, 401)
+	p.check(magicPath, magicBody(link), nil, 401)
 	p.check(verifyPath, verify(alice, code), nil, 401)
 	code, link = p.challenge(alice)
 	if _, err := p.store.db.Exec("UPDATE gateway_login_challenges SET expires_at=0"); err != nil {
 		t.Fatal(err)
 	}
 	p.check(verifyPath, verify(alice, code), nil, 401)
-	p.check(link, "", nil, 401)
+	p.check(magicPath, magicBody(link), nil, 401)
 	code, link = p.challenge(alice)
 	wrong := "123456"
 	if wrong == code {
@@ -150,7 +186,7 @@ func TestEmailLogin(t *testing.T) {
 		p.check(verifyPath, verify(alice, wrong), nil, 401)
 	}
 	p.check(verifyPath, verify(alice, code), nil, 401)
-	p.check(link, "", nil, 401)
+	p.check(magicPath, magicBody(link), nil, 401)
 	p.challenge(alice)
 	p.check(startPath, `{"email":"ALICE@example.org"}`, nil, 429)
 	if _, err := p.store.db.Exec("UPDATE gateway_sessions SET expires_at=0"); err != nil {
@@ -245,11 +281,11 @@ func TestAtomicConsumption(t *testing.T) {
 			}
 			var w *httptest.ResponseRecorder
 			if i%2 == 0 {
-				w = p.request(link, "", nil)
+				w = p.request(magicPath, magicBody(link), nil)
 			} else {
 				w = p.request(verifyPath, verify(alice, code), nil)
 			}
-			if w.Code == 200 || w.Code == 303 {
+			if w.Code == 200 {
 				wins <- "login"
 			}
 		})
@@ -263,4 +299,96 @@ func TestAtomicConsumption(t *testing.T) {
 	if counts["login"] != 1 || counts["join"] != 1 {
 		t.Fatal(counts)
 	}
+}
+
+func TestOriginAndNativeJoin(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://Portal.Example.org:443/": "https://portal.example.org",
+		"http://localhost:80":             "http://localhost",
+		"http://127.0.0.1:8787":           "http://127.0.0.1:8787",
+		"https://[::1]:443":               "https://[::1]",
+		"https://portal.example.org:80":   "https://portal.example.org:80",
+	} {
+		c := Config{PublicURL: raw}
+		if err := c.defaults(); err != nil || c.PublicURL != want {
+			t.Errorf("%s became %s: %v", raw, c.PublicURL, err)
+		}
+	}
+	p := setup(t, Config{PublicURL: "https://portal.example.org:443"})
+	raw, err := p.store.EnrollToken(alice, "Laptop", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"token":%q}`, raw)
+	for _, origins := range [][]string{{""}, {"http://localhost"}, {"https://portal.example.org", "https://evil.org"}, nil} {
+		r := httptest.NewRequest("POST", p.url+hostsPath+"/join", strings.NewReader(body))
+		for _, o := range origins {
+			r.Header.Add("Origin", o)
+		}
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		want := 403
+		if origins == nil {
+			want = 200
+		}
+		if w.Code != want {
+			t.Fatalf("origins %q: HTTP %d want %d", origins, w.Code, want)
+		}
+	}
+	p.enroll(alice) // Matching browser Origin is accepted as well.
+}
+
+func TestHostEndpointLimits(t *testing.T) {
+	p := setup(t, Config{})
+	for _, tc := range []struct {
+		path, body string
+		limit      int
+	}{
+		{hostsPath + "/join", `{"token":"wrong"}`, 20},
+		{"/api/host/check", "", 120},
+		{"/ws/host", "", 60},
+	} {
+		for range tc.limit {
+			p.check(tc.path, tc.body, nil, 401)
+		}
+		p.check(tc.path, tc.body, nil, 429)
+		r := httptest.NewRequest("GET", tc.path, nil)
+		if tc.body != "" {
+			r = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		}
+		r.RemoteAddr = "192.0.2.42:1234"
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Errorf("%s limit spilled across IPs", tc.path)
+		}
+	}
+	for range 30 {
+		p.check(startPath, `{"email":"invalid"}`, nil, 200)
+	}
+	p.check(startPath, `{"email":"invalid"}`, nil, 429)
+}
+
+func TestUserSummary(t *testing.T) {
+	p := setup(t, Config{})
+	if err := p.store.AddUser(alice, "", false); err != nil {
+		t.Fatal(err)
+	}
+	check := func(count int, loggedIn bool) {
+		t.Helper()
+		users, err := p.store.Users()
+		if err != nil || len(users) != 1 || users[0].HostCount != count || (users[0].LastLoginAt > 0) != loggedIn {
+			t.Fatalf("users %+v err %v", users, err)
+		}
+	}
+	check(0, false)
+	p.signIn(alice)
+	check(0, true)
+	first := p.enroll(alice)
+	p.enroll(alice)
+	check(2, true)
+	if err := p.store.RevokeHost(first.HostID); err != nil {
+		t.Fatal(err)
+	}
+	check(1, true)
 }

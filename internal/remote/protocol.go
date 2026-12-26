@@ -102,6 +102,7 @@ type ClientEnvelope struct {
 	HostName   string `json:"host_name,omitempty"`
 	DXHVersion string `json:"dxh_version,omitempty"`
 	Online     bool   `json:"online,omitempty"`
+	HostOnline bool   `json:"host_online,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	E2E        bool   `json:"e2e,omitempty"`
 	IV         string `json:"iv,omitempty"`
