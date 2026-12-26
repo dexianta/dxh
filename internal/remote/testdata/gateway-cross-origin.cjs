@@ -148,6 +148,10 @@ async function admin(action) {
     assert.ok(sockets[0].first.type === 'auth' && sockets[0].first.token === account.token);
     assert.equal(received[0],'authed');
     assert.ok(received.includes('state_sync'));
+    await page.fill('#promptInput','@dxhdb');
+    await page.locator('#filePicker [data-rel="dxh.db"]').waitFor();
+    assert.ok(sent.includes('list_files') && received.includes('file_list'));
+    await page.fill('#promptInput','');
     await checkWidths('.app','.topbar','#timeline','#timelineInner');
     await shot('connected-desktop');
     await page.fill('#promptInput','/rename Gateway release notes');

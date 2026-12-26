@@ -12,6 +12,9 @@ func WebFS() fs.FS {
 	return assets
 }
 
+// Shared by the gateway and embedded PWA. Only sandboxed HTML previews use blob frames.
+const previewFramePolicy = "frame-src 'self' blob:"
+
 // PageCSPForHTML restricts connections to the page origin, including its WebSocket endpoint.
 func PageCSPForHTML(html []byte, publicURL string) string {
 	connect := "'self'"

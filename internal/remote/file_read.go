@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -30,6 +31,7 @@ const (
 	maxImagePreviewBytes = core.MaxArtifactBytes // ~1.5MB raw -> ~2MB base64, well below maxHostSendBytes
 	maxDirPreviewEntries = 200
 	maxWalkSearchEntries = 3000
+	maxFileListEntries   = 1500
 	fileWalkTimeout      = 2 * time.Second
 )
 
@@ -265,11 +267,8 @@ func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowed
 			return fs.SkipAll
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".dxh", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
-				if cur != effectiveBase {
-					return filepath.SkipDir
-				}
+			if cur != effectiveBase && ignoredFileDir(d.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -285,6 +284,119 @@ func resolveReadablePath(ctx context.Context, cleanPath, baseCwd string, allowed
 		return found, nil
 	}
 	return "", fmt.Errorf("file not found: %s", cleanPath)
+}
+
+func ignoredFileDir(name string) bool {
+	switch name {
+	case ".git", ".dxh", "node_modules", ".next", "dist", "build", "vendor", ".venv", "__pycache__", ".cache", "target":
+		return true
+	}
+	return false
+}
+
+// Walk breadth first so top-level folders remain discoverable even when a
+// subtree is huge. ReadDir(n) bounds the work even in a single wide directory.
+func listFilesForRemote(ctx context.Context, path, cwd string, allowedRoots []string) (*FileListView, error) {
+	ctx, cancel := context.WithTimeout(ctx, fileWalkTimeout)
+	defer cancel()
+	roots := canonicalAllowedRoots(allowedRoots)
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("no project folder configured")
+	}
+	if cwd == "" {
+		cwd = roots[0]
+	}
+	base, err := validateReadableTarget(core.ExpandHome(cwd), roots)
+	if err != nil {
+		return nil, err
+	}
+	path = core.ExpandHome(strings.TrimSpace(path))
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
+	}
+	root, err := validateReadableTarget(path, roots)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	rel, err := filepath.Rel(base, root)
+	if err != nil {
+		rel = root
+	}
+	list := &FileListView{Root: root, RelRoot: filepath.ToSlash(rel), Entries: []FileListEntry{}}
+	queue := []string{"."}
+	remaining := maxWalkSearchEntries
+	for len(queue) > 0 {
+		if ctx.Err() != nil || remaining == 0 {
+			list.Truncated = true
+			break
+		}
+		parent := queue[0]
+		queue = queue[1:]
+		f, err := dir.Open(parent)
+		if err != nil {
+			list.Truncated = true
+			continue
+		}
+		children, err := f.ReadDir(remaining + 1)
+		f.Close()
+		if err != nil && err != io.EOF {
+			list.Truncated = true
+		}
+		if len(children) > remaining {
+			list.Truncated = true
+			children = children[:remaining]
+		}
+		remaining -= len(children)
+		for _, child := range children {
+			if ctx.Err() != nil {
+				list.Truncated = true
+				break
+			}
+			if child.Type()&os.ModeSymlink != 0 || (child.IsDir() && ignoredFileDir(child.Name())) {
+				continue
+			}
+			sub := filepath.Join(parent, child.Name())
+			full := filepath.Join(root, sub)
+			if core.IsPrivateHostPath(full) {
+				continue
+			}
+			item := FileListEntry{RelPath: filepath.ToSlash(sub), Path: full, IsDir: child.IsDir()}
+			if item.IsDir {
+				queue = append(queue, sub)
+			} else {
+				info, err := dir.Lstat(sub)
+				if err != nil || !info.Mode().IsRegular() {
+					continue
+				}
+				item.Size = info.Size()
+			}
+			list.Entries = append(list.Entries, item)
+		}
+	}
+	sort.Slice(list.Entries, func(i, j int) bool {
+		a, b := list.Entries[i], list.Entries[j]
+		if a.IsDir != b.IsDir {
+			return a.IsDir
+		}
+		return a.RelPath < b.RelPath
+	})
+	// Leave room for the encrypted envelope even with long, escaped paths.
+	budget := 2 << 20
+	for i, entry := range list.Entries {
+		raw, _ := json.Marshal(entry)
+		budget -= len(raw) + 1
+		if i >= maxFileListEntries || budget < 0 {
+			list.Entries = list.Entries[:i]
+			list.Truncated = true
+			break
+		}
+	}
+	return list, nil
 }
 
 func imageMimeForExt(ext string) string {

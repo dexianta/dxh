@@ -278,3 +278,72 @@ func TestCronBrowser(t *testing.T) {
 		t.Fatalf("jobs remain after delete: %+v", jobs)
 	}
 }
+
+// DXH_DEVICE_BROWSER=1 go test -race -run TestFileReaderBrowser ./internal/remote
+func TestFileReaderBrowser(t *testing.T) {
+	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
+		t.Skip("requires Playwright Chromium")
+	}
+	m, dir := hqFixture(t, nil)
+	root := hqTestThread(t, m, dir, "Reading room")
+	files := map[string]string{
+		"README.md":    "# A tiny language model\n\nFollow a token from text to vector.\n\n## Chapters\n\n1. [Byte pair encoding](./02_bpe.md)\n2. [Embedding lookup](src/tllm/embedding.py#L10-L14)\n3. [Explore token pairs](viz/bpe.html)\n\n[Further reading](https://example.org/)",
+		"02_bpe.md":    "## Tokenization\n\n[Continue](./src/notes.md)",
+		"src/notes.md": "[Home](../README.md)",
+		"src/tllm/embedding.py": `"""Look up a token in the embedding table.
+
+Rows correspond to vocabulary IDs.
+Each column is a learned feature.
+"""
+from functools import lru_cache
+
+# Cache the most recent lookups.
+@lru_cache(maxsize=256)
+def embedding(token: int):
+    '''Return one row.
+    Leave the table unchanged.'''
+    label = "token"
+    return table[token]
+
+
+def sequence(tokens):
+    return [embedding(t) for t in tokens]
+
+
+table = [
+` + strings.Repeat("    [0.12, -0.07, 0.53, 0.18],\n", 70) + "]\n",
+		"src/offset.go": strings.Repeat("package example\n", 1600) + "/* first\nsecond */\nfunc Value() int { return 7 }",
+		"viz/bpe.html": `<!doctype html><meta charset="utf-8"><style>
+body{font:16px system-ui;background:#f6f7fb;color:#24324b;padding:6%}
+button{font:inherit;background:#234db5;color:white;border:0;border-radius:8px;padding:12px 20px}
+output{display:block;font:24px monospace;margin:32px 0}
+</style><h1>Byte pair encoding</h1><p>Merge the most frequent pair in this sequence.</p>
+<output>b a n a n a</output><button>Merge pair</button><p id="status">Static preview</p>
+<script>
+document.querySelector('#status').textContent='Ready';
+document.querySelector('button').onclick=()=>{
+ document.querySelector('output').textContent='b an an a';
+ document.querySelector('#status').textContent='Merged a + n';
+};
+</script>`,
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, link := cronRelay(t, m, root)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "testdata/file-reader.cjs")
+	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+link, "DXH_TEST_CWD="+dir)
+	out, err := cmd.CombinedOutput()
+	t.Log(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+}

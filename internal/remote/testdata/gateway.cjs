@@ -115,6 +115,10 @@ async function admin(action) {
     assert.equal(await page.evaluate(() => sessionStorage.getItem('dxh_gateway_host')), id);
     assert.equal(frames[0],'authed');
     assert.ok(frames.includes('state_sync'));
+    await page.fill('#promptInput','@dxhdb');
+    await page.locator('#filePicker [data-rel="dxh.db"]').waitFor();
+    assert.ok(sent.includes('list_files') && frames.includes('file_list'));
+    await page.fill('#promptInput','');
     await checkWidths('.app','.topbar','#timeline','#timelineInner');
     await shot('connected-desktop',1440);
     await shot('connected-phone',390);

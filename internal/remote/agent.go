@@ -2330,7 +2330,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		path, err := a.fileUploads.write(clientID, msg)
 		a.replyTransfer(clientID, msg.ReqID, path, nil, err)
 
-	case "read_file", "download_file":
+	case "read_file", "download_file", "list_files":
 		reqPath := strings.TrimSpace(msg.Path)
 		hintCwd := strings.TrimSpace(msg.Cwd)
 		taskID := strings.TrimSpace(msg.TaskID)
@@ -2373,11 +2373,20 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 
 			// Base dir defaults to server-side taskCwd; hintCwd is only honored inside allowedRoots.
 			baseCwd := taskCwd
-			if hintCwd != "" {
+			if hintCwd != "" && msg.Type != "list_files" {
 				baseCwd = hintCwd
 			}
 			if baseCwd == "" {
 				baseCwd = a.cfg.DefaultCwd
+			}
+			if msg.Type == "list_files" {
+				list, err := listFilesForRemote(a.ctx, reqPath, baseCwd, allowedRoots)
+				reply := ClientEnvelope{Type: "file_list", ReqID: msg.ReqID, OK: err == nil, FileListView: list}
+				if err != nil {
+					reply.Error = err.Error()
+				}
+				a.sendToClient(clientID, reply)
+				return
 			}
 			if reqPath == "" {
 				reqPath = baseCwd
