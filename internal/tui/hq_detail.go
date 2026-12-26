@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -10,18 +11,23 @@ import (
 )
 
 type hqDetailField struct {
-	text  string
-	style lipgloss.Style
+	text     string
+	style    lipgloss.Style
+	lead     string // drawn before the first line; the others are indented to match
+	maxLines int    // 0: as many as it takes
+	body     bool   // free text: kept whole, and the first to be cut when the card is short
 }
 
 type hqDetail struct {
 	title, hint string
+	badge       string // already styled, shown after the title
 	fields      []hqDetailField
+	tall        bool // may use the whole height beside the box
 }
 
 func (d *hqDetail) add(text string, style lipgloss.Style) {
 	if strings.TrimSpace(text) != "" {
-		d.fields = append(d.fields, hqDetailField{text, style})
+		d.fields = append(d.fields, hqDetailField{text: text, style: style})
 	}
 }
 
@@ -45,7 +51,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		case it.needsReply:
 			status = "needs reply"
 		case it.working:
-			status = spin + " working"
+			status, d.badge = "working", renderSpinner(spin, it.snap.Task.ID)
 		case it.unread:
 			status = "● unread"
 		}
@@ -89,8 +95,12 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		d.add(shortenPath(task.Cwd), styleDim)
 	case hqNodeTopic:
 		it := node.topic
-		glyph, _ := hqTopicGlyph(it.state, spin)
-		d.title = glyph + " " + string(it.state)
+		if it.state == hqTopicWorking {
+			d.title, d.badge = "◈ working", renderSpinner(spin, it.Slug)
+		} else {
+			glyph, _ := hqTopicGlyph(it.state)
+			d.title = glyph + " " + string(it.state)
+		}
 		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · s status · / history"
 		d.add(it.Title, styleBold)
 		d.add(it.Summary, styleText)
@@ -111,7 +121,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		sub := *node.native
 		status := sub.Status
 		if status == "running" {
-			status = spin + " working"
+			status, d.badge = "working", renderSpinner(spin, node.key)
 		}
 		d.title, d.hint = "◈ NATIVE SUB-AGENT · "+status, "Click or press ↵ to inspect"
 		d.add(nativeAgentTitle(sub), styleBold)
@@ -152,19 +162,65 @@ func wrapHQDetail(text string, width int) []string {
 	return lines
 }
 
+func (f hqDetailField) render(width int) []string {
+	width -= lipgloss.Width(f.lead)
+	var lines []string
+	if f.body {
+		for _, paragraph := range strings.Split(strings.TrimSpace(ansi.Strip(f.text)), "\n") {
+			lines = append(lines, wrapPlain(stripTerminalControl(strings.ReplaceAll(paragraph, "\t", " ")), width)...)
+		}
+	} else {
+		lines = wrapHQDetail(f.text, width)
+	}
+	if f.maxLines > 0 && len(lines) > f.maxLines {
+		last := truncateDisplay(lines[f.maxLines-1], width-1)
+		lines = append(lines[:f.maxLines-1:f.maxLines-1], strings.TrimSuffix(last, "…")+"…")
+	}
+	for i, line := range lines {
+		lead := f.lead
+		if i > 0 {
+			lead = strings.Repeat(" ", lipgloss.Width(f.lead))
+		}
+		lines[i] = lead + f.style.Render(line)
+	}
+	return lines
+}
+
 func (d hqDetail) renderBody(width, maxRows int) []string {
 	if maxRows < 1 {
 		return nil
 	}
-	var body []string
-	for _, field := range d.fields {
-		for _, line := range wrapHQDetail(field.text, width) {
-			body = append(body, field.style.Render(line))
-			if len(body) > maxRows {
-				body[maxRows-1] = styleDim.Render("…")
-				return body[:maxRows]
+	rows, over := make([][]string, len(d.fields)), -maxRows
+	for i, field := range d.fields {
+		rows[i] = field.render(width)
+		over += len(rows[i])
+	}
+	// Free text gives up lines before what follows it is lost, then the fields with a limit
+	// go down to a line each.
+	shorten := func(i, lines int) {
+		if over > 0 && len(rows[i]) > lines {
+			field := d.fields[i]
+			field.maxLines = max(lines, len(rows[i])-over)
+			over -= len(rows[i]) - field.maxLines
+			rows[i] = field.render(width)
+		}
+	}
+	for _, lines := range []int{3, 1} {
+		for i, field := range d.fields {
+			if field.body {
+				shorten(i, lines)
 			}
 		}
+		for i := len(d.fields) - 1; i >= 0; i-- {
+			if d.fields[i].maxLines > 0 {
+				shorten(i, 1)
+			}
+		}
+	}
+	body := slices.Concat(rows...)
+	if len(body) > maxRows {
+		body[maxRows-1] = styleDim.Render("…")
+		body = body[:maxRows]
 	}
 	return body
 }
@@ -175,7 +231,10 @@ func renderHQInlineDetail(detail hqDetail, width, maxRows int) []string {
 	}
 	inner := width - 2
 	// The title shares the body budget so it can also wrap in the drawer.
-	title := hqDetailField{detail.title, styleSectionHead}
+	title := hqDetailField{text: detail.title, style: styleSectionHead}
+	if detail.badge != "" {
+		title.lead = detail.badge + " "
+	}
 	detail.fields = append([]hqDetailField{title}, detail.fields...)
 	out := []string{" " + styleDivider.Render(strings.Repeat("─", inner))}
 	for _, row := range detail.renderBody(inner, maxRows-1) {
@@ -184,11 +243,13 @@ func renderHQInlineDetail(detail hqDetail, width, maxRows int) []string {
 	return out
 }
 
-func (m *Model) hqSideDetail(nodes []hqSideNode, notes []core.ParkedItem, spin string, needHit bool) (hqDetail, int) {
+func (m *Model) hqSideDetail(nodes []hqSideNode, cronRows []cronRow, notes []core.ParkedItem, spin string, needHit bool) (hqDetail, int) {
 	key := m.hqHoverKey
 	if key == "" && m.hqSideFocused {
 		if m.hqSideTab == hqTabTopics {
 			key = m.hqSelectionKey
+		} else if m.hqSideTab == hqTabCron {
+			key = m.cronSelectionKey
 		} else if len(notes) > 0 {
 			key = "note:" + notes[min(m.hqNotesCursor, len(notes)-1)].ID
 		}
@@ -211,6 +272,20 @@ func (m *Model) hqSideDetail(nodes []hqSideNode, notes []core.ParkedItem, spin s
 		}
 		return hqDetail{}, 0
 	}
+	for _, row := range cronRows {
+		if row.key != key {
+			continue
+		}
+		for _, hit := range m.hqSideRows {
+			if hit.key == key {
+				return m.cronRowDetail(row, spin), hit.yStart
+			}
+		}
+		if !needHit {
+			return m.cronRowDetail(row, spin), 0
+		}
+		return hqDetail{}, 0
+	}
 	for _, node := range nodes {
 		if node.key != key || (node.kind == hqNodeMain && node.session.snap.Task.ID == m.activeTaskID) {
 			continue
@@ -228,17 +303,21 @@ func (m *Model) hqSideDetail(nodes []hqSideNode, notes []core.ParkedItem, spin s
 	return hqDetail{}, 0
 }
 
-func (m *Model) overlayHQDetailCard(chat, origMainLines []string, rightBoxByY map[int]string, nodes []hqSideNode, notes []core.ParkedItem, floatX, topY, endY int, spin string) {
+func (m *Model) overlayHQDetailCard(chat, origMainLines []string, rightBoxByY map[int]string, nodes []hqSideNode, cronRows []cronRow, notes []core.ParkedItem, floatX, topY, endY int, spin string) {
 	if floatX < 34 || endY-topY+1 < 3 || m.noteDelConfirmID != "" {
 		return
 	}
-	detail, anchor := m.hqSideDetail(nodes, notes, spin, true)
+	detail, anchor := m.hqSideDetail(nodes, cronRows, notes, spin, true)
 	if detail.title == "" {
 		return
 	}
-	cardW := min(56, max(32, floatX-2))
+	cardW := min(58, max(32, floatX-2))
 	cardX := floatX - cardW - 1
-	lines := renderHQDetailCard(detail, cardW, min(18, endY-topY+1))
+	cardH := endY - topY + 1
+	if !detail.tall {
+		cardH = min(18, cardH)
+	}
+	lines := renderHQDetailCard(detail, cardW, cardH)
 	cardY := max(topY, min(anchor-1, endY-len(lines)+1))
 	for i, line := range lines {
 		y := cardY + i
@@ -253,14 +332,17 @@ func (m *Model) overlayHQDetailCard(chat, origMainLines []string, rightBoxByY ma
 func renderHQDetailCard(detail hqDetail, width, height int) []string {
 	inner := width - 2
 	border := stylePromptCaret
-	rule := func(left, label, right string, style lipgloss.Style) string {
-		label = truncateDisplay(hqOneLine(label), max(1, inner-3))
-		return renderHQBoxBorder(left, " "+style.Render(label)+" ", right, width, border)
+	rule := func(left, label, badge, right string, style lipgloss.Style) string {
+		if badge != "" {
+			badge += " "
+		}
+		label = truncateDisplay(hqOneLine(label), max(1, inner-3-lipgloss.Width(badge)))
+		return renderHQBoxBorder(left, " "+style.Render(label)+" "+badge, right, width, border)
 	}
-	out := []string{rule("╭", detail.title, "╮", styleUserLabel)}
+	out := []string{rule("╭", detail.title, detail.badge, "╮", styleUserLabel)}
 	bar := border.Render("│")
 	for _, row := range detail.renderBody(inner-2, height-2) {
 		out = append(out, bar+" "+padStyledWidth(row, inner-2)+" "+bar)
 	}
-	return append(out, rule("╰", detail.hint, "╯", styleDim))
+	return append(out, rule("╰", detail.hint, "", "╯", styleDim))
 }

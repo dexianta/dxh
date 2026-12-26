@@ -67,6 +67,7 @@ func (m *Model) setActiveTask(nextID string) {
 	m.hqSideTab = hqTabTopics
 	m.hqSideCursor, m.hqSideScroll = 0, 0
 	m.hqNotesCursor, m.hqNotesScroll = 0, 0
+	m.cronCursor, m.cronScroll, m.cronSelectionKey, m.cronOthersOpen = 0, 0, "", false
 	m.hqSelectionKey = hqSessionKey(m.threadRootID(nextID), nextID)
 	if buf, ok := m.sessionComposers[nextID]; ok {
 		m.inputRunes = append([]rune(nil), buf.runes...)

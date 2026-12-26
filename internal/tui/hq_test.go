@@ -406,10 +406,7 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 		if !m.hqSideFocused || m.hqBadgeY != -1 || !m.inHQSideRect(m.hqSideX, 2) {
 			t.Fatalf("%v: Right should open and focus the box", sz)
 		}
-		want := "◈ Agents"
-		if sz[0] == 109 {
-			want = "◈ Topics & Agents"
-		}
+		want := "◈ Agents" // three tabs leave no room for the long name here
 		header := strings.Split(view, "\n")[m.hqTabY]
 		if label := stripANSI(ansi.Cut(header, m.hqTabStart[hqTabTopics], m.hqTabEnd[hqTabTopics]+1)); label != want {
 			t.Fatalf("%v: tab hitbox covers %q, want %q", sz, label, want)
@@ -419,6 +416,7 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 		if !m.hqNotesFocused() {
 			t.Fatalf("%v: Tab from the composer should open Notes", sz)
 		}
+		pressKey(m, "tab") // Cron
 		pressKey(m, "tab")
 		pressKey(m, "left")
 		_ = m.View()
@@ -507,7 +505,7 @@ func TestHQFullWidthFloatingBoxLayout(t *testing.T) {
 	for _, sz := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		m.focusHQSide()
-		for _, tab := range []hqSideTab{hqTabTopics, hqTabNotes} {
+		for _, tab := range []hqSideTab{hqTabTopics, hqTabNotes, hqTabCron} {
 			m.selectHQTab(tab)
 			view := m.View()
 			assertLayoutFits(t, "Floating box with full-width chat", view, sz[0], sz[1])
@@ -516,14 +514,14 @@ func TestHQFullWidthFloatingBoxLayout(t *testing.T) {
 				strings.Contains(view, "FOLDERS") || !strings.HasPrefix(stripANSI(lines[0]), " ❯ DXH") {
 				t.Fatalf("%v: expected full-width chat from the left edge:\n%s", sz, stripANSI(view))
 			}
-			boxW := min(44, max(32, sz[0]/3))
+			boxW := min(46, max(33, sz[0]/3+1))
 			if m.hqSideTopY != 2 || m.hqTabY != 2 || m.hqSideX != sz[0]-boxW-1 ||
 				m.hqSideEndX != sz[0]-2 || m.hqSideEndY >= m.chatComposerTopY ||
 				m.hqSideEndY > m.chatProseEndY || m.hqSideEndY-m.hqSideTopY+1 > 20 {
 				t.Fatalf("%v: unexpected floating box bounds x=%d..%d y=%d..%d", sz, m.hqSideX, m.hqSideEndX, m.hqSideTopY, m.hqSideEndY)
 			}
-			if tab == hqTabNotes && m.hqSideEndY != 4 {
-				t.Fatalf("%v: empty Notes box should have one body row", sz)
+			if tab != hqTabTopics && m.hqSideEndY != 4 {
+				t.Fatalf("%v: an empty Notes or Cron box should have one body row", sz)
 			}
 			for y, corners := range map[int]string{m.hqSideTopY: "╭╮", m.hqSideEndY: "╰╯"} {
 				border := stripANSI(ansi.Cut(lines[y], m.hqSideX, m.hqSideEndX+1))
@@ -1040,6 +1038,7 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 		if !strings.Contains(hovered, "╭─ ✎ Note") || !strings.Contains(hovered, items[hit.idx].Title) || m.notesFloatRows[0] != hit {
 			t.Fatal("hovered note should take priority without moving the row")
 		}
+		pressKey(m, "tab") // Cron
 		pressKey(m, "tab")
 		_ = m.View()
 		if m.hqHoverKey != "" || m.hqSelectionKey != hqKey || m.hqSideScroll != hqScroll {

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +20,7 @@ const (
 )
 
 func chatSideWidth(width int) int {
-	return min(44, max(32, width/3), width-2)
+	return min(46, max(33, width/3+1), width-2)
 }
 
 func (m *Model) chatSideExpanded(width, proseRows int) bool {
@@ -30,10 +32,15 @@ func (m *Model) chooseChatSideTab(side chatSidePanel) {
 	if m.hqSideFocused {
 		return
 	}
-	if !side.hasTopicsOrAgents() && len(side.notes) > 0 {
-		m.hqSideTab = hqTabNotes
-	} else if !m.hqShowTabs {
-		m.hqSideTab = hqTabTopics
+	if m.hqShowTabs && (side.has(m.hqSideTab) || side.has(hqTabTopics) || !side.visible()) {
+		return // the tab they picked
+	}
+	m.hqSideTab = hqTabTopics
+	for tab := range hqTabCount {
+		if side.has(tab) {
+			m.hqSideTab = tab
+			return
+		}
 	}
 }
 
@@ -67,6 +74,7 @@ func (m *Model) overlayChatSide(chat []string, snap manager.TaskSnapshot, side c
 	tipY := chatSideTopY
 	var original []string
 	var nodes []hqSideNode
+	var cronRows []cronRow
 	rightBoxByY := make(map[int]string)
 	overlay := func(y int, rows []string) {
 		for _, row := range rows {
@@ -78,7 +86,10 @@ func (m *Model) overlayChatSide(chat []string, snap manager.TaskSnapshot, side c
 	if expanded {
 		original = append([]string(nil), chat...)
 		nodes = m.hqSideNodesForPanel(side)
-		box := m.renderHQFloatingBox(nodes, side, boxW, min(18, proseRows-2), floatX, chatSideTopY, spin)
+		if m.hqSideTab == hqTabCron {
+			cronRows = m.cronRows(side.cron)
+		}
+		box := m.renderHQFloatingBox(nodes, cronRows, side, boxW, min(18, proseRows-2), floatX, chatSideTopY, spin)
 		overlay(chatSideTopY, box)
 		m.hqSideX, m.hqSideEndX = floatX, floatX+boxW-1
 		m.hqSideTopY, m.hqSideEndY = chatSideTopY, chatSideTopY+len(box)-1
@@ -96,7 +107,7 @@ func (m *Model) overlayChatSide(chat []string, snap manager.TaskSnapshot, side c
 		if m.noteDelConfirmID != "" && floatX >= 29 && proseRows >= 4 {
 			m.overlayNoteDeleteConfirm(chat, original, rightBoxByY, floatX, endY)
 		} else {
-			m.overlayHQDetailCard(chat, original, rightBoxByY, nodes, side.notes, floatX, chatSideTopY, endY, spin)
+			m.overlayHQDetailCard(chat, original, rightBoxByY, nodes, cronRows, side.notes, floatX, chatSideTopY, endY, spin)
 		}
 	}
 }
@@ -109,7 +120,18 @@ func renderHQBadgeDivider(side chatSidePanel, width int, spin string) (string, i
 	case side.agentCount() > 0:
 		label = stylePromptCaret.Render("◈ ") + styleMuted.Render(pluralize(side.agentCount(), "sub-agent", "sub-agents"))
 	case !side.hasTopicsOrAgents():
-		label = styleWarnBadge.Render("✎ ") + styleMuted.Render(fmt.Sprintf("Notes (%d)", len(side.notes)))
+		var parts []string
+		if n := len(side.notes); n > 0 {
+			parts = append(parts, styleWarnBadge.Render("✎ ")+styleMuted.Render(fmt.Sprintf("Notes (%d)", n)))
+		}
+		if n := len(side.cron); n > 0 {
+			glyph := stylePromptCaret.Render("◷")
+			if i := slices.IndexFunc(side.cron, cronRunning); i >= 0 {
+				glyph = renderSpinner(spin, side.cron[i].ID)
+			}
+			parts = append(parts, glyph+" "+styleMuted.Render(fmt.Sprintf("Cron (%d)", n)))
+		}
+		label = strings.Join(parts, styleDim.Render(" · "))
 	}
 	hint := styleDim.Render(" · →")
 	for _, badge := range hqStatusBadges(blocked, working, unread, spin) {
@@ -158,7 +180,7 @@ func hqStatusBadges(blocked, working, unread int, spin string) []string {
 		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
 	}
 	if working > 0 {
-		badges = append(badges, brailleSpinStyle(spin).Render(fmt.Sprintf("%s%d", spin, working)))
+		badges = append(badges, renderSpinner(spin, "agents")+styleRunBadge.Render(strconv.Itoa(working)))
 	} else if unread > 0 {
 		badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
 	}
@@ -170,7 +192,7 @@ func renderHQBoxBorder(left, label, right string, width int, border lipgloss.Sty
 	return border.Render(left+"─") + label + border.Render(strings.Repeat("─", max(0, fill))+right)
 }
 
-func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, width, budget, x, y int, spin string) []string {
+func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side chatSidePanel, width, budget, x, y int, spin string) []string {
 	notes := side.notes
 	innerW := width - 2
 	if m.hqSideTab == hqTabTopics {
@@ -180,14 +202,17 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, widt
 	if m.hqSideFocused {
 		border = stylePromptCaret
 	}
-	tabs := [2]string{"◈ Topics & Agents", fmt.Sprintf("Notes (%d)", len(notes))}
-	if width < 35 || lipgloss.Width(tabs[0]+" │ "+tabs[1])+5 > width {
-		tabs[0] = "◈ Agents"
-	}
 	header := " "
-	if !side.hasTopicsOrAgents() && (!m.hqSideFocused || !m.hqShowTabs) && m.hqSideTab == hqTabNotes {
-		header += styleWarnBadge.Render("✎ ") + styleUserLabel.Render(tabs[1])
+	oneTab := side.has(m.hqSideTab) && (!m.hqSideFocused || !m.hqShowTabs)
+	for tab := range hqTabCount {
+		oneTab = oneTab && (tab == m.hqSideTab || !side.has(tab))
+	}
+	if oneTab && m.hqSideTab == hqTabNotes {
+		header += styleWarnBadge.Render("✎ ") + styleUserLabel.Render(fmt.Sprintf("Notes (%d)", len(notes)))
+	} else if oneTab && m.hqSideTab == hqTabCron {
+		header += stylePromptCaret.Render("◷ ") + styleUserLabel.Render(fmt.Sprintf("Cron (%d)", len(side.cron)))
 	} else {
+		tabs := hqTabLabels(len(notes), len(side.cron), width-5)
 		m.hqTabY = y
 		for i, label := range tabs {
 			if i > 0 {
@@ -204,6 +229,9 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, widt
 	}
 	blocked, working, unread := hqWorkerCounts(side.items)
 	working += countRunningSubagents(side.native)
+	if m.hqSideTab == hqTabCron {
+		blocked, working, unread = 0, 0, 0 // they count sub-agents
+	}
 	for _, badge := range hqStatusBadges(blocked, working, unread, spin) {
 		if lipgloss.Width(header+badge)+5 <= width {
 			header += " " + badge
@@ -213,17 +241,14 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, widt
 	var body, inspect []string
 	const minInlineRows = 3
 	if x < 34 && budget >= minInlineRows+2 && m.noteDelConfirmID == "" {
-		detail, _ := m.hqSideDetail(nodes, notes, spin, false)
+		detail, _ := m.hqSideDetail(nodes, cronRows, notes, spin, false)
 		if detail.title != "" {
 			detailBudget := min(9, max(minInlineRows, budget/2))
 			inspect = renderHQInlineDetail(detail, innerW, detailBudget)
 			budget -= detailBudget
 		}
 	}
-	hint := "→ focus · Tab notes · Ctrl+\\"
-	if m.hqSideTab == hqTabNotes {
-		hint = "→ focus · Tab topics · Ctrl+\\"
-	}
+	hint := "→ focus · Tab " + [hqTabCount]string{"notes", "cron", "topics"}[m.hqSideTab] + " · Ctrl+\\"
 	if m.inChildWorker() && len(nodes) > 0 {
 		main := nodes[0]
 		body = renderHQSideRow(main, innerW, spin, m.activeTaskID, m.currentNow(), m.hqOtherTopicsExpanded, m.hqSideFocused && m.hqSideTab == hqTabTopics && m.hqSelectionKey == main.key, m.hqHoverKey == main.key, 0)
@@ -251,6 +276,13 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, widt
 					hint = "↵ inspect · / history · Tab"
 				}
 			}
+		}
+	} else if m.hqSideTab == hqTabCron {
+		rows, hits := m.renderCronBody(cronRows, innerW, listBudget, bodyY, spin)
+		body = append(body, rows...)
+		m.hqSideRows = append(m.hqSideRows, hits...)
+		if m.hqSideFocused {
+			hint = m.cronHint(cronRows, width-5)
 		}
 	} else {
 		body = append(body, m.renderHQNotesBody(notes, innerW, listBudget, x+1, bodyY)...)
@@ -280,6 +312,26 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, side chatSidePanel, widt
 	}
 	hintLabel := " " + styleDim.Render(truncateDisplay(hint, width-5)) + " "
 	return append(out, renderHQBoxBorder("╰", hintLabel, "╯", width, border))
+}
+
+// hqTabLabels are the labels of the three tabs, as full as fits in width with separators
+// between them. The Cron count goes first, then the long name of the first tab.
+func hqTabLabels(notes, jobs, width int) [hqTabCount]string {
+	const topics, agents = "◈ Topics & Agents", "◈ Agents"
+	notesN, cronN := fmt.Sprintf("Notes (%d)", notes), "Cron"
+	if jobs > 0 {
+		cronN = fmt.Sprintf("Cron (%d)", jobs)
+	}
+	ladder := [][hqTabCount]string{
+		{topics, notesN, cronN}, {topics, notesN, "Cron"},
+		{agents, notesN, cronN}, {agents, notesN, "Cron"}, {agents, "Notes", "Cron"},
+	}
+	for _, labels := range ladder {
+		if lipgloss.Width(strings.Join(labels[:], " │ ")) <= width {
+			return labels
+		}
+	}
+	return ladder[len(ladder)-1]
 }
 
 func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top int, spin string) ([]string, []hqHitRow) {
@@ -366,12 +418,11 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top i
 	return lines, hits
 }
 
-func hqTopicGlyph(state hqTopicState, spin string) (string, lipgloss.Style) {
+// hqTopicGlyph is the glyph of a topic nobody is working on; a working one shows the spinner.
+func hqTopicGlyph(state hqTopicState) (string, lipgloss.Style) {
 	switch state {
 	case hqTopicState(core.HQTopicBlocked):
 		return "▲", styleWarnBadge
-	case hqTopicWorking:
-		return spin, brailleSpinStyle(spin)
 	case hqTopicUnread:
 		return "●", styleUnreadBadge
 	case hqTopicState(core.HQTopicParked):
@@ -381,6 +432,15 @@ func hqTopicGlyph(state hqTopicState, spin string) (string, lipgloss.Style) {
 	default:
 		return "●", styleText
 	}
+}
+
+// addGlyph adds a row's status glyph and a gap to lead. The two-column spinner also takes the
+// space before the glyph, so a title stays put when its work starts or ends.
+func addGlyph(lead, glyph string) string {
+	if lipgloss.Width(glyph) == pixelSpinWidth {
+		lead = strings.TrimSuffix(lead, " ")
+	}
+	return lead + glyph + " "
 }
 
 func hqSideRowSubWidth(node hqSideNode, width int) int {
@@ -422,12 +482,13 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		title = "◈ Main · Esc return"
 	case hqNodeAgent:
 		it := node.session
-		glyph, glyphStyle := "○", styleIdleBadge
+		glyph := styleIdleBadge.Render("○")
 		switch {
 		case it.blocked() || it.unread:
-			glyph, glyphStyle = attentionGlyph(it.attn)
+			text, style := attentionGlyph(it.attn)
+			glyph = style.Render(text)
 		case it.working:
-			glyph, glyphStyle = spin, brailleSpinStyle(spin)
+			glyph = renderSpinner(spin, it.snap.Task.ID)
 		}
 		title, summary = it.title, it.summary
 		if node.topic != nil {
@@ -441,7 +502,7 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		if node.number >= 1 && node.number <= 9 {
 			lead += styleDim.Render(fmt.Sprintf("[%d]", node.number)) + " "
 		}
-		lead += glyphStyle.Render(glyph) + " "
+		lead = addGlyph(lead, glyph)
 		age := strings.TrimSpace(it.elapsed)
 		buildRight := func(h string) string {
 			r := harnessStyle(it.provider).Render(h)
@@ -458,15 +519,19 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		}
 	case hqNodeTopic:
 		it := node.topic
-		glyph, glyphStyle := hqTopicGlyph(it.state, spin)
-		lead += glyphStyle.Render(glyph) + " "
+		if it.state == hqTopicWorking {
+			lead = addGlyph(lead, renderSpinner(spin, it.Slug))
+		} else {
+			glyph, style := hqTopicGlyph(it.state)
+			lead = addGlyph(lead, style.Render(glyph))
+		}
 		title, summary = it.Title, it.summary
 		var badges []string
 		if it.blocked > 0 {
 			badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", it.blocked)))
 		}
 		if it.working > 0 {
-			badges = append(badges, brailleSpinStyle(spin).Render(fmt.Sprintf("%s%d", spin, it.working)))
+			badges = append(badges, renderSpinner(spin, it.Slug)+styleRunBadge.Render(strconv.Itoa(it.working)))
 		}
 		if it.unread > 0 {
 			badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", it.unread)))
@@ -484,16 +549,16 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		right = strings.Join(badges, " ")
 	case hqNodeNative:
 		sub := node.native
-		glyph, glyphStyle := "○", styleIdleBadge
+		glyph := styleIdleBadge.Render("○")
 		switch sub.Status {
 		case "running":
-			glyph, glyphStyle = spin, brailleSpinStyle(spin)
+			glyph = renderSpinner(spin, node.key)
 		case "error":
-			glyph, glyphStyle = "✗", styleErrBadge
+			glyph = styleErrBadge.Render("✗")
 		case "done":
-			glyph, glyphStyle = "✓", styleToolOK
+			glyph = styleToolOK.Render("✓")
 		}
-		lead += glyphStyle.Render(glyph) + " "
+		lead = addGlyph(lead, glyph)
 		title, summary = nativeAgentTitle(*sub), sub.Activity
 		right = styleDim.Render("native")
 		if age := hqCompactAge(sub.UpdatedAt, now); age != "" {
