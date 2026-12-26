@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS gateway_login_challenges (
  attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, consumed_at INTEGER, created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS gateway_pending ON gateway_login_challenges(email) WHERE consumed_at IS NULL;
+CREATE TABLE IF NOT EXISTS gateway_exchange_codes (
+ id TEXT PRIMARY KEY, code_hash TEXT UNIQUE NOT NULL, user_id TEXT NOT NULL REFERENCES gateway_users(id) ON DELETE CASCADE,
+ return_origin TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS gateway_sessions (
  id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, user_id TEXT NOT NULL REFERENCES gateway_users(id) ON DELETE CASCADE,
  user_agent TEXT NOT NULL, ip TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER,
@@ -181,6 +185,9 @@ func (s *Store) changeUser(field, value, action string) error {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE gateway_login_challenges SET consumed_at=? WHERE email=? AND consumed_at IS NULL", now(), email); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE gateway_exchange_codes SET used_at=? WHERE user_id=? AND used_at IS NULL", now(), id); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE gateway_enroll_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL", now(), id); err != nil {

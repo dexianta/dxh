@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ type Server struct {
 }
 
 func NewServer(cfg Config) (*Server, error) {
-	if err := cfg.defaults(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	assets := remote.WebFS()
@@ -51,6 +52,7 @@ func NewServer(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	s := &Server{cfg: cfg, store: store, ctx: ctx, cancel: cancel, mux: mux, mail: make(chan loginMail, 128)}
+	s.pendingAuth = make(chan struct{}, 64)
 	s.online = make(map[string]*liveHost)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -92,6 +94,7 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/gateway/auth/magic", s.magic)
 	mux.HandleFunc("GET /api/gateway/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET "+callbackPath, s.googleCallback)
+	mux.HandleFunc("POST /api/gateway/auth/exchange", s.exchange)
 	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)
 	mux.HandleFunc("POST /api/gateway/hosts/join", s.join)
 	mux.HandleFunc("GET /api/gateway/hosts", s.hosts)
@@ -132,10 +135,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	// Enrollment authenticates with a one-time token. Native callers have no
-	// browser origin, but any supplied Origin must still match the portal.
-	nativeJoin := r.URL.Path == "/api/gateway/hosts/join" && len(r.Header.Values("Origin")) == 0
-	if r.Method == "POST" && !nativeJoin && !s.sameOrigin(r) {
+	if strings.HasPrefix(r.URL.Path, "/api/gateway/") {
+		h := w.Header()
+		h.Add("Vary", "Origin")
+		join := r.Method == "POST" && r.URL.Path == "/api/gateway/hosts/join"
+		switch {
+		case s.sameOrigin(r):
+			// The portal needs no CORS headers.
+		case s.allowedCrossOrigin(r):
+			h.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Max-Age", "600")
+			if join {
+				reject(w, 403)
+				return
+			}
+		case len(r.Header.Values("Origin")) != 0 || r.Method == "OPTIONS" || r.Method == "POST" && !join:
+			// Only native enrollment can POST without a browser origin.
+			reject(w, 403)
+			return
+		}
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	} else if r.Method == "POST" && !s.sameOrigin(r) {
 		reject(w, 403)
 		return
 	}
@@ -147,6 +172,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sameOrigin(r *http.Request) bool {
 	origins := r.Header.Values("Origin")
 	return len(origins) == 1 && origins[0] == s.cfg.PublicURL
+}
+
+func (s *Server) allowedCrossOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && origins[0] != s.cfg.PublicURL && slices.Contains(s.cfg.AllowedOrigins, origins[0])
 }
 
 func (s *Server) Close() {

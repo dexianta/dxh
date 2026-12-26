@@ -96,7 +96,12 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	jsonResponse(w, map[string]any{"gateway": true, "providers": map[string]bool{"email": s.cfg.emailEnabled(), "google": s.cfg.GoogleClientID != ""}, "registration_mode": s.cfg.RegistrationMode, "public_url": s.cfg.PublicURL})
+	jsonResponse(w, map[string]any{
+		"gateway": true, "public_url": s.cfg.PublicURL,
+		"public_pwa_enabled": len(s.cfg.AllowedOrigins) > 0,
+		"registration_mode":  s.cfg.RegistrationMode,
+		"providers":          map[string]bool{"email": s.cfg.emailEnabled(), "google": s.cfg.GoogleClientID != ""},
+	})
 }
 
 type session struct {
@@ -105,16 +110,39 @@ type session struct {
 	expires int64
 }
 
-func (s *Server) session(r *http.Request) (session, error) {
-	var a session
+func (s *Server) sessionToken(r *http.Request) string {
+	if s.allowedCrossOrigin(r) {
+		auth := r.Header.Values("Authorization")
+		if len(auth) == 1 {
+			if raw, ok := strings.CutPrefix(auth[0], "Bearer "); ok {
+				return raw
+			}
+		}
+		return ""
+	}
+	if len(r.Header.Values("Origin")) != 0 && !s.sameOrigin(r) {
+		return ""
+	}
 	c, err := r.Cookie(s.cookie("session", "", 0).Name)
 	if err != nil {
-		return a, err
+		return ""
+	}
+	return c.Value
+}
+
+func (s *Server) session(r *http.Request) (session, error) {
+	return s.lookupSession(s.sessionToken(r))
+}
+
+func (s *Server) lookupSession(raw string) (session, error) {
+	var a session
+	if raw == "" {
+		return a, errDenied
 	}
 	var last int64
-	err = s.store.db.QueryRow(`SELECT s.id,s.expires_at,s.last_seen_at,u.id,u.email,u.name,u.role,u.status
+	err := s.store.db.QueryRow(`SELECT s.id,s.expires_at,s.last_seen_at,u.id,u.email,u.name,u.role,u.status
  FROM gateway_sessions s JOIN gateway_users u ON u.id=s.user_id
- WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'`, hash(c.Value), now()).Scan(&a.ID, &a.expires, &last, &a.User.ID, &a.User.Email, &a.User.Name, &a.User.Role, &a.User.Status)
+ WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'`, hash(raw), now()).Scan(&a.ID, &a.expires, &last, &a.User.ID, &a.User.Email, &a.User.Name, &a.User.Role, &a.User.Status)
 	if err == nil && now()-last >= 60 {
 		_, _ = s.store.db.Exec("UPDATE gateway_sessions SET last_seen_at=? WHERE id=?", now(), a.ID)
 	}
@@ -127,16 +155,21 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]bool{"authenticated": false})
 		return
 	}
-	u := a.User
-	jsonResponse(w, map[string]any{"authenticated": true, "user": map[string]string{
-		"id": u.ID, "email": u.Email, "name": u.Name, "status": u.Status, "role": u.Role,
-	}})
+	jsonResponse(w, map[string]any{"authenticated": true, "user": sessionUser(a.User)})
+}
+
+func sessionUser(u User) map[string]string {
+	return map[string]string{"id": u.ID, "email": u.Email, "name": u.Name, "status": u.Status, "role": u.Role}
+}
+
+func tokenResponse(w http.ResponseWriter, raw string, u User) {
+	jsonResponse(w, map[string]any{"ok": true, "token": raw, "user": sessionUser(u)})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(s.cookie("session", "", 0).Name); err == nil {
+	if raw := s.sessionToken(r); raw != "" {
 		var id string
-		err = s.store.db.QueryRow("SELECT id FROM gateway_sessions WHERE token_hash=?", hash(c.Value)).Scan(&id)
+		err := s.store.db.QueryRow("SELECT id FROM gateway_sessions WHERE token_hash=?", hash(raw)).Scan(&id)
 		if err == nil {
 			if s.RevokeSession(id) != nil {
 				reject(w, 500)
@@ -147,7 +180,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.SetCookie(w, s.cookie("session", "", 0))
+	if !s.allowedCrossOrigin(r) {
+		http.SetCookie(w, s.cookie("session", "", 0))
+	}
 	ok(w)
 }
 
@@ -224,7 +259,7 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	s.consume(w, r, emailAddress(in.Email), in.Code, "")
 }
 
-// A scanner may follow the emailed link. Only a same-origin POST redeems it.
+// A scanner may follow the emailed link. Only a POST from an approved origin redeems it.
 func (s *Server) magicLink(w http.ResponseWriter, r *http.Request) {
 	raw := r.URL.Query().Get("token")
 	if raw == "" {
@@ -280,45 +315,64 @@ func (s *Server) consume(w http.ResponseWriter, r *http.Request, email, code, ma
 		reject(w, 500)
 		return
 	}
-	if err := s.login(w, r, tx, email, "", ""); errors.Is(err, errDenied) {
+	u, err := s.loginUser(tx, email, "", "")
+	if errors.Is(err, errDenied) {
 		reject(w, 403)
-	} else if err != nil {
-		reject(w, 500)
-	} else {
-		ok(w)
+		return
 	}
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	raw, err := s.issueSession(tx, r, u.ID)
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	if s.allowedCrossOrigin(r) {
+		tokenResponse(w, raw, u)
+		return
+	}
+	http.SetCookie(w, s.cookie("session", raw, s.cfg.SessionTTL))
+	ok(w)
 }
 
-// login commits identity binding, challenge consumption and session issuance together.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, tx *sql.Tx, email, name, sub string) error {
+// loginUser binds the identity in the same transaction as the challenge,
+// session or one-time exchange code.
+func (s *Server) loginUser(tx *sql.Tx, email, name, sub string) (User, error) {
+	var u User
 	var uid, status, bound string
 	err := tx.QueryRow("SELECT id,status,coalesce(google_sub,'') FROM gateway_users WHERE email=?", email).Scan(&uid, &status, &bound)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return User{}, err
 	}
 	if !s.cfg.allowed(email, err == nil) || status == "disabled" || sub != "" && bound != "" && bound != sub {
-		return errDenied
+		return User{}, errDenied
 	}
 	if uid == "" {
 		uid = token()
 		if _, err = tx.Exec("INSERT INTO gateway_users(id,email,name,created_at,updated_at) VALUES(?,?,?,?,?)", uid, email, name, now(), now()); err != nil {
-			return err
+			return User{}, err
 		}
 	}
 	// The unique index also rejects a subject already linked to a different address.
-	_, err = tx.Exec(`UPDATE gateway_users SET google_sub=coalesce(google_sub,nullif(?,'')),last_login_at=?,updated_at=?,
- name=CASE WHEN name='' THEN ? ELSE name END WHERE id=?`, sub, now(), now(), name, uid)
+	err = tx.QueryRow(`UPDATE gateway_users SET google_sub=coalesce(google_sub,nullif(?,'')),last_login_at=?,updated_at=?,
+ name=CASE WHEN name='' THEN ? ELSE name END WHERE id=? RETURNING id,email,name,role,status`, sub, now(), now(), name, uid).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Status)
 	if err != nil {
-		return errDenied
+		return User{}, errDenied
 	}
+	return u, nil
+}
+
+// issueSession commits only after the new session has been persisted.
+func (s *Server) issueSession(tx *sql.Tx, r *http.Request, uid string) (string, error) {
 	raw := token()
-	_, err = tx.Exec("INSERT INTO gateway_sessions(id,token_hash,user_id,user_agent,ip,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)", token(), hash(raw), uid, r.UserAgent(), s.ip(r), time.Now().Add(s.cfg.SessionTTL).Unix(), now(), now())
+	_, err := tx.Exec("INSERT INTO gateway_sessions(id,token_hash,user_id,user_agent,ip,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)", token(), hash(raw), uid, r.UserAgent(), s.ip(r), time.Now().Add(s.cfg.SessionTTL).Unix(), now(), now())
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
-	http.SetCookie(w, s.cookie("session", raw, s.cfg.SessionTTL))
-	return nil
+	return raw, nil
 }

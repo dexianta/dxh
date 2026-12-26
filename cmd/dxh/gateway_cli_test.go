@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -169,5 +172,113 @@ func TestGatewayHTTPServerTimeouts(t *testing.T) {
 	srv := gatewayHTTPServer(nil, ":8787")
 	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 || srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 120*time.Second {
 		t.Fatalf("unexpected gateway timeouts: read=%s write=%s headers=%s idle=%s", srv.ReadTimeout, srv.WriteTimeout, srv.ReadHeaderTimeout, srv.IdleTimeout)
+	}
+}
+
+func gatewayFile(t *testing.T) (string, string) {
+	t.Helper()
+	for _, v := range os.Environ() {
+		key, _, _ := strings.Cut(v, "=")
+		if strings.HasPrefix(key, "DXH_GATEWAY_") || strings.HasPrefix(key, "RESEND_") || strings.HasPrefix(key, "GOOGLE_CLIENT_") {
+			t.Setenv(key, "")
+		}
+	}
+	dir := t.TempDir()
+	file, db := dir+"/config.json", dir+"/gateway.db"
+	data := fmt.Sprintf(`{"public_url":"https://file.example.org","db":%q,"listen":"127.0.0.1:8788","registration":"domain","allow_domains":["example.org"],"allowed_origins":["https://file.app"],"session_ttl":"36h","trust_proxy":true,"dev_mail_log":true,"resend_from":"file@example.org"}`, db)
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return file, db
+}
+
+func TestGatewayOfflineConfig(t *testing.T) {
+	file, db := gatewayFile(t)
+	check := func(args []string, want ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runGateway(append([]string{"serve", "--check"}, args...), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range want {
+			if !strings.Contains(out.String(), value) {
+				t.Errorf("missing %q in %q", value, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "secret") {
+			t.Fatal("printed provider secret")
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) {
+			t.Fatal("offline check opened database", err)
+		}
+	}
+	t.Setenv("DXH_GATEWAY_CONFIG", file)
+	check(nil, "https://file.example.org", "listen=127.0.0.1:8788", "registration=domain", "allow_domains=example.org", "allowed_origins=https://file.app", "session_ttl=36h", "trust_proxy=true", "dev_mail_log=true")
+	t.Setenv("DXH_GATEWAY_ALLOWED_ORIGINS", "none")
+	check([]string{"--trust-proxy=false"}, "allowed_origins=none", "trust_proxy=false")
+	check([]string{"--allowed-origins", "https://flag.app:443,http://localhost:3000"}, "allowed_origins=https://flag.app,http://localhost:3000")
+	t.Setenv("DXH_GATEWAY_PUBLIC_URL", "https://env.example.org")
+	t.Setenv("DXH_GATEWAY_LISTEN", ":9090")
+	t.Setenv("DXH_GATEWAY_ALLOWED_ORIGINS", "https://env.app:443, http://localhost:80")
+	t.Setenv("DXH_GATEWAY_REGISTRATION", "invite")
+	t.Setenv("DXH_GATEWAY_TRUST_PROXY", "false")
+	t.Setenv("DXH_GATEWAY_DEV_MAIL_LOG", "false")
+	t.Setenv("DXH_GATEWAY_SESSION_TTL", "12h")
+	t.Setenv("RESEND_API_KEY", "mail-secret")
+	t.Setenv("GOOGLE_CLIENT_ID", "client")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "google-secret")
+	check(nil, "https://env.example.org", "listen=:9090", "allowed_origins=https://env.app,http://localhost", "registration=invite", "trust_proxy=false", "dev_mail_log=false", "session_ttl=12h", "email=true", "google=true")
+	t.Setenv("DXH_GATEWAY_CONFIG", file+".missing")
+	check([]string{"--config", file, "--listen=:9191", "--public-url", "https://flag.example.org", "--trust-proxy", "--dev-mail-log", "--allowed-origins", "none", "--registration", "open"}, "https://flag.example.org", "listen=:9191", "registration=open", "trust_proxy=true", "dev_mail_log=true", "allowed_origins=none")
+	for _, args := range [][]string{{"--allowed-origins", "https://bad.org/path"}, {"--listen", "invalid"}, {"--registration", "wrong"}, {"--public-url", "http://bad.org"}} {
+		if err := runGateway(append([]string{"serve", "--config", file, "--check"}, args...), &bytes.Buffer{}); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
+
+func TestRelayGatewayMode(t *testing.T) {
+	file, db := gatewayFile(t)
+	// Occupy a local address so the real gateway startup returns after persisting its URL.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	t.Setenv("DXH_GATEWAY_LISTEN", addr)
+	t.Setenv("DXH_SERVER_PUBLIC_URL", "https://personal.example.org")
+	if err := runRelay([]string{"--gateway-config=", "--listen", addr}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "requires a path") {
+		t.Fatal("empty gateway file fell back to personal relay", err)
+	}
+	for _, viaEnv := range []bool{false, true} {
+		args := []string{"--gateway-config", file}
+		want := "https://file.example.org"
+		if viaEnv {
+			t.Setenv("DXH_GATEWAY_CONFIG", file)
+			t.Setenv("DXH_GATEWAY_LISTEN", "invalid")
+			args = []string{"--public-url", "https://override.example.org", "--listen", addr, "--trust-proxy=false"}
+			want = "https://override.example.org"
+		}
+		var out bytes.Buffer
+		if err := runRelay(args, &out); err == nil || !strings.Contains(out.String(), "DXH gateway "+want+" listening on "+addr) {
+			t.Fatalf("relay %v: %s %v", args, &out, err)
+		}
+		st, err := gateway.OpenStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.PublicURL()
+		st.Close()
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+		for _, flag := range []string{"--open-relay=false", "--workspace-file=x", "--device-file=x", "--host-token=x", "--peer-hub", "--new-workspace", "--isolate-hosts"} {
+			err := runRelay(append(args, flag), &bytes.Buffer{})
+			name, _, _ := strings.Cut(flag, "=")
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "gateway-config") {
+				t.Errorf("conflict %s: %v", flag, err)
+			}
+		}
 	}
 }

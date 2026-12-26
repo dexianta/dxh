@@ -7,15 +7,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
 
-func TestGoogle(t *testing.T) {
+func fakeGoogle(t *testing.T) (Config, *atomic.Int32) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -76,8 +79,13 @@ func TestGoogle(t *testing.T) {
 		jsonResponse(w, map[string]string{"id_token": raw + "." + enc(sig)})
 	})
 	fake := httptest.NewServer(mux)
-	defer fake.Close()
-	p := setup(t, Config{GoogleClientID: "client", GoogleClientSecret: "secret", GoogleTokenURL: fake.URL + "/token", GoogleJWKSURL: fake.URL + "/jwks", GoogleAuthURL: fake.URL + "/auth"})
+	t.Cleanup(fake.Close)
+	return Config{GoogleClientID: "client", GoogleClientSecret: "secret", GoogleTokenURL: fake.URL + "/token", GoogleJWKSURL: fake.URL + "/jwks", GoogleAuthURL: fake.URL + "/auth"}, &fetches
+}
+
+func TestGoogle(t *testing.T) {
+	cfg, fetches := fakeGoogle(t)
+	p := setup(t, cfg)
 	if err := p.store.AddUser(alice, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +146,126 @@ func TestGoogle(t *testing.T) {
 		t.Fatal("JWKS cache missed")
 	}
 	var sub string
-	if err = p.store.db.QueryRow("SELECT google_sub FROM gateway_users WHERE email=?", alice).Scan(&sub); err != nil || sub != "subject" {
+	if err := p.store.db.QueryRow("SELECT google_sub FROM gateway_users WHERE email=?", alice).Scan(&sub); err != nil || sub != "subject" {
 		t.Fatal("subject binding failed")
 	}
+}
+
+func TestGoogleReturnTo(t *testing.T) {
+	p := setup(t, Config{GoogleClientID: "app", GoogleClientSecret: "secret"})
+	const start = "/api/gateway/auth/google/start?return_to="
+	for _, target := range []string{
+		"https://evil.org/", "https://dexianta.github.io.evil.org/dxh/", "https://dexianta.github.io@evil.org/", "https://user@dexianta.github.io/", "//dexianta.github.io/dxh/", "/local",
+		"http://dexianta.github.io/dxh/", pwaOrigin + ":8443/", pwaOrigin + "?next=evil", pwaOrigin + "?", pwaOrigin + "#foo", pwaOrigin + "#",
+		pwaOrigin + "/./dxh", pwaOrigin + "/dxh/%2e", pwaOrigin + "/invalid path",
+		pwaOrigin + "/dxh/../admin", pwaOrigin + "//evil.org", pwaOrigin + "/%2e%2e/evil", pwaOrigin + "/%2fevil.org", pwaOrigin + "/%5cevil.org", pwaOrigin + "/%252e%252e/evil", pwaOrigin + "/\\evil.org",
+	} {
+		w := p.request(start+url.QueryEscape(target), "", nil)
+		if w.Code != 400 || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
+			t.Errorf("accepted return_to %q", target)
+		}
+	}
+	p.check(start+"%zz", "", nil, 400)
+	p.check(start+url.QueryEscape(pwaOrigin)+"&return_to=https://evil.org", "", nil, 400)
+}
+
+func TestGoogleExchange(t *testing.T) {
+	cfg, _ := fakeGoogle(t)
+	const other = "https://other.example.org"
+	cfg.AllowedOrigins = []string{pwaOrigin, other}
+	p := setup(t, cfg)
+	flow := func(kind, wantError string) string {
+		t.Helper()
+		w := p.check("/api/gateway/auth/google/start?return_to="+url.QueryEscape("https://Dexianta.github.io:443/dxh/"), "", nil, 302)
+		location, err := url.Parse(w.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := location.Query()
+		c := w.Result().Cookies()[0]
+		params := url.Values{"state": {q.Get("state")}, "return_to": {"https://evil.org"}, "code": {q.Get("nonce") + "." + q.Get("code_challenge") + "." + kind}}
+		if kind == "cancel" {
+			params.Set("error", "access_denied")
+		}
+		if kind == "state" {
+			params.Set("state", "bad")
+		}
+		callback := callbackPath + "?" + params.Encode()
+		w = p.check(callback, "", c, 303)
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.Name != "dxh-gw-oauth" || cookie.MaxAge >= 0 {
+				t.Fatal("unexpected session cookie")
+			}
+		}
+		if replay := p.check(callback, "", c, 303); replay.Header().Get("Location") != "/?auth_error=signin_failed" {
+			t.Fatal("replayed OAuth state")
+		}
+		target := w.Header().Get("Location")
+		prefix := pwaOrigin + "/dxh/#gw_gateway=" + url.QueryEscape(p.url)
+		if wantError != "" {
+			if target != prefix+"&gw_error="+wantError {
+				t.Errorf("unexpected error redirect %q", target)
+			}
+			return ""
+		}
+		raw, ok := strings.CutPrefix(target, prefix+"&gw_code=")
+		if !ok || !strings.HasPrefix(raw, "gwcode_") || strings.ContainsAny(raw, "?&#") {
+			t.Fatal("invalid fragment redirect")
+		}
+		var origin string
+		var ttl int
+		if err := p.store.db.QueryRow("SELECT return_origin,expires_at-created_at FROM gateway_exchange_codes WHERE code_hash=? AND used_at IS NULL", hash(raw)).Scan(&origin, &ttl); err != nil || origin != pwaOrigin || ttl != 60 {
+			t.Fatal("code binding", origin, ttl, err)
+		}
+		return fmt.Sprintf(`{"code":%q}`, raw)
+	}
+	flow("cancel", "access_denied")
+	flow("state", "signin_failed")
+	flow("nonce", "signin_failed")
+	body := flow("valid", "")
+	flow("takeover", "not_authorized")
+	p.check(exchangePath, body, nil, 403)
+	if w := p.api("POST", exchangePath, other, body, "", nil); w.Code != 401 || w.Header().Get("Access-Control-Allow-Origin") != other {
+		t.Fatal("wrong origin accepted")
+	}
+	var n int
+	if err := p.store.db.QueryRow("SELECT count(*) FROM gateway_sessions").Scan(&n); err != nil || n != 0 {
+		t.Fatal("session before exchange")
+	}
+	raw := checkBearer(t, p.cross("POST", exchangePath, body, "", nil, 200), alice)
+	if w := p.cross("GET", mePath, "", raw, nil, 200); !strings.Contains(w.Body.String(), `"name":"Alice"`) {
+		t.Fatal("missing user")
+	}
+	p.cross("POST", exchangePath, body, "", nil, 401)
+	body = flow("valid", "")
+	if _, err := p.store.db.Exec("UPDATE gateway_exchange_codes SET expires_at=? WHERE used_at IS NULL", now()); err != nil {
+		t.Fatal(err)
+	}
+	p.cross("POST", exchangePath, body, "", nil, 401)
+	body = flow("valid", "")
+	var wg sync.WaitGroup
+	statuses := make(chan int, 8)
+	for range 8 {
+		wg.Go(func() { statuses <- p.api("POST", exchangePath, pwaOrigin, body, "", nil).Code })
+	}
+	wg.Wait()
+	close(statuses)
+	wins := 0
+	for status := range statuses {
+		switch status {
+		case 200:
+			wins++
+		case 401:
+		default:
+			t.Fatalf("unexpected status %d", status)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("redeemed %d times", wins)
+	}
+	body = flow("valid", "")
+	if err := p.store.ChangeUser(alice, "disable"); err != nil {
+		t.Fatal(err)
+	}
+	p.cross("POST", exchangePath, body, "", nil, 401)
 }

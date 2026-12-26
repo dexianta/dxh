@@ -24,7 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-const gatewayUsage = `dxh gateway serve --public-url URL [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--trust-proxy] [--dev-mail-log]
+const gatewayUsage = `dxh gateway serve [--config FILE] [--check] [--public-url URL] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--trust-proxy] [--dev-mail-log]
 dxh gateway user add EMAIL [--name NAME] [--admin] [--invite]
 dxh gateway user list [--json]
 dxh gateway user disable|enable|revoke|rm EMAIL
@@ -34,6 +34,7 @@ dxh gateway host revoke HOST_ID
 dxh gateway join URL --token TOKEN [--name NAME] [--allow-insecure]
 
 Use --db PATH for the gateway database, or the user's dxh database with join.
+Set DXH_GATEWAY_CONFIG or --config for JSON settings. Supply secrets via environment only.
 Configure DXH_GATEWAY_PUBLIC_URL, RESEND_API_KEY and RESEND_FROM and/or GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.`
 
 func gatewayEnv(key string) string { return strings.TrimSpace(os.Getenv("DXH_GATEWAY_" + key)) }
@@ -43,6 +44,115 @@ func gatewayBool(key string) bool {
 		return true
 	}
 	return false
+}
+
+func gatewaySettings(path string, out io.Writer) (gateway.Config, error) {
+	var cfg gateway.Config
+	if path != "" {
+		var err error
+		cfg, err = gateway.LoadConfigFile(path)
+		if err != nil {
+			return cfg, err
+		}
+	}
+	cfg.LogWriter = out
+	cfg.DBPath = cmp.Or(gatewayEnv("DB"), gatewayEnv("DB_PATH"), cfg.DBPath)
+	if cfg.DBPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return cfg, err
+		}
+		cfg.DBPath = filepath.Join(home, ".dxh", "gateway.db")
+	}
+	cfg.PublicURL = cmp.Or(gatewayEnv("PUBLIC_URL"), cfg.PublicURL)
+	cfg.ResendAPIKey = cmp.Or(gatewayEnv("RESEND_API_KEY"), os.Getenv("RESEND_API_KEY"))
+	cfg.ResendFrom = cmp.Or(gatewayEnv("RESEND_FROM"), os.Getenv("RESEND_FROM"), cfg.ResendFrom)
+	cfg.ResendBaseURL = gatewayEnv("RESEND_BASE_URL")
+	cfg.GoogleClientID = cmp.Or(gatewayEnv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_ID"), cfg.GoogleClientID)
+	cfg.GoogleClientSecret = cmp.Or(gatewayEnv("GOOGLE_CLIENT_SECRET"), os.Getenv("GOOGLE_CLIENT_SECRET"))
+	cfg.GoogleAuthURL, cfg.GoogleTokenURL = gatewayEnv("GOOGLE_AUTH_URL"), gatewayEnv("GOOGLE_TOKEN_URL")
+	cfg.GoogleJWKSURL, cfg.GoogleIssuer = gatewayEnv("GOOGLE_JWKS_URL"), gatewayEnv("GOOGLE_ISSUER")
+	if gatewayEnv("DEV_MAIL_LOG") != "" {
+		cfg.DevMailLog = gatewayBool("DEV_MAIL_LOG")
+	}
+	return cfg, nil
+}
+
+func gatewayOrigins(value string) []string {
+	if strings.EqualFold(strings.TrimSpace(value), "none") {
+		return []string{}
+	}
+	origins := strings.Split(value, ",")
+	for i := range origins {
+		origins[i] = strings.TrimSpace(origins[i])
+	}
+	return origins
+}
+
+// Only explicit flags override the gateway settings. In particular, relay
+// defaults and DXH_SERVER_* values must never override the gateway config.
+func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) error {
+	if fs.NArg() != 0 {
+		return errors.New(gatewayUsage)
+	}
+	cfg, err := gatewaySettings(path, out)
+	if err != nil {
+		return err
+	}
+	cfg.Listen = cmp.Or(gatewayEnv("LISTEN"), cfg.Listen, ":8787")
+	cfg.RegistrationMode = cmp.Or(gatewayEnv("REGISTRATION"), gatewayEnv("REGISTRATION_MODE"), cfg.RegistrationMode)
+	if v := cmp.Or(gatewayEnv("ALLOW_DOMAINS"), gatewayEnv("ALLOWED_DOMAINS")); v != "" {
+		cfg.AllowedDomains = strings.Split(v, ",")
+	}
+	if v := gatewayEnv("ALLOWED_ORIGINS"); v != "" {
+		cfg.AllowedOrigins = gatewayOrigins(v)
+	}
+	if gatewayEnv("ALLOW_PUBLIC_PWA") != "" {
+		cfg.AllowPublicPWA = new(gatewayBool("ALLOW_PUBLIC_PWA"))
+	}
+	if gatewayEnv("TRUST_PROXY") != "" {
+		cfg.TrustProxyHeaders = gatewayBool("TRUST_PROXY")
+	}
+	if v := gatewayEnv("SESSION_TTL"); v != "" {
+		cfg.SessionTTL, err = time.ParseDuration(v)
+		if err != nil || cfg.SessionTTL < time.Second {
+			return errors.New("invalid DXH_GATEWAY_SESSION_TTL")
+		}
+	}
+	fs.Visit(func(f *flag.Flag) {
+		v := f.Value.String()
+		switch f.Name {
+		case "db":
+			cfg.DBPath = v
+		case "listen":
+			cfg.Listen = v
+		case "public-url":
+			cfg.PublicURL = v
+		case "registration":
+			cfg.RegistrationMode = v
+		case "allow-domains":
+			cfg.AllowedDomains = strings.Split(v, ",")
+		case "allowed-origins":
+			cfg.AllowedOrigins = gatewayOrigins(v)
+		case "trust-proxy":
+			cfg.TrustProxyHeaders = v == "true"
+		case "dev-mail-log":
+			cfg.DevMailLog = v == "true"
+		}
+	})
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if check {
+		fmt.Fprintln(out, "Gateway configuration OK")
+		fmt.Fprintf(out, "public_url=%s listen=%s db=%s\n", cfg.PublicURL, cfg.Listen, cfg.DBPath)
+		fmt.Fprintf(out, "registration=%s allow_domains=%s allowed_origins=%s\n", cfg.RegistrationMode,
+			strings.Join(cfg.AllowedDomains, ","), cmp.Or(strings.Join(cfg.AllowedOrigins, ","), "none"))
+		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t\n",
+			cfg.TrustProxyHeaders, cfg.SessionTTL, cfg.DevMailLog, cfg.ResendAPIKey != "" || cfg.DevMailLog, cfg.GoogleClientID != "")
+		return nil
+	}
+	return serveGateway(cfg, out)
 }
 
 func runGateway(args []string, out io.Writer) error {
@@ -58,48 +168,40 @@ func runGateway(args []string, out io.Writer) error {
 	if op == "join" {
 		return joinGateway(args, out)
 	}
-	home, err := os.UserHomeDir()
+	if op == "serve" {
+		fs := flag.NewFlagSet("gateway serve", flag.ContinueOnError)
+		fs.SetOutput(out)
+		path := fs.String("config", gatewayEnv("CONFIG"), "JSON gateway settings (env DXH_GATEWAY_CONFIG)")
+		check := fs.Bool("check", false, "validate configuration offline and exit")
+		fs.String("public-url", "", "public gateway origin")
+		fs.String("db", "", "gateway SQLite database")
+		fs.String("listen", ":8787", "listen address")
+		fs.String("registration", "open", "open, domain or invite")
+		fs.String("allow-domains", "", "comma-separated email domains")
+		fs.String("allowed-origins", "", "comma-separated PWA origins, or none")
+		fs.Bool("trust-proxy", false, "trust X-Forwarded-For from a sanitizing reverse proxy")
+		fs.Bool("dev-mail-log", false, "log login credentials locally when Resend is unset (development only)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		return runGatewayServe(fs, *path, *check, out)
+	}
+	cfg, err := gatewaySettings("", out)
 	if err != nil {
 		return err
 	}
-	cfg := gateway.Config{
-		LogWriter:          out,
-		ResendAPIKey:       cmp.Or(gatewayEnv("RESEND_API_KEY"), os.Getenv("RESEND_API_KEY")),
-		ResendFrom:         cmp.Or(gatewayEnv("RESEND_FROM"), os.Getenv("RESEND_FROM")),
-		ResendBaseURL:      gatewayEnv("RESEND_BASE_URL"),
-		GoogleClientID:     cmp.Or(gatewayEnv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_ID")),
-		GoogleClientSecret: cmp.Or(gatewayEnv("GOOGLE_CLIENT_SECRET"), os.Getenv("GOOGLE_CLIENT_SECRET")),
-		GoogleAuthURL:      gatewayEnv("GOOGLE_AUTH_URL"), GoogleTokenURL: gatewayEnv("GOOGLE_TOKEN_URL"),
-		GoogleJWKSURL: gatewayEnv("GOOGLE_JWKS_URL"), GoogleIssuer: gatewayEnv("GOOGLE_ISSUER"),
-		DevMailLog: gatewayBool("DEV_MAIL_LOG"),
-	}
 	fs := flag.NewFlagSet("gateway "+op, flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.StringVar(&cfg.DBPath, "db", cmp.Or(gatewayEnv("DB"), gatewayEnv("DB_PATH"), filepath.Join(home, ".dxh", "gateway.db")), "gateway SQLite database")
-	var listen, domains, name string
+	fs.StringVar(&cfg.DBPath, "db", cfg.DBPath, "gateway SQLite database")
+	var name string
 	var admin, invite, asJSON bool
 	var ttl time.Duration
-	if op == "serve" || op == "host token" || op == "user add" {
-		fs.StringVar(&cfg.PublicURL, "public-url", gatewayEnv("PUBLIC_URL"), "public gateway origin")
-	}
 	if op == "host token" || op == "user add" {
+		fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "public gateway origin")
 		fs.StringVar(&name, "name", "", "display name")
 	}
 	minArgs, maxArgs := 1, 1
 	switch op {
-	case "serve":
-		minArgs, maxArgs = 0, 0
-		fs.StringVar(&listen, "listen", cmp.Or(gatewayEnv("LISTEN"), ":8787"), "listen address")
-		fs.StringVar(&cfg.RegistrationMode, "registration", cmp.Or(gatewayEnv("REGISTRATION"), gatewayEnv("REGISTRATION_MODE"), "open"), "open, domain or invite")
-		fs.StringVar(&domains, "allow-domains", cmp.Or(gatewayEnv("ALLOW_DOMAINS"), gatewayEnv("ALLOWED_DOMAINS")), "comma-separated email domains")
-		fs.BoolVar(&cfg.TrustProxyHeaders, "trust-proxy", gatewayBool("TRUST_PROXY"), "trust X-Forwarded-For from a sanitizing reverse proxy")
-		fs.BoolVar(&cfg.DevMailLog, "dev-mail-log", cfg.DevMailLog, "log login credentials locally when Resend is unset (development only)")
-		if v := gatewayEnv("SESSION_TTL"); v != "" {
-			cfg.SessionTTL, err = time.ParseDuration(v)
-			if err != nil {
-				return err
-			}
-		}
 	case "user add":
 		fs.BoolVar(&admin, "admin", false, "grant admin role")
 		fs.BoolVar(&invite, "invite", false, "email an invitation")
@@ -120,12 +222,6 @@ func runGateway(args []string, out io.Writer) error {
 	}
 	if fs.NArg() < minArgs || fs.NArg() > maxArgs {
 		return errors.New(gatewayUsage)
-	}
-	if op == "serve" {
-		if domains != "" {
-			cfg.AllowedDomains = strings.Split(domains, ",")
-		}
-		return serveGateway(cfg, listen, out)
 	}
 	db, err := gateway.OpenStore(cfg.DBPath)
 	if err != nil {
@@ -214,18 +310,18 @@ func gatewayHTTPServer(h http.Handler, listen string) *http.Server {
 	return srv
 }
 
-func serveGateway(cfg gateway.Config, listen string, out io.Writer) error {
+func serveGateway(cfg gateway.Config, out io.Writer) error {
 	s, err := gateway.NewServer(cfg)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	srv := gatewayHTTPServer(s, listen)
+	srv := gatewayHTTPServer(s, cfg.Listen)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	done := make(chan error, 1)
-	fmt.Fprintf(out, "DXH gateway %s listening on %s\n", cfg.PublicURL, listen)
+	fmt.Fprintf(out, "DXH gateway %s listening on %s\n", cfg.PublicURL, cfg.Listen)
 	go func() { done <- srv.ListenAndServe() }()
 	for {
 		select {

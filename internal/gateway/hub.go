@@ -17,6 +17,7 @@ import (
 type hub struct {
 	mu          sync.Mutex
 	online      map[string]*liveHost
+	pendingAuth chan struct{}
 	dataVersion int
 }
 type liveHost struct {
@@ -217,6 +218,15 @@ func (s *Server) owned(id, uid string) bool {
 }
 
 func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
+	if s.allowedCrossOrigin(r) {
+		p, a := s.authenticateClient(w, r)
+		if p == nil {
+			return
+		}
+		defer p.close()
+		s.relayClient(p, a, r.URL.Query().Get("host"), nil)
+		return
+	}
 	if !s.sameOrigin(r) {
 		reject(w, 403)
 		return
@@ -244,11 +254,74 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.close()
+	s.relayClient(p, a, id, h)
+}
+
+// Bound the number and lifetime of upgrades that have yet to prove a session.
+// Credentials are read exclusively from the first message, never from the URL.
+func (s *Server) authenticateClient(w http.ResponseWriter, r *http.Request) (*socket, session) {
+	if !s.limit.allow("ws-auth:"+s.ip(r), 60) {
+		reject(w, 429)
+		return nil, session{}
+	}
+	select {
+	case s.pendingAuth <- struct{}{}:
+		defer func() { <-s.pendingAuth }()
+	default:
+		reject(w, 503)
+		return nil, session{}
+	}
+	p := s.accept(w, r, 8192)
+	if p == nil {
+		return nil, session{}
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	typ, data, err := p.conn.Read(ctx)
+	cancel()
+	var msg struct{ Type, Token string }
+	if err == nil && typ == websocket.MessageText && json.Unmarshal(data, &msg) == nil && msg.Type == "auth" {
+		if a, err := s.lookupSession(msg.Token); err == nil && s.owned(r.URL.Query().Get("host"), a.User.ID) {
+			p.conn.SetReadLimit(remote.MaxClientFrameBytes)
+			return p, a
+		}
+	}
+	p.rejectClient(remote.ClientEnvelope{Type: "revoked", Reason: "Invalid session or host access"}, websocket.StatusPolicyViolation)
+	p.close()
+	return nil, session{}
+}
+
+func (p *socket) rejectClient(env remote.ClientEnvelope, status websocket.StatusCode) {
+	ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
+	defer cancel()
+	b, _ := json.Marshal(env)
+	if p.conn.Write(ctx, websocket.MessageText, b) == nil {
+		_ = p.conn.Close(status, env.Type)
+	}
+}
+
+// Same-origin upgrades must still refer to the host checked before upgrade.
+// Cross-origin clients first establish ownership on the upgraded socket.
+func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost) {
 	cid := token()
 	c := &liveClient{socket: p, sid: a.ID, expires: a.expires, revokeCh: make(chan string, 1)}
 	s.mu.Lock()
-	if s.online[id] != h || len(h.clients) >= 32 || !s.validHost(h) || !s.validClient(h, c) {
+	h := s.online[id]
+	if expected != nil && h != expected {
 		s.mu.Unlock()
+		return
+	}
+	if h == nil || len(h.clients) >= 32 {
+		s.mu.Unlock()
+		if expected == nil {
+			p.rejectClient(remote.ClientEnvelope{Type: "error", Error: "host offline"}, websocket.StatusTryAgainLater)
+		}
+		return
+	}
+	if h.uid != a.User.ID || !s.validHost(h) || !s.validClient(h, c) {
+		s.mu.Unlock()
+		if expected == nil {
+			p.rejectClient(remote.ClientEnvelope{Type: "revoked", Reason: "Access revoked"}, websocket.StatusPolicyViolation)
+		}
 		return
 	}
 	h.clients[cid] = c

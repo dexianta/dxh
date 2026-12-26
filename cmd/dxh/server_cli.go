@@ -47,6 +47,14 @@ func runRelay(args []string, out io.Writer) error {
 		return v == "1" || v == "true" || v == "yes" || v == "on"
 	}()
 
+	gatewayConfig := gatewayEnv("CONFIG")
+	fs.Func("gateway-config", "Run the account gateway using a JSON file (env DXH_GATEWAY_CONFIG)", func(path string) error {
+		if strings.TrimSpace(path) == "" {
+			return fmt.Errorf("--gateway-config requires a path")
+		}
+		gatewayConfig = path
+		return nil
+	})
 	listen := fs.String("listen", defListen, "TCP address to listen on (env: DXH_SERVER_LISTEN)")
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
 	deviceFile := fs.String("device-file", "", "Private persistent directory for phone-approved computers on an open relay")
@@ -59,6 +67,21 @@ func runRelay(args []string, out io.Writer) error {
 	trustProxy := fs.Bool("trust-proxy", defTrustProxy, "Trust X-Forwarded-Host/Proto headers from a reverse proxy (env: DXH_SERVER_TRUST_PROXY)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if gatewayConfig != "" {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "gateway-config", "listen", "public-url", "trust-proxy":
+			default:
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return fmt.Errorf("--%s is incompatible with --gateway-config or DXH_GATEWAY_CONFIG", conflict)
+		}
+		return runGatewayServe(fs, gatewayConfig, false, out)
 	}
 
 	if *newWorkspace {

@@ -1,0 +1,12 @@
+{
+  "public_url": "https://gateway.example.org",
+  "listen": "127.0.0.1:8787",
+  "db": "/var/lib/dxh/gateway.db",
+  "registration": "domain",
+  "allow_domains": ["example.org"],
+  "allow_public_pwa": true,
+  "resend_from": "DXH <login@example.org>",
+  "trust_proxy": false,
+  "session_ttl": "168h",
+  "dev_mail_log": false
+}

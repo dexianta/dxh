@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,39 +22,45 @@ import (
 
 const callbackPath = "/api/gateway/auth/google/callback"
 
+type pendingOAuth struct {
+	expires          int64
+	returnTo, origin string
+}
+
 type googleAuth struct {
 	mu      sync.Mutex
-	pending map[string]int64
+	pending map[string]pendingOAuth
 	keyMu   sync.Mutex
 	keys    map[string]*rsa.PublicKey
 	expires time.Time
 }
 
-func (g *googleAuth) remember(value string) bool {
+func (g *googleAuth) remember(value string, pending pendingOAuth) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.pending == nil {
-		g.pending = make(map[string]int64)
+		g.pending = make(map[string]pendingOAuth)
 	}
 	for k, t := range g.pending {
-		if t <= now() {
+		if t.expires <= now() {
 			delete(g.pending, k)
 		}
 	}
 	if len(g.pending) >= 4096 {
 		return false
 	}
-	g.pending[hash(value)] = now() + 300
+	pending.expires = now() + 300
+	g.pending[hash(value)] = pending
 	return true
 }
 
-func (g *googleAuth) take(value string) bool {
+func (g *googleAuth) take(value string) (pendingOAuth, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	key := hash(value)
-	expiry := g.pending[key]
+	pending := g.pending[key]
 	delete(g.pending, key)
-	return expiry > now()
+	return pending, pending.expires > now()
 }
 
 func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +72,31 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 		reject(w, 429)
 		return
 	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["return_to"]) > 1 {
+		reject(w, 400)
+		return
+	}
+	var pending pendingOAuth
+	if raw := q.Get("return_to"); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(raw, " ?#\\") ||
+			strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") || strings.ContainsAny(u.Path, "\\%\r\n\x00") ||
+			strings.Contains(u.Path, "/./") || strings.HasSuffix(u.Path, "/.") {
+			reject(w, 400)
+			return
+		}
+		origin, err := cleanOrigin(u.Scheme + "://" + u.Host)
+		if err != nil || !slices.Contains(s.cfg.AllowedOrigins, origin) {
+			reject(w, 400)
+			return
+		}
+		pending.origin = origin
+		pending.returnTo = origin + u.EscapedPath()
+	}
 	state, nonce, verifier := token(), token(), token()
 	value := state + "." + nonce + "." + verifier
-	if !s.google.remember(value) {
+	if !s.google.remember(value, pending) {
 		reject(w, 429)
 		return
 	}
@@ -81,7 +111,15 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
-	failed := func() { http.Redirect(w, r, "/?auth_error=signin_failed", http.StatusSeeOther) }
+	var redirect string
+	fail := func(code string) {
+		target := "/?auth_error=" + code
+		if redirect != "" {
+			target = redirect + "&gw_error=" + code
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+	}
+	failed := func() { fail("signin_failed") }
 	if s.cfg.GoogleClientID == "" {
 		failed()
 		return
@@ -89,9 +127,17 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	clear := s.cookie("oauth", "", 0)
 	c, err := r.Cookie(clear.Name)
 	http.SetCookie(w, clear)
-	if err != nil || !s.google.take(c.Value) {
+	if err != nil {
 		failed()
 		return
+	}
+	pending, ok := s.google.take(c.Value)
+	if !ok {
+		failed()
+		return
+	}
+	if pending.returnTo != "" {
+		redirect = pending.returnTo + "#gw_gateway=" + url.QueryEscape(s.cfg.PublicURL)
 	}
 	parts := strings.Split(c.Value, ".")
 	q := r.URL.Query()
@@ -100,7 +146,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Get("error") == "access_denied" {
-		http.Redirect(w, r, "/?auth_error=access_denied", http.StatusSeeOther)
+		fail("access_denied")
 		return
 	}
 	if q.Has("error") || q.Get("code") == "" {
@@ -139,13 +185,81 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if err = s.login(w, r, tx, emailAddress(claims.Email), claims.Name, claims.Sub); errors.Is(err, errDenied) {
-		http.Redirect(w, r, "/?auth_error=not_authorized", http.StatusSeeOther)
-	} else if err != nil {
-		failed()
-	} else {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+	u, err := s.loginUser(tx, emailAddress(claims.Email), claims.Name, claims.Sub)
+	if errors.Is(err, errDenied) {
+		fail("not_authorized")
+		return
 	}
+	if err != nil {
+		failed()
+		return
+	}
+	if redirect != "" {
+		raw := "gwcode_" + token()
+		created := now()
+		_, err = tx.Exec(`INSERT INTO gateway_exchange_codes(id,code_hash,user_id,return_origin,expires_at,created_at)
+ VALUES(?,?,?,?,?,?)`, token(), hash(raw), u.ID, pending.origin, created+60, created)
+		if err != nil || tx.Commit() != nil {
+			failed()
+			return
+		}
+		http.Redirect(w, r, redirect+"&gw_code="+raw, http.StatusSeeOther)
+		return
+	}
+	raw, err := s.issueSession(tx, r, u.ID)
+	if err != nil {
+		failed()
+		return
+	}
+	http.SetCookie(w, s.cookie("session", raw, s.cfg.SessionTTL))
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
+	if !s.allowedCrossOrigin(r) {
+		reject(w, 403)
+		return
+	}
+	if !s.limit.allow("exchange:"+s.ip(r), 60) {
+		reject(w, 429)
+		return
+	}
+	var in struct{ Code string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if !strings.HasPrefix(in.Code, "gwcode_") {
+		reject(w, 401)
+		return
+	}
+	tx, err := s.store.db.Begin()
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	defer tx.Rollback()
+	var u User
+	t := now()
+	err = tx.QueryRow(`UPDATE gateway_exchange_codes SET used_at=?
+ WHERE code_hash=? AND return_origin=? AND used_at IS NULL AND expires_at>? RETURNING user_id`,
+		t, hash(in.Code), r.Header.Get("Origin"), t).Scan(&u.ID)
+	if err == nil {
+		err = tx.QueryRow("SELECT email,name,role,status FROM gateway_users WHERE id=? AND status='active'", u.ID).Scan(&u.Email, &u.Name, &u.Role, &u.Status)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 401)
+		return
+	}
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	raw, err := s.issueSession(tx, r, u.ID)
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	tokenResponse(w, raw, u)
 }
 
 type googleClaims struct {

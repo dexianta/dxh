@@ -18,7 +18,7 @@ const (
 )
 
 // relayFlags are `dxh relay`'s flags (runRelay); TestServerRoute checks the list against it.
-var relayFlags = []string{"listen", "public-url", "device-file", "workspace-file", "new-workspace", "host-token",
+var relayFlags = []string{"gateway-config", "listen", "public-url", "device-file", "workspace-file", "new-workspace", "host-token",
 	"open-relay", "peer-hub", "isolate-hosts", "trust-proxy"}
 
 // relayEnv are the environment variables `dxh relay` reads (runRelay); TestServerRoute checks the
