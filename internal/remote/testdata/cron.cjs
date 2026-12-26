@@ -1,0 +1,172 @@
+// DXH_DEVICE_BROWSER=1 go test -race -run TestCronBrowser ./internal/remote
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const {chromium} = require('playwright');
+
+(async () => {
+  const browser = await chromium.launch({executablePath: process.env.DXH_HQ_BROWSER_PATH || process.env.PLAYWRIGHT_EXECUTABLE_PATH});
+  const desktop = await browser.newPage({viewport: {width: 1280, height: 800}, colorScheme: 'dark'});
+  const phone = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme: 'dark'});
+  const errors = [];
+  const shot = (p, name) => p.screenshot({path: path.join('/tmp/cron-pwa-review', name + '.png'), animations: 'disabled'});
+  const hide = locator => locator.waitFor({state: 'hidden'});
+  const send = async (p, text) => {
+    await p.fill('#promptInput', text);
+    await p.click('#btnSend');
+  };
+  const save = async p => {
+    await p.click('#cronSave');
+    await hide(p.locator('#cronDialog'));
+  };
+  const remove = async (p, row) => {
+    p.once('dialog', d => d.accept());
+    await row.locator('[data-cron=delete]').click();
+    await hide(row);
+  };
+  async function checkWidth(width, selectors) {
+    const overflow = await desktop.evaluate(selectors => selectors.flatMap(sel => {
+      const nodes = [...document.querySelectorAll(sel)].filter(el => el.getClientRects().length);
+      if (!nodes.length) return [sel + ' hidden'];
+      return nodes.flatMap(el => {
+        const box = el.getBoundingClientRect();
+        if (box.left >= -1 && box.right <= innerWidth+1 && el.scrollWidth <= el.clientWidth+1) return [];
+        return [[sel,box.left,box.right,el.scrollWidth,el.clientWidth]];
+      });
+    }), ['html','body',...selectors]);
+    assert.deepEqual(overflow, [], 'overflow at ' + width + ': ' + JSON.stringify(overflow));
+  }
+
+  try {
+    await Promise.all([desktop, phone].map(async p => {
+      p.setDefaultTimeout(7500);
+      p.on('pageerror', e => errors.push(e.message));
+      p.on('request', req => {
+        if (new URL(req.url()).pathname.startsWith('/api/gateway/')) errors.push('Gateway request in personal mode');
+      });
+      await p.goto(process.env.DXH_TEST_LINK);
+      await p.locator('#sessTitle', {hasText: 'Project chat'}).waitFor();
+      await hide(p.locator('#hqRail'));
+      await hide(p.locator('#hqStrip'));
+      assert(await p.locator('.chat-layout').evaluate(el => el.clientWidth === el.querySelector('main').clientWidth));
+    }));
+    console.log('Plain chat has no card or mobile strip.');
+    await desktop.fill('#promptInput', '/cr');
+    await desktop.locator('#slashMenu [data-scmd=cron]').click();
+    await desktop.locator('#hqRail #hqCronTab[aria-selected=true]').waitFor();
+    await desktop.click('#hqClose');
+    await hide(desktop.locator('#hqRail'));
+    await send(desktop, '/cron');
+    await desktop.click('#cronAdd');
+    assert.equal(await desktop.inputValue('#cronCwd'), process.env.DXH_TEST_CWD);
+    assert.equal(await desktop.inputValue('#cronHarness'), 'codex');
+    const name = 'Release review';
+    const prompt = 'Review open pull requests and flag any blockers for the next release.';
+    await desktop.fill('#cronName', name);
+    await desktop.fill('#cronTopic', 'release');
+    await desktop.fill('#cronPrompt', prompt);
+    await desktop.selectOption('#cronMode', 'reuse');
+    await desktop.selectOption('#cronOverlap', 'queue');
+    await desktop.fill('#cronSchedule', 'not a schedule');
+    await desktop.click('#cronSave');
+    await desktop.locator('#cronError', {hasText:'schedule'}).waitFor();
+    await desktop.getByText('Weekdays 9:00', {exact:true}).click();
+    assert.equal(await desktop.inputValue('#cronSchedule'), '0 9 * * 1-5');
+    await save(desktop);
+
+    const row = desktop.locator('.cron-job', {hasText:name});
+    await row.getByText('Weekdays at 09:00').waitFor();
+    await phone.locator('#hqStrip').waitFor();
+    await phone.click('#hqAgents');
+    await phone.locator('#hqDialog .cron-job', {hasText:name}).waitFor();
+    await row.locator('.cron-toggle').click();
+    await row.getByText(prompt).waitFor();
+    await row.getByText(/Session · reuse.*Overlap · queue/).waitFor();
+    await row.getByText('No runs yet').waitFor();
+    await row.getByText('Pause', {exact:true}).click();
+    await phone.locator('.cron-dot.paused').waitFor();
+    await row.getByText('Resume', {exact:true}).click();
+    await phone.locator('.cron-dot.enabled').waitFor();
+    await row.getByText('Run now').click();
+    await row.locator('.cron-run', {hasText:'ok · manual'}).getByText('Remote echo: ' + prompt).waitFor();
+    await desktop.locator('#hqList [data-topic=release]').waitFor({state:'attached'});
+    await row.getByText('#release').click();
+    await desktop.locator('#hqList [data-topic=release]').waitFor();
+    await desktop.locator('#hqTab').press('End');
+    await desktop.locator('#hqCronTab[aria-selected=true]').waitFor();
+    await phone.locator('.cron-toggle').click();
+    await phone.locator('.cron-run', {hasText:'ok · manual'}).waitFor();
+    console.log('Created, paused, resumed and ran the job. A second client received live updates and history.');
+
+    await phone.click('#hqClose');
+    await send(phone, '/schedule add');
+    await phone.fill('#cronName', 'Design check');
+    await phone.fill('#cronCwd', process.env.DXH_TEST_OTHER);
+    await phone.fill('#cronPrompt', 'Check the design handoff.');
+    await phone.getByText('Every 30m', {exact:true}).click();
+    await save(phone);
+    const other = desktop.locator('#cronList details');
+    await other.getByText('Other projects (1)').waitFor();
+    await hide(other.locator('.cron-job'));
+    await other.locator('summary').click();
+    await other.getByText('Design check').waitFor();
+    assert.equal(await desktop.locator('.cron-job strong').first().textContent(), name);
+    await other.locator('summary').click();
+    await shot(desktop, 'cron-desktop');
+    await shot(phone, 'cron-phone');
+    await row.getByText('Edit', {exact:true}).click();
+    await shot(desktop, 'cron-modal-desktop');
+    await desktop.click('#cronCancel');
+    for (const width of [320,390,768,979,980,1024,1280,1440]) {
+      await desktop.setViewportSize({width, height:800});
+      const narrow = width < 980;
+      if (narrow) await desktop.click('#hqAgents');
+      await desktop.locator(narrow ? '#hqDialog[open]' : '#hqRail').waitFor();
+      await desktop.click('#hqCronTab');
+      await row.locator('.cron-run').waitFor();
+      await checkWidth(width, ['.topbar','.chat-layout','#promptInput',narrow ? '#hqDialog' : '#hqRail',
+        '#hqPanel','.hq-tabs','.hq-tabs button','#hq-cron','#cronList','.cron-job','.cron-toggle','.cron-details','.cron-actions','.cron-run']);
+      await row.getByText('Edit', {exact:true}).click();
+      await checkWidth(width, ['#cronDialog','#cronForm','.cron-presets','.cron-settings','#cronForm .field','#cronForm select']);
+      await desktop.click('#cronCancel');
+      if (narrow) await desktop.click('#hqClose');
+    }
+    console.log('Expanded jobs and editor fit all eight widths.');
+    await row.locator('[data-cron=session]').click();
+    await desktop.locator('#sessTitle', {hasText:name}).waitFor();
+    await desktop.locator('#timelineInner .user-bubble', {hasText:prompt}).waitFor();
+    await send(desktop, '/cron add');
+    await desktop.locator('#cronDialog[open]').waitFor();
+    await desktop.click('#cronCancel');
+    await row.locator('.cron-toggle').click();
+    await row.getByText('Edit', {exact:true}).click();
+    assert.equal(await desktop.inputValue('#cronPrompt'), prompt);
+    await desktop.fill('#cronName', 'Morning review');
+    await desktop.getByText('Daily 9:00', {exact:true}).click();
+    await save(desktop);
+    const edited = desktop.locator('.cron-job', {hasText:'Morning review'});
+    await edited.getByText('Daily at 09:00').waitFor();
+    await phone.locator('.cron-job', {hasText:'Morning review'}).waitFor();
+    desktop.once('dialog', d => d.dismiss());
+    await edited.getByText('Delete').click();
+    await edited.waitFor();
+    await remove(desktop, edited);
+    await other.locator('summary').click();
+    await other.locator('.cron-toggle').click();
+    await remove(desktop, other.locator('.cron-job'));
+    // The run session still owns the topic. The original chat has no linked content.
+    await desktop.locator('#hqRail').waitFor();
+    await desktop.click('#btnDrawer');
+    await desktop.locator('#sessList .sess-item',{hasText:'Project chat'}).click();
+    await desktop.locator('#sessTitle', {hasText:'Project chat'}).waitFor();
+    await hide(desktop.locator('#hqRail'));
+    await hide(phone.locator('#hqStrip'));
+    await hide(phone.locator('#hqDialog'));
+    assert.deepEqual(errors, []);
+    console.log('Opened the run session, edited, confirmed deletion and returned to plain chat.');
+  } catch (e) {
+    for (const p of [desktop,phone]) console.error(await p.evaluate(() => document.body.innerText.slice(0,1600)));
+    throw e;
+  } finally {
+    await browser.close();
+  }
+})().catch(err => { console.error(err); process.exitCode = 1; });

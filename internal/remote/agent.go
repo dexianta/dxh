@@ -1172,6 +1172,9 @@ func (a *Agent) updateLoop() {
 			switch {
 			case u.Kind == manager.UpdateRemote || u.Kind == manager.UpdatePeers:
 				continue
+			case u.Kind == manager.UpdateCron:
+				a.broadcastCron()
+				continue
 			case u.Kind == manager.UpdateSettings:
 				// History markers and folder preferences live in settings.
 				// Refresh the session list without resending full task views.
@@ -1489,6 +1492,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 	hqState := a.readHQState(root)
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
+		CronJobs:        a.cronJobs(),
 		HQRoot:          root,
 		HQTopics:        hqState.topics,
 		HQHasHistory:    hqState.hasHistory,
@@ -1549,6 +1553,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			return
 		}
 		msg = inner
+		raw = plain
 		if msg.Type == "ping" {
 			a.sendToClient(clientID, ClientEnvelope{Type: "pong"})
 			return
@@ -1566,6 +1571,14 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
+
+	case "cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete":
+		reply, err := a.cronAction(msg, raw)
+		reply.OK = err == nil
+		if err != nil {
+			reply.Error = err.Error()
+		}
+		a.sendToClient(clientID, reply)
 
 	case "hq":
 		reply, err := a.hqAction(msg)
@@ -2668,6 +2681,8 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 	urgent := payload.Type == "action_result" || payload.Type == "hq_result" // the phone's button is waiting for it
 	if payload.Type == "task_update" {
 		replaceKey = "tu:" + clientID
+	} else if payload.Type == "cron_update" {
+		replaceKey = "cron:" + clientID
 	}
 
 	if isDirectID {
@@ -2780,6 +2795,15 @@ func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
 			}
 		}
 		return raw, len(raw) <= budget
+	}
+	// Never truncate editable prompts or let a large job list prevent chat sync.
+	if len(payload.CronJobs) > 0 {
+		payload.CronJobs = nil
+		payload.Error = "Scheduled jobs exceed the remote frame limit"
+		payload.OK = false
+		if raw, err = json.Marshal(payload); err != nil || len(raw) <= budget {
+			return raw, err == nil
+		}
 	}
 	// Shed the least important parts first: the parked list (the phone shows it empty until a
 	// frame fits again; contents are never cut, since the phone's editor would save the cut

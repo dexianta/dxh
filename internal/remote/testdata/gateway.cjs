@@ -118,6 +118,17 @@ async function admin(action) {
     await checkWidths('.app','.topbar','#timeline','#timelineInner');
     await shot('connected-desktop',1440);
     await shot('connected-phone',390);
+    // Exercise the same editor over the authenticated Gateway socket. This
+    // job should follow its host across switches, and never follow a logout.
+    await page.fill('#promptInput','/cron add');
+    await page.click('#btnSend');
+    await page.fill('#cronName','Alice scheduled review');
+    await page.fill('#cronPrompt','Review the release plan.');
+    await page.getByText('Daily 9:00',{exact:true}).click();
+    await page.click('#cronSave');
+    await page.locator('.cron-job',{hasText:'Alice scheduled review'}).waitFor();
+    assert.ok(sent.includes('cron_create') && frames.includes('cron_update'));
+    if (await page.locator('#hqDialog[open]').count()) await page.click('#hqClose');
     await page.click('#btnDrawer');
     await page.locator('#sessList',{hasText:'API documentation'}).waitFor();
     await noPairing();
@@ -136,6 +147,7 @@ async function admin(action) {
     await page.click('#gwSwitch');
     await page.getByRole('button',{name:/Studio Mac/}).click();
     await page.locator('#sessTitle',{hasText:'Alice'}).waitFor();
+    await page.locator('#hqRail .cron-job',{hasText:'Alice scheduled review'}).waitFor();
     await page.click('#btnDrawer');
     await page.locator('#sessList .sess-item',{hasText:'API documentation'}).click();
     await page.locator('#sessTitle',{hasText:'API documentation'}).waitFor();
@@ -169,6 +181,8 @@ async function admin(action) {
     await admin('bob');
     // Let the waiting screen discover Bob's server on its own.
     await page.locator('#sessTitle',{hasText:'Bob'}).waitFor({timeout:16000});
+    await page.locator('#hqRail').waitFor({state:'hidden'});
+    assert.equal(await page.locator('.cron-job').count(),0);
     const before = sockets.length;
     await admin('revoke');
     await visible('#gwEmail');

@@ -88,6 +88,15 @@ type HostEnvelope struct {
 	FromName     string          `json:"from_name,omitempty"`
 }
 
+// CronJobView adds a display label without changing the editable schedule.
+type CronJobView struct {
+	core.CronJob
+	ScheduleDesc string `json:"schedule_desc"`
+}
+
+// CronRunView exposes the complete run record, including errors and skipped runs.
+type CronRunView = core.CronRun
+
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
 type ClientEnvelope struct {
 	DeviceChallenge string `json:"device_challenge,omitempty"`
@@ -153,6 +162,16 @@ type ClientEnvelope struct {
 	HQHits       []core.HQSearchHit   `json:"hq_hits,omitempty"`
 	TopicSlug    string               `json:"topic_slug,omitempty"`
 	TopicStatus  string               `json:"topic_status,omitempty"`
+
+	// cron_create and cron_update also accept all core.CronJobInput fields
+	// at the top level. Non-nil empty lists explicitly clear previous state.
+	JobID    string        `json:"job_id,omitempty"`
+	Limit    int           `json:"limit,omitempty"`
+	Enabled  *bool         `json:"enabled,omitempty"`
+	CronJobs []CronJobView `json:"cron_jobs,omitzero"`
+	CronRuns []CronRunView `json:"cron_runs,omitzero"`
+	CronJob  *CronJobView  `json:"cron_job,omitempty"`
+	CronRun  *CronRunView  `json:"cron_run,omitempty"`
 
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`

@@ -2291,14 +2291,21 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
 .hq-head, .hq-actions, .hq-title { display: flex; align-items: center; gap: 8px; }
 .hq-head { min-height: 46px; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
-.hq-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; }
-.hq-tabs button { flex: 1; padding-inline: 8px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.hq-tabs { display: flex; flex: 1; min-width: 0; gap: 2px; container-type: inline-size; }
+.hq-tabs button { flex: 1 0 auto; padding-inline: 4px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
 .hq-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--bright); }
-#hqClose { flex: none; }
+#hqClose { flex: none; padding: 0 3px; }
+@container (max-width: 259px) {
+  .hq-tabs button { padding-inline: 2px; font-size: 13px; }
+  #hqTab span { display: none; }
+}
+@container (max-width: 216px) {
+  .hq-tabs button { flex-shrink: 1; white-space: normal; font-size: 12px; }
+}
 #hq-work { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 #hqMain { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 #hqMain .hq-kicker { padding-top: 4px; }
-#hqList, #hqResults, #hq-notes { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+#hqList, #hqResults, #hq-notes, #hq-cron { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 #hq-notes { padding: 4px; }
 #hq-notes .notes-list { max-height: none; overflow: visible; }
 #notesContent { display: flex; flex-direction: column; gap: 10px; }
@@ -2352,6 +2359,61 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     background: color-mix(in srgb, var(--surface) 88%, var(--bg));
     box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
   }
+}
+/* Scheduled prompts share the same panel and mobile sheet as topics and notes. */
+#hq-cron { padding: 2px; overflow-wrap: anywhere; font-size: 13px; }
+.cron-toolbar, .cron-line { display: flex; align-items: center; gap: 8px; }
+.cron-toolbar { justify-content: space-between; padding: 2px 2px 8px; }
+.cron-toolbar h2 { padding: 0 4px; }
+#cronAdd { flex: none; padding: 7px 10px; color: var(--accent); }
+.cron-job { border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; }
+.cron-job:has([aria-expanded=true]) { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.cron-toggle { display: grid; width: 100%; gap: 5px; background: none; border: 0; padding: 12px; text-align: left; cursor: pointer; border-radius: 12px; }
+.cron-toggle .cron-line:last-child::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin: -3px 2px 0 auto; transform: rotate(45deg);
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
+}
+.cron-toggle[aria-expanded=true] .cron-line:last-child::after { transform: rotate(225deg); margin-top: 3px; }
+.cron-line strong { color: var(--bright); font-size: 14px; }
+.cron-line time { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
+.cron-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
+.cron-dot.paused { background: var(--dim); }
+.cron-dot.error { background: var(--red); }
+.cron-dot.running { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent); }
+@media (prefers-reduced-motion: no-preference) { .cron-dot.running { animation: pulse 1.4s ease-in-out infinite; } }
+.cron-details { padding: 0 12px 10px; }
+.cron-details p { white-space: pre-wrap; margin: 0 0 8px; }
+.cron-details .hq-kicker { padding: 10px 0 5px; }
+.cron-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 12px 0 4px; }
+#hq-cron .opt-btn { text-align: center; font-size: 13px; padding: 7px; min-height: 36px; }
+.cron-link, .cron-presets button { border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0; cursor: pointer; }
+.cron-link { min-height: 34px; }
+.cron-run { padding-block: 8px; border-top: 1px solid var(--border); }
+.cron-run small { display: block; margin-top: 4px; }
+#cronList > p, #cronHint { color: var(--muted); }
+#cronDialog { padding: 0; width: min(480px, 96vw); max-width: 100%; max-height: min(94dvh, var(--view-h, 100dvh)); border: 1px solid var(--border); border-radius: 18px; color: var(--text); background: var(--surface); overscroll-behavior: contain; }
+#cronDialog::backdrop { background: rgb(0 0 0 / 55%); }
+#cronForm { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; padding: 20px; }
+#cronHeading { margin: 0; font-size: 19px; }
+#cronForm :is(input, select, textarea) { width: 100%; min-width: 0; font-size: 16px; }
+#cronForm textarea { resize: vertical; }
+#cronForm .opt-grid { justify-content: flex-end; }
+#cronForm .opt-btn { min-width: 86px; min-height: 44px; text-align: center; }
+#cronForm button:disabled { opacity: .6; }
+.cron-settings { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; align-items: end; }
+.cron-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.cron-presets button { font-size: 12px; border-radius: 999px; padding: 7px 10px; background: var(--surface-2); }
+.cron-presets button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+#cronError, #cronNotice { color: var(--red); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #cronForm { padding: 16px 12px; gap: 12px; }
+  .cron-settings { gap: 6px; }
+  #cronForm select { padding-inline: 4px; }
+  #hq-cron .opt-btn, .cron-link { min-height: 44px; }
+}
+@media (hover: hover) {
+  .cron-toggle:hover, .cron-presets button:hover { background: color-mix(in srgb,var(--accent) 8%,transparent); }
+  .cron-link:hover { text-decoration: underline; }
 }
 /* Gateway pages stay covered until the selected host authorizes this socket. */
 html[data-gateway="portal"] body > :not(#gwPortal):not(#gwHosts),
@@ -2671,12 +2733,13 @@ const mobileTheme = (() => {
       </div>
     </div>
   </main>
-  <aside id="hqRail" aria-label="Topics, agents and notes" hidden>
+  <aside id="hqRail" aria-label="Topics, agents, notes and cron" hidden>
     <div id="hqPanel">
       <div class="hq-head">
-        <div class="hq-tabs" role="tablist" aria-label="Topics, agents and notes">
+        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes and cron">
           <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents"><span aria-hidden="true">◈</span> Topics &amp; Agents</button>
           <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
+          <button id="hqCronTab" type="button" role="tab" aria-controls="hq-cron" aria-selected="false" tabindex="-1">Cron</button>
         </div>
         <button type="button" id="hqClose">Done</button>
       </div>
@@ -2695,11 +2758,67 @@ const mobileTheme = (() => {
         </div>
       </div>
       <div id="hq-notes" role="tabpanel" aria-labelledby="hqNotesTab" tabindex="0" hidden></div>
+      <div id="hq-cron" role="tabpanel" aria-labelledby="hqCronTab" tabindex="0" hidden>
+        <div class="cron-toolbar">
+          <h2 class="hq-kicker" id="cronProject"></h2>
+          <button class="opt-btn" id="cronAdd" type="button">+ Add job</button>
+        </div>
+        <div id="cronNotice" role="status" hidden></div>
+        <div id="cronList"></div>
+      </div>
     </div>
   </aside>
   </div>
 </div>
-<dialog id="hqDialog" aria-label="Topics, agents and notes"></dialog>
+<dialog id="hqDialog" aria-label="Topics, agents, notes and cron"></dialog>
+
+<dialog id="cronDialog" aria-labelledby="cronHeading">
+  <form id="cronForm" autocomplete="off">
+    <h2 id="cronHeading">Add cron job</h2>
+    <div class="field">
+      <label for="cronName">Name</label>
+      <input id="cronName" name="name" placeholder="Morning review" autofocus>
+    </div>
+    <div class="field">
+      <label for="cronSchedule">Schedule</label>
+      <input id="cronSchedule" name="schedule" placeholder="0 9 * * 1-5" required aria-describedby="cronHint" spellcheck="false">
+      <div class="cron-presets">
+        <button type="button" data-schedule="@every 30m">Every 30m</button>
+        <button type="button" data-schedule="0 9 * * *">Daily 9:00</button>
+        <button type="button" data-schedule="0 9 * * 1-5">Weekdays 9:00</button>
+      </div>
+      <small id="cronHint">Use cron or a one-time date (YYYY-MM-DD HH:MM) in <span id="cronZone"></span>.</small>
+    </div>
+    <div class="field">
+      <label for="cronPrompt">Prompt</label>
+      <textarea id="cronPrompt" name="prompt" rows="3" placeholder="What should the agent do?" required></textarea>
+    </div>
+    <div class="cron-settings">
+      <div class="field"><label for="cronHarness">Harness</label>
+        <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
+      </div>
+      <div class="field"><label for="cronMode">Session mode</label>
+        <select id="cronMode" name="session_mode"><option>fresh</option><option>reuse</option></select>
+      </div>
+      <div class="field"><label for="cronOverlap">Overlap</label>
+        <select id="cronOverlap" name="overlap_policy"><option>skip</option><option>queue</option></select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="cronCwd">Working directory</label>
+      <input id="cronCwd" name="cwd" required spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="cronTopic">Topic slug (optional)</label>
+      <input id="cronTopic" name="topic_slug" placeholder="release" spellcheck="false">
+    </div>
+    <div id="cronError" role="alert" hidden></div>
+    <div class="opt-grid">
+      <button type="button" class="opt-btn" id="cronCancel">Cancel</button>
+      <button type="submit" class="opt-btn primary" id="cronSave">Save</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="backdrop" id="backdrop"></div>
 
@@ -4027,6 +4146,8 @@ function startRemote(gateway) {
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
     { name: 'topics', args: '[history <query> | add <slug> [title]]', desc: 'Open, search or add topics', needsArgs: false },
+    { name: 'cron', args: '[add]', desc: 'Manage scheduled jobs', needsArgs: false },
+    { name: 'schedule', args: '[add]', desc: 'Open Cron', needsArgs: false, hiddenWhenEmpty: true },
     { name: 'agents', args: '', desc: 'Open Topics & Agents', needsArgs: false },
     { name: 'clear', args: '[--fresh]', desc: 'Clear the view or start a fresh thread', needsArgs: false },
     { name: 'restore', args: '', desc: 'Restore the cleared view', needsArgs: false },
@@ -4088,6 +4209,7 @@ function startRemote(gateway) {
     pinnedFolders: [],
     archivedFolders: [],
     hqTopics: [],
+    cronJobs: [],
     parked: [],
     usage: [],
     usageLoading: false,
@@ -5065,6 +5187,10 @@ function startRemote(gateway) {
     state.sessions = [];
     state.hqTopics = [];
     hqRequests.clear();
+    state.cronJobs = [];
+    cronRequests.clear();
+    resetCron();
+    $('cronNotice').hidden = true;
     hqHidden.clear();
     lastCatalogTaskId = '';
     state.folders = [];
@@ -5390,6 +5516,7 @@ function startRemote(gateway) {
   function hasInFlightModalRequest() {
     if (state.voice) return true;
     if (outboxBusy()) return true;
+    if (cronRequests.size) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
@@ -5617,11 +5744,17 @@ function startRemote(gateway) {
         receiveHQ(msg);
         break;
 
+      case 'cron_update':
+        receiveCron(msg);
+        renderHQ();
+        break;
+
       case 'state_sync':
         state.fileLimit = msg.file_limit || 0;
         state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
+        receiveCron(msg);
         if (!gateway && msg.host_name) {
           state.hostName = msg.host_name;
           upsertSavedHost(tunnelId, secret, state.hostName, msg.direct_url || state.directUrl);
@@ -5716,6 +5849,10 @@ function startRemote(gateway) {
         break;
 
       case 'action_result': {
+        if (msg.action?.startsWith('cron_')) {
+          cronRequests.get(msg.req_id)?.(msg);
+          break;
+        }
         if (outboxAnswered(msg)) break;
         if (decisionAnswered(msg)) break;
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
@@ -6867,6 +7004,9 @@ function startRemote(gateway) {
   // Relative ages ("just now", "5m ago") are baked into block HTML that only re-renders when
   // the block's content changes, so refresh them in place or they go stale.
   function tickRelTimes() {
+    document.querySelectorAll('[data-cron-next]').forEach(el => {
+      el.textContent = cronNext(el.dataset.cronNext);
+    });
     document.querySelectorAll('[data-rel-ts]').forEach(el => {
       const txt = relTime(el.dataset.relTs);
       if (el.textContent !== txt) el.textContent = txt;
@@ -9018,6 +9158,7 @@ function startRemote(gateway) {
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
   let hqTopicsRoot = '', hqExplicit = false;
   let hqTab = 'hq';
+  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab')};
   const hqRequests = new Map();
 
   function hqSession(id) {
@@ -9141,17 +9282,267 @@ function startRemote(gateway) {
     showToast('View restored');
   }
 
+  const cronDialog = $('cronDialog');
+  const cronRequests = new Map();
+  let cronSelected = '', cronHistory = '', cronHistoryReq = 0, cronSaveReq = 0;
+  let cronRendered, cronEditing;
+
+  function resetCron() {
+    cronSelected = cronHistory = '';
+    cronHistoryReq++;
+    cronRendered = cronEditing = null;
+    $('cronList').replaceChildren();
+    if (cronDialog.open) cronDialog.close();
+    $('cronForm').reset();
+  }
+
+  function cronRequest(type, fields, done) {
+    const req_id = nextReqId();
+    const timer = setTimeout(() => {
+      cronRequests.get(req_id)?.({error: 'Host did not respond. Check the job before retrying.'});
+    }, 12000);
+    cronRequests.set(req_id, msg => {
+      clearTimeout(timer);
+      cronRequests.delete(req_id);
+      done(msg);
+    });
+    if (!state.connected || !state.hostOnline || !sendWS({type, req_id, ...fields})) {
+      cronRequests.get(req_id)({error: 'Host offline'});
+    }
+  }
+
+  function receiveCron(msg) {
+    // A long timeline and the jobs can exceed a single sync frame.
+    if (msg.type === 'state_sync' && msg.error && !msg.cron_jobs) {
+      cronRequest('cron_list', {}, result => {
+        receiveCron(result);
+        renderHQ();
+      });
+      return;
+    }
+    if (hqTab === 'cron' && (state.cronJobs.length || msg.cron_jobs?.length)) hqExplicit = false;
+    state.cronJobs = msg.cron_jobs || [];
+    cronNotice(msg.error || '');
+    if (!state.cronJobs.some(j => j.id === cronSelected)) cronSelected = '';
+    if (!state.cronJobs.length) $('cronList').replaceChildren();
+  }
+
+  function cronNext(iso) {
+    const ms = tsMs(iso);
+    if (!ms) return 'paused';
+    const minutes = Math.ceil((ms - Date.now()) / 60000);
+    if (minutes <= 0) return 'due';
+    if (minutes < 60) return 'in ' + minutes + 'm';
+    const date = new Date(ms);
+    if (minutes >= 1440) return date.toLocaleDateString([], {month:'short', day:'numeric'});
+    return date.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+  }
+
+  function cronJobCard(job, other) {
+    const open = job.id === cronSelected;
+    const status = job.last_run_status === 'running' ? 'running' : !job.enabled ? 'paused'
+      : job.last_run_status === 'error' ? 'error' : 'enabled';
+    const last = job.last_run_at
+      ? `${esc(job.last_run_status)} · <span data-rel-ts="${esc(job.last_run_at)}">${relTime(job.last_run_at)}</span>`
+      : 'No runs yet';
+    const task = job.last_task_id || job.reuse_task_id;
+    const next = job.enabled ? job.next_run_at : '';
+    return `<section class="cron-job" data-job="${esc(job.id)}">
+      <button type="button" class="cron-toggle" data-cron="expand" aria-expanded="${open}">
+        ${other ? `<small title="${esc(job.project_root)}">${esc(folderBaseLabel(job.project_root))}</small>` : ''}
+        <span class="cron-line"><span class="cron-dot ${status}" role="img" aria-label="${status}"></span>
+          <strong>${esc(job.name)}</strong>
+          <time data-cron-next="${esc(next)}" title="${esc(clockTime(tsMs(next)))}">${cronNext(next)}</time></span>
+        <span>${esc(job.schedule_desc)}${job.timezone ? ' · ' + esc(job.timezone) : ''}</span>
+        <span class="cron-line">${hqPill(job.harness)}<small>${last}</small></span>
+      </button>
+      ${open ? `<div class="cron-details">
+        <p>${esc(job.prompt)}</p>
+        <small>Session · ${esc(job.session_mode)} &nbsp; Overlap · ${esc(job.overlap_policy)}</small>
+        ${job.topic_slug ? `<div><button class="cron-link" data-cron="topic">#${esc(job.topic_slug)}</button></div>` : ''}
+        <div class="cron-actions">
+          <button class="opt-btn primary" data-cron="run">Run now</button>
+          <button class="opt-btn" data-cron="toggle">${job.enabled ? 'Pause' : 'Resume'}</button>
+          <button class="opt-btn" data-cron="edit">Edit</button>
+          <button class="opt-btn danger" data-cron="delete">Delete</button>
+        </div>
+        ${task ? '<button class="cron-link" data-cron="session">Open last session →</button>' : ''}
+        <h3 class="hq-kicker">Recent runs</h3>
+        <div id="cronRuns" aria-live="polite">${cronHistory}</div>
+      </div>` : ''}
+    </section>`;
+  }
+
+  function loadCronRuns() {
+    const id = cronSelected;
+    const request = ++cronHistoryReq;
+    cronRequest('cron_runs', {job_id: id, limit: 10}, msg => {
+      if (cronHistoryReq !== request || cronSelected !== id) return;
+      cronHistory = esc(msg.error) || (msg.cron_runs || []).map(run => `<div class="cron-run">
+        <span class="${run.status === 'error' ? 'hq-error' : ''}">${esc(run.status)}</span> · ${esc(run.trigger)} · ${esc(clockTime(tsMs(run.started_at)))}
+        <small>${esc(run.error || run.summary)}</small></div>`).join('') || '<small>No runs yet</small>';
+      if ($('cronRuns')) $('cronRuns').innerHTML = cronHistory;
+    });
+  }
+
+  function renderCron() {
+    const project = sessionProjectRoot(state.task);
+    const jobs = state.cronJobs;
+    if (cronRendered?.jobs === jobs && cronRendered.project === project && cronRendered.selected === cronSelected) return;
+    cronRendered = {jobs, project, selected: cronSelected};
+    $('cronProject').textContent = folderBaseLabel(project);
+    $('cronProject').title = project;
+    const here = [], other = [];
+    for (const job of jobs) (sessionProjectRoot(job) === project ? here : other).push(job);
+    const list = $('cronList');
+    const expanded = !!list.querySelector('details[open]');
+    const focus = document.activeElement;
+    const jobID = focus?.closest('[data-job]')?.dataset.job;
+    list.innerHTML = (here.map(job => cronJobCard(job, false)).join('') || '<p>No scheduled jobs in this project.</p>') +
+      (other.length ? `<details class="hq-other" ${expanded ? 'open' : ''}><summary>Other projects (${other.length})</summary>
+        ${other.map(job => cronJobCard(job, true)).join('')}</details>` : '');
+    if (cronSelected) loadCronRuns();
+    if (jobID) list.querySelector(`[data-job="${CSS.escape(jobID)}"] [data-cron="${focus.dataset.cron}"]`)?.focus({preventScroll:true});
+  }
+
+  function cronNotice(message) {
+    $('cronNotice').textContent = message;
+    $('cronNotice').hidden = !message;
+    if (message) $('cronNotice').scrollIntoView({block:'nearest'});
+  }
+
+  $('cronList').onclick = ev => {
+    const button = ev.target.closest('[data-cron]');
+    if (!button) return;
+    const job = state.cronJobs.find(j => j.id === button.closest('[data-job]').dataset.job);
+    if (!job) return;
+    cronNotice('');
+    const fields = {job_id: job.id};
+    let type;
+    switch (button.dataset.cron) {
+      case 'expand':
+        cronSelected = cronSelected === job.id ? '' : job.id;
+        cronHistory = '<small>Loading…</small>';
+        renderCron();
+        return;
+      case 'session': {
+        const id = job.last_task_id || job.reuse_task_id;
+        if (hqSession(id)) selectHQ(id);
+        else cronNotice('The run session is unavailable.');
+        return;
+      }
+      case 'topic': {
+        const topic = $('hqList').querySelector(`[data-topic="${CSS.escape(job.topic_slug)}"]`);
+        if (sessionProjectRoot(job) !== sessionProjectRoot(hqSession(hqRoot) || state.task)) {
+          const session = hqSession(job.last_task_id || job.reuse_task_id);
+          if (session && sessionProjectRoot(session) === sessionProjectRoot(job)) selectHQ(session.task_id);
+          else cronNotice('Open a session in ' + job.project_root + ' to view this topic.');
+          return;
+        }
+        if (!topic) {
+          if (state.hqTopics.some(t => t.slug === job.topic_slug)) showHQHistory(true, job.topic_slug);
+          else cronNotice('Topic #' + job.topic_slug + ' will be linked when the job runs.');
+          return;
+        }
+        if (hqHistoryOpen) showHQHistory(false);
+        setHQTab('hq');
+        const other = topic.closest('details');
+        if (other) other.open = true;
+        topic.focus();
+        return;
+      }
+      case 'edit': openCronEditor(job); return;
+      case 'delete':
+        if (!confirm('Delete “' + job.name + '” and its run history?')) return;
+        type = 'cron_delete';
+        break;
+      case 'toggle':
+        type = 'cron_set_enabled';
+        fields.enabled = !job.enabled;
+        break;
+      case 'run': type = 'cron_run_now'; break;
+    }
+    button.disabled = true;
+    cronRequest(type, fields, msg => {
+      button.disabled = false;
+      if (msg.error || msg.cron_run?.error) cronNotice(msg.error || msg.cron_run.error);
+    });
+  };
+
+  function markCronPreset() {
+    for (const chip of document.querySelectorAll('[data-schedule]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.schedule === $('cronSchedule').value.trim()));
+    }
+  }
+
+  $('cronSchedule').oninput = markCronPreset;
+  for (const chip of document.querySelectorAll('[data-schedule]')) {
+    chip.onclick = () => {
+      $('cronSchedule').value = chip.dataset.schedule;
+      markCronPreset();
+    };
+  }
+
+  function openCronEditor(job) {
+    cronEditing = job;
+    cronSaveReq++;
+    $('cronForm').reset();
+    $('cronHeading').textContent = job ? 'Edit cron job' : 'Add cron job';
+    $('cronZone').textContent = job?.timezone || 'host time';
+    for (const field of $('cronForm').elements) {
+      if (field.name && job) field.value = job[field.name];
+    }
+    if (!job) {
+      $('cronCwd').value = state.task.cwd;
+      $('cronHarness').value = state.task.harness;
+    }
+    markCronPreset();
+    $('cronError').hidden = true;
+    $('cronSave').disabled = false;
+    cronDialog.showModal();
+    cronDialog.scrollTop = 0;
+  }
+
+  $('cronAdd').onclick = () => openCronEditor();
+  $('cronCancel').onclick = () => cronDialog.close();
+  $('cronForm').onsubmit = ev => {
+    ev.preventDefault();
+    if ($('cronSave').disabled) return;
+    const fields = Object.fromEntries(new FormData(ev.target));
+    if (cronEditing) {
+      fields.job_id = cronEditing.id;
+      // Send only intentional edits, keeping a custom project root and
+      // changes made from another client while this dialog was open.
+      for (const key of Object.keys(fields)) {
+        if (fields[key] === cronEditing[key]) delete fields[key];
+      }
+    }
+    $('cronSave').disabled = true;
+    $('cronError').hidden = true;
+    const request = ++cronSaveReq;
+    cronRequest(cronEditing ? 'cron_update' : 'cron_create', fields, msg => {
+      if (!cronDialog.open || cronSaveReq !== request) return;
+      $('cronSave').disabled = false;
+      if (msg.ok) {
+        cronDialog.close();
+      } else {
+        $('cronError').textContent = msg.error || 'Could not save this job.';
+        $('cronError').hidden = false;
+        $('cronError').scrollIntoView({block:'nearest'});
+      }
+    });
+  };
+
   function setHQTab(tab) {
     hqTab = tab;
-    const notes = tab === 'notes';
-    for (const [button, selected] of [[$('hqTab'), !notes], [$('hqNotesTab'), notes]]) {
-      button.setAttribute('aria-selected', String(selected));
-      button.tabIndex = selected ? 0 : -1;
+    for (const [key, button] of Object.entries(hqTabs)) {
+      button.setAttribute('aria-selected', String(key === tab));
+      button.tabIndex = key === tab ? 0 : -1;
+      $(button.getAttribute('aria-controls')).hidden = key !== tab;
     }
-    $('hq-work').hidden = notes;
-    $('hq-notes').hidden = !notes;
-    const content = $('notesContent');
-    if (notes) {
+    if (tab === 'cron') renderCron();
+    if (tab === 'notes') {
+      const content = $('notesContent');
       if (content.parentNode !== $('hq-notes')) $('hq-notes').append(content);
       renderNotesSheet();
     }
@@ -9162,7 +9553,7 @@ function startRemote(gateway) {
     renderHQ();
     setHQTab(tab);
     if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();
-    $(tab === 'notes' ? 'hqNotesTab' : 'hqTab').focus({preventScroll:true});
+    hqTabs[tab].focus({preventScroll:true});
   }
 
   function showHQHistory(open, query = '') {
@@ -9320,8 +9711,10 @@ function startRemote(gateway) {
       if (hqDialog.open) hqDialog.close();
       container.append($('hqPanel'));
     }
-    if (id !== hqRoot) {
+    const changedThread = id !== hqRoot;
+    if (changedThread) {
       hqRoot = id;
+      resetCron();
       hqExplicit = false;
       hqSignature = hqMetaSig = '';
       if (hqDialog.open) hqDialog.close();
@@ -9345,7 +9738,10 @@ function startRemote(gateway) {
     const native = (task?.subagents || []).filter(s => s.origin === 'native' &&
       (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
     const notes = notesForCurrentView().length;
-    const contextual = !!(main || topics.length || agents.length || native.length || notes);
+    const work = main || topics.length || agents.length || native.length || notes;
+    const contextual = !!(work || state.cronJobs.length);
+    const cronOnly = !work && state.cronJobs.length > 0;
+    if (cronOnly && !hqExplicit && (changedThread || ($('hqRail').hidden && $('hqStrip').hidden))) setHQTab('cron');
     const visible = !!id && (contextual || hqExplicit);
     $('hqRail').hidden = !visible || !hqWide.matches;
     $('hqStrip').hidden = !visible || hqWide.matches;
@@ -9358,19 +9754,23 @@ function startRemote(gateway) {
       mainEl._html = mainHTML;
       mainEl.innerHTML = mainHTML;
     }
-    if (!visible) return;
+    if (!visible) {
+      if (hqDialog.open) hqDialog.close();
+      return;
+    }
     $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen;
     $('hqRestore').hidden = !!main || hqHistoryOpen || !hidden?.size;
     $('hqNotesTab').textContent = `Notes (${notes})`;
+    if (hqTab === 'cron') renderCron();
     renderHQMeta(topics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = '◈ Topics & Agents';
+    $('hqCount').textContent = cronOnly ? '◷ Cron' : '◈ Topics & Agents';
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
@@ -9404,14 +9804,16 @@ function startRemote(gateway) {
   hqWide.addEventListener('change', renderHQ);
   $('hqAgents').onclick = () => showHQPanel(hqTab);
   $('hqBack').onclick = () => selectHQ(hqRoot);
-  $('hqTab').onclick = () => setHQTab('hq');
-  $('hqNotesTab').onclick = () => setHQTab('notes');
+  for (const [key, button] of Object.entries(hqTabs)) button.onclick = () => setHQTab(key);
   $('hqTab').parentElement.addEventListener('keydown', ev => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
     ev.preventDefault();
-    const tab = ev.key === 'Home' ? 'hq' : ev.key === 'End' ? 'notes' : hqTab === 'hq' ? 'notes' : 'hq';
+    const keys = Object.keys(hqTabs);
+    const step = ev.key === 'ArrowLeft' ? -1 : 1;
+    const tab = ev.key === 'Home' ? keys[0] : ev.key === 'End' ? keys.at(-1)
+      : keys[(keys.indexOf(hqTab) + step + keys.length) % keys.length];
     setHQTab(tab);
-    $(tab === 'notes' ? 'hqNotesTab' : 'hqTab').focus();
+    hqTabs[tab].focus();
   });
   $('hqClear').onclick = () => changeHQView('clear');
   $('hqFresh').onclick = () => changeHQView('clear_fresh');
@@ -12288,6 +12690,14 @@ function startRemote(gateway) {
           showToast('Compacting session…');
           return;
         }
+        case 'cron':
+        case 'schedule':
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          if (arg && arg !== 'add') { showToast('Use /cron or /cron add'); return; }
+          showHQPanel('cron');
+          if (arg) openCronEditor();
+          return;
         case 'hq':
         case 'topics':
         case 'agents':

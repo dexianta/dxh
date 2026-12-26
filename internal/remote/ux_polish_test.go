@@ -252,3 +252,29 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 		t.Fatalf("sw.js cache version out of sync with index.html v102")
 	}
 }
+
+// DXH_DEVICE_BROWSER=1 go test -race -run TestCronBrowser ./internal/remote
+func TestCronBrowser(t *testing.T) {
+	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
+		t.Skip("requires Playwright Chromium")
+	}
+	m, dir := hqFixture(t, nil)
+	root := hqTestThread(t, m, dir, "Project chat")
+	other := filepath.Join(t.TempDir(), "design")
+	if err := os.Mkdir(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, link := cronRelay(t, m, root)
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "testdata/cron.cjs")
+	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+link, "DXH_TEST_CWD="+dir, "DXH_TEST_OTHER="+other)
+	out, err := cmd.CombinedOutput()
+	t.Log(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobs := m.CronList(""); len(jobs) != 0 {
+		t.Fatalf("jobs remain after delete: %+v", jobs)
+	}
+}
