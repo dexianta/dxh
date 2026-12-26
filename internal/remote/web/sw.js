@@ -3,7 +3,7 @@
 // sessions still boot cleanly when the relay is temporarily unreachable.
 const BASE = new URL(self.registration.scope).pathname;
 const PREFIX = BASE === '/' ? '' : BASE;
-const CACHE_NAME = PREFIX + 'dxh-pwa-v101';
+const CACHE_NAME = PREFIX + 'dxh-pwa-v102';
 const SECONDARY_ASSETS = [
   // Match the version in the page so even the previous cache-first worker
   // fetches the new launcher artwork on the first navigation after an update.
@@ -58,6 +58,9 @@ self.addEventListener('fetch', event => {
   if (path.startsWith('/ws/') || path.startsWith('/api/') || path === '/healthz') {
     return;
   }
+
+  // Never cache or substitute a shell for an authentication callback.
+  if (url.searchParams.has('magic') || url.searchParams.has('auth_error')) return;
 
   // Cache-first for static icons, manifest, and bundled QR decoder.
   if (path.startsWith('/icons/') || path === '/manifest.webmanifest' || path === '/apple-touch-icon.png' || path === '/jsqr.min.js') {
