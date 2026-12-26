@@ -182,7 +182,7 @@ func TestTopicsAutoHideAddAndExpandOtherTopics(t *testing.T) {
 		t.Fatalf("an unrelated topic made the panel visible:\n%s", stripANSI(view))
 	}
 
-	// Notes alone use the compact Notes styling; Tab reveals the project topics.
+	// Notes alone use the compact Notes styling; Shift+Tab reveals the project topics.
 	note, err := m.mgr.SaveNote(f.regularID, "Read before deploying")
 	if err != nil {
 		t.Fatal(err)
@@ -192,9 +192,9 @@ func TestTopicsAutoHideAddAndExpandOtherTopics(t *testing.T) {
 		t.Fatalf("Notes-only chat should use the Notes box:\n%s", plain)
 	}
 	pressKey(m, "right")
-	pressKey(m, "tab")
+	pressKey(m, "shift+tab")
 	if plain := stripANSI(m.View()); !strings.Contains(plain, "Topics & Agents") || !strings.Contains(plain, "▸ Other topics (1)") {
-		t.Fatalf("Tab from Notes should reveal Topics & Agents:\n%s", plain)
+		t.Fatalf("Shift+Tab from Notes should reveal Topics & Agents:\n%s", plain)
 	}
 	pressKey(m, "left")
 	if err := m.mgr.DeleteParked(note.ID); err != nil {

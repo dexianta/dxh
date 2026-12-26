@@ -142,7 +142,12 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 		if m.noteDelConfirmID != "" {
 			return true, nil
 		}
-		if m.hqSideTab == hqTabNotes {
+		m.cronDeleteID = ""
+		if m.hqSideTab == hqTabCron {
+			rows := m.activeCronRows()
+			m.syncCronCursor(rows)
+			m.selectCronRow(rows, m.cronCursor+delta)
+		} else if m.hqSideTab == hqTabNotes {
 			items := m.hqProjectNotes(m.activeTaskCwd())
 			m.hqNotesCursor = min(max(0, m.hqNotesCursor+delta), max(0, len(items)-1))
 		} else {
@@ -186,8 +191,12 @@ func (m *Model) handleHQMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 	}
 
 	m.clearHover()
+	m.cronDeleteID = ""
 	if m.inChildWorker() && msg.Y == m.hqSideTopY+1 {
 		return true, m.returnToMain()
+	}
+	if m.hqSideTab == hqTabCron {
+		return true, m.clickCronRow(msg.Y)
 	}
 	if m.hqSideTab == hqTabNotes {
 		m.focusHQSide()

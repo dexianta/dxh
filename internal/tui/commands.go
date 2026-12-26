@@ -237,6 +237,8 @@ var slashCommands = []slashCommand{
 	},
 	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
 	topicsSlashCommand("topics"),
+	cronSlashCommand("cron"),
+	cronSlashCommand("schedule"),
 	{Name: "agents", Desc: "Open Topics & Agents or return from a sub-agent to Main"},
 	topicsSlashCommand("hq"),
 	{Name: "sessions", Desc: "Back to the Catalog (session list; also ← or Esc on empty input)", Details: "Returns to the multi-project Catalog inbox."},
@@ -395,6 +397,22 @@ func topicsSlashCommand(name string) slashCommand {
 			{Value: "clear", Desc: "Hide completed work in this window"},
 			{Value: "clear --fresh", Desc: "Archive finished work and start an empty thread"},
 			{Value: "restore", Desc: "Show hidden work again"},
+		},
+	}
+}
+
+func cronSlashCommand(name string) slashCommand {
+	return slashCommand{
+		Name: name, HiddenWhenEmpty: name == "schedule", Args: "[add | run|pause|enable|rm <name or id>]",
+		Desc:    "Open Cron: prompts that run on a schedule",
+		Details: "A job sends its prompt to an agent on a schedule (0 9 * * 1-5, every 30m, @daily), whether or not this window is open.",
+		Options: []slashArgOption{
+			{Value: "", Desc: "Show this project's scheduled jobs"},
+			{Value: "add", Desc: "Add a job, set up like this session"},
+			{Value: "run", Desc: "Run a job now: run <name or id>"},
+			{Value: "pause", Desc: "Stop a job's schedule: pause <name or id>"},
+			{Value: "enable", Desc: "Turn a job back on: enable <name or id>"},
+			{Value: "rm", Desc: "Delete a job and its history: rm <name or id>"},
 		},
 	}
 }

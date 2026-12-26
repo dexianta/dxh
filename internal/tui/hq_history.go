@@ -388,7 +388,7 @@ func (m *Model) viewHQHistory() string {
 			title, summary, at := hit.label()
 			icon, badge := "·", styleDim
 			if hit.topic != nil {
-				icon, badge = hqTopicGlyph(hqTopicState(hit.topic.Status), "")
+				icon, badge = hqTopicGlyph(hqTopicState(hit.topic.Status))
 			}
 			if hit.entry != nil {
 				icon, badge = "↳", styleDim
@@ -464,7 +464,7 @@ func (m *Model) hqHistoryDetail(hit hqHistoryMatch, width int) []string {
 		addEntry(*hit.entry)
 	}
 	if t := hit.topic; t != nil {
-		glyph, st := hqTopicGlyph(hqTopicState(t.Status), "")
+		glyph, st := hqTopicGlyph(hqTopicState(t.Status))
 		lines = append(lines, "  "+st.Render(glyph+" "+string(t.Status))+" · "+styleBold.Render(hqOneLine(t.Title))+" · "+t.Slug)
 		add("Summary", t.Summary)
 		add("Next", t.NextStep)

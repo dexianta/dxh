@@ -18,6 +18,8 @@ type hqSideTab uint8
 const (
 	hqTabTopics hqSideTab = iota
 	hqTabNotes
+	hqTabCron
+	hqTabCount
 )
 
 type hqHitRow struct {
@@ -173,6 +175,7 @@ type chatSidePanel struct {
 	items               []hqSessionItem
 	native              []core.SubagentInfo
 	notes               []core.ParkedItem
+	cron                []core.CronJob // this project's scheduled jobs
 	topics, otherTopics []hqTopicItem
 	doneTopics          int
 }
@@ -186,7 +189,17 @@ func (p chatSidePanel) hasTopicsOrAgents() bool {
 }
 
 func (p chatSidePanel) visible() bool {
-	return p.hasTopicsOrAgents() || len(p.notes) > 0
+	return p.hasTopicsOrAgents() || len(p.notes) > 0 || len(p.cron) > 0
+}
+
+func (p chatSidePanel) has(tab hqSideTab) bool {
+	switch tab {
+	case hqTabNotes:
+		return len(p.notes) > 0
+	case hqTabCron:
+		return len(p.cron) > 0
+	}
+	return p.hasTopicsOrAgents()
 }
 
 func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
@@ -213,10 +226,8 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 	for i := 1; i < len(p.items); i++ {
 		byID[p.items[i].snap.Task.ID] = &p.items[i]
 	}
-	project := p.items[0].snap.ProjectRoot
-	if project == "" {
-		project = hq.ProjectRoot(p.items[0].snap.Task.Cwd)
-	}
+	project := snapshotProject(p.items[0].snap)
+	p.cron = m.projectCronJobs(project)
 	now := m.currentNow()
 	for _, topic := range m.mgr.ListHQTopics(project) {
 		if topic.Status == core.HQTopicDone {
@@ -555,6 +566,7 @@ func (m *Model) blurHQSide() {
 	m.hqSideFocused = false
 	m.clearHover()
 	m.cancelNoteFloatDelete()
+	m.cronDeleteID = ""
 }
 
 func (m *Model) toggleHQSide() {
@@ -568,6 +580,7 @@ func (m *Model) selectHQTab(tab hqSideTab) {
 	if m.hqSideTab != tab {
 		m.clearHover()
 		m.cancelNoteFloatDelete()
+		m.cronDeleteID = ""
 		m.hqSideRows, m.notesFloatRows = nil, nil
 	}
 	m.hqSideTab = tab
@@ -575,12 +588,16 @@ func (m *Model) selectHQTab(tab hqSideTab) {
 	m.focusHQSide()
 }
 
-func (m *Model) switchHQTab() {
-	if m.hqSideTab == hqTabTopics {
-		m.selectHQTab(hqTabNotes)
-	} else {
-		m.selectHQTab(hqTabTopics)
+func (m *Model) switchHQTab(delta int) {
+	m.selectHQTab((m.hqSideTab + hqSideTab(delta+int(hqTabCount))) % hqTabCount)
+}
+
+// tabDelta is the way a Tab key moves: Shift+Tab goes back.
+func tabDelta(key string) int {
+	if key == "shift+tab" {
+		return -1
 	}
+	return 1
 }
 
 func (m *Model) selectHQNode(nodes []hqSideNode, index int) {
@@ -668,7 +685,7 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.clearHover()
 	switch key {
 	case "tab", "shift+tab":
-		m.switchHQTab()
+		m.switchHQTab(tabDelta(key))
 		return m, nil
 	case "q", "ctrl+\\":
 		m.toggleHQSide()
@@ -676,6 +693,9 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.noteDelConfirmID != "" {
 		return m.updateNoteDeleteConfirm(key)
+	}
+	if m.cronDeleteID != "" && m.cronConfirmKey(key) {
+		return m, nil
 	}
 	switch key {
 	case "ctrl+c":
@@ -693,10 +713,13 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	rootID := m.activeThreadRootID()
-	if m.hqSideTab == hqTabNotes {
+	if m.hqSideTab != hqTabTopics {
 		if key == "/" || key == "H" {
 			m.openHQHistory(rootID, "")
 			return m, nil
+		}
+		if m.hqSideTab == hqTabCron {
+			return m, m.updateCronFocus(key)
 		}
 		return m.updateHQNotesFocus(msg, m.hqProjectNotes(m.activeTaskCwd()))
 	}

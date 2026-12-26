@@ -865,11 +865,11 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 			var statusBadge string
 			switch s.Status {
 			case "running":
-				sp := spinnerChar
-				if sp == "" {
-					sp = "●"
+				sp := styleRunBadge.Render("●")
+				if spinnerChar != "" {
+					sp = renderSpinner(spinnerChar, s.ChildTaskID)
 				}
-				statusBadge = styleRunBadge.Render(sp + " running…")
+				statusBadge = sp + styleRunBadge.Render(" running…")
 			case "done":
 				statusBadge = styleToolOK.Render("✓ done")
 			case "error":
@@ -964,14 +964,15 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 		}
 	}
 	if len(snap.Steps) > 0 && shouldShowChecklist(snap.Steps, isChecklistActive) {
-		appendScoped(renderStepChecklist(snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
+		appendScoped(renderStepChecklist(snap.Task.ID, snap.Steps, snap.LatestThought, isWorking, elapsed, proseWidth, spinnerChar)...)
 	} else if turnStreaming {
 		appendScoped("")
 		label := fmt.Sprintf("%s is working…", snap.Task.ActiveHarness)
-		if lipgloss.Width(label)+2 > proseWidth {
+		spinner := renderSpinner(spinnerChar, snap.Task.ID)
+		if lipgloss.Width(spinner)+1+lipgloss.Width(label) > proseWidth {
 			label = "Working…"
 		}
-		workBody := brailleSpinStyle(spinnerChar).Render(spinnerChar) + " " + styleThinking.Render(label)
+		workBody := spinner + " " + styleThinking.Render(label)
 		if gutterW == 0 && elapsed != "" && lipgloss.Width(workBody)+1+lipgloss.Width(elapsed) <= proseWidth {
 			workBody += " " + styleRunBadge.Render(elapsed)
 		}
@@ -1553,7 +1554,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 	var lead, title string
 	var titleStyle lipgloss.Style
 	if runningTotal > 0 {
-		lead = brailleSpinStyle(spinnerChar).Render(spinnerChar)
+		lead = renderSpinner(spinnerChar, "subagents")
 		titleStyle = styleRunBadge
 		switch {
 		case needsInputTotal > 0 && doneCount > 0:
@@ -1578,7 +1579,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 			title = fmt.Sprintf("%d %s %s", needsInputTotal, noun, verb)
 		}
 	}
-	title = titleStyle.Render(truncateDisplay(title, max(8, width-5)))
+	title = titleStyle.Render(truncateDisplay(title, max(8, width-4-lipgloss.Width(lead))))
 	headLine := fmt.Sprintf("  %s %s", lead, title)
 	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
 		headLine += hint
@@ -1598,7 +1599,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 		if !r.isChild {
 			s := r.sub
 			roleText := truncateDisplay(strings.Join(strings.Fields(s.Role), " "), roleMax)
-			glyph := brailleSpinStyle(spinnerChar).Render(spinnerChar)
+			glyph := renderSpinner(spinnerChar, nativeDockKey(s))
 			roleStyled := styleText.Render(roleText)
 
 			row := fmt.Sprintf("%s%s %s", branch, glyph, roleStyled)
@@ -1625,6 +1626,9 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 			name = ch.Task.ID
 		}
 		glyph := stateGlyph(ch.Task.State, spinnerChar)
+		if ch.Task.State == core.StateRunning {
+			glyph = renderSpinner(spinnerChar, ch.Task.ID)
+		}
 		prefix := branch + glyph + " "
 
 		badgeStr := ""
@@ -1688,7 +1692,8 @@ func renderBgTasksTree(tasks []core.BgTaskInfo, width int, spinnerChar string, m
 		noun = "task"
 	}
 	title := fmt.Sprintf("%d background %s running", len(tasks), noun)
-	headLine := fmt.Sprintf("  %s %s", brailleSpinStyle(spinnerChar).Render(spinnerChar), styleRunBadge.Render(truncateDisplay(title, max(8, width-5))))
+	spinner := renderSpinner(spinnerChar, "background")
+	headLine := "  " + spinner + " " + styleRunBadge.Render(truncateDisplay(title, max(8, width-4-lipgloss.Width(spinner))))
 	if hint := styleDim.Render("  ↓ inspect"); lipgloss.Width(headLine)+lipgloss.Width(hint) <= width {
 		headLine += hint
 	}
@@ -1717,7 +1722,7 @@ func shouldShowChecklist(steps []core.StepItem, isActive bool) bool {
 	return isActive && len(steps) > 0
 }
 
-func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning bool, elapsed string, width int, spinnerChar string) []string {
+func renderStepChecklist(taskID string, steps []core.StepItem, latestThought string, isRunning bool, elapsed string, width int, spinnerChar string) []string {
 	doneCount := 0
 	for _, s := range steps {
 		if s.Status == "done" {
@@ -1726,7 +1731,7 @@ func renderStepChecklist(steps []core.StepItem, latestThought string, isRunning 
 	}
 	lead := styleDim.Render("○")
 	if isRunning {
-		lead = brailleSpinStyle(spinnerChar).Render(spinnerChar)
+		lead = renderSpinner(spinnerChar, taskID)
 	}
 	header := fmt.Sprintf("  %s %s", lead, styleMuted.Render(fmt.Sprintf("%d/%d steps", doneCount, len(steps))))
 	if isRunning && elapsed != "" {

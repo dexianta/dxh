@@ -51,6 +51,7 @@ const (
 	modeCatalogAssistant
 	modeConnectionPicker
 	modeHQHistory
+	modeCronForm
 )
 
 var (
@@ -257,11 +258,16 @@ type Model struct {
 	hqSelectionKey                  string
 	hqShowTabs                      bool
 	hqOtherTopicsExpanded           bool
-	hqSideFocused                   bool // true when keyboard focus is on the Topics & Agents or Notes box
+	hqSideFocused                   bool // true when keyboard focus is on the floating box
 	hqSideTab                       hqSideTab
 	hqTabY                          int
-	hqTabStart, hqTabEnd            [2]int
+	hqTabStart, hqTabEnd            [hqTabCount]int
 	hqNotesCursor, hqNotesScroll    int
+	cronCursor, cronScroll          int    // rows of the Cron tab
+	cronSelectionKey                string // the selected one; it wins over cronCursor
+	cronOthersOpen                  bool   // other projects' jobs are listed too
+	cronDeleteID                    string // the job a second d deletes
+	cronForm                        cronForm
 	hqSideCursor                    int        // cursor index in the HQ side nodes
 	hqSideScroll                    int        // scroll offset in the HQ side list
 	hqSideX                         int        // left X of the floating Topics & Agents box
@@ -1804,6 +1810,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, waitForManagerUpdate(m.local().Updates())
 
+	case cronActionMsg:
+		m.cronRunStarted(msg)
+		return m, nil
+
 	case nativeExitMsg:
 		m.clearHover()
 		if msg.err != nil {
@@ -2047,6 +2057,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scrollCatalogAssistant(msg)
 				return m, nil
 			}
+		}
+		if m.mode == modeCronForm {
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				m.clickCronForm(msg.X, msg.Y)
+			}
+			return m, nil
 		}
 		// Before hover: a drag over the timeline selects, and must redraw.
 		if handled, cmd := m.chatSelectMouse(msg); handled {
@@ -2326,6 +2342,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateParked(msg)
 		case modeHQHistory:
 			return m.updateHQHistory(msg)
+		case modeCronForm:
+			return m.updateCronForm(msg)
 		case modeFind:
 			return m.updateFind(msg)
 		case modeUsage:
@@ -4376,7 +4394,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if (key == "tab" || key == "shift+tab") && len(m.inputRunes) == 0 && snap.PendingInput == nil {
 		if m.prepareChatSide(snap) {
-			m.switchHQTab()
+			m.switchHQTab(tabDelta(key))
 			return m, nil
 		}
 	}
@@ -4902,6 +4920,8 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		return m, m.remotePullCmd(m.activeHost.Name, m.activeTaskID, localCwd)
 	case "hq", "topics":
 		return m, m.topicsCommand(snap, args)
+	case "cron", "schedule":
+		return m, m.cronCommand(args)
 	case "agents":
 		if strings.TrimSpace(args) != "" {
 			m.setToast("Usage · /agents")
@@ -7837,7 +7857,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var backgroundStatus string
 	if len(dockLines) == 0 && snap.Task.State == core.StateIdle &&
 		(len(snap.BgTasks) > 0 || (!side.hasTopicsOrAgents() && shouldShowSubagentsDock(snap.Subagents, childTasks))) {
-		backgroundStatus = "  " + styleRunBadge.Render(spin) + " " + styleThinking.Render(truncateDisplay("Background work running", paneWidth-4))
+		backgroundStatus = "  " + renderSpinner(spin, snap.Task.ID) + " " + styleThinking.Render(truncateDisplay("Background work running", paneWidth-5))
 		fixedHeight++
 	}
 
@@ -8013,6 +8033,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			out = append(out, belowComposerLines...)
 			m.peerCardEndY = len(out) - 1
 		default:
+			m.cronForm.topY = len(out)
 			if m.mode == modeDockInspect {
 				panelTopY := len(out)
 				for i := range m.dockPanelRowHits {
@@ -8066,6 +8087,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shiftY(&m.chatComposerTopY)
 		shiftY(&m.stickyPromptY)
 		shiftY(&m.olderHistoryBannerY)
+		m.cronForm.topY -= trim
 		shiftBox(&m.btwBoxTopY, &m.btwBoxEndY)
 		shiftBox(&m.peerCardTopY, &m.peerCardEndY)
 		shiftBox(&m.shellBoxTopY, &m.shellBoxEndY)
@@ -8159,6 +8181,8 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineRemotePanel(width)
 	case modeRemoteServer:
 		return m.renderInlineRemoteServerPanel(width)
+	case modeCronForm:
+		return m.renderInlineCronForm(width)
 	case modeHelp:
 		return m.renderInlineHelpPanel(width)
 	default:
@@ -9244,9 +9268,9 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
 	remote := m.onRemoteHost()
 	runningChildren, _, _ := countActiveChildTasks(m.chatChildTasks(snap.Task.ID))
-	glyph := stateGlyph(snap.Task.State, spin)
-	if snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0) {
-		glyph = styleRunBadge.Render(spin)
+	glyph := " " + stateGlyph(snap.Task.State, spin)
+	if snap.Task.State == core.StateRunning || (snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0)) {
+		glyph = renderSpinner(spin, snap.Task.ID)
 	}
 
 	hLabel := harnessDisplayName(snap.Task.ActiveHarness)
@@ -9440,7 +9464,7 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 	}
 
 	// Build left side: "  <glyph> <folder> · <session-name>  [harness]"
-	prefix := "  " + glyph + " "
+	prefix := " " + glyph + " " // the spinner takes the space before the glyph too, so nothing shifts
 	prefixW := lipgloss.Width(prefix)
 	hSuffix := " " + hPill
 	hSuffixW := lipgloss.Width(hSuffix)
