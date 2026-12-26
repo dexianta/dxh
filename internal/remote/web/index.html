@@ -1583,10 +1583,12 @@ html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; 
 .sheet.open { transform: translate(-50%, 0); }
 .sheet h3 { margin: 0; font-size: 16px; color: var(--bright); }
 .file-sheet {
-  width: min(100vw, 860px); height: 88dvh; max-height: 88dvh;
+  left: 0; right: 0; margin-inline: auto; transform: translateY(105%);
+  width: min(100vw, 1120px); height: 88dvh; max-height: 88dvh;
   overflow: hidden; gap: 10px;
   padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
 }
+.file-sheet.open { transform: none; }
 .file-sheet.fv-html-mode {
   width: min(100vw, 1100px); height: 94dvh; max-height: 94dvh;
 }
@@ -1599,10 +1601,10 @@ html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; 
 }
 #fileSheetName { overflow: hidden; text-overflow: ellipsis; }
 .file-sheet-head {
-  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;
 }
 .file-sheet-titles {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+  flex: 1; min-width: 108px; display: flex; flex-direction: column; gap: 1px;
 }
 .file-sheet-name {
   font-size: 14.5px; font-weight: 700; color: var(--bright);
@@ -1620,6 +1622,7 @@ html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; 
 }
 .file-sheet-actions {
   display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+  flex-wrap: wrap; max-width: 100%; margin-left: auto;
 }
 .file-act-btn {
   border: 1px solid var(--border); background: var(--surface-2);
@@ -1637,10 +1640,89 @@ html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; 
   flex-shrink: 0; display: none;
 }
 .file-viewer-body {
-  position: relative;
+  position: relative; min-width: 0;
   flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border); border-radius: 10px;
   background: var(--bg);
+}
+.fv-workspace { position: relative; display: flex; flex: 1; min-height: 0; gap: 12px; }
+#fileTree, #fileTreeShade, #filePicker[hidden], .download-only .fv-workspace,
+.download-only #btnFileFull, .download-only #btnFileTree { display: none; }
+.tree-open #fileTree {
+  display: flex; flex-direction: column; min-width: 0; width: clamp(212px, 22vw, 298px);
+  background: var(--surface); padding: 2px 0; gap: 9px;
+}
+.fv-tree-title {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-inline: 5px; font-size: 13px; font-weight: 650; color: var(--bright);
+}
+#btnFileRefresh, .file-peek {
+  background: none; border: 0; font-size: 12px; font-weight: 550; color: var(--accent);
+  padding: 5px; cursor: pointer;
+}
+#btnFileRefresh:disabled { color: var(--muted); }
+#fileFilter {
+  background: var(--bg); color: var(--bright); border: 1px solid var(--border);
+  width: 100%; padding: 8px 10px; font: 13px var(--sans); border-radius: 9px;
+}
+#fileFilter:focus { outline: 1px solid var(--accent); }
+#fileRows { overflow: auto; overscroll-behavior: contain; flex: 1; }
+#fileTreeNote { font-size: 12px; color: var(--muted); padding: 8px; border-top: 1px solid var(--border); }
+.fv-row, .file-choice {
+  display: flex; align-items: center; gap: 7px; color: var(--text); font: 13px var(--sans);
+  background: transparent; border: 0; padding: 8px; width: 100%; text-align: left;
+  border-radius: 7px; cursor: pointer; min-width: 0; overflow-wrap: anywhere;
+}
+.fv-row { padding-inline-start: calc(6px + var(--indent)); }
+.fv-row::before {
+  content: ''; width: 9px; height: 12px; flex: none; margin-inline: 2px;
+  border: 1px solid var(--muted); border-radius: 2px;
+}
+.fv-row[aria-expanded] { font-weight: 600; }
+.fv-row[aria-expanded]::before {
+  width: 6px; height: 6px; border-width: 0 1.5px 1.5px 0; border-radius: 0;
+  transform: rotate(-45deg); margin-inline: 3px 4px;
+}
+.fv-row[aria-expanded=true]::before { transform: translateY(-2px) rotate(45deg); }
+.fv-row:hover, .file-option:hover { background: var(--surface-2); }
+.fv-row.active, .file-option.active {
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface)); color: var(--accent);
+}
+.fv-row.active::before { border-color: var(--accent); }
+.fv-row mark, .file-choice mark { color: var(--accent); background: transparent; font-weight: 750; }
+.file-option { display: flex; align-items: center; padding-inline: 4px; }
+.file-choice { flex: 1; font-family: var(--mono); }
+.file-peek { padding: 11px 12px; }
+#btnFileTree, #btnFileFull { height: 34px; min-width: 34px; padding: 0 6px; }
+#btnFileTree svg { vertical-align: middle; }
+#btnFileFull { font-size: 20px; }
+.file-sheet.open.fullscreen {
+  inset: 0; width: 100dvw; height: 100dvh; max-width: none; max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-radius: 0; border: 0; gap: 0; transform: none; transition: none;
+}
+.fullscreen .file-sheet-head { padding: 5px 8px; gap: 4px; border-bottom: 1px solid var(--border); flex-wrap: nowrap; }
+.fullscreen .file-sheet-titles { min-width: 0; }
+.fullscreen .file-sheet-name { font-size: 13px; }
+.fullscreen :is(.file-sheet-meta, .file-sheet-path, #btnFileCopy, #btnDownload, #btnCloseFile, #btnFileViewport) { display: none !important; }
+.fullscreen .file-viewer-body { border: 0; border-radius: 0; }
+.fullscreen #fileTree { padding: 10px; }
+@media (max-width: 767px) {
+  .file-sheet { padding: 10px 8px calc(8px + env(safe-area-inset-bottom)); gap: 6px; }
+  .file-sheet-head { gap: 5px; }
+  .file-sheet-actions { gap: 4px; }
+  .file-act-btn { padding: 5px 6px; min-height: 32px; }
+  .file-sheet-head #btnFileBack, .file-sheet-head #btnCloseFile { padding: 0; }
+  .tree-open #fileTree {
+    position: absolute; z-index: 3; inset: 0 auto 0 0; width: min(88%, 340px);
+    padding: 10px; box-shadow: 6px 0 25px #0003; border-right: 1px solid var(--border);
+  }
+  .tree-open #fileTreeShade { display: block; position: absolute; inset: 0; background: #0006; border: 0; z-index: 2; }
+  #fileFilter { font-size: 16px; }
+  .fv-row, .file-choice { min-height: 42px; font-size: 14px; }
+  .fullscreen .file-sheet-range { font-size: 10px; padding: 2px 4px; }
+  .fullscreen .file-sheet-actions { max-width: 54%; }
+  .fullscreen .file-sheet-name { flex-wrap: wrap; gap: 1px; }
 }
 .fv-code-wrap {
   font-family: var(--mono); font-size: 12px; line-height: 1.5;
@@ -1670,6 +1752,22 @@ html:not(.kb-compact) .attn-pill:not([hidden]) ~ .timeline { padding-top: 58px; 
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .fv-md { padding: 14px 16px; }
+[data-theme] {
+  --tok-kw: #ffa2ad; --tok-str: #b1dbff; --tok-doc: #8bdcc2; --tok-com: #99a5b6;
+  --tok-num: #f7bd78; --tok-fn: #d7adff; --tok-dec: #f7dc86; --tok-type: #76cffe;
+}
+[data-theme="daylight"], [data-theme="paper"] {
+  --tok-kw: #b1284d; --tok-str: #174f91; --tok-doc: #116958; --tok-com: #616d7b;
+  --tok-num: #984604; --tok-fn: #7434a3; --tok-dec: #835e00; --tok-type: #076486;
+}
+.tok-kw { color: var(--tok-kw); font-weight: 650; }
+.tok-str { color: var(--tok-str); }
+.tok-doc { color: var(--tok-doc); }
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-num { color: var(--tok-num); }
+.tok-fn { color: var(--tok-fn); }
+.tok-dec { color: var(--tok-dec); }
+.tok-type { color: var(--tok-type); }
 .fv-html-wrap {
   width: 100%; height: 100%; overflow: hidden;
   background: #ffffff; position: relative;
@@ -1989,9 +2087,6 @@ label.ctl-row { cursor: pointer; }
 
 /* Phone layouts */
 @media (max-width: 600px) {
-  .file-sheet-head { flex-wrap: wrap; }
-  .file-sheet-titles { min-width: 100px; }
-  .file-sheet-actions { flex-wrap: wrap; max-width: 100%; margin-left: auto; }
   .topbar { gap: 0; padding: calc(6px + env(safe-area-inset-top)) 6px 6px; }
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
   .icon-btn:active { background: var(--surface-2); }
@@ -2359,7 +2454,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v101';
+const PWA_VERSION = 'v102';
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
   const key = storagePrefix + 'dxh_mobile_theme_v1';
@@ -2480,6 +2575,7 @@ const mobileTheme = (() => {
     <div class="input-card" id="inputCard" style="display:none"></div>
 
     <div class="composer-wrap">
+      <div class="slash-menu" id="filePicker" aria-label="Project files" hidden></div>
       <div class="slash-menu" id="slashMenu" style="display:none"></div>
       <div class="composer" id="composerBox">
         <div class="cmd-hint-row" id="cmdHintRow" style="display:none">
@@ -2933,22 +3029,36 @@ const mobileTheme = (() => {
 
 <section class="sheet file-sheet" id="fileSheet" aria-label="File viewer">
   <div class="file-sheet-head">
+    <button class="file-act-btn" id="btnFileTree" type="button" aria-controls="fileTree" aria-label="Toggle Files" title="Files" hidden>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
+    </button>
     <button class="icon-btn" id="btnFileBack" type="button" title="Back" aria-label="Back" style="display:none;min-width:34px;height:34px">←</button>
     <div class="file-sheet-titles">
       <div class="file-sheet-name"><span id="fileSheetName">File</span><span class="file-sheet-range" id="fileSheetRange" style="display:none"></span></div>
       <div class="file-sheet-path" id="fileSheetPath"></div>
     </div>
     <div class="file-sheet-actions">
+      <button class="file-act-btn" id="btnFileScripts" type="button" aria-pressed="false" hidden>Run scripts</button>
       <button class="file-act-btn" id="btnFileViewport" type="button" style="display:none" title="Switch between phone width and scaled desktop width">1280px</button>
       <button class="file-act-btn" id="btnFileMdMode" type="button" style="display:none">Preview</button>
       <button class="file-act-btn" id="btnFileWrap" type="button" title="Toggle line wrap">Wrap</button>
       <button class="file-act-btn" id="btnDownload" type="button" hidden>Download</button>
       <button class="file-act-btn" id="btnFileCopy" type="button" title="Copy path">Copy</button>
+      <button class="file-act-btn" id="btnFileFull" type="button" aria-label="Full screen" title="Full screen" hidden>⤢</button>
       <button class="icon-btn" id="btnCloseFile" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
     </div>
   </div>
   <div class="file-sheet-meta" id="fileSheetMeta"></div>
-  <div class="file-viewer-body" id="fileViewerBody"></div>
+  <div class="fv-workspace">
+    <button type="button" id="fileTreeShade" aria-label="Dismiss Files"></button>
+    <aside id="fileTree" aria-label="Files">
+      <div class="fv-tree-title">Files<button type="button" id="btnFileRefresh">Refresh</button></div>
+      <input type="search" id="fileFilter" placeholder="Find a file…" aria-label="Find a file" autocomplete="off" spellcheck="false">
+      <div id="fileRows"></div>
+      <div id="fileTreeNote" hidden></div>
+    </aside>
+    <div class="file-viewer-body" id="fileViewerBody"></div>
+  </div>
 </section>
 
 <div class="toast" id="toast"></div>
@@ -3701,6 +3811,7 @@ const mobileTheme = (() => {
     fileCopyPath: '',
     fileHistory: [],
     fileWrap: false,
+    fileScripts: false,
     fileMdPreview: false,
     stripExpanded: false,
     stripExpandedTaskId: '',
@@ -4617,6 +4728,7 @@ const mobileTheme = (() => {
     state.sessions = [];
     state.hqTopics = [];
     hqRequests.clear();
+    fileIndexes.clear();
     hqHidden.clear();
     lastCatalogTaskId = '';
     state.folders = [];
@@ -4919,6 +5031,8 @@ const mobileTheme = (() => {
 
   function hasInFlightModalRequest() {
     if (state.voice) return true;
+    const index = fileIndexes.get(indexKey());
+    if (index?.request || index?.pending.size) return true;
     if (outboxBusy()) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
@@ -5342,8 +5456,12 @@ const mobileTheme = (() => {
         break;
       }
 
+      case 'file_list':
+        receiveFileIndex(msg);
+        break;
+
       case 'file_content':
-        handleFileContent(msg);
+        if (!receiveTreeFolder(msg)) handleFileContent(msg);
         break;
 
       case 'diff_result':
@@ -5635,7 +5753,7 @@ const mobileTheme = (() => {
       href = href.replace(/^file:\/\//i, '');
     } else if (/^(?:\/|~\/|\.\.?\/)/.test(href)) {
       isFile = true;
-    } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && /[/.]/.test(href)) {
+    } else if (href && !href.startsWith('#') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
       isFile = true;
     }
     if (!isFile) return null;
@@ -5775,7 +5893,7 @@ const mobileTheme = (() => {
       }
       if (/^https?:\/\//i.test(href)) {
         const labelHtml = label.replace(/`([^`]+)`|([^`]+)/g, (_, c, plain) => c !== undefined ? `<code>${esc(c)}</code>` : applyInlineFormatting(esc(plain)));
-        return stash(`<a href="${esc(href)}" target="_blank" rel="noreferrer">${labelHtml}</a>`);
+        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
       }
       const chip = renderFileChip(label, href);
       if (chip) return stash(chip);
@@ -5809,10 +5927,13 @@ const mobileTheme = (() => {
   function formatUserPromptHTML(text) {
     const raw = displayPrompt(text);
     const m = raw.match(/^(\/[a-zA-Z0-9_-]+)([\s\S]*)$/);
-    if (m) {
-      return `<span class="cmd-tok">${esc(m[1])}</span>${esc(m[2])}`;
+    let html = m ? `<span class="cmd-tok">${esc(m[1])}</span>` : '';
+    let start = m ? m[1].length : 0;
+    for (const ref of draftFiles(raw)) {
+      html += esc(raw.slice(start,ref.start)) + `<button type="button" class="file-link" data-fpath="${esc(ref.path)}">${esc(raw.slice(ref.start,ref.end))}</button>`;
+      start = ref.end;
     }
-    return esc(raw);
+    return html + esc(raw.slice(start));
   }
 
   function groupTurns(timeline) {
@@ -9100,7 +9221,10 @@ const mobileTheme = (() => {
     if (elServerRestart) elServerRestart.classList.remove('open');
     state.pendingServerRestart = null;
     if (elFileSheet) {
-      elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only');
+      revokePreviewURL();
+      elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only', 'tree-open', 'fullscreen');
+      $('btnFileTree').hidden = $('btnFileFull').hidden = $('btnFileScripts').hidden = true;
+      state.fileScripts = false;
       const fvBody = $('fileViewerBody');
       if (fvBody) {
         fvBody.style.overflow = '';
@@ -9443,6 +9567,268 @@ const mobileTheme = (() => {
     box.style.height = Math.floor(stageH * scale) + 'px';
   }
 
+  // A single index serves both the reader and the draft picker. Keep only a
+  // handful of recently used task roots and ignore replies after a refresh.
+  const fileIndexes = new Map();
+  const wideReader = matchMedia('(min-width: 768px)');
+  const filePicker = $('filePicker');
+  const fileFilter = $('fileFilter');
+  function indexKey() { return JSON.stringify([tunnelId, state.selectedTaskId, state.task?.cwd]); }
+  function fileIndex(refresh = false) {
+    const key = indexKey();
+    let index = fileIndexes.get(key);
+    if (index && !refresh && !index.error) return index;
+    index = {entries:new Map(), expanded:index?.expanded || new Set(), pending:new Map(), loaded:new Set(), request:nextReqId()};
+    fileIndexes.set(key, index);
+    if (fileIndexes.size > 5) fileIndexes.delete(fileIndexes.keys().next().value);
+    const req = index.request;
+    sendWS({type:'list_files', req_id:req, task_id:state.selectedTaskId});
+    setTimeout(() => {
+      if (index.request === req) receiveFileIndex({req_id:req, error:'Index unavailable. Try Refresh.'});
+    }, 8000);
+    return index;
+  }
+
+  function receiveFileIndex(msg) {
+    if (!msg.req_id) return;
+    const index = [...fileIndexes.values()].find(i => i.request === msg.req_id);
+    if (!index) return;
+    index.request = '';
+    if (!msg.ok) index.error = msg.error || 'Unable to list files';
+    else {
+      index.root = msg.root;
+      index.truncated = msg.truncated;
+      for (const e of msg.entries) index.entries.set(e.rel_path, e);
+    }
+    if (index !== fileIndexes.get(indexKey())) return;
+    if (state.fileReqId) revealFile(index);
+    if (!filePicker.hidden) renderFilePicker(index);
+  }
+
+  function revealFile(index) {
+    const f = state.fileView;
+    if (f && index.root && f.path.startsWith(index.root + '/')) {
+      // The focused file can itself be beyond the index cap.
+      const parts = f.path.slice(index.root.length + 1).split('/');
+      let rel = '';
+      for (const part of parts) {
+        rel = rel ? rel + '/' + part : part;
+        const path = index.root + '/' + rel;
+        const is_dir = path !== f.path || f.is_dir;
+        if (!index.entries.has(rel)) index.entries.set(rel, {path,rel_path:rel,is_dir});
+        if (is_dir) index.expanded.add(rel);
+      }
+    }
+    renderFileTree(index);
+    $('fileRows').querySelector('.active')?.scrollIntoView({block:'nearest'});
+  }
+
+  function loadTreeFolder(index, entry) {
+    if (!index.truncated || index.loaded.has(entry.path) || [...index.pending.values()].includes(entry)) return;
+    const req = nextReqId();
+    index.pending.set(req,entry);
+    sendWS({type:'read_file', task_id:state.selectedTaskId, req_id:req, path:entry.path});
+    setTimeout(() => {
+      if (index.pending.has(req)) receiveTreeFolder({req_id:req, error:'Directory request timed out'});
+    },8000);
+  }
+  function receiveTreeFolder(msg) {
+    const index = [...fileIndexes.values()].find(i => i.pending.has(msg.req_id));
+    if (!index) return false;
+    const entry = index.pending.get(msg.req_id);
+    index.pending.delete(msg.req_id);
+    if (msg.ok && msg.file?.is_dir) {
+      index.loaded.add(entry.path);
+      for (const child of msg.file.entries || []) {
+        const rel_path = entry.rel_path + '/' + child.name;
+        index.entries.set(rel_path, {...child,rel_path});
+      }
+    } else if (index === fileIndexes.get(indexKey())) showToast(msg.error || 'Cannot open folder');
+    if (index === fileIndexes.get(indexKey())) renderFileTree(index);
+    return true;
+  }
+
+  // Reward contiguous runs and word boundaries. Prefer a basename match over
+  // the same characters scattered across parent folders.
+  function findFiles(index, query, limit) {
+    const q = query.trim().toLowerCase();
+    const chars = Array.from(q);
+    const results = [];
+    for (const entry of index.entries.values()) {
+      if (entry.is_dir) continue;
+      const path = entry.rel_path.toLowerCase();
+      const base = path.lastIndexOf('/') + 1;
+      const hits = [];
+      let at = q && path.slice(base).includes(q) ? base : 0;
+      let score = -path.length / 10;
+      for (const ch of chars) {
+        const pos = path.indexOf(ch, at);
+        if (pos < 0) break;
+        score += (pos >= base ? 5 : 0) + (pos === at ? 8 : 0) + (!pos || /[\/_.-]/.test(path[pos-1]) ? 7 : 0);
+        hits.push([pos,ch.length]);
+        at = pos + ch.length;
+      }
+      if (hits.length === chars.length) results.push({entry,hits,score});
+    }
+    return results.sort((a,b) => b.score - a.score || a.entry.rel_path.localeCompare(b.entry.rel_path)).slice(0,limit);
+  }
+  function markedPath(path, hits) {
+    let html = '', start = 0;
+    for (const [pos,len] of hits) {
+      html += esc(path.slice(start,pos)) + '<mark>' + esc(path.slice(pos,pos+len)) + '</mark>';
+      start = pos + len;
+    }
+    return html + esc(path.slice(start));
+  }
+
+  function renderFileTree(index = fileIndexes.get(indexKey())) {
+    if (!index) return;
+    const q = fileFilter.value.trim();
+    const note = $('fileTreeNote');
+    note.hidden = !index.truncated;
+    note.textContent = index.pending.size ? 'Loading folder…' : 'Partial index · Expand folders to load more.';
+    $('btnFileRefresh').disabled = !!index.request;
+    const rows = [];
+    function row(entry, label, depth) {
+      const current = entry.path === state.fileView?.path;
+      const expanded = entry.is_dir ? ` aria-expanded="${index.expanded.has(entry.rel_path)}"` : '';
+      rows.push(`<button type="button" class="fv-row${current ? ' active' : ''}" data-rel="${esc(entry.rel_path)}" style="--indent:${Math.min(depth,8)*13}px"${expanded}${current ? ' aria-current="true"' : ''}><span>${label}</span></button>`);
+    }
+    if (q) {
+      for (const {entry,hits} of findFiles(index,q,250)) row(entry,markedPath(entry.rel_path,hits),0);
+    } else {
+      const children = new Map();
+      for (const entry of index.entries.values()) {
+        const rel = entry.rel_path;
+        const parent = rel.substring(0,rel.lastIndexOf('/'));
+        if (!children.has(parent)) children.set(parent,[]);
+        children.get(parent).push(entry);
+      }
+      function branch(parent,depth) {
+        const items = children.get(parent) || [];
+        items.sort((a,b) => Number(!!b.is_dir)-Number(!!a.is_dir) || a.rel_path.localeCompare(b.rel_path));
+        for (const e of items) {
+          row(e,esc(e.rel_path.split('/').pop()),depth);
+          if (e.is_dir && index.expanded.has(e.rel_path)) branch(e.rel_path,depth+1);
+        }
+      }
+      branch('',0);
+    }
+    const empty = index.error || (index.request ? 'Loading files…' : q ? 'No matching files' : 'No files');
+    $('fileRows').innerHTML = rows.join('') || `<div class="fv-status">${esc(empty)}</div>`;
+  }
+  function toggleFileTree(open) {
+    elFileSheet.classList.toggle('tree-open', open);
+    $('btnFileTree').classList.toggle('active',open);
+    $('btnFileTree').setAttribute('aria-expanded',open);
+    if (open) $('fileRows').querySelector('.active')?.scrollIntoView({block:'nearest'});
+    applyDesktopPreviewScale();
+  }
+  $('btnFileTree').onclick = () => toggleFileTree(!elFileSheet.classList.contains('tree-open'));
+  $('fileTreeShade').onclick = () => toggleFileTree(false);
+  wideReader.addEventListener('change', () => { if (state.fileReqId) toggleFileTree(wideReader.matches); });
+  $('btnFileRefresh').onclick = () => renderFileTree(fileIndex(true));
+  fileFilter.oninput = () => renderFileTree();
+  $('fileRows').onclick = ev => {
+    const index = fileIndexes.get(indexKey());
+    const entry = index?.entries.get(ev.target.closest('[data-rel]')?.dataset.rel);
+    if (!entry) return;
+    if (!entry.is_dir) return openFileViewer(entry.path,{pushHistory:true});
+    if (!index.expanded.delete(entry.rel_path)) {
+      index.expanded.add(entry.rel_path);
+      loadTreeFolder(index, entry);
+    }
+    renderFileTree(index);
+  };
+
+  let mention = null;
+  function updateFilePicker() {
+    const caret = elInput.selectionStart;
+    const match = elInput.value.slice(0,caret).match(/(?:^|\s)@([^\s@"]*)$/);
+    if (!match || !state.task || !state.hostOnline || state.voice || state.slashOpen || elInput.selectionEnd !== caret) {
+      filePicker.hidden = true;
+      return;
+    }
+    mention = {query:match[1], start:caret-match[1].length-1, end:caret, cursor:0};
+    renderFilePicker(fileIndex());
+  }
+  function renderFilePicker(index) {
+    if (!mention) return;
+    const matches = findFiles(index,mention.query,40);
+    filePicker.hidden = false;
+    filePicker.innerHTML = matches.map(({entry,hits},i) =>
+      `<div class="file-option${i === mention.cursor ? ' active' : ''}" data-rel="${esc(entry.rel_path)}">
+        <button type="button" class="file-choice"><span>${markedPath(entry.rel_path,hits)}</span></button>
+        <button type="button" class="file-peek" aria-label="Preview ${esc(entry.rel_path)}">Preview</button>
+      </div>`
+    ).join('') || `<div class="fv-status">${esc(index.error || (index.request ? 'Loading files…' : 'No matching files'))}</div>`;
+  }
+  function pickFile(row, preview) {
+    const rel = row.dataset.rel;
+    filePicker.hidden = true;
+    if (preview) return openFileViewer(rel);
+    const ref = /[\s"@]/.test(rel) ? JSON.stringify(rel) : rel;
+    elInput.setRangeText('@' + ref + ' ',mention.start,mention.end,'end');
+    elInput.focus();
+    elInput.dispatchEvent(new Event('input'));
+  }
+  filePicker.onclick = ev => {
+    const row = ev.target.closest('.file-option');
+    if (row) pickFile(row,!!ev.target.closest('.file-peek'));
+  };
+  document.addEventListener('pointerdown', ev => {
+    if (ev.target !== elInput && !filePicker.contains(ev.target)) filePicker.hidden = true;
+  });
+  // Share reference parsing between caret hit testing and sent messages.
+  function* draftFiles(text) {
+    for (const match of text.matchAll(/(?:^|\s)(@("(?:\\.|[^"\\])*"|[^\s@"]+))/g)) {
+      let path = match[2];
+      if (path.startsWith('"')) {
+        try { path = JSON.parse(path); } catch { continue; }
+      } else if (!looksLikeInlineFilePath(path) && !fileIndexes.get(indexKey())?.entries.has(path)) continue;
+      const end = match.index + match[0].length;
+      yield {start:end-match[1].length,end,path};
+    }
+  }
+  elInput.addEventListener('click', () => {
+    if (elInput.selectionStart !== elInput.selectionEnd) return;
+    const caret = elInput.selectionStart;
+    for (const ref of draftFiles(elInput.value)) {
+      if (caret >= ref.start && caret <= ref.end) return openFileViewer(ref.path);
+    }
+    updateFilePicker();
+  });
+  function filePickerKey(ev) {
+    if (filePicker.hidden || ev.isComposing) return false;
+    const rows = filePicker.querySelectorAll('.file-option');
+    if (ev.key === 'Escape') filePicker.hidden = true;
+    else if (!rows.length) return false;
+    else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      rows[mention.cursor].classList.remove('active');
+      mention.cursor = (mention.cursor + (ev.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+      rows[mention.cursor].classList.add('active');
+      rows[mention.cursor].scrollIntoView({block:'nearest'});
+    } else if (ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey)) {
+      pickFile(rows[mention.cursor],false);
+    } else return false;
+    ev.preventDefault();
+    return true;
+  }
+
+  function setReaderFull(full) {
+    elFileSheet.classList.toggle('fullscreen',full);
+    const btn = $('btnFileFull');
+    btn.title = full ? 'Exit full screen' : 'Full screen';
+    btn.setAttribute('aria-label',btn.title);
+    btn.textContent = full ? '⤡' : '⤢';
+    applyDesktopPreviewScale();
+  }
+  $('btnFileFull').onclick = () => setReaderFull(!elFileSheet.classList.contains('fullscreen'));
+  $('btnFileScripts').onclick = () => {
+    state.fileScripts = !state.fileScripts;
+    renderFileViewer();
+  };
+
   function openFileViewer(fpath, opts) {
     const target = String(fpath || '').trim();
     if (!target) return;
@@ -9453,7 +9839,7 @@ const mobileTheme = (() => {
     const pushHist = opts && opts.pushHistory;
     if (pushHist && state.fileView && state.fileView.path) {
       state.fileHistory.push({
-        path: state.fileCopyPath || state.fileView.path,
+        path: state.fileView.path + (state.fileView.focus_start ? '#L' + state.fileView.focus_start + '-L' + (state.fileView.focus_end || state.fileView.focus_start) : ''),
         scrollTop: $('fileViewerBody').scrollTop,
         mdPreview: state.fileMdPreview,
         desktopViewport: state.fileDesktopViewport,
@@ -9465,7 +9851,12 @@ const mobileTheme = (() => {
     state.fileReqId = reqId;
     state.fileView = null;
     $('btnDownload').hidden = true;
+    revokePreviewURL();
     state.fileCopyPath = target;
+    state.fileScripts = false;
+    $('btnFileScripts').hidden = true;
+    filePicker.hidden = true;
+    fileFilter.value = '';
     state.filePendingRestore = (opts && opts.restore) ? opts.restore : null;
     state.fileMdPreview = false;
     state.fileDesktopViewport = false;
@@ -9492,6 +9883,12 @@ const mobileTheme = (() => {
       elBackdrop.classList.add('open');
     }
 
+    $('btnFileTree').hidden = $('btnFileFull').hidden = false;
+    if (!pushHist && !opts?.keepHistory) {
+      setReaderFull(false);
+      toggleFileTree(wideReader.matches);
+    } else if (!wideReader.matches) toggleFileTree(false);
+    renderFileTree(fileIndex());
     const reqCwd = (opts && opts.baseDir) || (state.task && state.task.cwd) || '';
     sendWS({
       type: 'read_file',
@@ -9522,7 +9919,10 @@ const mobileTheme = (() => {
     } else {
       state.fileDesktopViewport = false;
     }
+    if (f.download_only) setReaderFull(false);
     renderFileViewer();
+    const index = fileIndexes.get(indexKey());
+    if (index) revealFile(index);
     if (state.filePendingRestore && typeof state.filePendingRestore.scrollTop === 'number') {
       const savedTop = state.filePendingRestore.scrollTop;
       requestAnimationFrame(() => { $('fileViewerBody').scrollTop = savedTop; });
@@ -9530,7 +9930,126 @@ const mobileTheme = (() => {
     state.filePendingRestore = null;
   }
 
+  const sourceLanguages = {
+    py:'py', pyw:'py', pyi:'py', go:'go', js:'js', jsx:'js', ts:'js', tsx:'js', mjs:'js', cjs:'js', mts:'js', cts:'js',
+    json:'json', jsonc:'json', html:'html', htm:'html', svg:'html', css:'css', sh:'sh', bash:'sh', zsh:'sh', bashrc:'sh', zshrc:'sh',
+  };
+  const keywords = {
+    py:'and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return True try while with yield',
+    go:'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var nil true false',
+    js:'abstract as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let new null of private protected public readonly return set static super switch this throw true try type typeof undefined var void while with yield',
+    json:'true false null',
+    sh:'if then else elif fi case esac for select while until do done in function return exit export local readonly declare source set echo printf cd test break continue true false',
+  };
+  for (const lang in keywords) keywords[lang] = new Set(keywords[lang].split(' '));
+
+  // Consume complete tokens before creating line markup. A quoted string or
+  // block comment can span many rows, but a span never crosses a row boundary.
+  function highlightFile(name, text) {
+    let lang = sourceLanguages[name.split('.').pop().toLowerCase()];
+    if (!lang && /^#!.*\b(?:bash|sh|zsh)\b/.test(text)) lang = 'sh';
+    if (!lang || typeof lang !== 'string') return esc(text).split('\n');
+    const rows = [''];
+    let pos = 0, tag = '', embedded = '';
+    function emit(end, kind) {
+      const parts = text.slice(pos,end).split('\n');
+      for (let i=0; i<parts.length; i++) {
+        if (i) rows.push('');
+        const value = esc(parts[i]);
+        rows[rows.length-1] += kind && value ? `<span class="tok-${kind}">${value}</span>` : value;
+      }
+      pos = end;
+    }
+    function match(re) {
+      re.lastIndex = pos;
+      return re.exec(text)?.[0];
+    }
+    function block(endMarker) {
+      const end = text.indexOf(endMarker,pos+2);
+      emit(end < 0 ? text.length : end+endMarker.length,'com');
+    }
+    function quoted(delimiter, prefix) {
+      let i = pos + prefix + delimiter.length;
+      while (i < text.length) {
+        if (text.startsWith(delimiter,i)) { i += delimiter.length; break; }
+        if (text[i] === '\n' && delimiter.length === 1 && delimiter !== '`' && lang !== 'sh' && lang !== 'html') break;
+        if (text[i] === '\\' && lang !== 'html' && !(lang === 'go' && delimiter === '`') && !(lang === 'sh' && delimiter === "'")) i++;
+        i++;
+      }
+      emit(i,delimiter.length === 3 ? 'doc' : 'str');
+    }
+    while (pos < text.length) {
+      const c = text[pos];
+      if (embedded && c === '<' && text.slice(pos,pos+embedded.length+2).toLowerCase() === '</' + embedded) {
+        lang = 'html';
+        embedded = '';
+      }
+      if (lang === 'html') {
+        if (text.startsWith('<!--',pos)) { block('-->'); continue; }
+        const start = match(/<\/?!?[\w:-]+/y);
+        if (start) { tag = start.slice(1).toLowerCase(); emit(pos+start.length,'kw'); continue; }
+        if (!tag) {
+          const next = text.indexOf('<',pos+1);
+          emit(next < 0 ? text.length : next);
+        } else if (c === '>') {
+          if (tag === 'style' || tag === 'script') {
+            embedded = tag;
+            lang = tag === 'style' ? 'css' : 'js';
+          }
+          tag = '';
+          emit(pos+1,'kw');
+        } else if (c === '"' || c === "'") quoted(c,0);
+        else {
+          const attr = match(/[\w:-]+/y);
+          emit(pos+(attr?.length || 1),attr && 'type');
+        }
+        continue;
+      }
+
+      const hash = lang === 'py' || lang === 'sh';
+      if (!hash && text.startsWith('/*',pos)) { block('*/'); continue; }
+      if (hash ? c === '#' && (lang !== 'sh' || !pos || /\s/.test(text[pos-1])) : lang !== 'css' && text.startsWith('//',pos)) {
+        const end = text.indexOf('\n',pos);
+        emit(end < 0 ? text.length : end,'com');
+        continue;
+      }
+      if (lang === 'py') {
+        const str = match(/(?:[rubf]{1,2})?(?:"{3}|'{3}|"|')/iy);
+        if (str) {
+          const delim = str.match(/["']+$/)[0];
+          quoted(delim,str.length-delim.length);
+          continue;
+        }
+      }
+      if (c === '"' || c === "'" || c === '`') { quoted(c,0); continue; }
+      const dec = (lang === 'py' || lang === 'js' || lang === 'css') && match(/@[\w.-]+/y);
+      if (dec) { emit(pos+dec.length,'dec'); continue; }
+      const variable = lang === 'sh' && match(/\$(?:\{[^}\n]*\}|[\w?#@]+)/y);
+      if (variable) { emit(pos+variable.length,'type'); continue; }
+      const num = lang === 'css' && match(/#[a-f\d]{3,8}\b/iy) || match(/(?:0x[\da-f_]+|0b[01_]+|0o[0-7_]+|(?:\d[\d_]*\.?[\d_]*|\.\d+)(?:e[+-]?\d+)?)/iy);
+      if (num) { emit(pos+num.length,'num'); continue; }
+      const word = match(lang === 'css' ? /[-\w]+/y : /[a-zA-Z_$][\w$]*/y);
+      if (word) {
+        const end = pos+word.length;
+        let kind;
+        if (keywords[lang]?.has(word)) kind = 'kw';
+        else if (text[end] === '(') kind = 'fn';
+        else if (lang === 'css') kind = text[end] === ':' ? 'kw' : 'type';
+        else if (/^(?:[A-Z]|(?:int\d*|uint\d*|float\d*|str|string|bool|boolean|byte|rune|error|number|any|dict|list|tuple)$)/.test(word)) kind = 'type';
+        emit(end,kind);
+      } else emit(pos+(match(/\s+/y)?.length || 1));
+    }
+    return rows;
+  }
+
+  let previewURL = '';
+  function revokePreviewURL() {
+    if (previewURL) URL.revokeObjectURL(previewURL);
+    previewURL = '';
+  }
+
   function renderFileViewer() {
+    revokePreviewURL();
     const f = state.fileView;
     if (!f) return;
     const rangeStr = f.focus_start
@@ -9641,8 +10160,13 @@ const mobileTheme = (() => {
     wrapBtn.style.display = isRichPreview ? 'none' : '';
     wrapBtn.classList.toggle('active', !!state.fileWrap);
 
+    const scripts = $('btnFileScripts');
+    scripts.hidden = pkind !== 'html' || !isRichPreview;
+    scripts.classList.toggle('active',state.fileScripts);
+    scripts.setAttribute('aria-pressed',state.fileScripts);
+
     const startLine = f.start_line || 1;
-    const lines = String(f.content || '').split('\n');
+    const lines = isRichPreview ? (f.content || '').split('\n') : highlightFile(f.name || '',f.content || '');
     const endLine = startLine + lines.length - 1;
     const metaParts = [];
     if (f.truncated && f.total_lines) {
@@ -9680,6 +10204,22 @@ const mobileTheme = (() => {
           + 'html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff;overflow:auto;padding:12px;box-sizing:border-box}'
           + 'svg{max-width:100%;max-height:100%;height:auto}'
           + '</style></head><body>' + String(f.content || '') + '</body></html>';
+      } else if (state.fileScripts) {
+        frame.setAttribute('sandbox', 'allow-scripts');
+        const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+        const blob = new Blob(['<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">', f.content || ''], {type:'text/html'});
+        if (document.documentElement.hasAttribute('data-app-base')) {
+          // Blob navigations inherit the initiating document's CSP. The opaque
+          // launcher owns the URL so the app keeps its hash-only script policy.
+          frame.src = appBase + 'icons/preview.html';
+          frame.addEventListener('load', () => {
+            if (frame.isConnected) frame.contentWindow.postMessage(blob, '*');
+          }, {once:true});
+        } else {
+          // The standalone ZIP has no launcher or server-injected policy.
+          previewURL = URL.createObjectURL(blob);
+          frame.src = previewURL;
+        }
       } else {
         frame.srcdoc = String(f.content || '');
       }
@@ -9705,7 +10245,7 @@ const mobileTheme = (() => {
     const rows = lines.map((line, i) => {
       const ln = startLine + i;
       const isFocus = fStart > 0 && ln >= fStart && ln <= fEnd;
-      return `<div class="fv-line${isFocus ? ' focus' : ''}" data-ln="${ln}"><span class="fv-ln">${ln}</span><span class="fv-code">${esc(line || ' ')}</span></div>`;
+      return `<div class="fv-line${isFocus ? ' focus' : ''}" data-ln="${ln}"><span class="fv-ln">${ln}</span><span class="fv-code">${line || ' '}</span></div>`;
     }).join('');
     bodyEl.innerHTML = `<div class="fv-code-wrap${state.fileWrap ? ' wrap' : ''}">${rows}</div>`;
     if (fStart > 0) {
@@ -11447,6 +11987,7 @@ const mobileTheme = (() => {
 
   function clearComposerInput() {
     closeVoice();
+    filePicker.hidden = true;
     elInput.value = '';
     elInput.style.height = 'auto';
     state.slashForced = false;
@@ -12126,7 +12667,7 @@ const mobileTheme = (() => {
     showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
   };
 
-  elTimelineInner.addEventListener('click', ev => {
+  elTimeline.addEventListener('click', ev => {
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
     if (!fl) return;
     const fpath = fl.dataset.fpath || '';
@@ -12135,9 +12676,11 @@ const mobileTheme = (() => {
   });
 
   $('fileViewerBody').addEventListener('click', ev => {
-    const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
+    // Local Markdown links are rendered as file chips, never as web navigations.
+    const fl = ev.target.closest('.fv-md .file-link');
     if (!fl) return;
-    const fpath = fl.dataset.fpath || '';
+    ev.preventDefault();
+    const fpath = fl.dataset.fpath;
     if (!fpath) return;
     let baseDir = '';
     if (state.fileView && state.fileView.path) {
@@ -12169,6 +12712,7 @@ const mobileTheme = (() => {
     renderFileViewer();
   };
   $('btnFileMdMode').onclick = () => {
+    state.fileScripts = false;
     state.fileMdPreview = !state.fileMdPreview;
     renderFileViewer();
   };
@@ -12598,8 +13142,10 @@ const mobileTheme = (() => {
   elInput.addEventListener('input', () => {
     resizeComposerInput();
     updateComposerState();
+    updateFilePicker();
   });
   elInput.addEventListener('keydown', ev => {
+    if (filePickerKey(ev)) return;
     if (state.slashOpen) {
       const parsed = parseLeadingSlash(elInput.value);
       const matches = matchingSlashCommands(parsed ? parsed.name : '');

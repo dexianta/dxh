@@ -294,6 +294,8 @@ func NewServer(cfg ServerConfig) *Server {
 		s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 		s.mux.HandleFunc("GET /jsqr.min.js", s.handleJsQR)
 		s.mux.HandleFunc("GET /apple-touch-icon.png", serveIcon("icon-180.png", "image/png"))
+		// The gateway also serves the shared static assets under /icons/.
+		s.mux.HandleFunc("GET /icons/preview.html", serveIcon("preview.html", "text/html; charset=utf-8"))
 		s.mux.HandleFunc("GET /icons/icon.svg", serveIcon("icon.svg", "image/svg+xml"))
 		for _, name := range []string{"icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"} {
 			s.mux.HandleFunc("GET /icons/"+name, serveIcon(name, "image/png"))
@@ -485,6 +487,8 @@ func (s *Server) handleRemotePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", s.pageCSP(r))
+	// Like Pages, declare the asset base for this CSP-protected installation.
+	data = bytes.Replace(data, []byte(`<html lang="en">`), []byte(`<html lang="en" data-app-base="/">`), 1)
 	_, _ = w.Write(data)
 }
 
@@ -617,7 +621,7 @@ func (s *Server) pageCSP(r *http.Request) string {
 		"font-src 'self'",
 		"img-src 'self' data: blob:", // blob: = a QR photo picked from the library
 		"media-src 'self' blob: mediastream:",
-		"frame-src 'self'", // sandboxed srcdoc HTML/SVG previews
+		previewFramePolicy,
 		"connect-src " + connect,
 		"manifest-src 'self'",
 		"worker-src 'self'",

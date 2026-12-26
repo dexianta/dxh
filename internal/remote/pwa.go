@@ -2,6 +2,9 @@ package remote
 
 import "net/http"
 
+// Only sandboxed HTML previews use blob frames.
+const previewFramePolicy = "frame-src 'self' blob:"
+
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	data, err := webFS.ReadFile("web/manifest.webmanifest")
 	if err != nil {

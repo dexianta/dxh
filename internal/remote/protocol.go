@@ -153,6 +153,7 @@ type ClientEnvelope struct {
 	TopicSlug    string               `json:"topic_slug,omitempty"`
 	TopicStatus  string               `json:"topic_status,omitempty"`
 
+	*FileListView // list_files reply only
 	// State sync fields (host -> client).
 	DefaultTaskID string `json:"default_task_id,omitempty"`
 	BootID        string `json:"boot_id,omitempty"` // changes when the host forgets which msg_ids it has seen
@@ -200,6 +201,21 @@ type DiffResultView struct {
 	Cwd       string         `json:"cwd,omitempty"`
 	Files     []DiffFileView `json:"files,omitempty"`
 	Truncated bool           `json:"truncated,omitempty"`
+}
+
+// FileListView is the bounded project index. Paths are relative to Root.
+type FileListView struct {
+	Root      string          `json:"root"`
+	RelRoot   string          `json:"rel_root"`
+	Entries   []FileListEntry `json:"entries"`
+	Truncated bool            `json:"truncated"`
+}
+
+type FileListEntry struct {
+	RelPath string `json:"rel_path"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir"`
+	Size    int64  `json:"size"`
 }
 
 // FileEntryView represents one entry inside a directory preview sent to mobile clients.

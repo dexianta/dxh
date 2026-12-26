@@ -196,6 +196,14 @@ func TestDirectTailscaleTLSAndRelayIndependence(t *testing.T) {
 		t.Fatalf("expected direct read_file to work with relay offline, got %+v", fc)
 	}
 
+	if err := writeWSJSON(ctx, directConn, ClientEnvelope{Type: "list_files", ReqID: "index", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	index := waitForClientType(t, directConn, "file_list", nil)
+	if !index.OK || index.FileListView == nil || len(index.Entries) != 1 || index.Entries[0].RelPath != "readme.md" {
+		t.Fatalf("direct list_files with relay offline: %+v", index)
+	}
+
 	// Pinning a folder on desktop still pushes live task_update directly to the phone even with relay down!
 	if !mgr.ToggleFolderPin(root) {
 		t.Fatal("expected pin true")

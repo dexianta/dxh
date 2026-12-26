@@ -11,6 +11,9 @@ out = Path("dist/pages")
 with ZipFile("dist/dxh-pwa.zip") as bundle:
     bundle.extractall(out)
 
+# The gateway serves the sandbox launcher from its shared static assets.
+(out / "icons/preview.html").write_bytes((Path(__file__).parent / "web/icons/preview.html").read_bytes())
+
 manifest_file = out / "manifest.webmanifest"
 manifest = json.loads(manifest_file.read_text())
 for field in ("id", "scope", "start_url"):
@@ -37,7 +40,7 @@ hashes = " ".join(
 policy = (
     f"default-src 'none'; script-src 'self' {hashes}; style-src 'self' 'unsafe-inline'; "
     "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; "
-    "frame-src 'self'; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
+    "frame-src 'self' blob:; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
 )
 headers = f'<meta name="referrer" content="no-referrer">\n<meta http-equiv="Content-Security-Policy" content="{policy}">'
 index.write_text(html.replace('<head>', '<head>\n' + headers, 1))
