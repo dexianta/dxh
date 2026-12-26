@@ -52,6 +52,8 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/rename` | `<new-name>` | Rename the current session. |
 | `/send` | `<session> <message>` | Relay a message directly to another live session (same as `@session <msg>`). |
 | `/sidebar` | — | Toggle the top-right floating Sessions & Notes panel (`Ctrl+\`). |
+| `/cron` | `[add\|run\|pause\|enable\|rm]` | Open the Cron tab or manage scheduled jobs (alias `/schedule`). |
+| `/spinner` | `[<name>\|reload]` | Open live-animated icon/spinner gallery (8 built-in packs + `~/.dxh/spinners/*.json`; alias `/icon`). |
 | `/subagents` | `gc [<hours>\|off]` | Archive sub-agent sessions idle longer than this (default 24h; `off` keeps them). Never touches working, needs-you, pinned or open ones; transcripts stay on disk. |
 | `/sticky` | `[on\|off]` | Toggle the pinned question header while scrolling long replies. |
 | `/expand` | — | Toggle grouped vs. expanded raw tool calls. |
@@ -174,6 +176,8 @@ dxh cron rm morning-review
 dxh                                    # Open a window (starts the dxh server if none runs)
 dxh .                                  # A window showing only this folder and its worktrees
 dxh server [status|stop|restart [--now]]  # The session server windows attach to
+dxh gateway serve|user|host|join       # Multi-user login portal & host enrollment
+dxh cron [list|add|edit|enable|disable|run|history|rm]  # Scheduled jobs (alias: dxh schedule)
 dxh relay [--listen :8787 ...]         # Self-hosted phone relay (was `dxh server` before 0.3.0)
 dxh discover [--by provider|status|folder] [--harness agy|codex|claude] [--cwd <sub>]
 dxh attach <agy|codex|claude> <id>     # Import an existing native session into dxh

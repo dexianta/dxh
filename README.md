@@ -111,18 +111,19 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 </details>
 
-### Topics & Sub-agents
+### Topics, Sub-agents & Scheduled Work (`dxh cron`)
 
 Every conversation in `dxh` works naturally out of the box—no special mode required. When work spans multiple topics or cross-harness sub-agents, `dxh` keeps optional project-wide **Topics** and an FTS5 searchable history ledger in `~/.dxh/dxh.db` (`dxh topics list|set|show|search|log|index`, plus `dxh spawn ... --topic <slug>`).
 
-On plain chats with no active topics, sub-agents, or notes, the top-right hovering box stays completely hidden so the full-width prose canvas and `/pixel` scenes breathe unobstructed. As soon as a thread has topics, cross-harness DXH sub-agents, or native sub-agents, a rounded top-right hovering box (`◈ Topics & Agents │ Notes (N)`) appears automatically (collapsing to a clickable badge below 110 cols). Press `→` or hover with the mouse to inspect any topic, sub-agent, or note in a wide word-wrapped floating detail card; press `Tab` to flip between **Topics & Agents** and **Notes**; press `Enter` on a DXH sub-agent to open its chat (and `←` or `Esc` to step back to the main thread). Unrelated open topics for the repo stay neatly collapsed under **`▸ Other topics (N)`**.
+On plain chats with no active topics, sub-agents, notes, or scheduled jobs, the top-right hovering box stays completely hidden so the full-width prose canvas and `/pixel` scenes breathe unobstructed. As soon as a thread has topics, sub-agents, notes, or project cron jobs, a rounded top-right hovering box (`◈ Topics & Agents │ Notes (N) │ Cron (M)`) appears automatically (collapsing to a clickable badge below 110 cols). Press `→` or hover with the mouse to inspect any item in a wide word-wrapped floating detail card; press `Tab` to switch tabs; press `Enter` on a DXH sub-agent or cron job to open its session (and `←` or `Esc` to return). Unrelated open topics stay neatly collapsed under **`▸ Other topics (N)`**.
 
 Universal commands work in every thread:
 - **`/topics [history [query] | add <slug> [title]]`** and **`/agents`** — open the floating box, manually add/link a topic, or search the FTS5 topic & history ledger.
+- **`/cron [add|run|pause|enable|rm]`** (alias `/schedule`, CLI `dxh cron` / `dxh schedule`, MCP `dxh_cron_*`) — schedule recurring 5-field cron (`0 9 * * 1-5`), macros (`@hourly`/`@daily`/`@weekly`), `every <dur>`, or one-shot prompts across `agy`, `codex`, and `claude`, in either fresh or reused sessions with `skip`/`queue` overlap control and optional Topic linking. While any job is enabled, `dxh server` stays alive without delaying explicit `dxh server stop/restart`.
 - **`/clear`** / **`/restore`** — reversibly hide completed turns and idle sub-agents in this window without losing context or polluting shared project topics.
 - **`/clear --fresh`** — start an empty thread preserving custom name, worktree, model, effort, and permissions while archiving completed workers and migrating still-running DXH sub-agents and their pending replies forward.
 
-**On the web and mobile PWA (`v101`)**, plain chats stay full-width with zero extra chrome; threads with active topics, sub-agents, or notes automatically show a floating inset card (desktop `≥ 980px`) or bottom sheet (phone) with **`◈ Topics & Agents`** | **`Notes (N)`** tabs, deduplicated DXH + native sub-agents, **History**, **Clear view**, **Restore**, and **Fresh thread**.
+**On the web and mobile PWA (`v103`)**, plain chats stay full-width with zero extra chrome; threads with active topics, sub-agents, notes, or cron jobs automatically show a floating inset card (desktop `≥ 980px`) or bottom sheet (phone) with **`◈ Topics & Agents`** | **`Notes (N)`** | **`Cron`** tabs, deduplicated DXH + native sub-agents, **History**, **Clear view**, **Restore**, **Fresh thread**, and full cron job management.
 
 ## Chat, Side Sub-Agents & Workflow
 
@@ -141,6 +142,7 @@ Universal commands work in every thread:
 - **Session images.** When an assistant links a PNG, JPEG, or GIF from the project or a private temporary directory, dxh saves a copy with the session. Open the link in the paired PWA to zoom or download it. In the TUI, click it or press `F6` to browse images, including over SSH. `O` opens the original locally, or uses `kitten icat` over SSH when available. `S` saves it to Downloads on the machine running the TUI. Images up to 1,500 KiB and 16 megapixels are retained.
 - **Context & everyday controls.** `/clear` starts a blank conversation with the same settings; `/compact` summarizes into a fresh thread; `/find` searches chat; `Ctrl+V` pastes screenshots; `/usage` shows 5h/weekly limits; `/model`, `/permission`, `/skills`, and `/theme` adjust session settings live.
 - **Updates.** dxh checks GitHub Releases roughly hourly and installs/reloads when idle (`/update` checks manually). It also checks `codex` and `claude` versions and offers `/update codex|claude` (filling in the matching `!npm` / `!brew` command for you to confirm with Enter). When sessions are mid-turn, `/reload` and `/update` ask first (`y` now / `w` once they finish / `n` cancel).
+- **Unified spinner & icon gallery (`/spinner` / `/icon`).** Choose from 8 built-in 2-column animated packs (`braille`, `pixel`, `pulse`, `equalizer`, `orbit`, `dna`, `spark`, `classic`)—or drop custom JSON packs into `~/.dxh/spinners/*.json` to load dynamically at runtime. Every status icon (running, unread, idle, blocked, error, paused) across Catalog, Chat, sub-agents, and Cron follows the active pack cleanly.
 - **Ambient pixel art (`/pixel`).** Real-time 20 fps color braille art drawn into the empty space around the chat — never over text — throttled by your typing, with `Enter` firing scene events. The 13 scenes: `blackhole` (ray-traced, with a companion red giant, gas stream, lensed galaxy and passing comets), `embers` (a campfire with a visiting cat), `icefish` (an Arctic igloo, a fisher and a husky), `pond`, `shore` (a bioluminescent surf), `aurora`, `rain`, `fireflies`, `snow`, `vending` (a red vending machine at night in rain, snow or cherry blossom, one weather per day), `train` (a local train in the snow, mountains falling slowly back into the distance, driven faster by typing), `steam` (the same line with an old coal-fired steam locomotive), and `abyss` (deep-sea jellyfish). `/pixel <scene>` previews live as you browse; `/pixel mono`, `/pixel trivia`, and `/pixel off` customize display. `make pixel-web DEST=<dir>` exports a standalone WebAssembly browser gallery.
 
 ## Remote Control from Your Phone or iPad
@@ -149,7 +151,7 @@ Run `/remote` (or `/remote dxh.example.com` to configure a relay and open the QR
 
 - **Host catalog & grouped search.** With multiple paired hosts, the phone drawer opens to **Hosts** showing live online/offline status on each host card, with a switch for whether your other computers can reach it. Pick a host to browse its folders (tap one to open its sessions in place; each says what needs you, is new or is running), search across the whole host with results grouped into **Folders** first and **Sessions** second, or start a session there. **All hosts** opens the combined inbox. Use **‹ Hosts** to switch, or **Hosts** in the drawer for pairing and connection settings. A single host opens directly to sessions.
 - **File transfers.** Choose **+**, drop files into chat, or paste them into the composer. Attach up to four files per prompt. Documents such as PDFs upload on send to `~/.dxh/remote-uploads` on the host. The agent receives their paths. Photos still use the compressed image flow. To download an original file, open a link in chat or choose **⋯ → Browse files** in the session and select **Download**. Document uploads and file downloads support up to 32 MiB per file.
-- **Sandboxed HTML & SVG live preview.** Tap HTML or SVG files referenced in chat to inspect a live sandboxed preview with desktop viewport scaling right on your phone or iPad.
+- **Repo file reader, syntax highlighting & interactive HTML previews.** Tap the folder pill in the PWA topbar, click any `file://` or relative file link (with `#L10-L40` line highlight & scroll), or type `@` in the composer for instant `@file` quick-peek. Browse an expandable folder tree + fuzzy filter (left rail on desktop/tablet, slide-over drawer on phone), read code with zero-dependency syntax highlighting (Python docstrings/comments/code, Go, JS/TS, JSON, HTML/CSS, Bash), expand into edge-to-edge full-screen reading mode, follow relative links across rendered Markdown chapters with Back history, and opt in to sandboxed **`Run scripts`** previews for interactive HTML visualizations (`sandbox="allow-scripts"` inside an opaque-origin launcher).
 - **Live voice dictation with waveform.** Tap the microphone in the composer, speak with a real-time WhatsApp-style loudness waveform (accent color on speech, red on clipping, Screen Wake Lock active while recording, safe chunked capture), and tap **■ Stop** to transcribe privately on your connected Mac via local `whisper.cpp`.
 - **Full mobile workflow.** Clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, an expandable running bar to inspect active sub-agents, background tasks, and steps, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments with draft previews, six themes (`/theme`, [preview](docs/images/mobile-themes.png)), in-app high-res QR scanner (`/scan`, offline `jsQR` + photo fallback), PWA version badge, and **`Reload app`** in the top-right `⋯` menu.
 
@@ -178,6 +180,26 @@ Set up each computer you want to use for dictation (the relay needs no speech so
 3. Restart DXH if you changed the host environment, then reconnect the phone.
 
 Clips (up to 1 MiB) travel over DXH's E2E-encrypted relay channel or direct Tailscale TLS. The host transcribes in memory with local tools — no recording files written and no cloud speech service called.
+
+### Multi-User Gateway (`dxh gateway`)
+
+For team or multi-user deployments where each user has their own isolated OS account and `dxh server`, run `dxh gateway serve` (or pass `--gateway-config` / `DXH_GATEWAY_CONFIG` to an existing `dxh relay` service—see [docs/gateway.example.json](docs/gateway.example.json)):
+
+- **Passwordless account portal:** supports **Resend** email login (sending both a prefetch-safe magic link and a 6-digit verification code for installed iOS/Android PWAs) and **Google OAuth2 / OIDC** (PKCE + RS256 JWKS verification). Users can register/sign in before a server is linked (`--registration open|domain|invite`, `--allow-domains`) and land on a **Waiting for a server** screen with zero machine access until an administrator hooks up their host.
+- **Per-host enrollment & live revocation:** run `dxh gateway host token <email> --name <label>` to mint a single-use join token (`dxgj_…`), then run `dxh gateway join <gateway-url> --token <tok>` under that OS user's account (`DXH_SERVER_IDLE=0 dxh server`). All secrets and tokens are stored SHA-256 hashed in SQLite; disabling a user or revoking a host/session terminates active WebSockets immediately.
+- **One common PWA or standalone portal:** users can sign into one or more gateways dynamically right inside the standard [GitHub Pages PWA](https://dexianta.github.io/dxh/) (`Sign in to gateway` or `#gateway=https://dxh.example.com`) alongside their personal machines, or visit the gateway's own HTTPS origin directly for a standalone cookie-authenticated portal.
+
+```bash
+# Validate config offline, then serve (keep RESEND_API_KEY / GOOGLE_CLIENT_SECRET in env)
+dxh gateway serve --config /etc/dxh/gateway.json --check
+dxh gateway serve --config /etc/dxh/gateway.json
+
+# Manage users and enroll an OS user's dxh server
+dxh gateway user list
+dxh gateway host token alice@example.com --name alice-box
+# (as OS user alice)
+dxh gateway join https://dxh.example.com --token dxgj_...
+```
 
 ### Self-hosted relay & workspaces
 
@@ -309,6 +331,8 @@ Type `/` at the start of the composer to see available commands.
 - `/subagents gc [<hours>|off]` — archive sub-agents idle longer than this (24 hours by default; `off` keeps them)
 - `/background [on|off]` — ask claude to run long work in the background so you can keep talking (on by default)
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling long replies
+- `/cron [add|run|pause|enable|rm]` — manage scheduled jobs (alias `/schedule`, also available via `dxh cron` CLI and MCP)
+- `/spinner [<name>|reload]` — live-animated picker for 8 built-in 2-column icon packs and custom `~/.dxh/spinners/*.json` runtime packs (alias `/icon`)
 - `/pixel [on|off|color|mono|trivia|<scene>]` — ambient braille art in the blank space around the chat, driven by your typing
 - `/tips [on|off]` — show or hide the `✦` tip card in Chat
 - `/update [check|vX.Y.Z|force|reload|codex|claude]` / `/reload` — self-update from GitHub Releases and reload `dxh` in-place (or fill the `!` update command for `codex`/`claude`), preserving and resuming work in progress
@@ -328,7 +352,9 @@ set -g status-right '#(dxh tmux-status) | %H:%M'
 
 ### Architecture & Development
 
-- `cmd/dxh` — CLI entrypoint, window bootstrap, `dxh server` (start, idle exit, status/stop/restart, upgrades), `dxh relay`, bridge CLI, skill & self-update commands
+- `cmd/dxh` — CLI entrypoint, window bootstrap, `dxh server` (start, idle exit, status/stop/restart, upgrades), `dxh relay`, `dxh gateway`, `dxh cron`, bridge CLI, skill & self-update commands
+- `internal/cron` — pure-Go 5-field cron, macro, interval, and one-shot schedule parser & human-readable formatter
+- `internal/gateway` — SQLite-backed multi-user login portal (Resend email OTP/magic links, Google OIDC + PKCE/JWKS), host enrollment, CORS/Bearer + cookie auth, and live-revocation WebSocket broker
 - `internal/backend` — the window-to-server & `/api/peer/window` protocol over Unix sockets and remote peer WebSockets: generated client, non-blocking SWR read cache, reconnect, controls
 - `internal/host` — the server's side: one database, manager, bridge, peer-scoped remote backends, and phone link behind per-window connections
 - `internal/core` — normalized domain models (`Task`, `Run`, `Event`, `InputRequest`, `ParkedItem`)

@@ -156,7 +156,7 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v102');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v103');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
