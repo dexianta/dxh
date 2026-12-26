@@ -118,6 +118,15 @@ func (e launchEnv) SendAgentMessage(ctx context.Context, fromLabel, targetRef, m
 	return e.Commands.SendAgentMessage(ctx, fromLabel, targetRef, message, wait)
 }
 
+// CronRunNow starts a session's turn before returning, so the env goes in with the request. A run
+// on schedule has no window: its new session starts from the server's environment.
+func (e launchEnv) CronRunNow(id string) (core.CronRun, error) {
+	if len(e.env) > 0 {
+		return e.m.CronRunNowWithEnv(id, e.env)
+	}
+	return e.Commands.CronRunNow(id)
+}
+
 // The settings below relaunch the harness at the session's next turn.
 
 func (e launchEnv) SetTaskModelEffort(taskID, model, effort string) error {

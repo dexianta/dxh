@@ -106,8 +106,16 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 		}
 	}
 	m.mu.RUnlock()
-	task, err := m.createTaskInternalWithTopic(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, nil, slug)
-	if err != nil || strings.TrimSpace(req.Name) == "" {
+	if strings.TrimSpace(req.Name) == "" {
+		return m.createTaskInternalWithTopic(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, nil, slug)
+	}
+	return m.createNamedTask(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, slug)
+}
+
+// createNamedTask creates a session that keeps its name.
+func (m *Manager) createNamedTask(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permMode core.PermissionMode, topicSlug string) (core.Task, error) {
+	task, err := m.createTaskInternalWithTopic(parentTaskID, name, harness, cwd, model, effort, permMode, nil, topicSlug)
+	if err != nil {
 		return task, err
 	}
 	// The spawner chose this name: keep it instead of replacing it with the harness's own

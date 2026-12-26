@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dexianta/dxh/internal/backend"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/host"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -151,5 +154,68 @@ func TestServerIdleSetting(t *testing.T) {
 		if _, err := serverIdleFrom(bad); err == nil {
 			t.Errorf("serverIdleFrom(%q) accepted", bad)
 		}
+	}
+}
+
+// TestScheduledJobsKeepTheServerUp: a server with a scheduled job on doesn't leave when idle, as
+// the job would never run; a stop, restart or upgrade doesn't wait for its next time; and with
+// the job off the server leaves as ever.
+func TestScheduledJobsKeepTheServerUp(t *testing.T) {
+	const idleAfter = 100 * time.Millisecond
+	dir, err := os.MkdirTemp("/tmp", "dxhc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("HOME", dir)
+	h, err := host.Open(host.Options{DBPath: filepath.Join(dir, "dxh.db"), Isolated: true, OwnsLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	h.StartOwnerWork()
+	schedule, harness, prompt := "@yearly", core.HarnessClaude, "happy new year"
+	job, err := h.Mgr.CronCreate(core.CronJobInput{Schedule: &schedule, Harness: &harness, Prompt: &prompt, Cwd: &dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _ := idleTestServer(t)
+	stop := make(chan struct{})
+	defer close(stop)
+	idle := idleExit(srv, h, idleAfter, stop)
+	select {
+	case <-idle:
+		t.Fatal("left with a scheduled job on")
+	case <-time.After(5 * idleAfter):
+	}
+
+	for _, cmd := range []string{backend.ControlStop, backend.ControlRestart} {
+		sc := newServerControl(h, nil, h.DBPath, idleAfter, t.Logf)
+		if st := sc.status(); st.Work != "" || !strings.Contains(st.StaysUp, "scheduled job") {
+			t.Fatalf("status: %+v", st)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, then, err := sc.handle(ctx, backend.ControlRequest{Command: cmd}, func(ev backend.ControlEvent) {
+			t.Errorf("%s waits for %q", cmd, ev.Waiting)
+		})
+		cancel()
+		if err != nil || then == nil {
+			t.Fatalf("%s hung on a scheduled job: %v", cmd, err)
+		}
+		h.Undrain()
+	}
+	if why := h.DrainIfNoWork(); why != "" {
+		t.Fatalf("an upgrade waits for %q", why)
+	}
+	h.Undrain()
+
+	if _, err := h.Mgr.CronSetEnabled(job.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-idle:
+	case <-time.After(20 * idleAfter):
+		t.Fatal("never left with the job off")
 	}
 }

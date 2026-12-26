@@ -83,12 +83,13 @@ func Open(opts Options) (*Host, error) {
 }
 
 // StartOwnerWork picks up whatever the previous owner was doing when it died without shutting
-// down (crash, kill, closed terminal), and starts the sub-agent sweep. Only the process that
+// down (crash, kill, closed terminal), and starts the sub-agent sweep and the scheduled jobs. Only the process that
 // owns the database may: anything else would mistake the live owner's in-flight journal for a
 // crash.
 func (h *Host) StartOwnerWork() {
 	h.Mgr.RecoverInFlightWork()
 	h.Mgr.StartSubagentGC()
+	h.Mgr.StartCron()
 }
 
 // ConnectRemote opens a connection for a window in another process, attached over the server's
@@ -106,22 +107,42 @@ func (h *Host) ResumePausedWork(report func(resumed, waiting int, err error)) {
 func (h *Host) StartNetwork() bool { return h.local.Autostart() }
 
 // WorkReason says what work is in flight: a session's (Manager.BusyReason), a pickup of paused
-// work, or a bridge call being served. "" means none. A stop or restart waits for it to end.
+// work, a scheduled job being started, or a bridge call being served. "" means none. A stop or
+// restart waits for it to end.
 func (h *Host) WorkReason() string {
+	outside := h.outsideWork() // first: a scheduled job it no longer sees starting shows in its session
 	if why := h.Mgr.BusyReason(); why != "" {
 		return why
 	}
-	return h.outsideWork()
+	return outside
 }
 
 // BusyReason says what keeps this owner from leaving when idle (docs/server.md §8.2): work in
-// flight (WorkReason), or the phone link or the peer listener being on, since a phone or a peer
-// can only reach a running server. "" means idle. Windows are the server's to count.
+// flight (WorkReason), the phone link or the peer listener being on, since a phone or a peer
+// can only reach a running server, or scheduled jobs, which only run in one. "" means idle.
+// Windows are the server's to count.
 func (h *Host) BusyReason() string {
 	if why := h.WorkReason(); why != "" {
 		return why
 	}
-	return h.local.networkOn()
+	return h.staysUp()
+}
+
+// staysUp says what keeps a server with no work in flight running. A stop, a restart or an
+// upgrade doesn't wait for it.
+func (h *Host) staysUp() string {
+	if why := h.local.networkOn(); why != "" {
+		return why
+	}
+	switch n, err := h.Mgr.CronEnabled(); {
+	case err != nil:
+		return "can't tell whether jobs are scheduled"
+	case n == 1:
+		return "1 scheduled job is on"
+	case n > 1:
+		return fmt.Sprintf("%d scheduled jobs are on", n)
+	}
+	return ""
 }
 
 // Drain stops new prompts from outside, for why (manager.DrainStopping, ...); WorkReason says
@@ -144,17 +165,18 @@ func (h *Host) DrainIfIdle() string {
 	if why := h.Mgr.DrainIfIdle(); why != "" {
 		return why
 	}
-	// Again, now that no turn can start: a bridge call or a pickup may have begun meanwhile.
-	if why := h.outsideBusy(); why != "" {
+	// Again, now that no turn can start: a bridge call, a pickup or a scheduled job may have
+	// begun meanwhile.
+	if why := h.BusyReason(); why != "" {
 		h.Mgr.Undrain()
 		return why
 	}
 	return ""
 }
 
-// DrainIfNoWork is DrainIfIdle without the phone link and the peer listener: for leaving at the
-// first moment with no work in flight (an upgrade), which a running server's network doesn't
-// hold up.
+// DrainIfNoWork is DrainIfIdle without the phone link, the peer listener and scheduled jobs yet
+// to come: for leaving at the first moment with no work in flight (an upgrade), which those
+// don't hold up.
 func (h *Host) DrainIfNoWork() string {
 	if why := h.outsideWork(); why != "" {
 		return why
@@ -162,7 +184,7 @@ func (h *Host) DrainIfNoWork() string {
 	if why := h.Mgr.DrainIfIdle(); why != "" {
 		return why
 	}
-	if why := h.outsideWork(); why != "" {
+	if why := h.WorkReason(); why != "" {
 		h.Mgr.Undrain()
 		return why
 	}
@@ -173,12 +195,15 @@ func (h *Host) outsideBusy() string {
 	if why := h.outsideWork(); why != "" {
 		return why
 	}
-	return h.local.networkOn()
+	return h.staysUp()
 }
 
 func (h *Host) outsideWork() string {
 	if h.local.resumeActive.Load() {
 		return "picking up paused work"
+	}
+	if h.Mgr.CronStarting() {
+		return "starting a scheduled job"
 	}
 	if n := h.bridge.InFlight(); n > 0 {
 		return fmt.Sprintf("%d dxh command(s) in progress", n)

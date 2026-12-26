@@ -145,6 +145,29 @@ dxh topics index                                # Short overview of open work
 
 `dxh spawn --topic <slug>` links the new session to the topic and creates the topic if needed. Topics commands accept `--cwd <dir>` and `--json`. Existing `dxh hq` commands remain available as aliases.
 
+### Scheduled Jobs
+
+A scheduled job sends a prompt to a session at set times. Add, change or delete one only when the user asks for it.
+
+```bash
+dxh cron                                        # This project's jobs (--all: every project's)
+dxh cron add "0 9 * * 1-5" "Review yesterday's commits and list risky changes." --harness claude --name morning-review
+dxh cron add "every 30m" "Check the deploy queue; report only problems." --harness codex --session reuse
+dxh cron add "2026-01-31 18:00" "Draft the release notes." --harness claude   # Once
+dxh cron edit morning-review --schedule "30 8 * * 1-5" --tz Europe/Berlin
+dxh cron disable morning-review                 # enable turns it back on
+dxh cron run morning-review                     # Now; returns once it has started
+dxh cron history morning-review --limit 5       # How its runs went, and their session IDs for dxh read
+dxh cron rm morning-review
+```
+
+- **Schedules** are 5-field cron (names, lists, ranges, `*/15`), `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`, `every <duration>` (at least `1m`), or one time (`YYYY-MM-DD HH:MM` or RFC 3339). Quote them. Times are the machine's local time unless `--tz` is given. `--once` runs a recurring schedule at its next time only.
+- **Write prompts that stand alone.** By default each run is a fresh session that knows nothing of this conversation. `--session reuse` keeps one session, and `--session-id <id>` picks an existing one.
+- **Overlap**: a run that comes up while the last one is still going is skipped. `--overlap queue` runs it anyway: behind the last one in a reused session, alongside it in fresh ones.
+- Other settings: `--cwd`, `--project`, `--model`, `--effort`, `--permission auto|ask`, `--topic <slug>`, `--disabled`. From a dxh session, `--harness` and `--cwd` default to that session's. **If you are in `ask` mode, jobs you add or edit run in `ask` mode**.
+- Jobs run in the dxh server, which stays up while any job is on. Times that pass while it isn't running are missed, not made up for (`history` shows it).
+- `dxh schedule` is an alias of `dxh cron`. `--json` works everywhere, and the MCP bridge has the same as `dxh_cron_*` tools.
+
 ## 5. Standalone CLI Commands
 
 ```bash
