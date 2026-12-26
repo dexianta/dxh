@@ -107,8 +107,8 @@ a replacement if nobody is listening.
 
 ### 8.2 Drain and idle exit
 
-With no windows, work, active phone link or peer listener the server leaves after ten idle
-minutes by default. Set `DXH_SERVER_IDLE` to a duration or `0` to disable idle exit. The
+With no windows, work, active phone link, peer listener or enabled scheduled job the server leaves
+after ten idle minutes by default. Scheduled jobs never hold up a stop, a restart or an upgrade. Set `DXH_SERVER_IDLE` to a duration or `0` to disable idle exit. The
 manager rechecks work while closing admission to new turns.
 
 ### 8.3 Reconnect

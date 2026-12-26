@@ -483,6 +483,13 @@ type Manager struct {
 	heldHQReplies         map[string]int            // rollover holds, guarded by mu
 	lastAgentMessages     string                    // last saved open messages (persist worker only)
 	restoredAt            time.Time                 // when RecoverInFlightWork took up saved messages
+
+	// Scheduled jobs (cron.go).
+	cronMu       sync.Mutex    // one change to the jobs, or one start of a run, at a time; taken before mu
+	cronWakeCh   chan struct{} // the jobs changed: look at them again
+	cronDone     chan struct{} // closed when the scheduler has stopped; nil if it never started (under cronMu)
+	cronClosed   bool          // under cronMu
+	cronStarting atomic.Int32  // runs being started
 }
 
 func DefaultStatusPath() string {
@@ -539,6 +546,7 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		stopPumps:      make(chan struct{}),
 		persistDone:    make(chan struct{}),
 		subagentGCKick: make(chan struct{}, 1),
+		cronWakeCh:     make(chan struct{}, 1),
 	}
 	savedGCHours, _ := st.GetSetting(subagentGCSettingKey)
 	m.subagentGCHours.Store(int32(parseSubagentGCHours(savedGCHours)))
@@ -6181,6 +6189,7 @@ func (m *Manager) Close() {
 			close(m.stopWatch)
 		}
 	})
+	m.stopCron() // before mu: a run it is starting needs it
 	m.mu.Lock()
 	m.shuttingDown = true // no new pumps from here on (see startOrResumeAdapter)
 	var adapters []adapter.Adapter

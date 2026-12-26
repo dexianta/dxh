@@ -138,6 +138,13 @@ func NewHandler(mgr *manager.Manager) http.Handler {
 	mux.HandleFunc("GET /hq/topic", s.handleHQTopic)
 	mux.HandleFunc("GET /hq/search", s.handleHQSearch)
 	mux.HandleFunc("POST /hq/log", s.handleHQLog)
+	mux.HandleFunc("GET /cron/jobs", s.handleCronList)
+	mux.HandleFunc("POST /cron/jobs", s.handleCronCreate)
+	mux.HandleFunc("GET /cron/runs", s.handleCronRuns)
+	mux.HandleFunc("POST /cron/update", s.handleCronUpdate)
+	mux.HandleFunc("POST /cron/toggle", s.handleCronToggle)
+	mux.HandleFunc("POST /cron/run", s.handleCronRun)
+	mux.HandleFunc("POST /cron/delete", s.handleCronDelete)
 	return mux
 }
 
@@ -544,6 +551,22 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 	case "dxh_hq_log":
 		endpoint = "http://dxh/hq/log"
 		queryKeys = []string{"project"}
+	case "dxh_cron_list":
+		method, endpoint = http.MethodGet, "http://dxh/cron/jobs"
+		queryKeys = []string{"project", "all"}
+	case "dxh_cron_history":
+		method, endpoint = http.MethodGet, "http://dxh/cron/runs"
+		queryKeys = []string{"job", "limit"}
+	case "dxh_cron_add":
+		endpoint = "http://dxh/cron/jobs"
+	case "dxh_cron_update":
+		endpoint = "http://dxh/cron/update"
+	case "dxh_cron_toggle":
+		endpoint = "http://dxh/cron/toggle"
+	case "dxh_cron_run":
+		endpoint = "http://dxh/cron/run"
+	case "dxh_cron_delete":
+		endpoint = "http://dxh/cron/delete"
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -638,5 +661,6 @@ func mcpTools() []map[string]any {
 			},
 		},
 	}
-	return append(tools, hqMCPTools()...)
+	tools = append(tools, hqMCPTools()...)
+	return append(tools, cronMCPTools()...)
 }

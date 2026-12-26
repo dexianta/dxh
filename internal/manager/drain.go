@@ -61,6 +61,9 @@ func (m *Manager) Undrain() {
 	was := m.drain
 	m.drain = ""
 	m.mu.Unlock()
+	if was != "" {
+		m.wakeCron() // jobs that came due meanwhile
+	}
 	if was != "" && was != DrainLeaving {
 		m.notify("", UpdateDraining)
 	}

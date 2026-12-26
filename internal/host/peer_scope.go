@@ -143,7 +143,7 @@ func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
 		return false
 	}
 	switch u.Kind {
-	case manager.UpdateRemote, manager.UpdateHQTopics:
+	case manager.UpdateRemote, manager.UpdateHQTopics, manager.UpdateCron:
 		return false
 	case "usage", "permissions", manager.UpdateSettings, manager.UpdateDraining, "subagent_gc":
 		return true
@@ -1605,6 +1605,25 @@ func (b *peerScopedBackend) AddHQEntry(core.HQTopicEntry) (core.HQTopicEntry, er
 func (b *peerScopedBackend) ReparentTask(string, string) error { return errPeerHQ }
 func (b *peerScopedBackend) ClearHQFresh(string, map[string]time.Time) (string, error) {
 	return "", errPeerHQ
+}
+
+var errPeerCron = errors.New("scheduled jobs are only available on the host itself")
+
+func (b *peerScopedBackend) CronList(string) []core.CronJob      { return nil }
+func (b *peerScopedBackend) CronGet(string) (core.CronJob, bool) { return core.CronJob{}, false }
+func (b *peerScopedBackend) CronRuns(string, int) []core.CronRun { return nil }
+func (b *peerScopedBackend) CronCreate(core.CronJobInput) (core.CronJob, error) {
+	return core.CronJob{}, errPeerCron
+}
+func (b *peerScopedBackend) CronUpdate(string, core.CronJobInput) (core.CronJob, error) {
+	return core.CronJob{}, errPeerCron
+}
+func (b *peerScopedBackend) CronSetEnabled(string, bool) (core.CronJob, error) {
+	return core.CronJob{}, errPeerCron
+}
+func (b *peerScopedBackend) CronDelete(string) error { return errPeerCron }
+func (b *peerScopedBackend) CronRunNow(string) (core.CronRun, error) {
+	return core.CronRun{}, errPeerCron
 }
 
 func (b *peerScopedBackend) SetProviderPermissions(core.ProviderPermissions) (int, error) {

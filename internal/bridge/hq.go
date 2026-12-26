@@ -16,7 +16,18 @@ func hqError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
+// hqProject resolves the project a request is about, and the session making it, if any.
 func (s *Server) hqProject(w http.ResponseWriter, r *http.Request, project string) (string, core.Task, bool) {
+	dir, caller, ok := s.requestDir(w, r, project)
+	if !ok {
+		return "", caller, false
+	}
+	return hq.ProjectRoot(dir), caller, true
+}
+
+// requestDir is the directory a request is about: project, else the calling session's, else
+// where the client runs.
+func (s *Server) requestDir(w http.ResponseWriter, r *http.Request, project string) (string, core.Task, bool) {
 	caller, identified, err := s.callerTask(r)
 	if err != nil {
 		hqError(w, http.StatusForbidden, err.Error())
@@ -39,7 +50,7 @@ func (s *Server) hqProject(w http.ResponseWriter, r *http.Request, project strin
 		hqError(w, http.StatusBadRequest, err.Error())
 		return "", caller, false
 	}
-	return hq.ProjectRoot(abs), caller, true
+	return abs, caller, true
 }
 
 func (s *Server) handleHQIndex(w http.ResponseWriter, r *http.Request) {

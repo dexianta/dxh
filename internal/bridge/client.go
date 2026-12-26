@@ -211,7 +211,7 @@ func (c *Client) SpawnSession(ctx context.Context, req SpawnRequest) (SpawnRespo
 }
 
 func setBridgeCwd(req *http.Request) {
-	if strings.HasPrefix(req.URL.Path, "/hq/") {
+	if strings.HasPrefix(req.URL.Path, "/hq/") || strings.HasPrefix(req.URL.Path, "/cron/") {
 		if cwd, err := os.Getwd(); err == nil {
 			req.Header.Set("X-Dxh-Cwd", cwd)
 		}

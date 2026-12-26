@@ -41,6 +41,9 @@ var paramNames = map[string][]string{
 	"ListHQEntries":                  {"projectRoot", "topicSlug", "limit"},
 	"SearchHQ":                       {"projectRoot", "query", "limit"},
 	"BuildHQIndex":                   {"projectRoot"},
+	"CronList":                       {"projectRoot"},
+	"CronGet":                        {"id"},
+	"CronRuns":                       {"jobID", "limit"},
 	"ListParked":                     {},
 	"GetParked":                      {"query"},
 	"PinnedFolders":                  {},
@@ -90,6 +93,11 @@ var paramNames = map[string][]string{
 	"AddHQEntry":                     {"entry"},
 	"ReparentTask":                   {"taskID", "newParentTaskID"},
 	"ClearHQFresh":                   {"rootID", "previous"},
+	"CronCreate":                     {"input"},
+	"CronUpdate":                     {"id", "input"},
+	"CronSetEnabled":                 {"id", "enabled"},
+	"CronDelete":                     {"id"},
+	"CronRunNow":                     {"id"},
 	"RenameTask":                     {"taskID", "newName"},
 	"KillTask":                       {"taskID"},
 	"SaveNote":                       {"taskID", "text"},
@@ -374,6 +382,31 @@ func (c *Client) BuildHQIndex(projectRoot string) string {
 	var r0 string
 	if err := c.call(context.Background(), "BuildHQIndex", []any{projectRoot}, &r0); err != nil {
 		c.report("BuildHQIndex", err)
+	}
+	return r0
+}
+
+func (c *Client) CronList(projectRoot string) []core.CronJob {
+	var r0 []core.CronJob
+	if err := c.call(context.Background(), "CronList", []any{projectRoot}, &r0); err != nil {
+		c.report("CronList", err)
+	}
+	return r0
+}
+
+func (c *Client) CronGet(id string) (core.CronJob, bool) {
+	var r0 core.CronJob
+	var r1 bool
+	if err := c.call(context.Background(), "CronGet", []any{id}, &r0, &r1); err != nil {
+		c.report("CronGet", err)
+	}
+	return r0, r1
+}
+
+func (c *Client) CronRuns(jobID string, limit int) []core.CronRun {
+	var r0 []core.CronRun
+	if err := c.call(context.Background(), "CronRuns", []any{jobID, limit}, &r0); err != nil {
+		c.report("CronRuns", err)
 	}
 	return r0
 }
@@ -673,6 +706,35 @@ func (c *Client) ReparentTask(taskID string, newParentTaskID string) error {
 func (c *Client) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
 	var r0 string
 	err := c.call(context.Background(), "ClearHQFresh", []any{rootID, previous}, &r0)
+	return r0, err
+}
+
+func (c *Client) CronCreate(input core.CronJobInput) (core.CronJob, error) {
+	var r0 core.CronJob
+	err := c.call(context.Background(), "CronCreate", []any{input}, &r0)
+	return r0, err
+}
+
+func (c *Client) CronUpdate(id string, input core.CronJobInput) (core.CronJob, error) {
+	var r0 core.CronJob
+	err := c.call(context.Background(), "CronUpdate", []any{id, input}, &r0)
+	return r0, err
+}
+
+func (c *Client) CronSetEnabled(id string, enabled bool) (core.CronJob, error) {
+	var r0 core.CronJob
+	err := c.call(context.Background(), "CronSetEnabled", []any{id, enabled}, &r0)
+	return r0, err
+}
+
+func (c *Client) CronDelete(id string) error {
+	err := c.call(context.Background(), "CronDelete", []any{id})
+	return err
+}
+
+func (c *Client) CronRunNow(id string) (core.CronRun, error) {
+	var r0 core.CronRun
+	err := c.call(context.Background(), "CronRunNow", []any{id}, &r0)
 	return r0, err
 }
 

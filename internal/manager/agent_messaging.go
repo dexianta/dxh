@@ -55,6 +55,9 @@ type agentDelivery struct {
 	replied    bool      // target explicitly messaged fromTaskID back during this turn
 	promoted   bool      // the sync sender stopped waiting: the outcome goes out as a message
 	resolved   bool
+	// onEnd, if set, hears how it ended instead of a sender, with what the turn added to the
+	// timeline. It is called once, with m.mu held (cron.go).
+	onEnd func(items []TimelineItem, end deliveryEnd)
 
 	stuckSince time.Time // since when it has been waiting on the user
 	notified   bool      // its sender was told so
@@ -363,10 +366,10 @@ func (m *Manager) promptTaken(taskID, prompt string) {
 	}
 }
 
-// turnReplyLocked is what mt wrote since d's turn started.
-func turnReplyLocked(mt *managedTask, d *agentDelivery) string {
+// turnItemsLocked is what was added to mt's timeline since d's turn started.
+func turnItemsLocked(mt *managedTask, d *agentDelivery) []TimelineItem {
 	if !d.begun {
-		return ""
+		return nil
 	}
 	// The timeline may have been trimmed or rebuilt meanwhile, or be from after a restart:
 	// then the position is off, and the time decides.
@@ -377,8 +380,13 @@ func turnReplyLocked(mt *managedTask, d *agentDelivery) string {
 			i++
 		}
 	}
+	return mt.timeline[i:]
+}
+
+// turnReplyLocked is what mt wrote since d's turn started.
+func turnReplyLocked(mt *managedTask, d *agentDelivery) string {
 	var parts []string
-	for _, item := range mt.timeline[i:] {
+	for _, item := range turnItemsLocked(mt, d) {
 		if strings.TrimSpace(item.Text) == "" {
 			continue
 		}
@@ -443,6 +451,10 @@ func (m *Manager) settleLocked(mt *managedTask, ds []*agentDelivery, end deliver
 		}
 		waiting := d.waiting()
 		m.closeDeliveryLocked(d)
+		if d.onEnd != nil {
+			d.onEnd(turnItemsLocked(mt, d), end)
+			continue
+		}
 		if d.mode == core.AgentMsgReply {
 			continue
 		}

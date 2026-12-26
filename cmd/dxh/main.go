@@ -39,7 +39,7 @@ func isGlobalFlag(arg string) bool {
 
 func isKnownSubcommand(arg string) bool {
 	switch arg {
-	case "sessions", "ps", "read", "send", "spawn", "topics", "hq", "mcp", "discover", "attach",
+	case "sessions", "ps", "read", "send", "spawn", "topics", "hq", "cron", "schedule", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
 		"server", "relay", "gateway", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
 		return true
@@ -97,6 +97,11 @@ func main() {
 		}
 		if err := run(bridge.NewClient(""), os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "cron", "schedule":
+		if err := runBridgeCron(bridge.NewClient(""), os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "cron error: %v\n", err)
 			os.Exit(1)
 		}
 	case "spawn":
@@ -240,6 +245,7 @@ Usage:
   dxh send <session> <msg...> [--no-wait]   Send a message to another session (waits by default)
   dxh spawn <harness> [prompt...] [flags]   Spawn an agy/codex/claude session (optional --topic <slug>)
   dxh topics [list|set|show|search|log|index]   Read or update project topics and ledger entries
+  dxh cron [list|add|edit|enable|disable|run|history|rm]   Scheduled jobs: prompts run on a schedule (alias: schedule)
   dxh discover [flags]                      List all sessions across agy, codex, and claude
   dxh attach <agy|codex|claude> <id>        Import an existing native session into dxh
   dxh mcp                                   Run the cross-harness MCP bridge over stdio

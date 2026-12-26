@@ -57,6 +57,12 @@ type Reads interface {
 	SearchHQ(projectRoot, query string, limit int) []core.HQSearchHit
 	BuildHQIndex(projectRoot string) string
 
+	// Scheduled jobs of the project projectRoot is in, or every one for "".
+	CronList(projectRoot string) []core.CronJob
+	CronGet(id string) (core.CronJob, bool)
+	// CronRuns lists a job's runs, newest first; limit <= 0 returns all that are kept.
+	CronRuns(jobID string, limit int) []core.CronRun
+
 	ListParked() []core.ParkedItem
 	GetParked(query string) (core.ParkedItem, bool)
 	PinnedFolders() map[string]time.Time
@@ -125,6 +131,14 @@ type Commands interface {
 	ReparentTask(taskID, newParentTaskID string) error
 	// ClearHQFresh replaces any top-level thread. The RPC name is kept for compatibility.
 	ClearHQFresh(rootID string, previous map[string]time.Time) (string, error)
+
+	// Scheduled jobs. An update changes the fields its input sets. CronRunNow returns once the run
+	// has started; an UpdateCron says when it ended.
+	CronCreate(input core.CronJobInput) (core.CronJob, error)
+	CronUpdate(id string, input core.CronJobInput) (core.CronJob, error)
+	CronSetEnabled(id string, enabled bool) (core.CronJob, error)
+	CronDelete(id string) error
+	CronRunNow(id string) (core.CronRun, error)
 
 	// Organising.
 	RenameTask(taskID, newName string) error

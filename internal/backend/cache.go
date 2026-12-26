@@ -108,6 +108,7 @@ const (
 	domGeneral cacheDomain = iota // fail-safe default: Counts, OpenSessions, FindTaskByNameOrID, unknown keys
 	domTask                       // per-task reads (SnapshotMeta without view, BackgroundWork, ReadArtifact)
 	domHQTopics
+	domCron         // CronList, CronGet, CronRuns
 	domParked       // ListParked, GetParked
 	domUsage        // ProviderUsageSnapshot
 	domPerms        // ProviderPermissions
@@ -132,6 +133,8 @@ func domainForKey(key, taskID string) cacheDomain {
 	switch method {
 	case "ListHQTopics", "GetHQTopic", "ListHQEntries", "SearchHQ", "BuildHQIndex":
 		return domHQTopics
+	case "CronList", "CronGet", "CronRuns":
+		return domCron
 	case "ListParked", "GetParked":
 		return domParked
 	case "ProviderUsageSnapshot":
@@ -180,6 +183,8 @@ func domainAffected(dom cacheDomain, taskID string, u manager.Update) bool {
 		return isTaskUpdateKind(u.Kind) && u.TaskID == taskID
 	case domHQTopics:
 		return u.Kind == manager.UpdateHQTopics || isTaskUpdateKind(u.Kind)
+	case domCron:
+		return u.Kind == manager.UpdateCron
 	case domParked:
 		return u.Kind == "parked" || u.Kind == "tasks"
 	case domUsage:
@@ -223,6 +228,7 @@ type readCache struct {
 	epochMeta     uint64
 	epochFolders  uint64
 	epochHQTopics uint64
+	epochCron     uint64
 	epochParked   uint64
 	epochPerms    uint64
 	epochSettings uint64
@@ -381,6 +387,8 @@ func (rc *readCache) cmdEpochForLocked(method, taskID string) uint64 {
 		return rc.epochFolders + rc.epochSettings
 	case "ListHQTopics", "GetHQTopic", "ListHQEntries", "SearchHQ", "BuildHQIndex":
 		return rc.epochHQTopics + rc.epochTasks + rc.epochList
+	case "CronList", "CronGet", "CronRuns":
+		return rc.epochCron
 	case "ListParked", "GetParked":
 		return rc.epochParked + rc.epochTasks
 	case "ProviderUsageSnapshot":
@@ -437,6 +445,11 @@ func (rc *readCache) noteCommand(method string, args []any) {
 	}
 	switch method {
 	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry":
+	case "CronCreate", "CronUpdate", "CronSetEnabled", "CronDelete", "CronRunNow":
+		// The window reads the jobs again as soon as the command returns. A session a run
+		// started arrives through its own updates.
+		rc.epochCron++
+		rc.invalidateLocked(manager.Update{Kind: manager.UpdateCron})
 	case "PromoteToHQ", "CreateHQ", "ClearHQFresh":
 		// The window reindexes HQ as soon as the command returns.
 		rc.epochTasks++

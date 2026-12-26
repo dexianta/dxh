@@ -76,7 +76,8 @@ const scopedRecheck = 30 * time.Second
 const peerReplyGrace = 2 * time.Second
 
 // defaultServerIdle is how long a server with no window and nothing going on waits before it
-// exits (docs/server.md §8.2). Nothing is lost when it does: sessions revive by id.
+// exits (docs/server.md §8.2). Nothing is lost when it does: sessions revive by id. Scheduled jobs
+// that are on count as something going on (Host.BusyReason), as they only run in a server.
 const defaultServerIdle = 10 * time.Minute
 
 // envServerIdle overrides defaultServerIdle with a duration ("30m"), or "0" to stay up for good
