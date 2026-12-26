@@ -417,7 +417,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	if !strings.Contains(stripANSI(wideChat), "◈ Topics & Agents") || strings.Contains(stripANSI(wideChat), "token-tests") {
 		t.Fatalf("expected the thread’s floating box in 120x28 view:\n%s", stripANSI(wideChat))
 	}
-	if !strings.Contains(stripANSI(wideChat), "▲ 1 waiting") {
+	if !strings.Contains(stripANSI(wideChat), "⣠⣄ 1 waiting") {
 		t.Fatalf("expected attention badge in header")
 	}
 
@@ -462,7 +462,7 @@ func TestTUILayoutInvariantsAndVisualFrames(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	narrowView := m.View()
 	assertLayoutFits(t, "chat-narrow-80x24", narrowView, 80, 24)
-	if !strings.Contains(stripANSI(narrowView), "▲ 1 waiting") {
+	if !strings.Contains(stripANSI(narrowView), "⣠⣄ 1 waiting") {
 		t.Fatalf("expected attention badge preserved in narrow 80x24 header:\n%s", stripANSI(narrowView))
 	}
 

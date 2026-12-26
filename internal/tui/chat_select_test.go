@@ -109,6 +109,7 @@ func TestDragCopiesCleanText(t *testing.T) {
 	for _, width := range []int{100, 170} {
 		copied := captureClipboard(t)
 		m := selectChatModel(t, width, 70, selPrompt, selReply)
+		useSpinner(t, "pulse") // so that the only braille on screen is the scene's
 		view := m.View()
 		if !strings.ContainsFunc(stripANSI(view), isBrailleRune) {
 			t.Fatalf("%d: the test needs the scene on:\n%s", width, stripANSI(view))

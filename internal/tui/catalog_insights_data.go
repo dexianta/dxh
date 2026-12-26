@@ -23,6 +23,7 @@ type catalogInsightSource struct {
 	reply      string
 	score      int
 	historical bool
+	icon       string      // the session's state, already styled, drawn in front
 	turns      []briefTurn // the brief's recent turns, oldest first
 	followUp   string      // a Dropped item's follow-up for its session (f)
 }

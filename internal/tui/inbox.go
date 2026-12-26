@@ -7,7 +7,7 @@ import (
 )
 
 // attention is the single source of truth for how loudly a Catalog / sessions-box row asks
-// for the user. Higher values win when several apply (an unread ✗ error shows ✗, not ●).
+// for the user. Higher values win when several apply (an unread error shows as an error).
 //
 //	error > approval > stopped > question > unread > pinned
 type attention int
@@ -15,11 +15,11 @@ type attention int
 const (
 	attnNone     attention = iota
 	attnPinned             // 📌 marker only — a pin never makes a session "your turn"
-	attnUnread             // ● finished since you last looked
-	attnQuestion           // ? the agent's last reply asks you something
-	attnStopped            // ⏸ a quit/crash stopped its work; /reload picks it back up
-	attnApproval           // ▲ blocked on a permission / input request
-	attnError              // ✗ the turn failed and you haven't looked yet
+	attnUnread             // finished since you last looked
+	attnQuestion           // the agent's last reply asks you something
+	attnStopped            // a quit/crash stopped its work; /reload picks it back up
+	attnApproval           // blocked on a permission / input request
+	attnError              // the turn failed and you haven't looked yet
 )
 
 // blocked reports whether the agent is stuck until the user acts (the YOUR TURN group).
@@ -45,23 +45,26 @@ func entryAttention(e catalogEntry) attention {
 	return attnNone
 }
 
-// attentionGlyph returns the glyph and its (distinct, not amber-only) style.
-func attentionGlyph(a attention) (string, lipgloss.Style) {
+// attentionIcon draws a row's attention with the chosen spinner's icons, on a background (nil:
+// none).
+func attentionIcon(a attention, bg lipgloss.TerminalColor) string {
 	switch a {
 	case attnError:
-		return "✗", styleErrBadge
-	case attnApproval:
-		return "▲", styleWarnBadge
+		return stateIcon(spinError, bg)
+	case attnApproval, attnQuestion:
+		return stateIcon(spinBlocked, bg)
 	case attnStopped:
-		return "⏸", styleWarnBadge
-	case attnQuestion:
-		return "?", styleAskBadge
+		return stateIconIn(spinPaused, styleWarnBadge, bg)
 	case attnUnread:
-		return "●", styleUnreadBadge
+		return stateIcon(spinUnread, bg)
 	case attnPinned:
-		return "📌", stylePinBadge
+		st := stylePinBadge
+		if bg != nil {
+			st = st.Background(bg)
+		}
+		return st.Render("📌")
 	}
-	return "○", styleIdleBadge
+	return stateIcon(spinIdle, bg)
 }
 
 // yourTurnRank prioritizes approvals, failures and questions for the brief.

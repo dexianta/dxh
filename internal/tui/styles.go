@@ -231,51 +231,24 @@ func harnessPillStyle(h core.Harness) lipgloss.Style {
 	return lipgloss.NewStyle().Bold(true).Foreground(harnessColor(h)).Background(colorPillBg).Padding(0, 1)
 }
 
-// brailleSpinStyle colors the 2x4 braille dot-matrix frames with a smooth
-// 4-color cycle from the active theme palette (accent -> cyan -> violet -> green).
-func brailleSpinStyle(spin string) lipgloss.Style {
-	for i, f := range spinnerFrames {
-		if f == spin {
-			switch (i / 2) % 4 {
-			case 0:
-				return lipgloss.NewStyle().Foreground(colorAccent)
-			case 1:
-				return lipgloss.NewStyle().Foreground(colorAgy)
-			case 2:
-				return lipgloss.NewStyle().Foreground(colorCmd)
-			default:
-				return lipgloss.NewStyle().Foreground(colorGreen)
-			}
-		}
-	}
-	return styleRunBadge
+func stateGlyph(s core.TaskState, spinnerChar, key string) string {
+	return stateGlyphBg(s, spinnerChar, key, false)
 }
 
-func stateGlyph(s core.TaskState, spinnerChar string) string {
-	return stateGlyphBg(s, spinnerChar, false)
-}
-
-func stateGlyphBg(s core.TaskState, spinnerChar string, selected bool) string {
-	apply := func(st lipgloss.Style) lipgloss.Style {
-		if selected {
-			return st.Background(colorSelectBg)
-		}
-		return st
-	}
+// stateGlyphBg is a session's state with the chosen spinner's icons; work under way is the
+// spinner itself.
+func stateGlyphBg(s core.TaskState, spinnerChar, key string, selected bool) string {
+	bg := spinnerSelectBg(selected)
 	switch s {
 	case core.StateNeedsInput:
-		return apply(styleWarnBadge).Render("▲")
+		return stateIcon(spinBlocked, bg)
 	case core.StateRunning:
 		if spinnerChar == "" {
 			spinnerChar = spinnerFrames[0]
 		}
-		return apply(brailleSpinStyle(spinnerChar)).Render(spinnerChar)
+		return renderSpinnerOn(spinnerChar, key, bg)
 	case core.StateError:
-		return apply(styleErrBadge).Render("✗")
-	default:
-		if selected {
-			return apply(styleMuted).Render("○")
-		}
-		return styleIdleBadge.Render("○")
+		return stateIcon(spinError, bg)
 	}
+	return stateIcon(spinIdle, bg)
 }

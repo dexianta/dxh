@@ -625,7 +625,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 	}
 
 	now := m.currentNow()
-	spin := spinnerFrames[m.spinnerIdx]
+	spin := m.spinTick()
 	maxPanelLines := min(18, max(8, m.height/2))
 	if m.inlinePanelMaxRows > 0 && maxPanelLines > m.inlinePanelMaxRows {
 		maxPanelLines = max(4, m.inlinePanelMaxRows)
@@ -655,12 +655,12 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		}
 	}
 	headStyle := styleRunBadge
-	headIcon := spin
+	headIcon := renderSpinner(spin, "background")
 	if allNeedsInput {
 		headStyle = styleWarnBadge
-		headIcon = "▲"
+		headIcon = stateIcon(spinBlocked, nil)
 	}
-	leftHead := "  " + headStyle.Render(truncateDisplay(headIcon+" "+titleText, max(8, width-4)))
+	leftHead := "  " + headIcon + " " + headStyle.Render(truncateDisplay(titleText, max(8, width-3-lipgloss.Width(headIcon))))
 	selIsChild := items[m.dockCursor].Kind == dockItemChildTask
 	var hint string
 	switch {
@@ -714,7 +714,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		var glyph, primary, meta, badgeStr string
 		switch it.Kind {
 		case dockItemBgTask:
-			glyph = bg(styleRunBadge).Render("◷")
+			glyph = bg(styleRunBadge).Render("◷ ")
 			if it.BgTask.Summary != "" {
 				primary = it.BgTask.Summary + " · " + strings.Join(strings.Fields(it.BgTask.Command), " ")
 			} else {
@@ -725,7 +725,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 			}
 		case dockItemChildTask:
 			ch := it.ChildTask
-			glyph = stateGlyphBg(ch.Task.State, spin, selected)
+			glyph = stateGlyphBg(ch.Task.State, spin, ch.Task.ID, selected)
 			name := strings.Join(strings.Fields(ch.Task.Name), " ")
 			if name == "" {
 				name = ch.Task.ID
@@ -750,7 +750,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 				meta = string(ch.Task.State)
 			}
 		default:
-			glyph = bg(styleRunBadge).Render("◈")
+			glyph = bg(styleRunBadge).Render("◈ ")
 			primary = it.Subagent.Role
 			if primary == "" {
 				primary = it.Subagent.Type

@@ -987,8 +987,7 @@ func (m *Model) viewCatalogHostPicker() string {
 		out = append(out, panel...)
 	}
 	if m.hostPicker.busyMsg != "" {
-		spin := spinnerFrames[m.spinnerIdx]
-		out = append(out, "", clipANSIWidth("  "+styleRunBadge.Render(spin)+" "+styleMuted.Render(m.hostPicker.busyMsg), m.width))
+		out = append(out, "", clipANSIWidth("  "+renderSpinner(m.spinTick(), "hosts")+" "+styleMuted.Render(m.hostPicker.busyMsg), m.width))
 	} else if m.hostPicker.errMsg != "" {
 		out = append(out, "", clipANSIWidth("  "+styleError.Render("✗ "+m.hostPicker.errMsg), m.width))
 	} else if m.hostPicker.notice != "" {

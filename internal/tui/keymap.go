@@ -140,6 +140,7 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+O", Desc: "Open in the native CLI"},
 			{Keys: "Ctrl+R /history", Desc: "Reload this chat's native transcript"},
 			{Keys: "Alt+P", Desc: "Parked & Notes drawer"},
+			{Keys: "/spinner", Desc: "Choose the working spinner, or add your own"},
 			{Keys: "?", Desc: "This help (empty input) · /log for messages"},
 		}},
 		{"RIGHT PANEL", []keyBinding{

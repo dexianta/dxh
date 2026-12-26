@@ -318,12 +318,11 @@ func renderUsageWindowRow(label string, w *core.UsageWindow, fallbackMsg, localB
 
 func (m *Model) renderInlineUsagePanel(width int) []string {
 	now := time.Now()
-	spin := spinnerFrames[m.spinnerIdx]
 	usageMap := m.usageSnapshotMap()
 
 	statusNote := ""
 	if m.usageLoading {
-		statusNote = "  " + styleRunBadge.Render(spin+" refreshing…")
+		statusNote = "  " + renderSpinner(m.spinTick(), "usage") + styleRunBadge.Render(" refreshing…")
 	} else if !m.lastUsageRefresh.IsZero() {
 		age := relativeAge(m.lastUsageRefresh)
 		if age == "" || age == "now" {

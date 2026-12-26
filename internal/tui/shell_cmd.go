@@ -360,6 +360,7 @@ func renderShellCard(st *shellState, width, maxBodyLines int, spin string) []str
 	headW := max(10, width-2)
 	bodyW := max(8, width-4)
 	maxBodyLines = max(1, maxBodyLines)
+	glyph := renderSpinner(spin, "shell")
 
 	var body []string
 	view := shellTermView{CursorRow: -1}
@@ -376,7 +377,7 @@ func renderShellCard(st *shellState, width, maxBodyLines int, spin string) []str
 	}
 	switch {
 	case empty && st.Running && view.CursorRow < 0:
-		body = []string{styleDim.Render(spin + " running in " + shortShellDir(st.Cwd) + "…")}
+		body = []string{glyph + styleDim.Render(" running in "+shortShellDir(st.Cwd)+"…")}
 	case empty && !st.Running && st.Err != "" && st.ExitCode != 130:
 		body = nil
 		for _, ln := range wrapPlain("✗ "+st.Err, bodyW) {
@@ -404,15 +405,15 @@ func renderShellCard(st *shellState, width, maxBodyLines int, spin string) []str
 	switch {
 	case st.Running && st.Focused:
 		hints = []string{
-			joinHint(styleRunBadge.Render(spin)+styleDim.Render(" Ctrl+C stop · Esc back to chat"), scroll),
-			styleRunBadge.Render(spin) + styleDim.Render(" Ctrl+C stop · Esc back to chat"),
-			styleRunBadge.Render(spin) + styleDim.Render(" Esc chat"),
+			joinHint(glyph+styleDim.Render(" Ctrl+C stop · Esc back to chat"), scroll),
+			glyph + styleDim.Render(" Ctrl+C stop · Esc back to chat"),
+			glyph + styleDim.Render(" Esc chat"),
 		}
 	case st.Running:
 		hints = []string{
-			joinHint(styleRunBadge.Render(spin+" running")+styleDim.Render(" · ! ⏎ to type · Esc stop"), scroll),
-			styleRunBadge.Render(spin+" running") + styleDim.Render(" · ! ⏎ to type · Esc stop"),
-			styleRunBadge.Render(spin) + styleDim.Render(" Esc stop"),
+			joinHint(glyph+styleRunBadge.Render(" running")+styleDim.Render(" · ! ⏎ to type · Esc stop"), scroll),
+			glyph + styleRunBadge.Render(" running") + styleDim.Render(" · ! ⏎ to type · Esc stop"),
+			glyph + styleDim.Render(" Esc stop"),
 		}
 	default:
 		var code string

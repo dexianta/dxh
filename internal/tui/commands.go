@@ -26,6 +26,8 @@ type slashCommand struct {
 // the session. Both menus use the same definitions, options and handlers.
 var windowCommands = map[string]func(*Model, string){
 	"pixel":    (*Model).setPixelCommand,
+	"spinner":  (*Model).setSpinnerCommand,
+	"icon":     (*Model).setSpinnerCommand,
 	"sidebar":  func(m *Model, _ string) { m.toggleHQSide() },
 	"expand":   func(m *Model, _ string) { m.expandTools = !m.expandTools },
 	"thinking": func(m *Model, _ string) { m.showThinking = !m.showThinking },
@@ -208,6 +210,8 @@ var slashCommands = []slashCommand{
 			{Value: "emerald", Desc: "Fresh mint, electric jade & crisp aqua"},
 		},
 	},
+	spinnerSlashCommand("spinner"),
+	spinnerSlashCommand("icon"),
 	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline", Details: "Browse modified & untracked files in this repo and view unified diffs inline."},
 	{
 		Name: "clear", Args: "[--fresh]", Desc: "Hide completed work in this window",
@@ -443,6 +447,9 @@ func slashArgDropdownStateIn(input string, cmds []slashCommand) (active bool, cm
 	}
 	if !found {
 		return false, slashCommand{}, "", nil
+	}
+	if name == "spinner" || name == "icon" {
+		cmd.Options = spinnerArgOptions() // the packs can change while dxh runs
 	}
 	rest := input[spIdx+1:]
 	// Show selectable options only while editing the first argument token (no second space).

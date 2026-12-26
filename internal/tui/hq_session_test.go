@@ -179,7 +179,7 @@ func TestHQWorkerSelectionSurvivesReorder(t *testing.T) {
 		t.Fatal("Esc from worker should open the HQ")
 	}
 	m.width = 40
-	if frame := stripANSI(m.View()); !strings.Contains(frame, "▲") {
+	if frame := stripANSI(m.View()); !strings.Contains(frame, "⣠⣄") {
 		t.Fatalf("missing blocker on narrow screen:\n%s", frame)
 	}
 	m.width = 128

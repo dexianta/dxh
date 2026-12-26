@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -45,6 +46,7 @@ const (
 	modeDiff
 	modeSkills
 	modeTheme
+	modeSpinner
 	modeDockInspect
 	modeRemote
 	modeRemoteServer
@@ -626,6 +628,11 @@ type Model struct {
 	themeCursor int
 	themePrevID string
 
+	// Inline spinner gallery (/spinner)
+	spinnerCursor   int
+	spinnerPrev     spinnerStyle // what to go back to on Esc; zero while the gallery is closed
+	spinnerProblems []string     // packs the last scan skipped, and why
+
 	// Standalone folder-scoped mode (`dxh .` / `dxh --dir [path]`)
 	scopeDir string
 
@@ -785,6 +792,7 @@ func NewModel(mgr backend.Backend) *Model {
 	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
 	m.pixelTriviaOff = mgr.Setting(pixelTriviaSettingKey) == "off"
+	m.loadSpinners()
 	m.loadTopics()
 	m.grandfatherPlainHTTPRelay()
 	m.applyReloadEnv()
@@ -993,6 +1001,7 @@ func (m *Model) taskPermissions(t core.Task) core.ProviderPermissions {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	m.endSpinnerPreview()
 	m.reportOpenSession()
 	if t, ok := msg.(tickMsg); ok {
 		// Alongside whatever the tick does: start drawing the scene smoothly if it's showing.
@@ -1054,7 +1063,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tickMsg:
 			m.now = time.Time(msg)
-			m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+			m.stepSpinner()
 			return m, tickCmd()
 		case tea.KeyMsg:
 			if msg.String() == "ctrl+c" {
@@ -1095,7 +1104,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.now = time.Time(msg)
-		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+		m.stepSpinner()
 		if !m.pixelFrameOn {
 			m.stepPixelMotion() // otherwise the frame loop moves the scene
 		}
@@ -2356,6 +2365,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSkills(msg)
 		case modeTheme:
 			return m.updateTheme(msg)
+		case modeSpinner:
+			return m.updateSpinner(msg)
 		case modeDockInspect:
 			return m.updateDockInspect(msg)
 		case modeRemote:
@@ -2991,7 +3002,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	}
 	if len(yourTurn) > 0 {
 		groups = append(groups, catalogGroup{
-			Label:   "▲ NEEDS YOU",
+			Label:   "NEEDS YOU",
 			Kind:    "your_turn",
 			Pinned:  true,
 			Entries: yourTurn,
@@ -2999,7 +3010,7 @@ func (m *Model) buildCatalogFrom(all []catalogEntry) ([]folderTab, []catalogGrou
 	}
 	if len(unread) > 0 {
 		groups = append(groups, catalogGroup{
-			Label:   "● UNREAD",
+			Label:   "UNREAD",
 			Kind:    "unread",
 			Pinned:  true,
 			Entries: unread,
@@ -6694,7 +6705,7 @@ func (m *Model) viewCatalog() string {
 		return m.viewCatalogHostPicker()
 	}
 	m.briefDrawn, m.briefRoom = false, false // until this frame has room for the brief pane, and draws it
-	spin := spinnerFrames[m.spinnerIdx]
+	spin := m.spinTick()
 	groupMode := catalogGroupOrder[m.catalogGroupIdx%len(catalogGroupOrder)]
 	tabs, groups, flat := m.buildCatalog()
 
@@ -6728,21 +6739,21 @@ func (m *Model) viewCatalog() string {
 	var rightParts []headerPart
 	if yourTurnCount > 0 {
 		rightParts = append(rightParts, headerPart{
-			full:  styleWarnBadge.Render(fmt.Sprintf("▲ %d %s", yourTurnCount, needsYouWord(yourTurnCount))),
-			short: styleWarnBadge.Render(fmt.Sprintf("▲%d", yourTurnCount)),
+			full:  stateIcon(spinBlocked, nil) + styleWarnBadge.Render(fmt.Sprintf(" %d %s", yourTurnCount, needsYouWord(yourTurnCount))),
+			short: stateIcon(spinBlocked, nil) + styleWarnBadge.Render(strconv.Itoa(yourTurnCount)),
 			keep:  true,
 		})
 	}
 	if unreadCount > 0 {
 		rightParts = append(rightParts, headerPart{
-			full:  styleUnreadBadge.Render(fmt.Sprintf("● %d unread", unreadCount)),
-			short: styleUnreadBadge.Render(fmt.Sprintf("•%d", unreadCount)),
+			full:  stateIcon(spinUnread, nil) + styleUnreadBadge.Render(fmt.Sprintf(" %d unread", unreadCount)),
+			short: stateIcon(spinUnread, nil) + styleUnreadBadge.Render(strconv.Itoa(unreadCount)),
 		})
 	}
 	if workingCount > 0 {
 		rightParts = append(rightParts, headerPart{
-			full:  styleRunBadge.Render(fmt.Sprintf("%s %d working", spin, workingCount)),
-			short: styleRunBadge.Render(fmt.Sprintf("%s%d", spin, workingCount)),
+			full:  renderSpinner(spin, "working") + styleRunBadge.Render(fmt.Sprintf(" %d working", workingCount)),
+			short: renderSpinner(spin, "working") + styleRunBadge.Render(strconv.Itoa(workingCount)),
 		})
 	}
 	if rb := m.remoteHeaderBadge(); rb != "" {
@@ -6758,7 +6769,7 @@ func (m *Model) viewCatalog() string {
 		})
 	}
 	if m.catalogLoading && !m.browsingPeerHost() {
-		rightParts = append(rightParts, headerPart{full: styleRunBadge.Render(spin + " scanning…"), short: styleRunBadge.Render(spin)})
+		rightParts = append(rightParts, headerPart{full: renderSpinner(spin, "scan") + styleRunBadge.Render(" scanning…"), short: renderSpinner(spin, "scan")})
 	} else {
 		meta := fmt.Sprintf("by:%s · %d", groupMode, len(flat))
 		short := fmt.Sprintf("%d", len(flat))
@@ -6769,9 +6780,9 @@ func (m *Model) viewCatalog() string {
 	if len(m.catalogHosts) > 0 {
 		status := ""
 		if m.catalogHostsLoading {
-			status = " " + spin
+			status = " " + renderSpinner(spin, "hosts")
 		}
-		leftHead = " " + styleBold.Render("Catalog › "+m.catalogHostLabel()) + styleMuted.Render(status+"  Esc Hosts")
+		leftHead = " " + styleBold.Render("Catalog › "+m.catalogHostLabel()) + status + styleMuted.Render("  Esc Hosts")
 	}
 	if lipgloss.Width(leftHead) > m.width-8 {
 		leftHead = clipANSIWidth(leftHead, max(1, m.width-8))
@@ -6906,7 +6917,7 @@ func (m *Model) viewCatalog() string {
 
 	switch {
 	case m.catalogImporting:
-		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Attaching session & loading recent history…")))
+		leftBody = append(leftBody, "", fmt.Sprintf("  %s %s", renderSpinner(spin, "attach"), styleMuted.Render("Attaching session & loading recent history…")))
 	case len(flat) == 0 && m.browsingPeerHost() && len(m.catalogQuery) == 0:
 		label := "No sessions on " + m.catalogHostLabel()
 		h := m.catalogHosts[m.catalogHostFilter]
@@ -6957,11 +6968,11 @@ func (m *Model) viewCatalog() string {
 			var head string
 			switch g.Kind {
 			case "your_turn":
-				head = fmt.Sprintf("  %s %s", styleWarnBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+				head = fmt.Sprintf("  %s %s %s", stateIcon(spinBlocked, nil), styleWarnBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "unread":
-				head = fmt.Sprintf("  %s %s", styleUnreadBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+				head = fmt.Sprintf("  %s %s %s", stateIcon(spinUnread, nil), styleUnreadBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "working":
-				head = fmt.Sprintf("  %s %s", styleRunBadge.Render(spin+" "+g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
+				head = fmt.Sprintf("  %s %s %s", renderSpinner(spin, "working"), styleRunBadge.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "parked", "notes":
 				head = fmt.Sprintf("  %s %s", styleSectionHead.Render(g.Label), styleDim.Render(fmt.Sprintf("(%d)", len(g.Entries))))
 			case "provider":
@@ -7088,7 +7099,7 @@ func (m *Model) renderScanBanner(spin string, maxW int) string {
 	// Smooth bouncing progress bar (width 8) driven by spinnerIdx.
 	const barLen = 8
 	cycle := (barLen - 1) * 2
-	pos := m.spinnerIdx % cycle
+	pos := (m.spinnerIdx + spinnerLap*len(spinnerFrames)) % cycle
 	if pos >= barLen {
 		pos = cycle - pos
 	}
@@ -7107,7 +7118,7 @@ func (m *Model) renderScanBanner(spin string, maxW int) string {
 		case !m.harnessInstalled(h) && len(m.provSessions[h]) == 0:
 			provs = append(provs, styleDim.Render("· "+string(h)+" not installed"))
 		case m.loadingProvs[h]:
-			provs = append(provs, styleRunBadge.Render(spin)+" "+styleMuted.Render(string(h)))
+			provs = append(provs, renderSpinner(spin, string(h))+" "+styleMuted.Render(string(h)))
 		case m.discoverRes.Errors[h] != "":
 			provs = append(provs, styleDim.Render("· "+string(h)))
 		default:
@@ -7116,13 +7127,13 @@ func (m *Model) renderScanBanner(spin string, maxW int) string {
 	}
 
 	line := fmt.Sprintf("  %s %s   %s   %s",
-		styleRunBadge.Render(spin),
+		renderSpinner(spin, "scan"),
 		styleMuted.Render("Scanning"),
 		bar.String(),
 		strings.Join(provs, "  "),
 	)
 	if lipgloss.Width(line) > maxW {
-		return fmt.Sprintf("  %s %s  %s", styleRunBadge.Render(spin), styleMuted.Render("Scanning"), bar.String())
+		return fmt.Sprintf("  %s %s  %s", renderSpinner(spin, "scan"), styleMuted.Render("Scanning"), bar.String())
 	}
 	return line
 }
@@ -7165,44 +7176,38 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 		if e.SubagentsMore != 0 {
 			hint = " (Enter)"
 		}
-		maxLbl := max(10, rowWidth-lipgloss.Width(hint)-8)
-		row := sp(1) + bar + sp(1) + bg(styleRunBadge).Render(arrow) + sp(1) + bg(lblStyle).Render(truncateDisplay(e.Title, maxLbl)) + bg(styleDim).Render(hint)
+		maxLbl := max(10, rowWidth-lipgloss.Width(hint)-9)
+		row := sp(1) + bar + sp(2) + bg(styleRunBadge).Render(arrow) + sp(1) + bg(lblStyle).Render(truncateDisplay(e.Title, maxLbl)) + bg(styleDim).Render(hint)
 		if rem := rowWidth - lipgloss.Width(row); rem > 0 {
 			row += sp(rem)
 		}
 		return []string{row}
 	}
 
-	// Inbox glyph (see inbox.go): ❖ parked, ✗ error > ▲ approval > ? question > spinner working >
-	// ● unread > ★ pinned > ○ idle. A pinned row whose glyph shows something louder keeps a ★
+	// Inbox icon (see inbox.go), two columns: ❖ parked, error > needs you > spinner working >
+	// unread > pinned > idle. A pinned row whose glyph shows something louder keeps a ★
 	// marker in front of its title.
 	var glyph string
 	attn := entryAttention(e)
 	pinMarker := false
 	switch {
 	case e.Parked != nil:
-		glyph = bg(styleRunBadge).Render(parkedItemGlyph(*e.Parked))
+		glyph = bg(styleRunBadge).Render(padRightDisplay(parkedItemGlyph(*e.Parked), pixelSpinWidth))
 	case attn > attnUnread:
-		g, st := attentionGlyph(attn)
-		glyph = bg(st).Render(g)
+		glyph = attentionIcon(attn, spinnerSelectBg(selected))
 		pinMarker = e.Pinned
 	case e.Working:
-		glyph = bg(styleRunBadge).Render(spin)
+		glyph = renderSpinnerOn(spin, e.SessionKey, spinnerSelectBg(selected))
 		pinMarker = e.Pinned
 	case e.Status == core.StateError:
 		// Seen failure: no longer blocking, but still marked (a pin shows as the ★ marker).
-		glyph = bg(styleErrBadge).Render("✗")
+		glyph = stateIcon(spinError, spinnerSelectBg(selected))
 		pinMarker = e.Pinned
 	case attn != attnNone:
-		g, st := attentionGlyph(attn)
-		glyph = bg(st).Render(g)
+		glyph = attentionIcon(attn, spinnerSelectBg(selected))
 		pinMarker = e.Pinned && attn != attnPinned
 	default:
-		if selected {
-			glyph = bg(styleMuted).Render("○")
-		} else {
-			glyph = styleIdleBadge.Render("○")
-		}
+		glyph = stateIcon(spinIdle, spinnerSelectBg(selected))
 	}
 
 	hLabel := harnessDisplayName(e.Harness)
@@ -7296,24 +7301,23 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	titleMax := 28
 	switch {
 	case rowWidth < 66:
-		titleMax = max(12, rowWidth-rightW-lipgloss.Width(hCell)-11)
+		titleMax = max(12, rowWidth-rightW-lipgloss.Width(hCell)-12)
 	case rowWidth < 90:
 		titleMax = 24
 	default:
 		// Wide rows: the title is the flexible column, so long titles are no longer cut at ~30
 		// cells while full paths sit beside them. Groups that show a last-prompt preview
 		// (RECENT, folder/provider) give the title less so the preview keeps ~24 cells.
-		flexible := rowWidth - rightW - lipgloss.Width(hCell) - 9
+		flexible := rowWidth - rightW - lipgloss.Width(hCell) - 10
 		pct := 45
 		if groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || groupKind == "subagents" {
 			pct = 60
 		}
 		titleMax = min(80, max(28, flexible*pct/100))
 	}
-	glyphExtra := max(0, lipgloss.Width(glyph)-1)
-	rawTitle := padRightDisplay(e.Title, max(1, titleMax-glyphExtra))
+	rawTitle := padRightDisplay(e.Title, titleMax)
 	if pinMarker {
-		rawTitle = padRightDisplay(e.Title, max(1, titleMax-glyphExtra-3))
+		rawTitle = padRightDisplay(e.Title, max(1, titleMax-3))
 	}
 	titleStyled := bg(styleText).Render(rawTitle)
 	if selected {
@@ -7404,9 +7408,9 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 					subStyle = styleRunBadge
 				}
 			}
-			maxSub := max(12, rowWidth-8)
+			maxSub := max(12, rowWidth-9)
 			subText := catalogInsightLine(sub, maxSub)
-			row2 := sp(1) + bar + sp(3) + bg(subStyle).Render(subText)
+			row2 := sp(1) + bar + sp(4) + bg(subStyle).Render(subText)
 			if rem := rowWidth - lipgloss.Width(row2); rem > 0 {
 				row2 += sp(rem)
 			}
@@ -7580,7 +7584,7 @@ func (m *Model) viewChat() string {
 }
 
 func (m *Model) renderChat(snap manager.TaskSnapshot) string {
-	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+	spin := m.spinTick()
 	return strings.Join(m.renderChatMainPane(snap, m.width, spin), "\n")
 }
 
@@ -7873,7 +7877,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	var sideOpens []sideOpenTarget
 	var tlHash uint64
 	if m.historyLoading && snap.TimelineLen == 0 && len(snap.Timeline) == 0 {
-		proseLines = []string{"", fmt.Sprintf("  %s %s", styleRunBadge.Render(spin), styleMuted.Render("Loading conversation history…"))}
+		proseLines = []string{"", fmt.Sprintf("  %s %s", renderSpinner(spin, "history"), styleMuted.Render("Loading conversation history…"))}
 	} else {
 		proseLines = m.renderTimelineCached(snap, paneWidth, spin, m.currentNow())
 		turnSpans = m.tlCache.spans
@@ -8175,6 +8179,8 @@ func (m *Model) renderActiveInlinePanel(width int) []string {
 		return m.renderInlineSkillsPanel(width)
 	case modeTheme:
 		return m.renderInlineThemePanel(width)
+	case modeSpinner:
+		return m.renderInlineSpinnerPanel(width)
 	case modeDockInspect:
 		return m.renderInlineDockPanel(width)
 	case modeRemote:
@@ -8746,10 +8752,10 @@ func (m *Model) renderHeader(width int) string {
 		}
 	}
 	if needs > 0 {
-		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲ %d waiting", needs)))
+		badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(fmt.Sprintf(" %d waiting", needs)))
 	}
 	if running > 0 {
-		badges = append(badges, styleRunBadge.Render(fmt.Sprintf("● %d running", running)))
+		badges = append(badges, renderSpinner(m.spinTick(), "running")+styleRunBadge.Render(fmt.Sprintf(" %d running", running)))
 	}
 	if width >= 84 && !remote && !inWorker {
 		back = fmt.Sprintf("%d active · %s", total, back)
@@ -9268,7 +9274,7 @@ func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
 func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin string) string {
 	remote := m.onRemoteHost()
 	runningChildren, _, _ := countActiveChildTasks(m.chatChildTasks(snap.Task.ID))
-	glyph := " " + stateGlyph(snap.Task.State, spin)
+	glyph := stateGlyph(snap.Task.State, spin, snap.Task.ID)
 	if snap.Task.State == core.StateRunning || (snap.Task.State == core.StateIdle && (countRunningSubagents(snap.Subagents) > 0 || runningChildren > 0 || len(snap.BgTasks) > 0)) {
 		glyph = renderSpinner(spin, snap.Task.ID)
 	}

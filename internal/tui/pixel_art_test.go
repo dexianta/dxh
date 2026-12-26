@@ -57,6 +57,7 @@ func newPixelTestModel(t *testing.T) (*Model, core.Task) {
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 	m.now = now
+	useSpinner(t, "pulse") // so that the only braille on screen is the scene's
 	return m, task
 }
 

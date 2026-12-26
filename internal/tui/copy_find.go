@@ -257,8 +257,7 @@ func (m *Model) openFindDrawer(initialQuery string) {
 // in the current chat timeline whose plain text contains query (case-insensitive).
 func (m *Model) findMatchingLineIndices(snap manager.TaskSnapshot, query string) (proseLines []string, matches []int) {
 	q := strings.ToLower(strings.TrimSpace(query))
-	spin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-	proseLines = renderTimeline(snap, m.chatPaneWidth(), m.showThinking, m.expandTools, spin)
+	proseLines = renderTimeline(snap, m.chatPaneWidth(), m.showThinking, m.expandTools, m.spinTick())
 	if q == "" {
 		return proseLines, nil
 	}

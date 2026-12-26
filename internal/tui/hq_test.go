@@ -391,7 +391,7 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 		view := m.View()
 		assertLayoutFits(t, "Collapsed sub-agents badge", view, sz[0], sz[1])
 		divider := strings.Split(stripANSI(view), "\n")[1]
-		for _, want := range []string{"◈ 4 sub-agents", "▲2", "· →"} {
+		for _, want := range []string{"◈ 4 sub-agents", "⣠⣄2", "· →"} {
 			if !strings.Contains(divider, want) {
 				t.Fatalf("%v: badge missing %q in %s", sz, want, divider)
 			}
@@ -540,6 +540,7 @@ func TestHQFullWidthFloatingBoxLayout(t *testing.T) {
 
 func TestHQPixelSceneExtendsBelowFloatingBox(t *testing.T) {
 	f := newHQTestFixture(t)
+	useSpinner(t, "pulse") // so that the only braille on screen is the scene's
 	m := f.m
 	m.Update(tea.WindowSizeMsg{Width: 180, Height: 42})
 	m.tipsOff = false
@@ -644,7 +645,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			view := m.View()
 			assertLayoutFits(t, "HQ topic pane", view, sz[0], sz[1])
 			plain := stripANSI(view)
-			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "▲1", "test-runner", "deploy-rele"} {
+			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "⣠⣄1", "test-runner", "deploy-rele"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q:\n%s", want, plain)
 				}

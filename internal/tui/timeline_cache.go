@@ -40,6 +40,7 @@ type timelineCacheKey struct {
 	runningSubs   int
 	ctxPct        int
 	spinnerChar   string
+	spinnerStyle  string
 	minuteBucket  int64
 	elapsedBucket int64
 	findActive      bool
@@ -276,9 +277,9 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		hasRunningTool = timelineRangeHasRunningTool(snap.Timeline)
 	}
 
-	effSpin := ""
+	effSpin, spinStyle := "", ""
 	if timelineNeedsSpinnerMeta(snap, hasRunningTool) {
-		effSpin = spin
+		effSpin, spinStyle = spin, spinnerCacheKey()
 	}
 
 	key := timelineCacheKey{
@@ -296,6 +297,7 @@ func (m *Model) renderTimelineCached(snap manager.TaskSnapshot, paneWidth int, s
 		runningSubs:     runningSubs,
 		ctxPct:          ctxPct,
 		spinnerChar:     effSpin,
+		spinnerStyle:    spinStyle,
 		minuteBucket:    minuteBucket,
 		elapsedBucket:   elapsedBucket,
 		findActive:      findActive,

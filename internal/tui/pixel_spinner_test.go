@@ -22,9 +22,9 @@ func useTrueColor(t *testing.T) {
 	})
 }
 
-// The spinner is two half-block cells, each with its own foreground and background, and every
+// The spinner is two dense braille cells in distinct vivid foreground colors, and every
 // tick of the cycle looks different.
-func TestPixelSpinnerIsTwoColouredHalfBlocks(t *testing.T) {
+func TestPixelSpinnerIsTwoColouredBrailleCells(t *testing.T) {
 	useTrueColor(t)
 	seen := make(map[string]bool)
 	for _, spin := range spinnerFrames {
@@ -32,8 +32,9 @@ func TestPixelSpinnerIsTwoColouredHalfBlocks(t *testing.T) {
 		if w := lipgloss.Width(got); w != pixelSpinWidth {
 			t.Fatalf("frame %q is %d columns wide, want %d", got, w, pixelSpinWidth)
 		}
-		if stripANSI(got) != "▀▀" || strings.Count(got, "38;2;") != 2 || strings.Count(got, "48;2;") != 2 {
-			t.Fatalf("each cell needs a foreground and a background of its own: %q", got)
+		plain := stripANSI(got)
+		if len([]rune(plain)) != 2 || strings.Count(got, "38;2;") != 2 {
+			t.Fatalf("each cell needs a vivid foreground of its own: %q", got)
 		}
 		seen[got] = true
 	}
@@ -42,28 +43,19 @@ func TestPixelSpinnerIsTwoColouredHalfBlocks(t *testing.T) {
 	}
 }
 
-// Clockwise: the head visits TL, TR, BR, BL, with the trail where it was a tick ago, the ember
-// where it was two ago, and the pixel ahead of it off.
-func TestPixelSpinnerHeadRunsClockwiseWithATrail(t *testing.T) {
-	order := []int{pixelTL, pixelTR, pixelBR, pixelBL}
-	heads := make(map[lipgloss.AdaptiveColor]bool)
+// Left and right cells always carry different theme colors and sweep across all four vivid colors.
+func TestPixelSpinnerDualColorWave(t *testing.T) {
+	seenLeft := make(map[lipgloss.AdaptiveColor]bool)
 	for tick := range len(spinnerFrames) {
-		px := pixelSpinColors(tick, pixelSpinPhase{})
-		head := px[order[tick%4]]
-		heads[head] = true
-		if trail := px[order[(tick+3)%4]]; trail != mixColor(head, colorPillBg, 0.42) {
-			t.Errorf("tick %d: trail is %v", tick, trail)
+		left, right := spinWheelColors(tick, pixelSpinPhase{})
+		if left == right {
+			t.Errorf("tick %d: left and right colors should differ: %v", tick, left)
 		}
-		if ember := px[order[(tick+2)%4]]; ember != mixColor(head, colorPillBg, 0.76) {
-			t.Errorf("tick %d: ember is %v", tick, ember)
-		}
-		if off := px[order[(tick+1)%4]]; off != colorPillBg {
-			t.Errorf("tick %d: the pixel ahead of the head is lit: %v", tick, off)
-		}
+		seenLeft[left] = true
 	}
 	for _, vivid := range []lipgloss.AdaptiveColor{colorAccent, colorCmd, colorGreen, colorAmber} {
-		if !heads[vivid] {
-			t.Errorf("the head never takes the theme's %v", vivid)
+		if !seenLeft[vivid] {
+			t.Errorf("the wave never hits the theme's %v", vivid)
 		}
 	}
 }
@@ -79,23 +71,23 @@ func TestPixelSpinnerPhasesDifferAcrossItems(t *testing.T) {
 		phases[phase]++
 		positions[phase.position]++
 	}
-	if len(phases) < 16 || len(positions) != 4 {
-		t.Fatalf("64 similar IDs give %d phases over %d corners", len(phases), len(positions))
+	if len(phases) < 16 || len(positions) < 4 {
+		t.Fatalf("64 similar IDs give %d phases over %d positions", len(phases), len(positions))
 	}
 }
 
-// Without colours only the shape can show movement; other text is drawn as given.
+// Without colours the wave still moves across shapes; other text is drawn as given.
 func TestSpinnerWithoutColoursAndWithPlainText(t *testing.T) {
 	seen := make(map[string]bool)
-	for _, spin := range spinnerFrames[:4] {
+	for _, spin := range spinnerFrames {
 		got := renderSpinner(spin, "")
 		if lipgloss.Width(got) != pixelSpinWidth {
 			t.Fatalf("%q is not %d wide", got, pixelSpinWidth)
 		}
 		seen[got] = true
 	}
-	if len(seen) != 4 {
-		t.Fatalf("want four shapes, got %v", seen)
+	if len(seen) != len(spinnerFrames) {
+		t.Fatalf("want %d distinct shapes, got %v", len(spinnerFrames), seen)
 	}
 	for _, plain := range []string{"⟳", "*", ""} {
 		if got := stripANSI(renderSpinner(plain, "x")); got != plain {

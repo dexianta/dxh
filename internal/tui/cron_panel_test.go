@@ -138,14 +138,14 @@ func TestCronBoxAppearsWhenAJobIsAddedAndGoesWithIt(t *testing.T) {
 	f, w := newCronFixture(t)
 	wantNoBox(t, f.m)
 	job := addCronJob(t, f, w, "nightly", "Check the build")
-	wantText(t, plainView(f.m), "◷ Cron (1)", "● nightly")
+	wantText(t, plainView(f.m), "◷ Cron (1)", "⣿⣿ nightly")
 
 	// A change made by someone else shows after its update.
 	if _, err := f.mgr.CronSetEnabled(job.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	awaitCronList(t, f, w, "paused", func(jobs []core.CronJob) bool { return len(jobs) == 1 && !jobs[0].Enabled })
-	wantText(t, plainView(f.m), "◐ nightly", "paused")
+	wantText(t, plainView(f.m), "⡇⢸ nightly", "paused")
 
 	if err := f.mgr.CronDelete(job.ID); err != nil {
 		t.Fatal(err)
@@ -193,8 +193,8 @@ func TestCronTabRowsAtEverySize(t *testing.T) {
 		assertLayoutFits(t, fmt.Sprintf("cron-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
 		wantText(t, stripANSI(view), "Cron (5)")
 		if sz[0] >= 140 { // on a narrower screen the box is a badge until it has the focus
-			wantText(t, stripANSI(view), "● morning-digest", "◐ weekly", "paused", "running", "✗ migrate", "never run",
-				"● tidy", "ok just now", "failed just now", "Every 30m")
+			wantText(t, stripANSI(view), "⣿⣿ morning-digest", "⡇⢸ weekly", "paused", "running", "⡱⢎ migrate", "never run",
+				"⣿⣿ tidy", "ok just now", "failed just now", "Every 30m")
 		}
 		m.focusHQSide()
 		pressKey(m, "g")
@@ -414,12 +414,12 @@ func TestCronPauseAndEnable(t *testing.T) {
 	if got, _ := m.mgr.CronGet(job.ID); got.Enabled || !strings.Contains(m.toast, "Paused digest") {
 		t.Fatalf("enabled %v, toast %q", got.Enabled, m.toast)
 	}
-	wantText(t, plainView(m), "◐ digest", "paused", "␣ enable", "◷ CRON · paused")
+	wantText(t, plainView(m), "⡇⢸ digest", "paused", "␣ enable", "◷ CRON · paused")
 	pressKey(m, " ")
 	if got, _ := m.mgr.CronGet(job.ID); !got.Enabled || !strings.Contains(m.toast, "Enabled digest · next ") {
 		t.Fatalf("enabled %v, toast %q", got.Enabled, m.toast)
 	}
-	wantText(t, plainView(m), "● digest", "␣ pause")
+	wantText(t, plainView(m), "⣿⣿ digest", "␣ pause")
 }
 
 func TestCronDeleteAsksFirst(t *testing.T) {
@@ -578,8 +578,8 @@ func TestCronIsInAutocompleteAndHelp(t *testing.T) {
 	}
 }
 
-// The spinners of the box and the working bar are the chunky pixels, never braille.
-func TestCronRunningRowUsesThePixelSpinner(t *testing.T) {
+// A running job's row starts with the chosen spinner.
+func TestCronRunningRowUsesTheSpinner(t *testing.T) {
 	useTrueColor(t)
 	now := time.Now()
 	job := core.CronJob{ID: "cr_1", Name: "poller", Harness: core.HarnessClaude, Schedule: "every 30m", Enabled: true, LastRunStatus: core.CronRunRunning, LastRunAt: now}
@@ -587,8 +587,9 @@ func TestCronRunningRowUsesThePixelSpinner(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, spin := range spinnerFrames {
 		lines := m.renderCronRow(cronRow{key: cronKey(job.ID), job: job}, 40, spin, now)
-		if len(lines) != 2 || lipgloss.Width(lines[0]) != 40 || !strings.Contains(stripANSI(lines[0]), "▀▀ poller") {
-			t.Fatalf("row %q", lines)
+		want := stripANSI(renderSpinner(spin, job.ID)) + " poller"
+		if len(lines) != 2 || lipgloss.Width(lines[0]) != 40 || !strings.Contains(stripANSI(lines[0]), want) {
+			t.Fatalf("row %q (want %q)", lines, want)
 		}
 		seen[lines[0]] = true
 	}
@@ -597,8 +598,7 @@ func TestCronRunningRowUsesThePixelSpinner(t *testing.T) {
 	}
 }
 
-// Every frame of the box, the sub-agents and the working bar fits in colour too, and no braille
-// is left in the box.
+// Every frame of the box, the sub-agents, the tool rows and the working bar fits in colour too.
 func TestSpinnersFitInColour(t *testing.T) {
 	useTrueColor(t)
 	f := newHQTestFixture(t)
@@ -620,10 +620,16 @@ func TestSpinnersFitInColour(t *testing.T) {
 					assertLayoutFits(t, fmt.Sprintf("colour-%dx%d-%d", sz[0], sz[1], tab), view, sz[0], sz[1])
 					plain := stripANSI(view)
 					if tab != hqTabNotes || chat == f.runningID {
-						wantText(t, plain, "▀▀")
-					}
-					if chat == f.rootID { // a running tool's row keeps its small spinner
-						wantNoText(t, plain, spinnerFrames[m.spinnerIdx])
+						hasWave := false
+						for _, cell := range brailleWaveCells {
+							if strings.Contains(plain, cell) {
+								hasWave = true
+								break
+							}
+						}
+						if !hasWave {
+							t.Fatalf("expected dense 2-cell braille wave in %dx%d tab %d:\n%s", sz[0], sz[1], tab, plain)
+						}
 					}
 				}
 				m.spinnerIdx = 0
@@ -665,7 +671,7 @@ func TestSpinnerKeepsTitlesInPlace(t *testing.T) {
 		for _, selected := range []bool{false, true} {
 			still := renderHQSideRow(pair[0], 44, spinnerFrames[0], "", now, false, selected, false, 0)
 			spinning := renderHQSideRow(pair[1], 44, spinnerFrames[0], "", now, false, selected, false, 0)
-			if a, b := column(still), column(spinning); a != b || !strings.Contains(stripANSI(spinning[0]), "▀▀ title") {
+			if a, b := column(still), column(spinning); a != b || !strings.Contains(stripANSI(spinning[0]), " title") {
 				t.Errorf("%s: title moves from column %d to %d: %q", name, a, b, stripANSI(spinning[0]))
 			}
 		}

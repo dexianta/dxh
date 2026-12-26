@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -599,13 +600,17 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 		var parts []string
 		if t.YourTurn > 0 {
-			parts = append(parts, applyBg(styleWarnBadge).Render(fmt.Sprintf("▲%d", t.YourTurn)))
+			parts = append(parts, applyBg(styleWarnBadge).Render(stateShape(spinBlocked)+strconv.Itoa(t.YourTurn)))
 		}
 		if t.Unread > 0 {
-			parts = append(parts, applyBg(styleUnreadBadge).Render(fmt.Sprintf("•%d", t.Unread)))
+			parts = append(parts, applyBg(styleUnreadBadge).Render(stateShape(spinUnread)+strconv.Itoa(t.Unread)))
 		}
 		if t.Working > 0 {
-			parts = append(parts, applyBg(styleRunBadge).Render(fmt.Sprintf("%s%d", spin, t.Working)))
+			glyph := renderSpinner(spin, t.Cwd)
+			if bg != nil { // its own colours could vanish into the tab's
+				glyph = applyBg(styleRunBadge).Render(spinnerShape(spin, t.Cwd))
+			}
+			parts = append(parts, glyph+applyBg(styleRunBadge).Render(strconv.Itoa(t.Working)))
 		}
 		if len(parts) == 0 {
 			return ""
@@ -1014,7 +1019,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 	var statusBadge string
 	switch {
 	case e.Status == core.StateNeedsInput:
-		statusBadge = styleWarnBadge.Render("▲ Needs approval / input")
+		statusBadge = stateIcon(spinBlocked, nil) + styleWarnBadge.Render(" Needs approval / input")
 	case e.Working:
 		elSuffix := ""
 		if !e.RunningSince.IsZero() {
@@ -1025,22 +1030,22 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 			if peek.RunningSubagents == 1 {
 				noun = "subagent"
 			}
-			statusBadge = styleRunBadge.Render(fmt.Sprintf("%s %d %s active%s", spin, peek.RunningSubagents, noun, elSuffix))
+			statusBadge = renderSpinner(spin, e.SessionKey) + styleRunBadge.Render(fmt.Sprintf(" %d %s active%s", peek.RunningSubagents, noun, elSuffix))
 		} else {
-			statusBadge = styleRunBadge.Render(spin + " Working…" + elSuffix)
+			statusBadge = renderSpinner(spin, e.SessionKey) + styleRunBadge.Render(" Working…"+elSuffix)
 		}
 	case e.Failed:
-		statusBadge = withHint(styleErrBadge.Render("✗ Turn failed"), styleDim.Render("  (Space seen)"))
+		statusBadge = withHint(stateIcon(spinError, nil)+styleErrBadge.Render(" Turn failed"), styleDim.Render("  (Space seen)"))
 	case e.NeedsReply:
-		statusBadge = withHint(styleAskBadge.Render("? Waiting on your reply"), styleDim.Render("  (Space seen)"))
+		statusBadge = withHint(stateIcon(spinBlocked, nil)+styleWarnBadge.Render(" Waiting on your reply"), styleDim.Render("  (Space seen)"))
 	case e.Unread:
-		statusBadge = withHint(styleUnreadBadge.Render("● New activity"), styleDim.Render("  (Space mark seen)"))
+		statusBadge = withHint(stateIcon(spinUnread, nil)+styleUnreadBadge.Render(" New activity"), styleDim.Render("  (Space mark seen)"))
 	case e.Status == core.StateError:
-		statusBadge = styleErrBadge.Render("✗ Last turn failed")
+		statusBadge = stateIcon(spinError, nil) + styleErrBadge.Render(" Last turn failed")
 	case e.Pinned:
 		statusBadge = withHint(stylePinBadge.Render("📌 Pinned"), styleDim.Render("  (* unpin)"))
 	default:
-		statusBadge = styleDim.Render("○ Idle")
+		statusBadge = stateIcon(spinIdle, nil) + styleDim.Render(" Idle")
 	}
 	if pinnedButLouder := e.Pinned && (e.Status == core.StateNeedsInput || e.Working || e.Failed || e.NeedsReply || e.Unread || e.Status == core.StateError); pinnedButLouder {
 		if w := lipgloss.Width(statusBadge); w+3 <= innerW {
@@ -1095,7 +1100,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 		out = append(out, "  "+styleSectionHead.Render(fmt.Sprintf("SUBAGENTS (%d active)", len(runningSubs))))
 		maxSubs := min(len(runningSubs), 4)
 		for _, sa := range runningSubs[:maxSubs] {
-			row := "  " + styleRunBadge.Render(spin) + " " + styleText.Render(truncateDisplay(sa.Role, max(10, innerW/2)))
+			row := "  " + renderSpinner(spin, nativeDockKey(sa)) + " " + styleText.Render(truncateDisplay(sa.Role, max(10, innerW/2)))
 			if act := formatCompactActivity(sa.Activity); act != "" {
 				rem := width - lipgloss.Width(row) - 4
 				if rem >= 8 {
@@ -1127,7 +1132,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 
 	// 5. Last Exchange (fills remaining vertical space cleanly)
 	if m.peekPending[e.SessionKey] && peek.LastUser == "" && peek.LastAssistant == "" {
-		out = append(out, "  "+styleRunBadge.Render(spin)+" "+styleDim.Render("Loading preview…"))
+		out = append(out, "  "+renderSpinner(spin, e.SessionKey)+" "+styleDim.Render("Loading preview…"))
 	} else if peek.LastUser != "" || peek.LastAssistant != "" {
 		out = append(out, "  "+styleSectionHead.Render("LAST EXCHANGE"))
 		if peek.LastUser != "" {
@@ -1158,7 +1163,7 @@ func (m *Model) renderPeekPane(e *catalogEntry, width, height int, spin string) 
 				if act := formatCompactActivity(e.Activity); act != "" && act != "running" && act != "Idle" && act != "Ready" {
 					note = act
 				}
-				out = append(out, "  "+styleRunBadge.Render(spin)+" "+styleMuted.Render(truncateDisplay(note, max(12, innerW-3))))
+				out = append(out, "  "+renderSpinner(spin, e.SessionKey)+" "+styleMuted.Render(truncateDisplay(note, max(12, innerW-pixelSpinWidth-2))))
 			} else {
 				out = append(out, "  "+styleDim.Render("(No reply yet)"))
 			}

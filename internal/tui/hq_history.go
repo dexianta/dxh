@@ -386,23 +386,23 @@ func (m *Model) viewHQHistory() string {
 		start := max(0, h.cursor-rows+1)
 		for i, hit := range h.hits[start : start+rows] {
 			title, summary, at := hit.label()
-			icon, badge := "·", styleDim
+			icon := styleDim.Render("· ")
 			if hit.topic != nil {
-				icon, badge = hqTopicGlyph(hqTopicState(hit.topic.Status))
+				icon = stateIcon(hqTopicSpinState(hqTopicState(hit.topic.Status)), nil)
 			}
 			if hit.entry != nil {
-				icon, badge = "↳", styleDim
+				icon = styleDim.Render("↳ ")
 			}
 			bar, textStyle := "  ", styleText
 			if start+i == h.cursor {
 				bar, textStyle = stylePromptCaret.Render("▸")+" ", styleSelectName
 			}
-			row := bar + badge.Render(icon) + " "
+			row := bar + icon + " "
 			stamp := ""
 			if !at.IsZero() && width >= 28 {
 				stamp = "  " + at.Local().Format("Jan 02 15:04")
 			}
-			row += textStyle.Render(truncateDisplay(hqOneLine(title+" · "+summary), max(1, width-lipgloss.Width(stamp))))
+			row += textStyle.Render(truncateDisplay(hqOneLine(title+" · "+summary), max(1, width-1-lipgloss.Width(stamp))))
 			lines = append(lines, padStyledWidth(row, m.width-lipgloss.Width(stamp))+styleDim.Render(stamp))
 		}
 		lines = append(lines, styleDivider.Render(strings.Repeat("─", m.width)))
@@ -464,8 +464,8 @@ func (m *Model) hqHistoryDetail(hit hqHistoryMatch, width int) []string {
 		addEntry(*hit.entry)
 	}
 	if t := hit.topic; t != nil {
-		glyph, st := hqTopicGlyph(hqTopicState(t.Status))
-		lines = append(lines, "  "+st.Render(glyph+" "+string(t.Status))+" · "+styleBold.Render(hqOneLine(t.Title))+" · "+t.Slug)
+		state := hqTopicSpinState(hqTopicState(t.Status))
+		lines = append(lines, "  "+stateIcon(state, nil)+state.style().Render(" "+string(t.Status))+" · "+styleBold.Render(hqOneLine(t.Title))+" · "+t.Slug)
 		add("Summary", t.Summary)
 		add("Next", t.NextStep)
 		for _, question := range t.OpenQuestions {

@@ -34,6 +34,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/diff", Body: "inspect uncommitted git changes & file hunks inline", IsCmd: true},
 	{Trigger: "/skills", Body: "browse & insert skills across project and harnesses", IsCmd: true},
 	{Trigger: "/theme", Body: "switch color theme with live preview (Midnight, Tokyo, Synthwave, Catppuccin, Ember, Emerald)", IsCmd: true},
+	{Trigger: "/spinner", Body: "pick the working spinner with live preview, or drop your own in ~/.dxh/spinners", IsCmd: true},
 	{Trigger: "/update", Body: "download the latest dxh release & reload in-place", IsCmd: true},
 	{Trigger: "/update codex", Body: "fill in the command that updates codex (or claude) as installed here", IsCmd: true},
 	{Trigger: "/compact", Body: "start a fresh thread with a compact summary when context fills", IsCmd: true},

@@ -106,7 +106,7 @@ func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []s
 		if len(st.Lines) > 0 && strings.TrimSpace(st.Lines[0]) != "" {
 			msg = st.Lines[0]
 		}
-		wrapped = []string{styleRunBadge.Render(spin) + " " + styleMuted.Render(truncateDisplay(msg, max(8, innerW-2)))}
+		wrapped = []string{renderSpinner(spin, "peer") + " " + styleMuted.Render(truncateDisplay(msg, max(8, innerW-pixelSpinWidth-1)))}
 	case st.Err != "":
 		for _, ln := range wrapPlain("✗ "+st.Err, innerW) {
 			wrapped = append(wrapped, styleError.Render(ln))
@@ -161,7 +161,7 @@ func renderPeerCard(st *peerCardState, width, maxBodyLines int, spin string) []s
 	}
 	var titleHint string
 	if st.Loading {
-		titleHint = styleRunBadge.Render(spin + " working…")
+		titleHint = renderSpinner(spin, "peer") + styleRunBadge.Render(" working…")
 	} else if scrollable {
 		titleHint = styleDim.Render("Esc dismiss · Ctrl+↑/↓")
 	} else {

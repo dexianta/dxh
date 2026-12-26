@@ -53,7 +53,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		case it.working:
 			status, d.badge = "working", renderSpinner(spin, it.snap.Task.ID)
 		case it.unread:
-			status = "● unread"
+			status, d.badge = "unread", stateIcon(spinUnread, nil)
 		}
 		d.title = "◈ " + role + " · " + status
 		d.add(it.title, styleBold)
@@ -98,8 +98,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		if it.state == hqTopicWorking {
 			d.title, d.badge = "◈ working", renderSpinner(spin, it.Slug)
 		} else {
-			glyph, _ := hqTopicGlyph(it.state)
-			d.title = glyph + " " + string(it.state)
+			d.title, d.badge = "◈ "+string(it.state), stateIcon(hqTopicSpinState(it.state), nil)
 		}
 		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · s status · / history"
 		d.add(it.Title, styleBold)

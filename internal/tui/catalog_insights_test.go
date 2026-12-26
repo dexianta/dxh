@@ -154,7 +154,7 @@ func TestCatalogBriefScopesAndCachesSelectedConnection(t *testing.T) {
 		t.Fatalf("folder prompt used the wrong evidence: %q", prompt)
 	}
 	view := stripANSI(m.View())
-	for _, want := range []string{"Folder Brief · alpha", "Doing (2)", "Deployment approval", "? Export", "Export landed.", "Summarized with Local"} {
+	for _, want := range []string{"Folder Brief · alpha", "Doing (2)", "Deployment approval", "⣠⣄ Export", "Export landed.", "Summarized with Local"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("expected %q in:\n%s", want, view)
 		}

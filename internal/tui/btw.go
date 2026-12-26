@@ -411,11 +411,11 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	var allLines []string
 	switch {
 	case st.Loading:
-		waitMsg := fmt.Sprintf("%s Answering without interrupting or polluting this session…", spin)
+		waitMsg := "Answering without interrupting or polluting this session…"
 		if isBrief {
-			waitMsg = fmt.Sprintf("%s Summarizing what's latest in this session…", spin)
+			waitMsg = "Summarizing what's latest in this session…"
 		}
-		allLines = []string{styleMuted.Render(truncateDisplay(waitMsg, innerW))}
+		allLines = []string{renderSpinner(spin, cmdLabel) + " " + styleMuted.Render(truncateDisplay(waitMsg, innerW-pixelSpinWidth-1))}
 	case st.Err != "":
 		for _, ln := range wrapPlain("✗ "+st.Err, innerW) {
 			allLines = append(allLines, styleError.Render(ln))
@@ -458,9 +458,9 @@ func renderBtwBox(st *btwState, width, maxBodyLines int, spin string) []string {
 	var titleHint string
 	if st.Loading {
 		if isBrief {
-			titleHint = styleRunBadge.Render(spin + " briefing…")
+			titleHint = renderSpinner(spin, cmdLabel) + styleRunBadge.Render(" briefing…")
 		} else {
-			titleHint = styleRunBadge.Render(spin + " thinking…")
+			titleHint = renderSpinner(spin, cmdLabel) + styleRunBadge.Render(" thinking…")
 		}
 	} else if scrollable {
 		titleHint = styleDim.Render("Esc dismiss · " + cmdLabel + " copy · Ctrl+↑/↓")

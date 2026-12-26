@@ -1567,7 +1567,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 			title = fmt.Sprintf("%d %s active", activeTotal, noun)
 		}
 	} else {
-		lead = styleWarnBadge.Render("▲")
+		lead = stateIcon(spinBlocked, nil)
 		titleStyle = styleWarnBadge
 		verb := "need input"
 		if needsInputTotal == 1 {
@@ -1625,10 +1625,7 @@ func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapsh
 		if name == "" {
 			name = ch.Task.ID
 		}
-		glyph := stateGlyph(ch.Task.State, spinnerChar)
-		if ch.Task.State == core.StateRunning {
-			glyph = renderSpinner(spinnerChar, ch.Task.ID)
-		}
+		glyph := stateGlyph(ch.Task.State, spinnerChar, ch.Task.ID)
 		prefix := branch + glyph + " "
 
 		badgeStr := ""
@@ -1832,7 +1829,7 @@ func renderGroupedTools(tools []*manager.ToolEntry, proseWidth int, spinnerChar 
 			verb = "Edited"
 		}
 		if anyRunning {
-			dot = styleToolRun.Render(spinnerChar)
+			dot = toolSpinner(t, spinnerChar)
 			if kind == bucketExplore {
 				verb = "Exploring"
 			} else {
@@ -1866,8 +1863,8 @@ func renderGroupedTools(tools []*manager.ToolEntry, proseWidth int, spinnerChar 
 		if summary != "" && maxSum >= 4 {
 			sumRendered = styleDim.Render(truncateDisplay(summary, maxSum))
 		}
-		line := fmt.Sprintf("  %s %s %s%s",
-			dot,
+		line := fmt.Sprintf("%s%s %s%s",
+			toolLead(dot),
 			styleBold.Render(verb),
 			styleMuted.Render(countStr),
 			sumRendered,
@@ -1876,6 +1873,20 @@ func renderGroupedTools(tools []*manager.ToolEntry, proseWidth int, spinnerChar 
 		i = j - 1
 	}
 	return out
+}
+
+// toolLead indents a tool row. The spinner is a column wider than the dot it ends as, and takes it
+// from the indent, so the row doesn't move.
+func toolLead(glyph string) string {
+	return strings.Repeat(" ", max(0, 3-lipgloss.Width(glyph))) + glyph + " "
+}
+
+// toolSpinner marks a tool call that's still running.
+func toolSpinner(t *manager.ToolEntry, spinnerChar string) string {
+	if spinnerChar == "" {
+		return styleToolRun.Render("✦")
+	}
+	return renderSpinner(spinnerChar, t.ID)
 }
 
 func renderSingleToolRow(t *manager.ToolEntry, proseWidth int, spinnerChar string) string {
@@ -1889,11 +1900,7 @@ func renderSingleToolRow(t *manager.ToolEntry, proseWidth int, spinnerChar strin
 	case core.ToolFailed:
 		glyph = styleToolErr.Render("✗")
 	default:
-		g := spinnerChar
-		if g == "" {
-			g = "✦"
-		}
-		glyph = styleToolRun.Render(g)
+		glyph = toolSpinner(t, spinnerChar)
 	}
 	icon := toolDomainIcon(t.Name, t.Info)
 	info := strings.Join(strings.Fields(t.Info), " ")
@@ -1907,7 +1914,7 @@ func renderSingleToolRow(t *manager.ToolEntry, proseWidth int, spinnerChar strin
 	if info != "" {
 		row += " " + styleDim.Render(truncateDisplay(info, maxInfo))
 	}
-	return fmt.Sprintf("  %s %s", glyph, row)
+	return toolLead(glyph) + row
 }
 
 func extractFileLabel(info string) string {

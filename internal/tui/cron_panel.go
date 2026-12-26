@@ -114,11 +114,11 @@ func cronGlyph(job core.CronJob, spin string) string {
 	case cronRunning(job):
 		return renderSpinner(spin, job.ID)
 	case !job.Enabled:
-		return styleDim.Render("◐")
+		return stateIcon(spinPaused, nil)
 	case job.LastRunStatus == core.CronRunError:
-		return styleErrBadge.Render("✗")
+		return stateIcon(spinError, nil)
 	}
-	return styleToolOK.Render("●")
+	return stateIcon(spinUnread, nil) // green: it will run
 }
 
 // cronNextLabel says when a job runs next in a few columns: a countdown within the hour, then
@@ -209,7 +209,7 @@ func (m *Model) renderCronRow(row cronRow, width int, spin string, now time.Time
 	}
 
 	job := row.job
-	lead := addGlyph(bar+" ", cronGlyph(job, spin))
+	lead := bar + " " + cronGlyph(job, spin) + " "
 	nextStyle := styleMuted
 	if cronRunning(job) {
 		nextStyle = styleRunBadge

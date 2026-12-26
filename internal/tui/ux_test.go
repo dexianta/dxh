@@ -135,20 +135,19 @@ func TestInboxGlyphPriority(t *testing.T) {
 			t.Errorf("attention %v blocked()=%v want %v", a, a.blocked(), want)
 		}
 	}
-	// Each attention state has its own glyph and a distinct style (not amber-only).
-	seenGlyph := map[string]bool{}
-	seenStyle := map[string]attention{}
-	for _, a := range []attention{attnError, attnApproval, attnQuestion, attnUnread, attnPinned} {
-		g, st := attentionGlyph(a)
-		if seenGlyph[g] {
-			t.Errorf("glyph %q reused", g)
-		}
-		seenGlyph[g] = true
-		key := fmt.Sprint(st.GetForeground(), st.GetBold())
-		if prev, dup := seenStyle[key]; dup {
-			t.Errorf("attention %v renders identically to %v", a, prev)
-		}
-		seenStyle[key] = a
+	// Whatever asks for the user looks alike; every other state has a shape and colour of its own.
+	useTrueColor(t)
+	if attentionIcon(attnApproval, nil) != attentionIcon(attnQuestion, nil) {
+		t.Error("an approval and a question should share the needs-you icon")
+	}
+	shapes, icons := map[string]bool{}, map[string]bool{}
+	states := []attention{attnError, attnApproval, attnStopped, attnUnread, attnPinned, attnNone}
+	for _, a := range states {
+		icon := attentionIcon(a, nil)
+		shapes[stripANSI(icon)], icons[icon] = true, true
+	}
+	if len(shapes) != len(states) || len(icons) != len(states) {
+		t.Errorf("%d states have %d shapes and %d icons", len(states), len(shapes), len(icons))
 	}
 }
 
@@ -171,7 +170,7 @@ func TestInboxSplitsBlockedFromUnreadAndPinned(t *testing.T) {
 		t.Fatalf("pinned session should rank first in RECENT, got %v", got)
 	}
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "▲ 1 needs you") || !strings.Contains(view, "● 2 unread") {
+	if !strings.Contains(view, "⣠⣄ 1 needs you") || !strings.Contains(view, "⣿⣿ 2 unread") {
 		t.Fatalf("header should count blocked and unread separately:\n%s", strings.SplitN(view, "\n", 2)[0])
 	}
 }
@@ -273,8 +272,8 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 	if kind, e := findGroup(); kind != "your_turn" || !e.Failed || entryAttention(e) != attnError {
 		t.Fatalf("unseen error should be YOUR TURN with ✗, got kind=%q failed=%v", kind, e.Failed)
 	}
-	if !strings.Contains(stripANSI(m.View()), "✗ broken") {
-		t.Fatalf("error row should show ✗ (not ●):\n%s", stripANSI(m.View()))
+	if !strings.Contains(stripANSI(m.View()), "⡱⢎ broken") {
+		t.Fatalf("error row should show the error icon:\n%s", stripANSI(m.View()))
 	}
 	if _, e := findGroup(); !m.mgr.ToggleSessionPin(e.SessionKey) {
 		t.Fatalf("could not pin the failed task")
@@ -283,8 +282,8 @@ func TestInboxUnseenErrorIsYourTurnUntilSeen(t *testing.T) {
 	if kind, e := findGroup(); kind == "your_turn" || e.Failed {
 		t.Fatalf("seen error should leave YOUR TURN, got kind=%q failed=%v", kind, e.Failed)
 	}
-	if !strings.Contains(stripANSI(m.View()), "✗ 📌 broken") {
-		t.Fatalf("a seen, pinned error keeps its ✗ glyph plus the 📌 marker:\n%s", stripANSI(m.View()))
+	if !strings.Contains(stripANSI(m.View()), "⡱⢎ 📌 broken") {
+		t.Fatalf("a seen, pinned error keeps its error icon plus the 📌 marker:\n%s", stripANSI(m.View()))
 	}
 }
 
@@ -328,7 +327,7 @@ func TestCatalogHeaderKeepsYourTurnCountWhenNarrow(t *testing.T) {
 		m.catalogFilterH = ""
 		view := m.View()
 		head := stripANSI(strings.SplitN(view, "\n", 2)[0])
-		if !strings.Contains(head, "▲") || !strings.Contains(head, "1") {
+		if !strings.Contains(head, "⣠⣄") || !strings.Contains(head, "1") {
 			t.Fatalf("width %d: header dropped the your-turn count: %q", w, head)
 		}
 		if lipgloss.Width(strings.SplitN(view, "\n", 2)[0]) > w {
@@ -337,7 +336,7 @@ func TestCatalogHeaderKeepsYourTurnCountWhenNarrow(t *testing.T) {
 		assertLayoutFits(t, fmt.Sprintf("catalog %dx20", w), view, w, 20)
 	}
 	m := uxCatalogModel(t, 100, 20)
-	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "▲ 1 needs you") || !strings.Contains(head, "by:inbox") {
+	if head := stripANSI(strings.SplitN(m.View(), "\n", 2)[0]); !strings.Contains(head, "⣠⣄ 1 needs you") || !strings.Contains(head, "by:inbox") {
 		t.Fatalf("wide header should keep full labels: %q", head)
 	}
 }

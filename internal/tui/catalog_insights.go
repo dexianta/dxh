@@ -396,11 +396,24 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 			line(part)
 		}
 	}
+	wait := func(value string) {
+		for i, part := range wrapPlain(value, max(1, width-pixelSpinWidth-1)) {
+			lead := strings.Repeat(" ", pixelSpinWidth)
+			if i == 0 {
+				lead = renderSpinner(m.spinTick(), "insights")
+			}
+			line(lead + " " + styleMuted.Render(part))
+		}
+	}
 	source := func(src catalogInsightSource, label string, citation bool) {
 		i := len(s.sources)
 		s.sources = append(s.sources, src)
 		positions = append(positions, len(rows))
-		label = truncateDisplay(label, max(1, width-2))
+		lead := ""
+		if src.icon != "" {
+			lead = src.icon + " "
+		}
+		label = truncateDisplay(label, max(1, width-2-lipgloss.Width(lead)))
 		marker, labelStyle := "  ", styleText
 		if i == s.cursor {
 			marker = styleDim.Render("› ")
@@ -411,7 +424,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 		if citation {
 			labelStyle = styleMuted
 		}
-		line(marker + labelStyle.Render(label))
+		line(marker + lead + labelStyle.Render(label))
 	}
 	hint := "Esc back · ↑/↓ sources · Enter open · PgUp/PgDn scroll · R refresh · C connection · A ask"
 	if ask {
@@ -439,16 +452,16 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 		line(stylePromptCaret.Render("> ") + styleText.Render(input) + m.endCursor())
 		hint = "Enter ask · Ctrl+L connection · Esc back"
 	case !ask && !topics:
-		m.renderBriefLists(s, width, line, text, source)
+		m.renderBriefLists(s, width, line, text, wait, source)
 	default:
 		if ask {
 			text(s.question, true)
 		}
 		switch {
 		case s.loading && s.incremental:
-			text(spinnerFrames[m.spinnerIdx]+" Folding in new activity…", true)
+			wait("Folding in new activity…")
 		case s.loading:
-			text(spinnerFrames[m.spinnerIdx]+" Reading sessions…", true)
+			wait("Reading sessions…")
 		case s.result.err != nil:
 			text(catalogInsightLine(s.result.err.Error(), 420), true)
 		case len(s.result.items) == 0:
@@ -535,7 +548,7 @@ func (m *Model) renderCatalogAssistant(paneWidth, height int, pane bool) string 
 // (who's waiting on you and what's running come straight from the Catalog, so they show at
 // once), and what's done. Dropped and Done appear only once a summary is in; while it loads or
 // after it fails, they're absent rather than empty.
-func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), source func(catalogInsightSource, string, bool)) {
+func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(string), text func(string, bool), wait func(string), source func(catalogInsightSource, string, bool)) {
 	summary := !s.loading && s.result.err == nil && !s.result.at.IsZero()
 	byKind := make(map[string][]catalogInsightItem)
 	if summary {
@@ -577,12 +590,10 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 			source(src, "  ↳ "+catalogInsightLine(src.entry.Title, 64)+" · "+string(src.entry.Harness), true)
 		}
 	}
-	session := func(src catalogInsightSource, glyph string) {
+	session := func(src catalogInsightSource, icon string) {
+		src.icon = icon
 		src.ask = "" // open at the session's current state
 		label := catalogInsightLine(src.entry.Title, 48)
-		if glyph != "" {
-			label = glyph + " " + label
-		}
 		if detail := catalogInsightLine(src.entry.Summary, 95); detail != "" {
 			label += " · " + detail
 		}
@@ -591,7 +602,7 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 
 	switch {
 	case s.loading:
-		text(spinnerFrames[m.spinnerIdx]+" Reading recent turns for what's done, under way and dropped…", true)
+		wait("Reading recent turns for what's done, under way and dropped…")
 		line("")
 	case s.result.err != nil:
 		text(catalogInsightLine(s.result.err.Error(), 420), true)
@@ -628,14 +639,13 @@ func (m *Model) renderBriefLists(s *catalogAssistantState, width int, line func(
 	}
 	heading("Doing", len(waiting)+len(byKind[briefDoing])+len(running), styleRunBadge.Bold(true), "nothing under way")
 	for _, src := range waiting {
-		glyph, _ := attentionGlyph(entryAttention(src.entry))
-		session(src, glyph)
+		session(src, attentionIcon(entryAttention(src.entry), nil))
 	}
 	for _, it := range byKind[briefDoing] {
 		item(it, styleRunBadge)
 	}
 	for _, src := range running {
-		session(src, styleRunBadge.Render(spinnerFrames[m.spinnerIdx]))
+		session(src, renderSpinner(m.spinTick(), src.entry.SessionKey))
 	}
 
 	if summary {

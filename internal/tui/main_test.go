@@ -18,6 +18,7 @@ import (
 // further, through a dxh server on a Unix socket (socketBackendForTest). See `make test-backends`.
 func TestMain(m *testing.M) {
 	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
+	spinnerDir = func() string { return "" } // never the packs of whoever runs the tests
 	switch mode := os.Getenv("DXH_TEST_BACKEND"); mode {
 	case "", "direct":
 	case "codec":

@@ -177,12 +177,12 @@ func (m *Model) overlayNoteDeleteConfirm(chat, original []string, rightBoxByY ma
 func hqStatusBadges(blocked, working, unread int, spin string) []string {
 	var badges []string
 	if blocked > 0 {
-		badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", blocked)))
+		badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(strconv.Itoa(blocked)))
 	}
 	if working > 0 {
 		badges = append(badges, renderSpinner(spin, "agents")+styleRunBadge.Render(strconv.Itoa(working)))
 	} else if unread > 0 {
-		badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", unread)))
+		badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(strconv.Itoa(unread)))
 	}
 	return badges
 }
@@ -418,35 +418,26 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top i
 	return lines, hits
 }
 
-// hqTopicGlyph is the glyph of a topic nobody is working on; a working one shows the spinner.
-func hqTopicGlyph(state hqTopicState) (string, lipgloss.Style) {
+// hqTopicSpinState picks the icon of a topic nobody is working on; a working one shows the
+// spinner.
+func hqTopicSpinState(state hqTopicState) spinState {
 	switch state {
 	case hqTopicState(core.HQTopicBlocked):
-		return "▲", styleWarnBadge
+		return spinBlocked
 	case hqTopicUnread:
-		return "●", styleUnreadBadge
+		return spinUnread
 	case hqTopicState(core.HQTopicParked):
-		return "◐", styleMuted
+		return spinPaused
 	case hqTopicState(core.HQTopicDone):
-		return "✓", styleToolOK
-	default:
-		return "●", styleText
+		return spinDone
 	}
-}
-
-// addGlyph adds a row's status glyph and a gap to lead. The two-column spinner also takes the
-// space before the glyph, so a title stays put when its work starts or ends.
-func addGlyph(lead, glyph string) string {
-	if lipgloss.Width(glyph) == pixelSpinWidth {
-		lead = strings.TrimSuffix(lead, " ")
-	}
-	return lead + glyph + " "
+	return spinIdle
 }
 
 func hqSideRowSubWidth(node hqSideNode, width int) int {
-	subLen := 4 // "    "
+	subLen := 5 // under the title: "     "
 	if node.topic != nil {
-		subLen = 6 // "  │   "
+		subLen = 7 // "  │    "
 	}
 	return max(8, width-subLen)
 }
@@ -475,18 +466,17 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 	} else if node.session != nil && node.session.snap.Task.ID == activeTaskID {
 		bar, st = stylePromptCaret.Render("▸"), styleBold
 	}
-	lead, subLead := bar+" ", bar+"   "
+	lead, subLead := bar+" ", bar+"    "
 	var title, summary, right string
 	switch node.kind {
 	case hqNodeMain:
 		title = "◈ Main · Esc return"
 	case hqNodeAgent:
 		it := node.session
-		glyph := styleIdleBadge.Render("○")
+		glyph := stateIcon(spinIdle, nil)
 		switch {
 		case it.blocked() || it.unread:
-			text, style := attentionGlyph(it.attn)
-			glyph = style.Render(text)
+			glyph = attentionIcon(it.attn, nil)
 		case it.working:
 			glyph = renderSpinner(spin, it.snap.Task.ID)
 		}
@@ -497,12 +487,12 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 				connector, thread = "└", " "
 			}
 			lead += styleDim.Render(connector) + " "
-			subLead = bar + " " + styleDim.Render(thread) + "   "
+			subLead = bar + " " + styleDim.Render(thread) + "    "
 		}
 		if node.number >= 1 && node.number <= 9 {
 			lead += styleDim.Render(fmt.Sprintf("[%d]", node.number)) + " "
 		}
-		lead = addGlyph(lead, glyph)
+		lead += glyph + " "
 		age := strings.TrimSpace(it.elapsed)
 		buildRight := func(h string) string {
 			r := harnessStyle(it.provider).Render(h)
@@ -520,25 +510,26 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 	case hqNodeTopic:
 		it := node.topic
 		if it.state == hqTopicWorking {
-			lead = addGlyph(lead, renderSpinner(spin, it.Slug))
+			lead += renderSpinner(spin, it.Slug) + " "
 		} else {
-			glyph, style := hqTopicGlyph(it.state)
-			lead = addGlyph(lead, style.Render(glyph))
+			lead += stateIcon(hqTopicSpinState(it.state), nil) + " "
 		}
 		title, summary = it.Title, it.summary
 		var badges []string
 		if it.blocked > 0 {
-			badges = append(badges, styleWarnBadge.Render(fmt.Sprintf("▲%d", it.blocked)))
+			badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(strconv.Itoa(it.blocked)))
 		}
 		if it.working > 0 {
 			badges = append(badges, renderSpinner(spin, it.Slug)+styleRunBadge.Render(strconv.Itoa(it.working)))
 		}
 		if it.unread > 0 {
-			badges = append(badges, styleUnreadBadge.Render(fmt.Sprintf("●%d", it.unread)))
+			badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(strconv.Itoa(it.unread)))
 		}
 		if owned := it.ownedCount; owned > 0 {
 			label := pluralize(owned, "sub-agent", "sub-agents")
-			if width <= 42 {
+			// The badges leave the title what they can: the short form makes room for it.
+			taken := lipgloss.Width(lead) + lipgloss.Width(hqOneLine(it.Title)) + lipgloss.Width(strings.Join(append(badges, label, it.elapsed), " ")) + 2
+			if width <= 42 || taken > width {
 				label = fmt.Sprintf("×%d", owned)
 			}
 			badges = append(badges, styleDim.Render(label))
@@ -549,16 +540,16 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		right = strings.Join(badges, " ")
 	case hqNodeNative:
 		sub := node.native
-		glyph := styleIdleBadge.Render("○")
+		glyph := stateIcon(spinIdle, nil)
 		switch sub.Status {
 		case "running":
 			glyph = renderSpinner(spin, node.key)
 		case "error":
-			glyph = styleErrBadge.Render("✗")
+			glyph = stateIcon(spinError, nil)
 		case "done":
-			glyph = styleToolOK.Render("✓")
+			glyph = stateIcon(spinDone, nil)
 		}
-		lead = addGlyph(lead, glyph)
+		lead += glyph + " "
 		title, summary = nativeAgentTitle(*sub), sub.Activity
 		right = styleDim.Render("native")
 		if age := hqCompactAge(sub.UpdatedAt, now); age != "" {
