@@ -2416,10 +2416,10 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   .cron-link:hover { text-decoration: underline; }
 }
 /* Gateway pages stay covered until the selected host authorizes this socket. */
-html[data-gateway="portal"] body > :not(#gwPortal):not(#gwHosts),
+html[data-gateway="portal"] body > :not(#gwPortal):not(#gwHosts):not(#gwDynamic),
 html[data-gateway="workspace"] #gwPortal,
 html[data-gateway] :is(#connectSheet, #qrSheet, #btnDrawerScan, #btnSwitchHost),
-#gwPortal [hidden], #gwHosts [hidden] { display: none !important; }
+#gwDynamic [hidden], #gwPortal [hidden], #gwHosts [hidden] { display: none !important; }
 #gwPortal {
   position: fixed; inset: 0; display: flex; overflow: auto;
   padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
@@ -2491,6 +2491,32 @@ html[data-gateway] #hostLabel { overflow: hidden; white-space: nowrap; text-over
 @media (prefers-reduced-motion: reduce) {
   .gw-btn, .gw-option { transition: none; }
 }
+#gwDynamic {
+  width: min(412px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 40px);
+  border: none; padding: 0; border-radius: 20px; margin: auto; background: var(--surface);
+  color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / 24%); overscroll-behavior: contain;
+}
+#gwDynamic::backdrop { background: rgb(0 0 0 / 48%); backdrop-filter: blur(5px); }
+html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
+#gwDynamic .gw-card { position: relative; box-shadow: none; }
+#gwDismiss { position: absolute; top: 10px; right: 10px; color: var(--muted); }
+#gwChangeServer { margin: -20px auto 10px; }
+#gwDestination { font-size: 13px; margin: 0 0 14px; }
+.gw-group { padding: 10px 0; border-top: 1px solid var(--border); text-align: left; }
+.gw-group-head { display: flex; align-items: center; gap: 8px; padding: 0 6px 6px; }
+.gw-group-head strong { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--bright); font-size: 14px; }
+.gw-group-head small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 3px; }
+.gw-group .gw-option span { min-width: 0; overflow-wrap: anywhere; }
+#gwHosts .gw-group .gw-link, .gw-group .gw-link { margin: 0; flex: none; }
+#gwHosts .gw-group-head .gw-link { color: var(--muted); }
+#gwGroups:empty { display: none; }
+#btnConnectGateway, #gwAdd, #gwPersonal, #btnEmptyGateway {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px;
+}
+#btnConnectGateway { width: 100%; margin-top: 10px; }
+#btnEmptyGateway { margin: 12px auto 0; background: transparent; color: var(--accent); border: none; }
+#gwAdd, #gwPersonal { margin-top: 8px; width: 100%; }
+#gwDynamic .gw-btn, #gwDynamic input { max-width: 100%; }
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
@@ -2506,6 +2532,18 @@ if (gatewayMode) {
   if (params.has('magic') || params.has('auth_error')) {
     history.replaceState({}, '', '/');
     gatewayCallback = params;
+  }
+} else {
+  gatewayCallback = takeGatewayFragment();
+}
+// Scrub OAuth codes before any other boot logic or service-worker registration.
+function takeGatewayFragment() {
+  // A personal relay link owns its entire fragment, including any "=" or "&".
+  if (location.pathname.startsWith('/r/')) return;
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  if (['gateway','gw_gateway','gw_code','gw_error'].some(k => fragment.has(k))) {
+    history.replaceState(null, '', appBase);
+    return fragment;
   }
 }
 // Set the page and browser chrome before the first paint, even on offline launches.
@@ -2547,7 +2585,16 @@ const mobileTheme = (() => {
       <h1 id="gwTitle">Opening DXH…</h1>
       <p id="gwDescription"></p>
       <div id="gwBanner" class="gw-banner" role="status" hidden></div>
+      <button class="icon-btn" id="gwDismiss" type="button" aria-label="Close sign-in" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+      </button>
+      <form id="gwServerForm" hidden>
+        <label for="gwURL">Gateway URL</label>
+        <input id="gwURL" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false" placeholder="dxh.company.com" required>
+        <button class="gw-btn primary" type="submit">Continue</button>
+      </form>
       <div id="gwSignin" hidden>
+        <button type="button" id="gwChangeServer" class="gw-link" hidden>Change server</button>
         <a class="gw-btn" id="gwGoogle" href="/api/gateway/auth/google/start">
           <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
             <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.76h3.56c2.08-1.92 3.28-4.74 3.28-8.09Z"/>
@@ -2576,6 +2623,7 @@ const mobileTheme = (() => {
         </form>
       </div>
       <div id="gwWaiting" hidden>
+        <p id="gwDestination" hidden></p>
         <div class="gw-user"><span id="gwAvatar" aria-hidden="true"></span><span><strong id="gwName"></strong><span id="gwEmailLabel"></span></span></div>
         <button id="gwSwitch" class="gw-btn" hidden>Switch host</button>
         <button id="gwCheck" class="gw-btn primary">Check again</button>
@@ -3038,11 +3086,16 @@ const mobileTheme = (() => {
     </button>
   </div>
   <div class="host-list" id="savedHostsList"></div>
+  <div id="gwGroups"></div>
   <div class="sheet-divider" id="connectNewSection">
     <div class="host-actions">
       <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
       <button class="opt-btn" id="btnPasteLink" type="button" aria-controls="pairByLink">Paste link</button>
     </div>
+    <button class="opt-btn" id="btnConnectGateway" type="button" aria-haspopup="dialog">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/></svg>
+      Sign in to gateway
+    </button>
     <p class="link-hint">Computers you scan can open each other’s sessions. Scan only ones you trust, or turn it off on a computer’s card.</p>
     <div class="field" id="pairByLink" hidden>
       <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -3221,19 +3274,25 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register(appBase + 'sw.js').catch(() => {});
 }
 
-function startGateway() {
-  const $ = id => document.getElementById(id);
-  const root = document.documentElement;
-  document.body.append($('gatewayTemplate').content.cloneNode(true));
-  $('headerActions').append($('gwAccount'));
-  const selectionKey = 'dxh_gateway_host';
-  const noticeKey = 'dxh_gateway_notice';
-  let providers, user, selected, poll, checking = false, leaving = false;
-  let hosts = [];
-  let stopWorkspace;
-  let notice = '';
-  try { notice = sessionStorage.getItem(noticeKey) || ''; sessionStorage.removeItem(noticeKey); } catch (_) {}
+async function gatewayRequest(path, body, origin = '', token = '') {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new DOMException('Gateway timed out', 'TimeoutError')), 12000);
+  try {
+    const response = await fetch(origin + '/api/gateway/' + path, {
+      credentials: origin ? 'omit' : 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
+      headers: {
+        ...(body ? {'Content-Type':'application/json'} : {}),
+        ...(token ? {Authorization:'Bearer ' + token} : {}),
+      },
+      ...(body ? {method:'POST', body:JSON.stringify(body)} : {}),
+    });
+    if (!response.ok) throw Object.assign(new Error('Gateway request failed'), {status: response.status});
+    return await response.json();
+  } finally { clearTimeout(timeout); }
+}
 
+function gatewayCard(api, getProviders, verified, destination) {
+  const $ = id => document.getElementById(id);
   function banner(text = '', error = true) {
     $('gwBanner').hidden = !text;
     $('gwBanner').textContent = text;
@@ -3247,25 +3306,15 @@ function startGateway() {
     $('gwWaiting').hidden = section !== 'waiting';
     $('gwSignin').hidden = section !== 'signin';
     $('gwRetry').hidden = true;
+    $('gwServerForm').hidden = section !== 'server';
     banner();
   }
-  async function api(path, body) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    try {
-      const response = await fetch('/api/gateway/' + path, {
-        credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-        ...(body ? {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)} : {}),
-      });
-      if (!response.ok) throw Object.assign(new Error('Gateway request failed'), {status: response.status});
-      return await response.json();
-    } finally { clearTimeout(timeout); }
-  }
   function signIn(message = '', code = false) {
+    const providers = getProviders();
     const enabled = providers.google || providers.email;
     screen(code ? 'Check your email' : 'Sign in to DXH', code
       ? 'Enter the code sent to ' + $('gwEmail').value.trim() + '. It expires in 10 minutes.'
-      : enabled ? 'Access your sessions from this device.' : 'Sign-in is unavailable. Ask your administrator to enable a sign-in method.', 'signin');
+      : enabled ? (destination?.() || 'Access your sessions from this device.') : 'Sign-in is unavailable. Ask your administrator to enable a sign-in method.', 'signin');
     $('gwGoogle').hidden = code || !providers.google;
     $('gwDivider').hidden = code || !providers.google || !providers.email;
     $('gwEmailForm').hidden = code || !providers.email;
@@ -3282,16 +3331,17 @@ function startGateway() {
     try {
       const email = $('gwEmail').value.trim();
       if (action === 'verify') {
-        await api('auth/email/verify', {email, code: $('gwCode').value});
+        const result = await api('auth/email/verify', {email, code: $('gwCode').value});
         $('gwEmailForm').reset();
         $('gwCodeForm').reset();
-        await boot();
+        await verified(result);
       } else {
         await api('auth/email/start', {email});
         signIn('', true);
         if (action === 'resend') banner('A new code is on its way.', false);
       }
     } catch (e) {
+      if (e.name === 'AbortError') return;
       banner(e.status === 429 ? 'Too many attempts. Please wait a few minutes and try again.'
         : e.status === 401 ? 'That code is incorrect or expired. Try again or request a new code.'
         : e.status === 403 ? 'This account is not authorized. Contact your administrator.'
@@ -3312,6 +3362,25 @@ function startGateway() {
     e.preventDefault();
     e.target.value = digits(e.clipboardData.getData('text'));
   };
+
+  return {screen, banner, signIn};
+}
+
+function startGateway() {
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement;
+  document.body.append($('gatewayTemplate').content.cloneNode(true));
+  $('headerActions').append($('gwAccount'));
+  const selectionKey = 'dxh_gateway_host';
+  const noticeKey = 'dxh_gateway_notice';
+  let providers, user, selected, poll, checking = false, leaving = false;
+  let hosts = [];
+  let stopWorkspace;
+  let notice = '';
+  try { notice = sessionStorage.getItem(noticeKey) || ''; sessionStorage.removeItem(noticeKey); } catch (_) {}
+
+  const api = gatewayRequest;
+  const {screen, banner, signIn} = gatewayCard(api, () => providers, boot);
 
   function remember(id) {
     try {
@@ -3510,7 +3579,381 @@ function startGateway() {
   boot();
 }
 
-function startRemote(gateway) {
+// Distributed accounts are scoped to this installation. Never accept a path,
+// credentials or a replacement API origin supplied by a discovery response.
+function gatewayOrigin(value) {
+  const raw = String(value || '').trim();
+  if (!raw || /[?#@\\\s]/.test(raw)) return '';
+  try {
+    const input = /^[a-z]+:\/\//i.test(raw) ? raw : 'https://' + raw;
+    if (!/^https?:\/\/[^/]+\/?$/i.test(input)) return '';
+    const u = new URL(input);
+    if (u.origin === location.origin) return '';
+    if (u.protocol === 'https:' || u.protocol === 'http:' && ['localhost','127.0.0.1'].includes(u.hostname)) return u.origin;
+  } catch (_) {}
+  return '';
+}
+
+function startDistributed() {
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement;
+  const key = storagePrefix + 'dxh_gateway_accounts';
+  const selectionKey = storagePrefix + 'dxh_gateway_selection';
+  function read(name, session = false) {
+    try { return JSON.parse((session ? sessionStorage : localStorage).getItem(name)); } catch (_) { return null; }
+  }
+  function accounts() {
+    const list = read(key);
+    return Array.isArray(list) ? list.filter(a => a?.url && a.url === gatewayOrigin(a.url) && typeof a.token === 'string') : [];
+  }
+  function save(account, remove = false) {
+    const list = accounts().filter(a => a.url !== account.url);
+    if (!remove) list.unshift(account);
+    if (list.length) localStorage.setItem(key, JSON.stringify(list));
+    else localStorage.removeItem(key);
+  }
+  const callback = gatewayCallback;
+  gatewayCallback = null;
+  const selection = read(selectionKey, true) || read(selectionKey) || {};
+  const personalLink = location.hash.startsWith('#workspace=') || location.pathname.startsWith('/r/');
+  const active = !callback && !personalLink && accounts().find(a => a.url === selection.url && a.token);
+  let stopWorkspace, poll, leaving = false, checking = false, selected;
+  let target = '', providers, revision = 0;
+  const hostLists = new Map();
+  const template = $('gatewayTemplate').content.cloneNode(true);
+  const dialog = document.createElement('dialog');
+  dialog.id = 'gwDynamic';
+  dialog.setAttribute('aria-labelledby', 'gwTitle');
+  dialog.append(template.querySelector('.gw-card'));
+  const chooser = template.querySelector('#gwHosts');
+  document.body.append(dialog, chooser);
+  const {screen, banner, signIn} = gatewayCard(loginRequest, () => providers, authenticated, () => new URL(target).host);
+
+  // Reload across trust boundaries. No drafts, pending requests, callbacks or
+  // account-specific session data from the old workspace survive a switch.
+  function restart(next = {}) {
+    if (leaving) return;
+    sessionStorage.setItem(selectionKey, JSON.stringify(next));
+    if (next.url) localStorage.setItem(selectionKey, JSON.stringify(next));
+    else localStorage.removeItem(selectionKey);
+    leaving = true;
+    clearTimeout(poll);
+    stopWorkspace?.();
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    root.dataset.gateway = 'portal';
+    location.replace(appBase);
+  }
+  function activate(url, host = '') {
+    if (active && url === active.url && host === selected?.host_id) {
+      chooser.close();
+      return;
+    }
+    restart({url, host});
+  }
+  function authenticated(result) {
+    if (!result?.ok || !result.token || typeof result.token !== 'string' ||
+        typeof result.user?.email !== 'string' || !result.user.email) {
+      banner('The gateway returned an invalid sign-in response.');
+      return;
+    }
+    const {email, name} = result.user;
+    try {
+      save({url:target, token:result.token, email, name:typeof name === 'string' ? name : ''});
+      restart({url:target});
+    } catch (_) { banner('Allow site storage to save this gateway on your device.'); }
+  }
+  async function loginRequest(path, body) {
+    const attempt = revision;
+    try { return await gatewayRequest(path, body, target); }
+    finally {
+      if (attempt !== revision || leaving) throw new DOMException('Sign-in closed', 'AbortError');
+    }
+  }
+  function openLogin(url = '', message = '') {
+    revision++;
+    clearTimeout(poll);
+    chooser.close();
+    screen('Sign in to gateway', 'Enter the server address from your administrator.', 'server');
+    $('gwURL').value = url;
+    $('gwEmail').value = '';
+    $('gwCode').value = '';
+    $('gwDismiss').hidden = false;
+    $('gwChangeServer').hidden = false;
+    banner(message);
+    if (!dialog.open) dialog.showModal();
+    $('gwURL').focus();
+  }
+  function dismiss() {
+    revision++;
+    if (active && root.dataset.gateway === 'portal') {
+      waiting();
+      schedulePoll();
+    } else {
+      dialog.close();
+      document.title = selected ? selected.name + ' · DXH' : 'DXH remote';
+    }
+  }
+  dialog.oncancel = e => { e.preventDefault(); if (!$('gwDismiss').hidden) dismiss(); };
+  dialog.onkeydown = e => e.stopPropagation();
+  $('gwDismiss').onclick = dismiss;
+  $('gwChangeServer').onclick = () => openLogin(target);
+  $('btnConnectGateway').onclick = () => openLogin();
+  $('gwServerForm').onsubmit = async e => {
+    e.preventDefault();
+    target = gatewayOrigin($('gwURL').value);
+    if (!target) return banner('Enter an HTTPS gateway address without a path. Localhost also supports HTTP.');
+    const button = $('gwServerForm').querySelector('button');
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    banner();
+    try {
+      const config = await loginRequest('config');
+      if (!config?.gateway || !config.providers) return banner('This server is not a DXH gateway.');
+      if (!config.public_pwa_enabled) return banner('This gateway does not allow sign-in from the public app.');
+      providers = config.providers;
+      const google = new URL('/api/gateway/auth/google/start', target);
+      google.searchParams.set('return_to', location.origin + appBase);
+      $('gwGoogle').href = google.href;
+      signIn();
+      if (providers.email) $('gwEmail').focus();
+    } catch (e) {
+      if (e.name !== 'AbortError') banner(e.status === 404 || e instanceof SyntaxError
+        ? 'This server is not a DXH gateway.' : 'Cannot reach this gateway. Check the URL and whether this app is allowed.');
+    } finally { button.disabled = false; button.textContent = 'Continue'; }
+  };
+  async function handleLink(params) {
+    if (params.has('gateway')) return openLogin(params.get('gateway'));
+    target = gatewayOrigin(params.get('gw_gateway'));
+    const code = params.get('gw_code');
+    const error = params.get('gw_error');
+    if (!target || error || !/^gwcode_[\w-]+$/.test(code || '')) {
+      openLogin(target, error === 'access_denied' ? 'Google sign-in was cancelled.'
+        : error === 'not_authorized' ? 'This account is not authorized.' : 'Google sign-in failed. Please try again.');
+      return;
+    }
+    openLogin(target);
+    screen('Completing sign-in…', new URL(target).host);
+    try { authenticated(await loginRequest('auth/exchange', {code})); }
+    catch (e) {
+      if (e.name !== 'AbortError') openLogin(target, 'This sign-in link expired or could not be verified. Please try again.');
+    }
+  }
+
+  function expire(account, reason) {
+    if (leaving) return;
+    if (accounts().some(a => a.url === account.url && a.token === account.token)) save({...account, token:''});
+    hostLists.delete(account.url);
+    if (active?.url === account.url) restart({signin:account.url, reason:reason || 'Session expired. Sign in again.'});
+  }
+  async function logout(account) {
+    if (active?.url === account.url) {
+      clearTimeout(poll);
+      stopWorkspace?.();
+      chooser.close();
+      root.dataset.gateway = 'portal';
+      $('gwDismiss').hidden = true;
+      screen('Signing out…');
+      if (!dialog.open) dialog.showModal();
+    }
+    save(account, true);
+    hostLists.delete(account.url);
+    try { await gatewayRequest('auth/logout', {}, account.url, account.token); } catch (_) {}
+    if (active?.url === account.url) restart({url:accounts().find(a => a.token)?.url});
+    else refreshGroups();
+  }
+  async function load(account) {
+    try {
+      const hosts = await gatewayRequest('hosts', null, account.url, account.token);
+      if (!Array.isArray(hosts)) throw new Error('Invalid host list');
+      hostLists.set(account.url, hosts);
+      return hosts;
+    } catch (e) {
+      if (e.status === 401) expire(account);
+      throw e;
+    }
+  }
+  function button(label, className, action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.className = className;
+    b.onclick = action;
+    return b;
+  }
+  function group(title, email) {
+    const el = document.createElement('section');
+    el.className = 'gw-group';
+    el.innerHTML = '<div class="gw-group-head"><strong></strong></div>';
+    const heading = el.querySelector('strong');
+    heading.textContent = title;
+    if (email) {
+      const sub = document.createElement('small');
+      sub.textContent = email;
+      heading.append(sub);
+    }
+    return el;
+  }
+  function renderGroups() {
+    const list = active ? $('gwOptions') : $('gwGroups');
+    list.replaceChildren();
+    for (const account of accounts()) {
+      const {url, email, token} = account;
+      const section = group(new URL(url).host, email);
+      list.append(section);
+      section.firstChild.append(token ? button('Sign out', 'gw-link', () => logout(account))
+        : button('Sign in', 'gw-link', () => openLogin(url, 'Session expired. Sign in again.')));
+      if (!token) continue;
+      const hosts = hostLists.get(url);
+      if (!hosts?.length) {
+        const label = hosts === null ? 'Unable to reach server · Retry' : hosts ? 'Waiting for a server' : 'Checking servers…';
+        section.append(button(label, 'gw-option', () => activate(url)));
+      }
+      for (const host of hosts || []) {
+        const item = button('', 'gw-option' + (host.online ? ' online' : ''), () => activate(url, host.host_id));
+        item.innerHTML = '<span></span><small></small>';
+        item.firstChild.textContent = host.name;
+        item.lastChild.textContent = host.online ? 'Online' : 'Offline';
+        item.setAttribute('aria-current', String(url === active?.url && host.host_id === selected?.host_id));
+        section.append(item);
+      }
+    }
+    if (!active) return;
+    const personal = group('Personal computers');
+    const paired = read(storagePrefix + 'dxh_remote_hosts_v1');
+    const workspace = read(storagePrefix + 'dxh_workspace_v1');
+    const names = new Map(Array.isArray(workspace?.labels) ? workspace.labels.filter(Array.isArray) : []);
+    for (const h of Array.isArray(paired) ? paired : []) {
+      if (h?.tunnelId) names.set(h.tunnelId, h.hostName);
+    }
+    for (const [id, name] of names) {
+      personal.append(button(name || id, 'gw-option', () => restart({personal:id})));
+    }
+    if (names.size) list.append(personal);
+    const add = button('Sign in to gateway', 'gw-btn', () => openLogin());
+    add.id = 'gwAdd';
+    const pair = names.size ? button('Scan QR or paste link', 'gw-btn', () => restart({pair:true}))
+      : button('Back to welcome', 'gw-btn', () => restart());
+    pair.id = 'gwPersonal';
+    list.append(add, pair);
+  }
+  function refreshGroups() {
+    renderGroups();
+    for (const a of accounts()) {
+      if (!a.token) continue;
+      load(a).catch(() => hostLists.set(a.url, null)).finally(renderGroups);
+    }
+  }
+  function choose() {
+    refreshGroups();
+    chooser.showModal();
+  }
+  $('gwCancel').onclick = () => chooser.close();
+  $('gwSwitch').onclick = choose;
+  $('gwCheck').onclick = () => check(true);
+
+  function waiting() {
+    const offline = selected && !selected.online;
+    screen(offline ? selected.name + ' is offline' : selected ? 'Connecting to ' + selected.name + '…' : 'Waiting for a server',
+      selected ? '' : 'Ask your administrator to connect a computer to this account.', 'waiting');
+    $('gwStatus').textContent = offline ? 'Server offline' : selected ? 'Connecting' : 'Account registered';
+    $('gwDestination').hidden = false;
+    $('gwDismiss').hidden = true;
+    $('gwDestination').textContent = active.url;
+    $('gwAvatar').textContent = (active.name || active.email).slice(0,1).toUpperCase();
+    $('gwName').textContent = active.name || 'Signed in';
+    $('gwEmailLabel').textContent = active.email;
+    $('gwSwitch').hidden = false;
+    $('gwCheck').hidden = !!stopWorkspace;
+    if (!dialog.open) dialog.showModal();
+  }
+  function schedulePoll() {
+    clearTimeout(poll);
+    if (!leaving && !stopWorkspace && !document.hidden && !$('gwWaiting').hidden) poll = setTimeout(check, 10000);
+  }
+  async function reconnect() {
+    const hosts = await load(active);
+    if (hosts.some(h => h.host_id === selected.host_id && h.online)) return true;
+    restart({url:active.url, host:selected.host_id});
+    return false;
+  }
+  async function check(manual = false) {
+    if (leaving || checking || stopWorkspace) return;
+    checking = true;
+    clearTimeout(poll);
+    $('gwCheck').disabled = true;
+    const attempt = revision;
+    try {
+      const hosts = await load(active);
+      if (leaving || attempt !== revision) return;
+      selected = hosts.find(h => h.host_id === selection.host) || hosts.find(h => h.online) || hosts[0];
+      waiting();
+      if (selected && selection.host !== selected.host_id) {
+        selection.host = selected.host_id;
+        sessionStorage.setItem(selectionKey, JSON.stringify(selection));
+        localStorage.setItem(selectionKey, JSON.stringify(selection));
+      }
+      if (!selected?.online) {
+        if (manual) banner(selected ? 'Still offline. We’ll keep checking.' : 'No server yet. We’ll keep checking.', false);
+        return;
+      }
+      $('gwCheck').hidden = true;
+      startRemote({
+        host:selected, url:active.url, token:active.token, choose, reconnect,
+        onStop(fn) { stopWorkspace = fn; },
+        revoked(reason) { expire(active, reason); },
+        connected() {
+          if (leaving) return;
+          if (!$('gwWaiting').hidden) dialog.close();
+          root.dataset.gateway = 'workspace';
+          document.title = selected.name + ' · DXH';
+        },
+      });
+    } catch (_) {
+      if (!leaving && attempt === revision) {
+        waiting();
+        banner('Could not load servers. Check your connection and try again.');
+      }
+    } finally {
+      checking = false;
+      $('gwCheck').disabled = false;
+      schedulePoll();
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    const params = takeGatewayFragment();
+    if (params) handleLink(params);
+  });
+  if (active) {
+    root.dataset.gateway = 'portal';
+    screen('Opening gateway…', new URL(active.url).host);
+    dialog.showModal();
+    $('headerActions').append(template.querySelector('#gwAccount'));
+    $('gwMenuEmail').textContent = active.email;
+    $('gwMenuLogout').onclick = $('gwLogout').onclick = () => logout(active);
+    for (const id of ['hostBar','drawerHostCard']) {
+      $(id).setAttribute('aria-controls', 'gwHosts');
+      $(id).setAttribute('aria-haspopup', 'dialog');
+    }
+    window.addEventListener('pagehide', () => { clearTimeout(poll); stopWorkspace?.(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+    window.addEventListener('storage', e => {
+      if (e.key === key && !accounts().some(a => a.url === active.url && a.token === active.token)) restart();
+    });
+    document.addEventListener('visibilitychange', schedulePoll);
+    check();
+  } else {
+    try {
+      sessionStorage.removeItem(selectionKey);
+      if (personalLink) localStorage.removeItem(selectionKey);
+    } catch (_) {}
+    startRemote(null, {openLogin, refreshGroups, selection});
+    if (callback) handleLink(callback);
+    else if (selection.signin) openLogin(selection.signin, selection.reason);
+  }
+}
+
+function startRemote(gateway, distributed) {
   const HOSTS_STORAGE_KEY = storagePrefix + 'dxh_remote_hosts_v1';
   const ACTIVE_STORAGE_KEY = storagePrefix + 'dxh_remote_active_v1';
   const STICKY_STORAGE_KEY = storagePrefix + 'dxh_sticky_prompt_v1';
@@ -3973,7 +4416,7 @@ function startRemote(gateway) {
     if (saved) {
       workspaceKey = saved.key;
       workspaceRelay = hosted ? saved.relay : defaultRelay;
-      preferredMachine = saved.preferredMachine || '';
+      preferredMachine = distributed?.selection.personal || saved.preferredMachine || '';
       const wsView = readViewState().workspace;
       if (typeof wsView.machineFilter === 'string') machineFilter = wsView.machineFilter;
       if (typeof wsView.folder === 'string') state.selectedFolder = wsView.folder;
@@ -4109,7 +4552,7 @@ function startRemote(gateway) {
   let tunnelId = pathParts[0] === 'r' ? (pathParts[1] || '') : '';
   let secret = '';
   if (gateway) {
-    // Gateway admission is cookie-only. Never restore personal links, even from a URL fragment.
+    // Gateway admission uses its own credentials. Never restore personal links, even from a URL fragment.
     tunnelId = gateway.host.host_id;
   } else if (tunnelId && location.hash.length > 1) {
     secret = location.hash.slice(1);
@@ -4122,12 +4565,14 @@ function startRemote(gateway) {
       const saved = loadSavedHosts().find(h => h.tunnelId === tunnelId);
       if (saved) secret = saved.secret;
     }
-  } else if (!location.hash.startsWith('#workspace=') && !readWorkspace()) {
+  } else if (!location.hash.startsWith('#workspace=') && (!readWorkspace() || distributed?.selection.personal)) {
     // Launched at "/" (e.g. from Home Screen PWA): auto-resume most recent paired host.
     const hosts = loadSavedHosts();
     let activeTid = '';
     try { activeTid = localStorage.getItem(ACTIVE_STORAGE_KEY) || ''; } catch (_) {}
-    const pick = hosts.find(h => h.tunnelId === activeTid) || hosts[0];
+    const pick = distributed?.selection.personal
+      ? hosts.find(h => h.tunnelId === distributed.selection.personal)
+      : hosts.find(h => h.tunnelId === activeTid) || hosts[0];
     if (pick) {
       tunnelId = pick.tunnelId;
       secret = pick.secret;
@@ -5328,11 +5773,14 @@ function startRemote(gateway) {
       if (gatewayDialed && !await gateway.reconnect()) return;
       if (seq !== connectSeq || state.revoked) return;
       gatewayDialed = true;
-      const url = new URL('/ws/gateway/client', location.origin);
-      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = new URL('/ws/gateway/client', gateway.url || location.origin);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       url.searchParams.set('host', tunnelId);
       const ws = new WebSocket(url);
       attachActiveSocket(ws, 'gateway');
+      if (gateway.token) ws.onopen = () => {
+        if (state.ws === ws) ws.send(JSON.stringify({type:'auth', token:gateway.token}));
+      };
       relayConnectTimer = setTimeout(() => {
         if (state.ws !== ws || state.connected) return;
         forceDropSocket(ws);
@@ -6804,6 +7252,10 @@ function startRemote(gateway) {
             return;
           }
           elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote</code> on your computer. Scan the QR code here or paste the link.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          const login = $('btnConnectGateway').cloneNode(true);
+          login.id = 'btnEmptyGateway';
+          login.onclick = () => distributed.openLogin();
+          elTimelineInner.querySelector('.empty-state').append(login);
           if (hosted && !isStandalone()) {
             const intro = elTimelineInner.querySelector('.empty-state p');
             intro.insertAdjacentHTML('beforebegin', '<button id="btnEmptyInstall" class="opt-btn" type="button" aria-haspopup="dialog" hidden></button>');
@@ -11045,10 +11497,10 @@ function startRemote(gateway) {
     const {up, total, known} = getSavedHostsSummary();
     const summary = $('savedHostsSummary');
     $('workspaceSettings').hidden = !workspaceKey;
-    $('btnCheckHosts').hidden = !total && !workspaceKey;
+    $('btnCheckHosts').hidden = !total && !workspaceKey && !$('gwGroups').childElementCount;
     $('connectNewSection').classList.toggle('sheet-divider', !!total);
     let status = known === total ? up + ' of ' + total + ' online' : up + ' online · ' + (total - known) + ' unconfirmed';
-    if (!total) status = workspaceKey ? 'Waiting for hosts' : 'No computers yet';
+    if (!total) status = workspaceKey ? 'Waiting for hosts' : $('gwGroups').childElementCount ? '' : 'No computers yet';
     if (state.netOffline) status = 'Phone offline';
     else if (directoryError) status = directoryError;
     else if (checkingHosts) status = 'Checking status…';
@@ -11650,6 +12102,7 @@ function startRemote(gateway) {
   async function checkHosts() {
     if (checkingHosts) return;
     checkingHosts = true;
+    distributed?.refreshGroups();
     refreshDevices();
     refreshSavedCatalog();
     $('btnCheckHosts').disabled = true;
@@ -13713,10 +14166,11 @@ function startRemote(gateway) {
   updateHostUI();
   updateInstallButton();
   connect();
+  if (distributed?.selection.pair) openConnectSheet();
 }
 
 if (gatewayMode) startGateway();
-else startRemote(null);
+else startDistributed();
 </script>
 </body>
 </html>

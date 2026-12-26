@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,11 +79,56 @@ func TestGatewayBrowser(t *testing.T) {
 	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
 		t.Skip("requires Playwright Chromium")
 	}
+	p := setup(t, Config{GoogleClientID: "test", GoogleClientSecret: "test"})
+	runGatewayBrowser(t, p, "gateway.cjs")
+}
+
+func TestGatewayCrossOriginBrowser(t *testing.T) {
+	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
+		t.Skip("requires Playwright Chromium")
+	}
+	// Mirror the Pages base path and asset rewrites. Allow loopback HTTP and
+	// WebSockets in the test policy, retaining hashes for the actual scripts.
+	assets := remote.WebFS()
+	raw, err := fs.ReadFile(assets, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := strings.NewReplacer(`<html lang="en">`, `<html lang="en" data-app-base="/dxh/">`,
+		`"/icons/`, `"/dxh/icons/`, `"/manifest.webmanifest`, `"/dxh/manifest.webmanifest`).Replace(string(raw))
+	policy := strings.Replace(remote.PageCSPForHTML([]byte(html), ""), "connect-src 'self'", "connect-src 'self' https: wss: http: ws:", 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /dxh/{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", policy)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		fmt.Fprint(w, html)
+	})
+	mux.Handle("/dxh/", http.StripPrefix("/dxh", http.FileServerFS(assets)))
+	app := httptest.NewServer(mux)
+	t.Cleanup(app.Close)
+
+	// Complete browser authorization through the signed fake token and JWKS endpoints.
+	cfg, _ := fakeGoogle(t)
+	authorize := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		params := url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce") + "." + q.Get("code_challenge") + ".valid"}}
+		http.Redirect(w, r, q.Get("redirect_uri")+"?"+params.Encode(), http.StatusFound)
+	}))
+	t.Cleanup(authorize.Close)
+	cfg.GoogleAuthURL = authorize.URL
+	cfg.AllowedOrigins = []string{app.URL}
+	p := setup(t, cfg)
+	second := setup(t, cfg)
+	runGatewayBrowser(t, p, "gateway-cross-origin.cjs", "DXH_PWA_TEST_URL="+app.URL+"/dxh/", "DXH_SECOND_GATEWAY="+second.url)
+}
+
+func runGatewayBrowser(t *testing.T, p *portal, script string, env ...string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
 	defer cancel()
-	p := setup(t, Config{GoogleClientID: "test", GoogleClientSecret: "test"})
-	cmd := exec.CommandContext(ctx, "node", "../remote/testdata/gateway.cjs")
-	cmd.Env = append(os.Environ(), "DXH_GATEWAY_TEST_URL="+p.url)
+	cmd := exec.CommandContext(ctx, "node", "../remote/testdata/"+script)
+	cmd.Env = append(append(os.Environ(), "DXH_GATEWAY_TEST_URL="+p.url), env...)
 	t.Setenv("HOME", t.TempDir())
 	input, err := cmd.StdinPipe()
 	if err != nil {
