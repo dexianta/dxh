@@ -214,12 +214,22 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 	}
 	n.stopAgent(false)
 
-	ident, idKey := n.loadRemoteIdentity(serverURL)
-	// Never carry a single-host capability across workspace boundaries.
+	// Scope the saved mode to the enrollment. Switching back to a personal
+	// relay or workspace must not reuse gateway settings or identities.
+	gatewayMode := serverURL != "" && n.mgr.Setting("remote_gateway_mode") == "1" && !remote.IsWorkspaceKey(hostToken)
+	if gatewayMode {
+		if saved := n.mgr.Setting("remote_server"); saved != "" {
+			gatewayMode = saved == serverURL && n.mgr.Setting("remote_token") == hostToken
+		}
+	}
+	var ident remote.Identity
+	var idKey string
 	if remote.IsWorkspaceKey(hostToken) {
 		idKey = "workspace_identity:" + remote.DeriveRelayAuthToken(hostToken)
 		ident = remote.Identity{}
 		_ = json.Unmarshal([]byte(n.mgr.Setting(idKey)), &ident)
+	} else if !gatewayMode && !strings.HasPrefix(strings.TrimSpace(hostToken), "dxgh_") {
+		ident, idKey = n.loadRemoteIdentity(serverURL)
 	}
 	n.mu.Lock()
 	n.agentGen++
@@ -264,6 +274,7 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 	mgr := n.mgr
 	agent, err := remote.StartAgent(mgr, remote.AgentConfig{
 		ServerURL:       serverURL,
+		GatewayMode:     gatewayMode,
 		HostToken:       hostToken,
 		AllowInsecure:   n.remoteRelayInsecureOK(serverURL),
 		LocalListenAddr: localListen,
@@ -325,7 +336,7 @@ func (n *network) startAgent(serverURL, hostToken, localListen string) error {
 	n.status = st
 	local := st.LocalMode
 	n.mu.Unlock()
-	if !local {
+	if !local && st.GatewayURL == "" {
 		peer.SetRelayDialer(agent.DialPeerConn)
 	} else {
 		peer.SetRelayDialer(nil)
@@ -345,7 +356,8 @@ func (n *network) RemoteStop(revoke bool) error {
 	if agent == nil {
 		return errors.New("remote control is not running")
 	}
-	local := agent.Status().LocalMode
+	status := agent.Status()
+	local := status.LocalMode
 	confirmed := false
 	if revoke {
 		var err error
@@ -359,6 +371,9 @@ func (n *network) RemoteStop(revoke bool) error {
 		// Explicitly off: don't come back on restart, and really revoke the link (forget the saved
 		// identity, so turning it on again issues a new link and QR).
 		_ = n.mgr.SaveSetting(remoteAutostartKey, "")
+		if status.GatewayURL != "" {
+			return nil
+		}
 		if _, tok := n.mgr.RemoteConfig(); !local && remote.IsWorkspaceKey(tok) {
 			_ = n.mgr.SaveSetting("workspace_identity:"+remote.DeriveRelayAuthToken(tok), "")
 		} else {

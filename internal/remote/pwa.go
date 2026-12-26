@@ -1,6 +1,29 @@
 package remote
 
-import "net/http"
+import (
+	"io/fs"
+	"net/http"
+	"net/url"
+)
+
+// WebFS provides read-only access to the PWA with paths relative to web/.
+func WebFS() fs.FS {
+	assets, _ := fs.Sub(webFS, "web")
+	return assets
+}
+
+// PageCSPForHTML restricts connections to the page origin, including its WebSocket endpoint.
+func PageCSPForHTML(html []byte, publicURL string) string {
+	connect := "'self'"
+	if u, err := url.Parse(publicURL); err == nil && safeHostPattern.MatchString(u.Host) {
+		scheme := "wss://"
+		if u.Scheme == "http" {
+			scheme = "ws://"
+		}
+		connect += " " + scheme + u.Host
+	}
+	return pagePolicy(connect, inlineScriptSources(html))
+}
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	data, err := webFS.ReadFile("web/manifest.webmanifest")

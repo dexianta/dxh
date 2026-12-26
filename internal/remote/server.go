@@ -604,11 +604,15 @@ func (s *Server) pageCSP(r *http.Request) string {
 	}
 	// Allow direct Tailscale MagicDNS WSS and HTTPS health probes for Tailscale-first routing.
 	connect += " wss://*.ts.net:* wss://*.ts.net https://*.ts.net:* https://*.ts.net"
+	return pagePolicy(connect, inlineScriptHashes)
+}
+
+func pagePolicy(connect string, hashes []string) string {
 	// 'self' covers the page's own script files (the QR scanner loads /jsqr.min.js on demand);
 	// inline scripts are allowed only by hash.
 	scripts := "'self'"
-	if len(inlineScriptHashes) > 0 {
-		scripts += " " + strings.Join(inlineScriptHashes, " ")
+	if len(hashes) > 0 {
+		scripts += " " + strings.Join(hashes, " ")
 	}
 	return strings.Join([]string{
 		"default-src 'none'",

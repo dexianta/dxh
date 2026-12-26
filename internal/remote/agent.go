@@ -44,6 +44,8 @@ type AgentConfig struct {
 	ServerURL string
 	// HostToken is the optional bearer token for authenticating against a hosted `dxh relay`.
 	HostToken string
+	// GatewayMode uses account authorization exclusively, without personal links or peers.
+	GatewayMode bool
 	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
 	// CheckRelayURL). Without it StartAgent refuses such relays.
 	AllowInsecure bool
@@ -106,6 +108,7 @@ type AgentStatus struct {
 	Connected      bool
 	LocalMode      bool
 	ServerURL      string
+	GatewayURL     string
 	DirectURL      string
 	TunnelID       string
 	ShareURL       string
@@ -207,6 +210,24 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		return nil, err
 	}
 	cfg.HostToken = host
+	if cfg.GatewayMode || strings.HasPrefix(host, "dxgh_") {
+		if err := CheckGatewayURL(cfg.ServerURL, cfg.AllowInsecure); err != nil {
+			return nil, err
+		}
+		if phone != "" || host == "" {
+			return nil, errors.New("gateway requires a host credential")
+		}
+		if !cfg.GatewayMode {
+			// A prefixed credential must never fall back to personal sharing on a failed probe.
+			if _, err := probeGateway(context.Background(), cfg.ServerURL, host); err != nil {
+				return nil, err
+			}
+			cfg.GatewayMode = true
+		}
+		cfg.Identity = Identity{}
+		cfg.OnIdentity = nil
+		cfg.OnPeerBridge = nil
+	}
 	clientSec := strings.TrimSpace(cfg.Identity.ClientSecret)
 	reconnSec := strings.TrimSpace(cfg.Identity.ReconnectSecret)
 	tunnelID := strings.TrimSpace(cfg.Identity.TunnelID)
@@ -302,6 +323,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 			LocalMode: false,
 			ServerURL: a.cfg.ServerURL,
 		}
+		if cfg.GatewayMode {
+			a.status.GatewayURL = a.cfg.ServerURL
+		}
 	}
 
 	// Kick off initial background discovery so the phone gets recent sessions immediately.
@@ -317,7 +341,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 
 	// Start a direct Tailscale HTTPS listener in the background whenever running against a
 	// non-loopback relay (or when explicitly configured via DirectTLS in tests).
-	if cfg.DirectTLS != nil || (serverURL != "" && !isLoopbackServerURL(serverURL)) {
+	if !cfg.GatewayMode && (cfg.DirectTLS != nil || (serverURL != "" && !isLoopbackServerURL(serverURL))) {
 		a.wg.Add(1)
 		go func() {
 			defer a.wg.Done()
@@ -382,6 +406,9 @@ func (a *Agent) SetDefaultTaskID(taskID string) {
 
 // Rotate mints a fresh capability secret, revoking all previously issued share links and connected phones.
 func (a *Agent) Rotate() (string, error) {
+	if a.cfg.GatewayMode {
+		return "", errors.New("gateway hosts have no personal link")
+	}
 	newSec, err := core.RandomToken(24)
 	if err != nil {
 		return "", err
@@ -723,6 +750,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		return false, err
 	}
 	opts := &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: relayRedirectGuard(a.cfg.AllowInsecure)}}
+	if a.cfg.GatewayMode {
+		opts.HTTPClient.CheckRedirect = noGatewayRedirect
+	}
 	// Never put the host token on a cleartext link to another machine unless opted in.
 	if tok := strings.TrimSpace(a.cfg.HostToken); tok != "" && CheckRelayURL(a.cfg.ServerURL, a.cfg.AllowInsecure) == nil {
 		opts.HTTPHeader = http.Header{
@@ -834,7 +864,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 		}
 	}()
 
-	useHMAC := a.relayUsesHMAC()
+	useHMAC := !a.cfg.GatewayMode && a.relayUsesHMAC()
 	initSessions, _ := a.buildSessionList()
 	initCounts := computeHostCounts(initSessions)
 	a.connMu.Lock()
@@ -862,6 +892,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		SessionCount:    initCounts.sessions,
 		RunningCount:    initCounts.running,
 		NeedsInputCount: initCounts.needsInput,
+	}
+	if a.cfg.GatewayMode {
+		reg.ClientSecret, reg.ReconnectSecret, reg.PeerName, reg.PeerID = "", "", "", ""
 	}
 	if eligible {
 		reg.DeviceCapable = true
@@ -924,7 +957,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 					baseURL = strings.TrimRight(env.ShareURL[:idx], "/")
 				}
 			}
-			if a.tunnelID != "" && baseURL != "" {
+			if !a.cfg.GatewayMode && a.tunnelID != "" && baseURL != "" {
 				a.status.ShareURL = fmt.Sprintf("%s/r/%s#%s", baseURL, a.tunnelID, a.clientSecret)
 				if a.workspacePhone != "" && env.WorkspaceEnabled {
 					a.status.WorkspaceURL = strings.TrimRight(relayHTTPBase(a.cfg.ServerURL), "/") + "/#workspace=" + a.workspacePhone
@@ -3356,6 +3389,42 @@ func isTailscaleHost(host string) bool {
 	return ip != nil && core.IsTailscaleIP(ip)
 }
 
+// CheckGatewayURL requires a bare HTTP(S) origin. Unlike the personal relay,
+// gateway credentials never use the tailnet or environment HTTP exceptions.
+func CheckGatewayURL(raw string, allowInsecure bool) error {
+	u, err := url.Parse(raw)
+	if err == nil && u.Hostname() != "" && safeHostPattern.MatchString(u.Host) && u.User == nil && (u.Path == "" || u.Path == "/") && !strings.ContainsAny(raw, "?#") &&
+		(u.Scheme == "https" || u.Scheme == "http" && (allowInsecure || isLoopbackHost(u.Hostname()))) {
+		return nil
+	}
+	return errors.New("gateway requires an HTTPS origin or loopback HTTP (use --allow-insecure to permit plain HTTP)")
+}
+
+func noGatewayRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func probeGateway(ctx context.Context, serverURL, hostToken string) (ProbeResult, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(serverURL, "/")+"/api/host/check", nil)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+hostToken)
+	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: noGatewayRedirect}
+	start := time.Now()
+	res, err := client.Do(req)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Gateway bool
+		Version string
+	}
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&result) != nil || !result.Gateway {
+		return ProbeResult{}, errors.New("server did not confirm gateway access")
+	}
+	return ProbeResult{ServerURL: serverURL, Version: result.Version, AuthRequired: true, Latency: time.Since(start)}, nil
+}
+
 // CheckRelayURL rejects relay URLs that would carry the host code and the phone's link secret
 // in cleartext to another machine: http:// or ws:// on a host that is neither loopback nor on
 // the tailnet is refused unless allowInsecure (the `/remote-server … insecure` keyword) or DXH_REMOTE_ALLOW_INSECURE=1.
@@ -3401,6 +3470,12 @@ func ProbeServer(ctx context.Context, serverURL, hostToken string, allowInsecure
 		return ProbeResult{}, err
 	}
 	base := normalizeServerURL(serverURL)
+	if strings.HasPrefix(hostToken, "dxgh_") {
+		if err := CheckGatewayURL(base, allowInsecure); err != nil {
+			return ProbeResult{}, err
+		}
+		return probeGateway(ctx, base, hostToken)
+	}
 	if base == "" {
 		return ProbeResult{}, errors.New("server URL is empty")
 	}
@@ -3676,5 +3751,5 @@ func saveUploadedImages(ups []ImageUpload) ([]core.Attachment, error) {
 
 // Called under a.mu. A bare open-relay connection never enables peer actions.
 func (a *Agent) peerAuthorizedLocked() bool {
-	return a.cfg.HostToken != "" || a.deviceJoined
+	return !a.cfg.GatewayMode && (a.cfg.HostToken != "" || a.deviceJoined)
 }

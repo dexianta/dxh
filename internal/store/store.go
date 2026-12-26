@@ -1023,3 +1023,20 @@ func (s *Store) SetSetting(key, value string) error {
 	)
 	return err
 }
+
+// SetSettings saves related settings together so another process cannot load
+// a partially updated configuration (for example a new URL with an old token).
+func (s *Store) SetSettings(values map[string]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, value := range values {
+		if _, err = tx.Exec(`INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, value, time.Now().UnixNano()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

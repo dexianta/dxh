@@ -1,0 +1,211 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/remote"
+)
+
+type Server struct {
+	cfg    Config
+	store  *Store
+	mux    *http.ServeMux
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	limit  limiter
+	mail   chan loginMail
+	google googleAuth
+	hub
+}
+
+func NewServer(cfg Config) (*Server, error) {
+	if err := cfg.defaults(); err != nil {
+		return nil, err
+	}
+	assets := remote.WebFS()
+	page, err := fs.ReadFile(assets, "index.html")
+	if err != nil {
+		return nil, err
+	}
+	page = bytes.Replace(page, []byte("<head>"), []byte(`<head><meta name="dxh-gateway" content="1">`), 1)
+	csp := remote.PageCSPForHTML(page, cfg.PublicURL)
+	store, err := OpenStore(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = store.db.Exec("INSERT OR REPLACE INTO gateway_settings(key,value) VALUES('public_url',?)", cfg.PublicURL); err != nil {
+		store.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	s := &Server{cfg: cfg, store: store, ctx: ctx, cancel: cancel, mux: mux, mail: make(chan loginMail, 128)}
+	s.online = make(map[string]*liveHost)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", csp)
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		_, _ = w.Write(page)
+	})
+	asset := func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name == "apple-touch-icon.png" {
+			name = "icons/icon-180.png"
+		}
+		b, err := fs.ReadFile(assets, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		t := mime.TypeByExtension(path.Ext(name))
+		switch path.Ext(name) {
+		case ".js":
+			t = "application/javascript; charset=utf-8"
+		case ".webmanifest":
+			t = "application/manifest+json"
+		}
+		w.Header().Set("Content-Type", t)
+		_, _ = w.Write(b)
+	}
+	for _, p := range []string{"manifest.webmanifest", "sw.js", "jsqr.min.js", "icons/{icon}", "apple-touch-icon.png"} {
+		mux.HandleFunc("GET /"+p, asset)
+	}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, map[string]string{"status": "ok", "version": core.Version})
+	})
+	mux.HandleFunc("GET /api/gateway/config", s.config)
+	mux.HandleFunc("GET /api/gateway/auth/me", s.me)
+	mux.HandleFunc("POST /api/gateway/auth/email/start", s.startEmail)
+	mux.HandleFunc("POST /api/gateway/auth/email/verify", s.verifyEmail)
+	mux.HandleFunc("GET /api/gateway/auth/magic", s.magic)
+	mux.HandleFunc("GET /api/gateway/auth/google/start", s.googleStart)
+	mux.HandleFunc("GET "+callbackPath, s.googleCallback)
+	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)
+	mux.HandleFunc("POST /api/gateway/hosts/join", s.join)
+	mux.HandleFunc("GET /api/gateway/hosts", s.hosts)
+	mux.HandleFunc("GET /api/host/check", s.hostCheck)
+	mux.HandleFunc("GET /ws/host", s.hostWS)
+	mux.HandleFunc("GET /ws/gateway/client", s.clientWS)
+
+	s.wg.Go(func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.Sync()
+			}
+		}
+	})
+	s.wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-s.mail:
+				if err := cfg.sendLogin(ctx, m); err != nil {
+					fmt.Fprintln(cfg.LogWriter, "gateway email delivery failed")
+				}
+			}
+		}
+	})
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler { return s }
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.Method == "POST" && !s.sameOrigin(r) {
+		reject(w, 403)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") {
+		s.syncChanges(false)
+	}
+	s.mux.ServeHTTP(w, r)
+}
+func (s *Server) sameOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && origins[0] == s.cfg.PublicURL
+}
+
+func (s *Server) Close() {
+	s.cancel()
+	s.wg.Wait()
+	s.store.Close()
+}
+
+func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token   string `json:"token"`
+		Name    string `json:"host_name"`
+		Version string `json:"dxh_version"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !strings.HasPrefix(in.Token, "dxgj_") {
+		reject(w, 401)
+		return
+	}
+	result, err := s.store.join(in.Token, in.Name, in.Version)
+	if err != nil {
+		reject(w, 401)
+		return
+	}
+	jsonResponse(w, result)
+}
+
+func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
+	a, err := s.session(r)
+	if err != nil {
+		reject(w, 401)
+		return
+	}
+	hosts, err := s.store.hosts(a.User.ID, "")
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	s.mu.Lock()
+	for i, h := range hosts {
+		hosts[i].Online = s.online[h.ID] != nil
+	}
+	s.mu.Unlock()
+	jsonResponse(w, hosts)
+}
+
+func (s *Server) hostAuth(r *http.Request) (Host, error) {
+	var h Host
+	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !strings.HasPrefix(secret, "dxgh_") {
+		return h, errDenied
+	}
+	err := s.store.db.QueryRow(`SELECT h.id,h.user_id FROM gateway_hosts h JOIN gateway_users u ON h.user_id=u.id
+ WHERE h.secret_hash=? AND h.revoked_at IS NULL AND u.status='active'`, hash(secret)).Scan(&h.ID, &h.UserID)
+	return h, err
+}
+
+func (s *Server) hostCheck(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.hostAuth(r); err != nil {
+		reject(w, 401)
+		return
+	}
+	jsonResponse(w, map[string]any{"status": "ok", "version": core.Version, "auth_required": true, "gateway": true, "hmac_auth": false, "peer_hub": false, "isolated_hosts": true})
+}
