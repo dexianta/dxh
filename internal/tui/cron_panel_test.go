@@ -551,8 +551,14 @@ func TestCronSlashCommands(t *testing.T) {
 	wantText(t, m.toast, `no scheduled job "nope"`)
 	enter("/cron rm")
 	wantText(t, m.toast, "Usage")
-	enter("/cron frobnicate x")
-	wantText(t, m.toast, "Usage")
+	for _, action := range []string{"run", "pause", "enable"} {
+		enter("/cron " + action)
+		wantText(t, m.toast, "Usage · /cron "+action)
+	}
+	enter("/cron add")
+	if f := &m.cronForm; m.mode != modeCronForm || f.prompt.value() != "" || f.field != cronFieldName {
+		t.Fatal("/cron add should open an empty form")
+	}
 
 	twin := addCronJob(t, f, w, "Night Watch", "Look too")
 	enter("/cron rm night watch")

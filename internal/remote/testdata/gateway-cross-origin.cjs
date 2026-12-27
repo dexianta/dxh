@@ -159,6 +159,48 @@ async function admin(action) {
     await page.locator('#sessTitle',{hasText:'Gateway release notes'}).waitFor();
     assert.ok(sent.includes('rename_task') && received.includes('action_result'));
 
+    await page.fill('#promptInput','/schedule every day at 6pm Barcelona time, Review the dashboard.');
+    await page.click('#btnSend');
+    await visible('#cronDialog[open]');
+    assert.ok(sent.includes('cron_draft'));
+    assert.equal(await page.inputValue('#cronSchedule'),'0 18 * * *');
+    assert.equal(await page.inputValue('#cronTimezone'),'Europe/Madrid');
+    assert.equal(await page.inputValue('#cronPrompt'),'Review the dashboard.');
+    await page.click('#cronCancel');
+    await page.click('#hqClose');
+
+    // Older hosts can reject a new action without echoing its name, or ignore it.
+    const rejected = 'review alerts every day at 9am';
+    const ignored = 'review alerts every day at 6pm';
+    await page.evaluate(({rejected, ignored}) => {
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function(data) {
+        const msg = typeof data === 'string' && JSON.parse(data);
+        if (msg?.type === 'cron_draft' && msg.text === rejected) {
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+            data: JSON.stringify({type:'action_result', req_id:msg.req_id, error:'unknown action'}),
+          })));
+          return;
+        }
+        if (msg?.type === 'cron_draft' && msg.text === ignored) {
+          WebSocket.prototype.send = send;
+          return;
+        }
+        return send.call(this, data);
+      };
+    }, {rejected, ignored});
+    for (const prompt of [rejected, ignored]) {
+      const command = '/cron add ' + prompt;
+      await page.fill('#promptInput',command);
+      await page.click('#btnSend');
+      if (prompt === ignored) assert.equal(await page.inputValue('#promptInput'),command);
+      await page.locator('#cronDialog[open]').waitFor({timeout:prompt === rejected ? 2500 : 7500});
+      assert.equal(await page.inputValue('#cronPrompt'),prompt);
+      assert.equal(await page.inputValue('#cronSchedule'),'');
+      await page.click('#cronCancel');
+      await page.click('#hqClose');
+    }
+
     // A personal pairing on the same installation must survive all gateway actions.
     const personal = JSON.stringify([{tunnelId:'personal',hostName:'Home laptop',secret:'private',relay:'https://personal.invalid'}]);
     await page.evaluate(value => localStorage.setItem('/dxh/dxh_remote_hosts_v1',value),personal);

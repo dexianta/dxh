@@ -1572,7 +1572,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
 
-	case "cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete":
+	case "cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft":
 		reply, err := a.cronAction(msg, raw)
 		reply.OK = err == nil
 		if err != nil {

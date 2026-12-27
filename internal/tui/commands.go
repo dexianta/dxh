@@ -407,12 +407,12 @@ func topicsSlashCommand(name string) slashCommand {
 
 func cronSlashCommand(name string) slashCommand {
 	return slashCommand{
-		Name: name, HiddenWhenEmpty: name == "schedule", Args: "[add | run|pause|enable|rm <name or id>]",
-		Desc:    "Open Cron: prompts that run on a schedule",
-		Details: "A job sends its prompt to an agent on a schedule (0 9 * * 1-5, every 30m, @daily), whether or not this window is open.",
+		Name: name, HiddenWhenEmpty: name == "schedule", Args: "[add | <prompt> | run|pause|enable|rm <name>]",
+		Desc:    "Open Cron, or schedule a prompt in plain words",
+		Details: "Say it plainly: /cron every weekday at 9am Madrid time check CI. Jobs run whether or not this window is open.",
 		Options: []slashArgOption{
 			{Value: "", Desc: "Show this project's scheduled jobs"},
-			{Value: "add", Desc: "Add a job, set up like this session"},
+			{Value: "add", Desc: "Add a job like this session: add [when and what to do]"},
 			{Value: "run", Desc: "Run a job now: run <name or id>"},
 			{Value: "pause", Desc: "Stop a job's schedule: pause <name or id>"},
 			{Value: "enable", Desc: "Turn a job back on: enable <name or id>"},

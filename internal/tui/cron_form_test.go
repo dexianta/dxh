@@ -240,6 +240,10 @@ func TestCronFormFitsAndTakesClicks(t *testing.T) {
 		if m.cronForm.session != core.CronSessionReuse || m.cronForm.field != cronFieldSession {
 			t.Fatalf("%v: clicking a choice: %v field %v", sz, m.cronForm.session, m.cronForm.field)
 		}
+		clickText("Timezone:")
+		if m.cronForm.field != cronFieldTimezone {
+			t.Fatalf("%v: clicking Timezone focused %v", sz, m.cronForm.field)
+		}
 		clickText("Cancel")
 		if m.mode != modeChat {
 			t.Fatalf("%v: clicking Cancel left the form open", sz)
@@ -272,5 +276,166 @@ func TestCronFormTakesPunctuation(t *testing.T) {
 	typeText(m, prompt)
 	if got := m.cronForm.prompt.value(); got != prompt || m.mode != modeCronForm {
 		t.Fatalf("typed %q, got %q in mode %v", prompt, got, m.mode)
+	}
+}
+
+// enterLine types line in the composer and presses Enter.
+func enterLine(m *Model, line string) {
+	m.mode, m.toast = modeChat, ""
+	m.blurHQSide()
+	m.inputRunes, m.inputPos = nil, 0
+	typeText(m, line)
+	runCmd(m, pressSpecial(m, tea.KeyEnter))
+}
+
+func TestCronSentenceFillsTheForm(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	enterLine(m, "/cron check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve")
+	form := &m.cronForm
+	if m.mode != modeCronForm || form.editing() || form.when.value() != "0 18 * * *" || form.zone.value() != "Europe/Madrid" ||
+		!strings.Contains(form.prompt.value(), "Microset") || form.name.value() == "" || form.field != cronFieldSave {
+		t.Fatalf("mode %v, form %+v", m.mode, form)
+	}
+	snap, _ := m.mgr.SnapshotMeta(f.regularID)
+	if form.base.Cwd != f.cwd || form.harness != snap.Task.ActiveHarness || form.base.Model != snap.Task.Model {
+		t.Fatalf("the job should be set up like the session: %+v", form.base)
+	}
+	wantText(t, plainView(m), "Timezone:", "Europe/Madrid", "✓ ", " · Enter saves")
+
+	pressSpecial(m, tea.KeyEnter)
+	jobs := m.mgr.CronList(f.cwd)
+	if m.mode != modeChat || len(jobs) != 1 {
+		t.Fatalf("mode %v, %d jobs, error %q", m.mode, len(jobs), form.err)
+	}
+	if job := jobs[0]; job.Schedule != "0 18 * * *" || job.Timezone != "Europe/Madrid" || !strings.Contains(job.Prompt, "Microset") {
+		t.Fatalf("saved %+v", job)
+	}
+	wantText(t, m.toast, "Scheduled ", "Europe/Madrid")
+}
+
+func TestCronAddSentenceFillsTheForm(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	for _, line := range []string{"/cron add every 30 minutes check deploy queue", "/schedule every 30 minutes check deploy queue"} {
+		enterLine(m, line)
+		form := &m.cronForm
+		if m.mode != modeCronForm || form.when.value() != "every 30m" || form.zone.value() != "" ||
+			form.prompt.value() != "check deploy queue" || form.field != cronFieldSave {
+			t.Fatalf("%s: mode %v, form %+v", line, m.mode, form)
+		}
+	}
+}
+
+func TestCronSentenceWithoutAScheduleKeepsTheText(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	enterLine(m, "/cron audit database queries")
+	form := &m.cronForm
+	for range 2 { // Enter doesn't save it, and loses nothing
+		if m.mode != modeCronForm || form.field != cronFieldSchedule || form.when.value() != "" || form.prompt.value() != "audit database queries" {
+			t.Fatalf("mode %v, form %+v", m.mode, form)
+		}
+		wantText(t, plainView(m), "audit database queries", "No schedule found")
+		pressSpecial(m, tea.KeyEnter)
+	}
+	typeText(m, "@daily")
+	pressSpecial(m, tea.KeyEnter)
+	if jobs := m.mgr.CronList(f.cwd); len(jobs) != 1 || jobs[0].Prompt != "audit database queries" || jobs[0].Schedule != "@daily" {
+		t.Fatalf("saved %+v, error %q", jobs, form.err)
+	}
+}
+
+func TestCronSentenceStartingWithSubcommandDraftsWhenNoJobMatches(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	enterLine(m, "/cron run the tests every day at 9am")
+	if m.mode != modeCronForm || m.cronForm.when.value() != "0 9 * * *" || m.cronForm.prompt.value() != "run the tests" {
+		t.Fatalf("expected natural draft for subcommand-prefixed sentence, got mode=%v form=%+v", m.mode, m.cronForm)
+	}
+	enterLine(m, "/cron run missing-job")
+	if m.mode != modeChat || !strings.Contains(m.toast, `no scheduled job "missing-job"`) {
+		t.Fatalf("expected not-found error for non-schedule ref, got mode=%v toast=%q", m.mode, m.toast)
+	}
+}
+
+// A time that has passed is a schedule, but not one to save.
+func TestCronSentenceInThePastIsNotReadyToSave(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	enterLine(m, "/cron 2020-01-31 09:00 draft the notes")
+	if m.cronForm.field != cronFieldSchedule {
+		t.Fatalf("focus on %v", m.cronForm.field)
+	}
+	wantText(t, plainView(m), "already passed", "draft the notes")
+	pressSpecial(m, tea.KeyEnter)
+	if m.mode != modeCronForm || len(m.mgr.CronList("")) != 0 {
+		t.Fatal("a time in the past must not be saved")
+	}
+}
+
+func TestCronFormChecksTheTimezone(t *testing.T) {
+	f, w := newCronFixture(t)
+	m := f.m
+	m.openCronForm(nil)
+	form := &m.cronForm
+	form.when, form.prompt = newLineField("0 9 * * *"), newLineField("Look")
+	wantText(t, plainView(m), "host local · e.g. Europe/Madrid")
+	form.field = cronFieldTimezone
+	typeText(m, "Mars/Olympus")
+	wantText(t, plainView(m), "Mars/Olympus", "✗ unknown timezone")
+	form.field = cronFieldName
+	pressSpecial(m, tea.KeyEnter)
+	if m.mode != modeCronForm || form.field != cronFieldTimezone || !strings.Contains(form.err, "unknown timezone") || len(m.mgr.CronList("")) != 0 {
+		t.Fatalf("mode %v field %v err %q", m.mode, form.field, form.err)
+	}
+	wantText(t, plainView(m), `✗ unknown timezone "Mars/Olympus"`)
+	pressSpecial(m, tea.KeyCtrlU)
+	typeText(m, "local")
+	if in := form.input(); *in.Timezone != "" || form.checkTimezone() != nil {
+		t.Fatalf("local is the host's own time, not %q", *in.Timezone)
+	}
+
+	// An edit sends the timezone when it changes, also to none, and leaves one it can't check.
+	job := addCronJob(t, f, w, "digest", "Summarise", func(in *core.CronJobInput) { in.Timezone = ptr("Asia/Taipei") })
+	m.openCronForm(&job)
+	form.zone = newLineField("Europe/Madrid")
+	if in := form.input(); in.Timezone == nil || *in.Timezone != "Europe/Madrid" || in.Schedule != nil {
+		t.Fatalf("sent %+v", in)
+	}
+	form.zone = newLineField("")
+	pressSpecial(m, tea.KeyEnter)
+	if got, _ := m.mgr.CronGet(job.ID); m.mode != modeChat || got.Timezone != "" {
+		t.Fatalf("mode %v, timezone %q", m.mode, got.Timezone)
+	}
+	job.Timezone = "Mars/Olympus"
+	m.openCronForm(&job)
+	if err := form.checkTimezone(); err != nil {
+		t.Fatalf("the job's own timezone: %v", err)
+	}
+}
+
+func TestCronFormPreviewsInTheTypedTimezone(t *testing.T) {
+	now := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC) // 10:00 in Tokyo, 02:00 in Madrid
+	for tz, want := range map[string]string{
+		"Asia/Tokyo":    "next Sat Dec 26 09:00",
+		"Europe/Madrid": "next Fri Dec 25 09:00",
+	} {
+		form := cronForm{when: newLineField("0 9 * * *"), zone: newLineField(tz)}
+		if got, err := form.checkSchedule(now); err != nil || !strings.HasSuffix(got, want) {
+			t.Errorf("%s: %q, %v", tz, got, err)
+		}
+	}
+}
+
+func TestCronDraftShowsWhatItUnderstoodAtEverySize(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	for _, sz := range cronSizes {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		enterLine(m, "/cron every weekday at 9am Barcelona time "+strings.Repeat("look at the queue and report. ", 12))
+		view := m.View()
+		assertLayoutFits(t, fmt.Sprintf("cron-draft-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
+		wantText(t, stripANSI(view), "Schedule:", "0 9 * * 1-5", "· next ", "Timezone:", "Europe/Madrid", "Prompt:", "look at the queue", "Save", "Cancel")
 	}
 }

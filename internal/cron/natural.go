@@ -166,7 +166,7 @@ func ParseNatural(raw string) NaturalDraft {
 				draft.Timezone = tz
 				draft.Prompt = stripEdgeSpan(draft.Prompt, tzSpan)
 			}
-			draft.Name = suggestCronName(draft.Prompt)
+			draft.Name = suggestCronName(stripAllSpans(draft.Prompt, [][2]int{tzSpan}))
 			return draft
 		}
 	}
@@ -224,7 +224,7 @@ func ParseNatural(raw string) NaturalDraft {
 				draft.ScheduleDesc = Describe(spec)
 				draft.Matched = true
 				draft.Prompt = stripEdgeSpans(text, [][2]int{{loc[0], loc[1]}, tzSpan})
-				draft.Name = suggestCronName(draft.Prompt)
+				draft.Name = suggestCronName(stripAllSpans(text, [][2]int{{loc[0], loc[1]}, tzSpan}))
 				return draft
 			}
 		}
@@ -234,7 +234,7 @@ func ParseNatural(raw string) NaturalDraft {
 		draft.ScheduleDesc = Describe(draft.Schedule)
 		draft.Matched = true
 		draft.Prompt = stripEdgeSpans(text, [][2]int{{loc[0], loc[1]}, tzSpan})
-		draft.Name = suggestCronName(draft.Prompt)
+		draft.Name = suggestCronName(stripAllSpans(text, [][2]int{{loc[0], loc[1]}, tzSpan}))
 		return draft
 	}
 
@@ -264,7 +264,7 @@ func ParseNatural(raw string) NaturalDraft {
 			draft.ScheduleDesc = Describe(spec)
 			draft.Matched = true
 			draft.Prompt = stripEdgeSpans(text, [][2]int{cadenceSpan, timeSpan, tzSpan})
-			draft.Name = suggestCronName(draft.Prompt)
+			draft.Name = suggestCronName(stripAllSpans(text, [][2]int{cadenceSpan, timeSpan, tzSpan}))
 			return draft
 		}
 	}
@@ -483,6 +483,71 @@ func stripEdgeSpans(text string, spans [][2]int) string {
 		}
 	}
 	return text
+}
+
+// stripAllSpans removes all matched schedule/time/timezone spans from text so auto-suggested
+// job names describe the task itself instead of repeating the schedule words.
+func stripAllSpans(text string, spans [][2]int) string {
+	valid := make([][2]int, 0, len(spans))
+	for _, sp := range spans {
+		if sp[0] >= 0 && sp[1] > sp[0] && sp[1] <= len(text) {
+			valid = append(valid, sp)
+		}
+	}
+	if len(valid) == 0 {
+		return text
+	}
+	sort.Slice(valid, func(i, j int) bool { return valid[i][0] < valid[j][0] })
+	merged := [][2]int{valid[0]}
+	for _, sp := range valid[1:] {
+		last := &merged[len(merged)-1]
+		if sp[0] <= last[1] {
+			if sp[1] > last[1] {
+				last[1] = sp[1]
+			}
+			continue
+		}
+		gap := strings.TrimSpace(strings.Trim(text[last[1]:sp[0]], ",:-"))
+		low := strings.ToLower(gap)
+		if gap == "" || low == "at" || low == "in" || low == "on" || low == "time" {
+			last[1] = sp[1]
+			continue
+		}
+		merged = append(merged, sp)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, sp := range merged {
+		before := strings.TrimRight(text[pos:sp[0]], " \t,:-")
+		if before != "" {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(before)
+		}
+		pos = sp[1]
+	}
+	if pos < len(text) {
+		rest := strings.TrimLeft(text[pos:], " \t,:-")
+		low := strings.ToLower(rest)
+		for _, glue := range []string{"of ", "for ", "about ", "to "} {
+			if strings.HasPrefix(low, glue) && b.Len() > 0 {
+				rest = strings.TrimSpace(rest[len(glue):])
+				break
+			}
+		}
+		if rest != "" {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(rest)
+		}
+	}
+	out := cleanDraftPrompt(b.String())
+	if out == "" {
+		return text
+	}
+	return out
 }
 
 func cleanDraftPrompt(s string) string {

@@ -144,6 +144,9 @@ func TestParseNatural(t *testing.T) {
 			if got.Name == "" {
 				t.Fatalf("expected non-empty suggested Name for %q", tc.in)
 			}
+			if tc.name == "dexian barcelona daily" && (containsString(got.Name, "6pm") || containsString(got.Name, "each day")) {
+				t.Fatalf("suggested Name %q should describe task rather than schedule words", got.Name)
+			}
 		})
 	}
 }

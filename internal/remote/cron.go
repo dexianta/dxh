@@ -40,6 +40,11 @@ func (a *Agent) broadcastCron() {
 
 func (a *Agent) cronAction(msg ClientEnvelope, raw json.RawMessage) (ClientEnvelope, error) {
 	out := ClientEnvelope{Type: "action_result", ReqID: msg.ReqID, Action: msg.Type, JobID: msg.JobID}
+	if msg.Type == "cron_draft" {
+		draft := cron.ParseNatural(msg.Text)
+		out.CronDraft = &draft
+		return out, nil
+	}
 	if msg.Type != "cron_create" && msg.Type != "cron_list" && strings.TrimSpace(msg.JobID) == "" {
 		return out, errors.New("job_id is required")
 	}

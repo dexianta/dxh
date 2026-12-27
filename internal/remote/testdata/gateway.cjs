@@ -124,13 +124,16 @@ async function admin(action) {
     await shot('connected-phone',390);
     // Exercise the same editor over the authenticated Gateway socket. This
     // job should follow its host across switches, and never follow a logout.
-    await page.fill('#promptInput','/cron add');
+    await page.fill('#promptInput','/cron add every day at 9am Barcelona time, Review the release plan.');
     await page.click('#btnSend');
+    await visible('#cronDialog[open]');
+    assert.ok(sent.includes('cron_draft'));
+    assert.equal(await page.inputValue('#cronSchedule'),'0 9 * * *');
+    assert.equal(await page.inputValue('#cronTimezone'),'Europe/Madrid');
+    assert.equal(await page.inputValue('#cronPrompt'),'Review the release plan.');
     await page.fill('#cronName','Alice scheduled review');
-    await page.fill('#cronPrompt','Review the release plan.');
-    await page.getByText('Daily 9:00',{exact:true}).click();
     await page.click('#cronSave');
-    await page.locator('.cron-job',{hasText:'Alice scheduled review'}).waitFor();
+    await page.locator('.cron-job',{hasText:'Alice scheduled review'}).getByText('Europe/Madrid').waitFor();
     assert.ok(sent.includes('cron_create') && frames.includes('cron_update'));
     if (await page.locator('#hqDialog[open]').count()) await page.click('#hqClose');
     await page.click('#btnDrawer');

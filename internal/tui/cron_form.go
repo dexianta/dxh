@@ -18,6 +18,7 @@ type cronField int
 const (
 	cronFieldName cronField = iota
 	cronFieldSchedule
+	cronFieldTimezone
 	cronFieldPrompt
 	cronFieldHarness
 	cronFieldSession
@@ -36,6 +37,7 @@ type cronForm struct {
 	field   cronField
 	name    lineField
 	when    lineField
+	zone    lineField // IANA name; empty is the host's local time
 	prompt  lineField
 	topic   lineField
 	harness core.Harness
@@ -128,7 +130,7 @@ func (m *Model) openCronForm(job *core.CronJob) {
 		}
 	}
 	b := form.base
-	form.name, form.when = newLineField(b.Name), newLineField(b.Schedule)
+	form.name, form.when, form.zone = newLineField(b.Name), newLineField(b.Schedule), newLineField(b.Timezone)
 	form.prompt, form.topic = newLineField(b.Prompt), newLineField(b.TopicSlug)
 	if b.Harness != "" {
 		form.harness = b.Harness
@@ -145,6 +147,25 @@ func (m *Model) openCronForm(job *core.CronJob) {
 	m.prevMode, m.mode = modeChat, modeCronForm
 }
 
+// openCronDraft opens the form for a new job on what a sentence says. The draft goes in the
+// fields, not in base, so that saving checks it like anything typed.
+func (m *Model) openCronDraft(sentence string) {
+	draft := cron.ParseNatural(sentence)
+	m.openCronForm(nil)
+	f := &m.cronForm
+	f.name, f.when = newLineField(draft.Name), newLineField(draft.Schedule)
+	f.zone, f.prompt = newLineField(draft.Timezone), newLineField(draft.Prompt)
+	f.field = cronFieldSchedule
+	if !draft.Matched {
+		m.setToast("No schedule found in that · type one, then Enter saves")
+		return
+	}
+	if _, err := f.checkSchedule(m.currentNow()); err == nil { // else the form says what's wrong with it
+		f.field = cronFieldSave
+		m.setToast("◷ " + cronWhen(draft.Schedule, draft.Timezone) + " · Enter saves")
+	}
+}
+
 func (f *cronForm) editing() bool { return f.base.ID != "" }
 
 func (f *cronForm) textField() *lineField {
@@ -153,6 +174,8 @@ func (f *cronForm) textField() *lineField {
 		return &f.name
 	case cronFieldSchedule:
 		return &f.when
+	case cronFieldTimezone:
+		return &f.zone
 	case cronFieldPrompt:
 		return &f.prompt
 	case cronFieldTopic:
@@ -194,6 +217,36 @@ func (f *cronForm) modelEffort() (model, effort string) {
 	return f.base.Model, f.base.Effort
 }
 
+// timezone is the zone as typed, "" for the host's local time.
+func (f *cronForm) timezone() string {
+	if tz := f.zone.value(); !strings.EqualFold(tz, "local") {
+		return tz
+	}
+	return ""
+}
+
+func (f *cronForm) location() (*time.Location, error) {
+	tz := f.timezone()
+	if tz == "" { // which LoadLocation takes for UTC
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, fmt.Errorf("unknown timezone %q, use a name like Europe/Madrid", tz)
+	}
+	return loc, nil
+}
+
+// checkTimezone says what's wrong with the timezone. One the job already has is fine: the
+// server knows it, even if this computer doesn't.
+func (f *cronForm) checkTimezone() error {
+	if f.editing() && f.timezone() == f.base.Timezone {
+		return nil
+	}
+	_, err := f.location()
+	return err
+}
+
 // checkSchedule describes the schedule as typed, or says what's wrong with it.
 func (f *cronForm) checkSchedule(now time.Time) (string, error) {
 	expr := f.when.value()
@@ -202,11 +255,9 @@ func (f *cronForm) checkSchedule(now time.Time) (string, error) {
 		return "", err
 	}
 	text := cron.Describe(expr)
-	loc := time.Local
-	if f.base.Timezone != "" {
-		if loc, err = time.LoadLocation(f.base.Timezone); err != nil {
-			return text, nil // the server knows it, this computer doesn't
-		}
+	loc, err := f.location()
+	if err != nil {
+		return text, nil // checkTimezone's to report
 	}
 	next, ok := s.Next(now, loc)
 	switch {
@@ -270,9 +321,10 @@ func (m *Model) updateCronForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // input is what saving the form sends: for a job being edited, only what changed.
 func (f *cronForm) input() core.CronJobInput {
 	name, when, prompt, topic := f.name.value(), f.when.value(), f.prompt.value(), f.topic.value()
+	tz := f.timezone()
 	model, effort := f.modelEffort()
 	in := core.CronJobInput{
-		Name: &name, Schedule: &when, Prompt: &prompt, TopicSlug: &topic,
+		Name: &name, Schedule: &when, Timezone: &tz, Prompt: &prompt, TopicSlug: &topic,
 		Harness: &f.harness, Model: &model, Effort: &effort,
 		SessionMode: &f.session, OverlapPolicy: &f.overlap,
 	}
@@ -283,6 +335,7 @@ func (f *cronForm) input() core.CronJobInput {
 	}
 	dropUnchanged(&in.Name, b.Name)
 	dropUnchanged(&in.Schedule, b.Schedule)
+	dropUnchanged(&in.Timezone, b.Timezone)
 	dropUnchanged(&in.Prompt, b.Prompt)
 	dropUnchanged(&in.TopicSlug, b.TopicSlug)
 	dropUnchanged(&in.Harness, b.Harness)
@@ -304,6 +357,10 @@ func (m *Model) saveCronForm() {
 	fail := func(field cronField, why string) { f.field, f.err = field, why }
 	if _, err := f.checkSchedule(m.currentNow()); err != nil {
 		fail(cronFieldSchedule, err.Error())
+		return
+	}
+	if err := f.checkTimezone(); err != nil {
+		fail(cronFieldTimezone, err.Error())
 		return
 	}
 	if f.prompt.value() == "" {
@@ -334,7 +391,7 @@ func (m *Model) saveCronForm() {
 	m.mode = modeChat
 	m.selectHQTab(hqTabCron)
 	m.cronSelectionKey = cronKey(job.ID)
-	m.setToast("◷ " + verb + cronName(job) + " · " + cron.Describe(job.Schedule))
+	m.setToast("◷ " + verb + cronName(job) + " · " + cronWhen(job.Schedule, job.Timezone))
 }
 
 // --- Rendering ---
@@ -455,6 +512,11 @@ func (m *Model) renderInlineCronForm(width int) []string {
 		under(styleError.Render(truncateDisplay("✗ "+err.Error(), valueW)))
 	default:
 		under(styleToolOK.Render("✓ ") + styleMuted.Render(truncateDisplay(preview, valueW-2)))
+	}
+	text(cronFieldTimezone, "Timezone:", "host local · e.g. Europe/Madrid", &f.zone)
+	if err := f.checkTimezone(); err != nil {
+		row := &rows[len(rows)-1]
+		*row += styleError.Render(truncateDisplay("  ✗ unknown timezone", max(0, width-lipgloss.Width(*row))))
 	}
 	if len(f.prompt.text) == 0 {
 		text(cronFieldPrompt, "Prompt:", "What should the agent do? Alt+Enter for a new line", &f.prompt)

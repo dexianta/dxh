@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/cron"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/hq"
 )
@@ -164,14 +165,16 @@ type ClientEnvelope struct {
 	TopicStatus  string               `json:"topic_status,omitempty"`
 
 	// cron_create and cron_update also accept all core.CronJobInput fields
-	// at the top level. Non-nil empty lists explicitly clear previous state.
-	JobID    string        `json:"job_id,omitempty"`
-	Limit    int           `json:"limit,omitempty"`
-	Enabled  *bool         `json:"enabled,omitempty"`
-	CronJobs []CronJobView `json:"cron_jobs,omitzero"`
-	CronRuns []CronRunView `json:"cron_runs,omitzero"`
-	CronJob  *CronJobView  `json:"cron_job,omitempty"`
-	CronRun  *CronRunView  `json:"cron_run,omitempty"`
+	// at the top level. cron_draft parses Text into CronDraft.
+	// Non-nil empty lists explicitly clear previous state.
+	JobID     string             `json:"job_id,omitempty"`
+	Limit     int                `json:"limit,omitempty"`
+	Enabled   *bool              `json:"enabled,omitempty"`
+	CronJobs  []CronJobView      `json:"cron_jobs,omitzero"`
+	CronRuns  []CronRunView      `json:"cron_runs,omitzero"`
+	CronJob   *CronJobView       `json:"cron_job,omitempty"`
+	CronRun   *CronRunView       `json:"cron_run,omitempty"`
+	CronDraft *cron.NaturalDraft `json:"cron_draft,omitempty"`
 
 	*FileListView // list_files reply only
 

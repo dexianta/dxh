@@ -53,30 +53,57 @@ func TestCronRemoteActions(t *testing.T) {
 		}
 		return got.CronJobs[0]
 	}
+	const sentence = "check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve"
+	draft := request("cron_draft", map[string]any{"text": sentence}, true).CronDraft
+	if draft == nil || !draft.Matched || draft.Name == "" || draft.Schedule != "0 18 * * *" ||
+		draft.ScheduleDesc != "Daily at 18:00" || draft.Timezone != "Europe/Madrid" || draft.Prompt != sentence {
+		t.Fatalf("matched draft: %+v", draft)
+	}
+	const prompt = "audit slow queries"
+	draft = request("cron_draft", map[string]any{"text": prompt}, true).CronDraft
+	if draft == nil || draft.Matched || draft.Schedule != "" || draft.Timezone != "" || draft.Prompt != prompt {
+		t.Fatalf("unmatched draft: %+v", draft)
+	}
+	if result := request("cron_list", map[string]any{}, true); len(result.CronJobs) != 0 {
+		t.Fatalf("draft created a job: %+v", result.CronJobs)
+	}
 	input := map[string]any{"cwd": dir, "harness": "codex", "name": "Check", "prompt": "verify",
-		"schedule": "bad", "session_mode": "reuse", "overlap_policy": "queue", "topic_slug": "test"}
+		"schedule": "bad", "timezone": "Europe/Madrid", "session_mode": "reuse", "overlap_policy": "queue", "topic_slug": "test"}
 	if got := request("cron_create", input, false); !strings.Contains(got.Error, "schedule") {
 		t.Fatal(got.Error)
 	}
 	input["schedule"] = "0 9 * * 1-5"
 	job := request("cron_create", input, true).CronJob
 	if job == nil || job.ID == "" || job.ScheduleDesc != "Weekdays at 09:00" || job.ProjectRoot != dir ||
-		!job.Enabled || job.OverlapPolicy != core.CronOverlapQueue || job.TopicSlug != "test" || update().ID != job.ID {
+		!job.Enabled || job.OverlapPolicy != core.CronOverlapQueue || job.TopicSlug != "test" || job.Timezone != "Europe/Madrid" {
 		t.Fatalf("created: %+v", job)
+	}
+	if got := update(); got.ID != job.ID || got.Timezone != job.Timezone {
+		t.Fatalf("broadcast creation: %+v", got)
 	}
 	if err := writeWSJSON(t.Context(), client, ClientEnvelope{Type: "select_task", TaskID: root}); err != nil {
 		t.Fatal(err)
 	}
 	for _, got := range []ClientEnvelope{waitForClientType(t, client, "state_sync", nil), request("cron_list", map[string]any{}, true)} {
-		if len(got.CronJobs) != 1 || got.CronJobs[0].ID != job.ID || got.CronJobs[0].ScheduleDesc != job.ScheduleDesc {
+		if len(got.CronJobs) != 1 || got.CronJobs[0].ID != job.ID ||
+			got.CronJobs[0].ScheduleDesc != job.ScheduleDesc || got.CronJobs[0].Timezone != job.Timezone {
 			t.Fatalf("missing job: %+v", got.CronJobs)
 		}
 	}
 	id := job.ID
 	request("cron_update", map[string]any{"job_id": id, "prompt": ""}, false)
 	request("cron_update", map[string]any{"job_id": id, "schedule": "@every 30m", "topic_slug": ""}, true)
-	if got := update(); got.ScheduleDesc != "Every 30m" || got.Prompt != "verify" || got.TopicSlug != "" {
+	if got := update(); got.ScheduleDesc != "Every 30m" || got.Prompt != "verify" || got.TopicSlug != "" || got.Timezone != job.Timezone {
 		t.Fatalf("partial edit: %+v", got)
+	}
+	for _, timezone := range []string{"Asia/Tokyo", ""} {
+		edited := request("cron_update", map[string]any{"job_id": id, "timezone": timezone}, true).CronJob
+		if edited == nil || edited.Timezone != timezone || edited.ID != id {
+			t.Fatalf("update timezone to %q: %+v", timezone, edited)
+		}
+		if got := update(); got.Timezone != timezone {
+			t.Fatalf("broadcast timezone %q: %+v", timezone, got)
+		}
 	}
 	request("cron_set_enabled", map[string]any{"job_id": id}, false)
 	for _, enabled := range []bool{false, true} {

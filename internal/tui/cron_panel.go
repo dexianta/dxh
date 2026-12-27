@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -345,6 +346,15 @@ func cronZone(job core.CronJob) string {
 	return job.Timezone
 }
 
+// cronWhen is a schedule in words, with its timezone if it has one.
+func cronWhen(schedule, tz string) string {
+	when := cron.Describe(schedule)
+	if tz != "" {
+		when += " · " + tz
+	}
+	return when
+}
+
 func cronPermission(mode core.PermissionMode) string {
 	if mode == "" {
 		return "default permissions"
@@ -600,8 +610,6 @@ func (m *Model) clickCronRow(y int) tea.Cmd {
 
 // --- /cron ---
 
-const cronUsage = "Usage · /cron [add | run|pause|enable|rm <name or id>]"
-
 // findCronJob finds a job by ID, or by name: in this project first, then anywhere.
 func (m *Model) findCronJob(ref string) (core.CronJob, error) {
 	if job, ok := m.mgr.CronGet(ref); ok {
@@ -627,19 +635,28 @@ func (m *Model) findCronJob(ref string) (core.CronJob, error) {
 	return core.CronJob{}, fmt.Errorf("%q is the name of several jobs; use an ID: %s", ref, strings.Join(ids, ", "))
 }
 
+// cronCommand runs /cron: a subcommand, or a job in plain words to go over in the form.
 func (m *Model) cronCommand(args string) tea.Cmd {
-	action, ref, _ := strings.Cut(strings.TrimSpace(args), " ")
-	action, ref = strings.ToLower(action), strings.TrimSpace(ref)
+	args = strings.TrimSpace(args)
+	action, ref := args, ""
+	if i := strings.IndexFunc(args, unicode.IsSpace); i >= 0 {
+		action, ref = args[:i], strings.TrimSpace(args[i:])
+	}
+	action = strings.ToLower(action)
 	switch action {
 	case "":
 		m.selectHQTab(hqTabCron)
 		return nil
 	case "add":
-		m.openCronForm(nil)
+		if ref == "" {
+			m.openCronForm(nil)
+		} else {
+			m.openCronDraft(ref)
+		}
 		return nil
 	case "run", "pause", "enable", "rm":
 	default:
-		m.setToast(cronUsage)
+		m.openCronDraft(args)
 		return nil
 	}
 	if ref == "" {
@@ -648,6 +665,10 @@ func (m *Model) cronCommand(args string) tea.Cmd {
 	}
 	job, err := m.findCronJob(ref)
 	if err != nil {
+		if strings.HasPrefix(err.Error(), "no scheduled job ") && cron.ParseNatural(args).Matched {
+			m.openCronDraft(args)
+			return nil
+		}
 		m.setErrorToast(err.Error())
 		return nil
 	}
