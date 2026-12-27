@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.12 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.19 --dir /usr/local/bin
 
 # Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -113,17 +113,12 @@ For an endpoint with authentication, paste its API key in the form. dxh saves it
 
 ### Topics, Sub-agents & Scheduled Work (`dxh cron`)
 
-Every conversation in `dxh` works naturally out of the box—no special mode required. When work spans multiple topics or cross-harness sub-agents, `dxh` keeps optional project-wide **Topics** and an FTS5 searchable history ledger in `~/.dxh/dxh.db` (`dxh topics list|set|show|search|log|index`, plus `dxh spawn ... --topic <slug>`).
+Every conversation stays plain and full-width until it has topics, sub-agents, notes, or scheduled jobs—then a top-right floating box (`◈ Topics & Agents │ Notes │ Cron`) appears automatically (or a clickable badge below 110 cols). Press `→` from an empty composer to enter it, `←`/`→` (or `Tab`) to step across tabs and back to the composer, and `Enter` to jump into any sub-agent or cron session (`←`/`Esc` returns).
 
-On plain chats with no active topics, sub-agents, notes, or scheduled jobs, the top-right hovering box stays completely hidden so the full-width prose canvas and `/pixel` scenes breathe unobstructed. As soon as a thread has topics, sub-agents, notes, or project cron jobs, a rounded top-right hovering box (`◈ Topics & Agents │ Notes (N) │ Cron (M)`) appears automatically (collapsing to a clickable badge below 110 cols). Press `→` or hover with the mouse to inspect any item in a wide word-wrapped floating detail card; press `Tab` to switch tabs; press `Enter` on a DXH sub-agent or cron job to open its session (and `←` or `Esc` to return). Unrelated open topics stay neatly collapsed under **`▸ Other topics (N)`**.
-
-Universal commands work in every thread:
-- **`/topics [history [query] | add <slug> [title]]`** and **`/agents`** — open the floating box, manually add/link a topic, or search the FTS5 topic & history ledger.
-- **`/cron [add|run|pause|enable|rm]`** (alias `/schedule`, CLI `dxh cron` / `dxh schedule`, MCP `dxh_cron_*`) — schedule recurring 5-field cron (`0 9 * * 1-5`), macros (`@hourly`/`@daily`/`@weekly`), `every <dur>`, or one-shot prompts across `agy`, `codex`, and `claude`, in either fresh or reused sessions with `skip`/`queue` overlap control and optional Topic linking. While any job is enabled, `dxh server` stays alive without delaying explicit `dxh server stop/restart`.
-- **`/clear`** / **`/restore`** — reversibly hide completed turns and idle sub-agents in this window without losing context or polluting shared project topics.
-- **`/clear --fresh`** — start an empty thread preserving custom name, worktree, model, effort, and permissions while archiving completed workers and migrating still-running DXH sub-agents and their pending replies forward.
-
-**On the web and mobile PWA (`v103`)**, plain chats stay full-width with zero extra chrome; threads with active topics, sub-agents, notes, or cron jobs automatically show a floating inset card (desktop `≥ 980px`) or bottom sheet (phone) with **`◈ Topics & Agents`** | **`Notes (N)`** | **`Cron`** tabs, deduplicated DXH + native sub-agents, **History**, **Clear view**, **Restore**, **Fresh thread**, and full cron job management.
+- **`/cron <sentence>`** (alias `/schedule`, CLI `dxh cron`, MCP `dxh_cron_*`) — asks the active agent to inspect the project read-only, propose a concrete prompt, schedule, and IANA timezone in chat, and create it once you confirm. Use **`/cron add [sentence]`** to open the form directly (with natural-language schedule & timezone pre-fill) or **`/cron run|pause|enable|rm <name>`** for direct control. Jobs **reuse one session by default** so context carries over across runs (`fresh` available per job), support 5-field cron, `@macros`, `every <dur>`, and one-shots, and keep `dxh server` alive while enabled.
+- **`/topics [history [query] | add <slug> [title]]`** and **`/agents`** — manage project-wide Topics and search the FTS5 history ledger (`dxh topics`, `dxh spawn ... --topic <slug>`).
+- **`/clear`** / **`/restore`** / **`/clear --fresh`** — reversibly clear the view, or start a fresh thread while migrating still-running sub-agents and their pending replies forward.
+- **Web & mobile PWA (`v107`):** floating top-right pills (`◈ Topics & Agents`, `Needs you`) on phones and an inset side card on desktop (`≥ 980px`), with full Topics, Notes, and Cron management.
 
 ## Chat, Side Sub-Agents & Workflow
 
@@ -293,7 +288,7 @@ dxh skill install
 | | `Space` / `*` / `m` / `Alt+P` / `u` | Mark seen / pin / load or hide >3d sessions / Parked & Notes / usage limits |
 | | `?` / `L` | Keys for this screen (`Tab` switches to messages) / message log |
 | **Chat** | `Esc` or `←` (empty) | Dismiss shell/`/btw`/`/brief` card or return to Catalog (`Ctrl+P` also jumps to Catalog) |
-| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating Sessions & Notes panel (with preview, edit, insert, and delete) |
+| | `Ctrl+\` or `→` (empty) | Toggle / focus top-right floating box (`←`/`→` or `Tab` switches tabs, `←` returns to composer) |
 | | `Ctrl+G` | Spin off a side sub-agent (`/sub`) without distracting the main thread |
 | | `Alt+↑`/`Alt+↓` or `Alt+1..9` | Switch directly between sessions |
 | | `Alt+A` / `Ctrl+]` | Jump to next session needing attention (or return from `/term`) |
@@ -324,14 +319,15 @@ Type `/` at the start of the composer to see available commands.
 - `/new` / `/parallel` — create sessions or spawn parallel children (with optional git worktrees)
 - `/fork [@peer [--isolated]] [agy|codex|claude] [-w|--worktree|--shared] [--auto|--ask] [--no-context] [prompt]` / `/fork pull @peer <id>` / `/fork gc` — smart local fork (shares folder when clean, isolated worktree when dirty, confirms unless `-w`/`--shared` is given; same-harness shared forks use native session forking; empty sessions switch harness in-place), remote fork to a peer, pull remote work back, or clean up old fork worktrees
 - `/peer [view <name>|list|listen [addr|off]|share|add <uri>|ping [name]|tasks <name>|update <name>|remove <name>]` — pair, inspect, stream, update, and manage peer hosts (also available inline on the Hosts page via `M`)
-- `/clear` — start a blank conversation with the same folder, harness, and model settings (previous session stays in Catalog)
+- `/clear [--fresh]` / `/restore` — reversibly hide the view, or start a fresh thread migrating active sub-agents and pending replies forward
 - `/model` / `/permission` / `/usage` / `/skills` / `/theme` — model & effort, permissions & safety guard, 5h/weekly limits, skills browser, or live color themes
 - `/diff` / `/compact` / `/copy [code|N|!]` / `/find` / `/notify` — git diffs, context compaction, clipboard copy, chat search, and desktop alerts
 - `/log` — recent toasts and errors (`L` in Catalog)
 - `/subagents gc [<hours>|off]` — archive sub-agents idle longer than this (24 hours by default; `off` keeps them)
 - `/background [on|off]` — ask claude to run long work in the background so you can keep talking (on by default)
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling long replies
-- `/cron [add|run|pause|enable|rm]` — manage scheduled jobs (alias `/schedule`, also available via `dxh cron` CLI and MCP)
+- `/topics [history [query]|add <slug> [title]]` / `/agents` — open Topics & Agents, add a topic, or search project history
+- `/cron [<prompt>|add [prompt]|run|pause|enable|rm <name>]` — ask the agent to inspect & propose a scheduled job, open the form directly (`add`), or manage jobs (alias `/schedule`, CLI `dxh cron`, MCP `dxh_cron_*`; reuses one session by default)
 - `/spinner [<name>|reload]` — live-animated picker for 8 built-in 2-column icon packs and custom `~/.dxh/spinners/*.json` runtime packs (alias `/icon`)
 - `/pixel [on|off|color|mono|trivia|<scene>]` — ambient braille art in the blank space around the chat, driven by your typing
 - `/tips [on|off]` — show or hide the `✦` tip card in Chat
