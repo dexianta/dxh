@@ -288,10 +288,25 @@ func enterLine(m *Model, line string) {
 	runCmd(m, pressSpecial(m, tea.KeyEnter))
 }
 
-func TestCronSentenceFillsTheForm(t *testing.T) {
+func TestCronSentenceAsksAgentToPropose(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m
-	enterLine(m, "/cron check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve")
+	line := "/cron check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve"
+	enterLine(m, line)
+	if m.mode != modeChat {
+		t.Fatalf("plain /cron sentence should stay in chat for agent review, got mode %v", m.mode)
+	}
+	wantText(t, m.toast, "Asking ", "propose your cron job")
+	snap, ok := m.mgr.Snapshot(f.regularID)
+	if !ok || snap.LastUser != line {
+		t.Fatalf("expected clean user turn %q, got %q", line, snap.LastUser)
+	}
+}
+
+func TestCronAddSentenceFillsTheForm(t *testing.T) {
+	f, _ := newCronFixture(t)
+	m := f.m
+	enterLine(m, "/cron add check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve")
 	form := &m.cronForm
 	if m.mode != modeCronForm || form.editing() || form.when.value() != "0 18 * * *" || form.zone.value() != "Europe/Madrid" ||
 		!strings.Contains(form.prompt.value(), "Microset") || form.name.value() == "" || form.field != cronFieldSave {
@@ -312,12 +327,8 @@ func TestCronSentenceFillsTheForm(t *testing.T) {
 		t.Fatalf("saved %+v", job)
 	}
 	wantText(t, m.toast, "Scheduled ", "Europe/Madrid")
-}
 
-func TestCronAddSentenceFillsTheForm(t *testing.T) {
-	f, _ := newCronFixture(t)
-	m := f.m
-	for _, line := range []string{"/cron add every 30 minutes check deploy queue", "/schedule every 30 minutes check deploy queue"} {
+	for _, line := range []string{"/cron add every 30 minutes check deploy queue", "/schedule add every 30 minutes check deploy queue"} {
 		enterLine(m, line)
 		form := &m.cronForm
 		if m.mode != modeCronForm || form.when.value() != "every 30m" || form.zone.value() != "" ||
@@ -327,10 +338,10 @@ func TestCronAddSentenceFillsTheForm(t *testing.T) {
 	}
 }
 
-func TestCronSentenceWithoutAScheduleKeepsTheText(t *testing.T) {
+func TestCronAddWithoutAScheduleKeepsTheText(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m
-	enterLine(m, "/cron audit database queries")
+	enterLine(m, "/cron add audit database queries")
 	form := &m.cronForm
 	for range 2 { // Enter doesn't save it, and loses nothing
 		if m.mode != modeCronForm || form.field != cronFieldSchedule || form.when.value() != "" || form.prompt.value() != "audit database queries" {
@@ -346,12 +357,18 @@ func TestCronSentenceWithoutAScheduleKeepsTheText(t *testing.T) {
 	}
 }
 
-func TestCronSentenceStartingWithSubcommandDraftsWhenNoJobMatches(t *testing.T) {
+func TestCronSentenceStartingWithSubcommandAsksAgentWhenNoJobMatches(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m
-	enterLine(m, "/cron run the tests every day at 9am")
-	if m.mode != modeCronForm || m.cronForm.when.value() != "0 9 * * *" || m.cronForm.prompt.value() != "run the tests" {
-		t.Fatalf("expected natural draft for subcommand-prefixed sentence, got mode=%v form=%+v", m.mode, m.cronForm)
+	line := "/cron run the tests every day at 9am"
+	enterLine(m, line)
+	if m.mode != modeChat {
+		t.Fatalf("expected agent-assisted chat turn for subcommand-prefixed sentence, got mode=%v", m.mode)
+	}
+	wantText(t, m.toast, "Asking ", "propose your cron job")
+	snap, ok := m.mgr.Snapshot(f.regularID)
+	if !ok || snap.LastUser != line {
+		t.Fatalf("expected clean user turn %q, got %q", line, snap.LastUser)
 	}
 	enterLine(m, "/cron run missing-job")
 	if m.mode != modeChat || !strings.Contains(m.toast, `no scheduled job "missing-job"`) {
@@ -360,10 +377,10 @@ func TestCronSentenceStartingWithSubcommandDraftsWhenNoJobMatches(t *testing.T) 
 }
 
 // A time that has passed is a schedule, but not one to save.
-func TestCronSentenceInThePastIsNotReadyToSave(t *testing.T) {
+func TestCronAddInThePastIsNotReadyToSave(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m
-	enterLine(m, "/cron 2020-01-31 09:00 draft the notes")
+	enterLine(m, "/cron add 2020-01-31 09:00 draft the notes")
 	if m.cronForm.field != cronFieldSchedule {
 		t.Fatalf("focus on %v", m.cronForm.field)
 	}
@@ -433,7 +450,7 @@ func TestCronDraftShowsWhatItUnderstoodAtEverySize(t *testing.T) {
 	m := f.m
 	for _, sz := range cronSizes {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-		enterLine(m, "/cron every weekday at 9am Barcelona time "+strings.Repeat("look at the queue and report. ", 12))
+		enterLine(m, "/cron add every weekday at 9am Barcelona time "+strings.Repeat("look at the queue and report. ", 12))
 		view := m.View()
 		assertLayoutFits(t, fmt.Sprintf("cron-draft-%dx%d", sz[0], sz[1]), view, sz[0], sz[1])
 		wantText(t, stripANSI(view), "Schedule:", "0 9 * * 1-5", "· next ", "Timezone:", "Europe/Madrid", "Prompt:", "look at the queue", "Save", "Cancel")

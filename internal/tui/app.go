@@ -4932,7 +4932,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	case "hq", "topics":
 		return m, m.topicsCommand(snap, args)
 	case "cron", "schedule":
-		return m, m.cronCommand(args)
+		return m.execCronCommand(snap, name, args)
 	case "agents":
 		if strings.TrimSpace(args) != "" {
 			m.setToast("Usage · /agents")

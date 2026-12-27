@@ -3005,11 +3005,11 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
 			displayText := formatUserDisplayText(qp.text, qp.attachments)
-			steerWire := qp.text
+			steerWire := m.cronAssistWireLocked(mt, qp.text)
 			if h := mt.pendingHandoff; h != "" {
 				mt.pendingHandoff = ""
 				mt.task.PendingHandoff = ""
-				steerWire = h + "\n\n---\nUser request:\n" + qp.text
+				steerWire = h + "\n\n---\nUser request:\n" + steerWire
 			}
 			mt.clearInterrupt()
 			mt.dispatchingQueued = true
@@ -3066,7 +3066,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 				}
 				// Broken pipe / dead adapter: fall back to dispatchPrompt's reconnect flow
 				// (user message is already in timeline, so pass ad to trigger transparent reconnect).
-				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, qp.text, qp.attachments)
+				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, steerWire, qp.attachments)
 			}()
 			return nil
 		}
@@ -3412,9 +3412,9 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		return nil
 	}
 
-	wirePrompt := text
+	wirePrompt := m.cronAssistWireLocked(mt, text)
 	if !shown {
-		wirePrompt = m.firstTopicsPromptLocked(mt, text)
+		wirePrompt = m.firstTopicsPromptLocked(mt, wirePrompt)
 	}
 
 	if mt.relaunchWhenQuiet && mt.liveAdapter != nil && mt.task.State != core.StateRunning && !hasBackgroundWorkLocked(mt) {

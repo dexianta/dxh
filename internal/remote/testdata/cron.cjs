@@ -58,7 +58,14 @@ const {chromium} = require('playwright');
     await hide(desktop.locator('#hqRail'));
 
     const naturalPrompt = "check each day at 6pm Barcelona time, of that days agent activity on Microset, and check if there's something to improve";
+    // Plain `/cron <sentence>` asks the active agent to inspect and propose first (does not pop the form).
     await send(desktop, '/cron ' + naturalPrompt);
+    await desktop.locator('#timelineInner .user-bubble', {hasText:'/cron ' + naturalPrompt}).waitFor();
+    await desktop.locator('#timelineInner', {hasText:'Remote echo: /cron ' + naturalPrompt}).waitFor();
+    assert.equal(await desktop.locator('#cronDialog').evaluate(el => el.open), false);
+
+    // `/cron add <sentence>` is the fast-path manual form pre-filled by cron_draft.
+    await send(desktop, '/cron add ' + naturalPrompt);
     await desktop.locator('#cronDialog[open] #cronHeading', {hasText:'Add cron job'}).waitFor();
     assert.ok(await desktop.inputValue('#cronName'));
     assert.equal(await desktop.inputValue('#cronSchedule'), '0 18 * * *');
@@ -94,7 +101,7 @@ const {chromium} = require('playwright');
     await hide(naturalRow);
     await desktop.locator('#toast', {hasText:'Deleted “' + naturalName + '”'}).waitFor();
 
-    await send(desktop, '/cron audit slow queries');
+    await send(desktop, '/cron add audit slow queries');
     await desktop.locator('#cronDialog[open]').waitFor();
     assert.equal(await desktop.inputValue('#cronPrompt'), 'audit slow queries');
     assert.equal(await desktop.inputValue('#cronSchedule'), '');
@@ -107,7 +114,7 @@ const {chromium} = require('playwright');
     assert.equal(await desktop.inputValue('#cronSchedule'), '@daily');
     assert.equal(await desktop.inputValue('#cronPrompt'), 'review alerts');
     await desktop.click('#cronCancel');
-    console.log('Drafted a Barcelona schedule, cleared its timezone, ran slash actions and preserved an unmatched prompt.');
+    console.log('Sent /cron sentence to agent, drafted via /cron add, cleared timezone, ran slash actions and preserved an unmatched prompt.');
 
     await send(desktop, '/cron');
     await desktop.click('#cronAdd');
@@ -225,7 +232,7 @@ const {chromium} = require('playwright');
     await desktop.context().setOffline(true);
     await desktop.waitForFunction(() => !navigator.onLine);
     const offline = 'check alerts daily at 6pm';
-    await send(desktop, '/schedule ' + offline);
+    await send(desktop, '/schedule add ' + offline);
     await desktop.locator('#cronDialog[open]').waitFor({timeout:2000});
     assert.equal(await desktop.inputValue('#cronPrompt'), offline);
     assert.equal(await desktop.inputValue('#cronSchedule'), '');

@@ -635,8 +635,17 @@ func (m *Model) findCronJob(ref string) (core.CronJob, error) {
 	return core.CronJob{}, fmt.Errorf("%q is the name of several jobs; use an ID: %s", ref, strings.Join(ids, ", "))
 }
 
-// cronCommand runs /cron: a subcommand, or a job in plain words to go over in the form.
+// cronCommand runs /cron using the currently active task snapshot.
 func (m *Model) cronCommand(args string) tea.Cmd {
+	snap, _ := m.mgr.Snapshot(m.activeTaskID)
+	_, c := m.execCronCommand(snap, "cron", args)
+	return c
+}
+
+// execCronCommand runs /cron: subcommands act locally (with `/cron add [sentence]` opening the
+// manual form directly), while `/cron <sentence>` asks the active agent to inspect the project
+// first and propose a concrete standalone cron job for user confirmation.
+func (m *Model) execCronCommand(snap manager.TaskSnapshot, cmd, args string) (tea.Model, tea.Cmd) {
 	args = strings.TrimSpace(args)
 	action, ref := args, ""
 	if i := strings.IndexFunc(args, unicode.IsSpace); i >= 0 {
@@ -646,39 +655,46 @@ func (m *Model) cronCommand(args string) tea.Cmd {
 	switch action {
 	case "":
 		m.selectHQTab(hqTabCron)
-		return nil
+		return m, nil
 	case "add":
 		if ref == "" {
 			m.openCronForm(nil)
 		} else {
 			m.openCronDraft(ref)
 		}
-		return nil
+		return m, nil
 	case "run", "pause", "enable", "rm":
 	default:
-		m.openCronDraft(args)
-		return nil
+		return m.sendCronAssist(snap, cmd, args)
 	}
 	if ref == "" {
 		m.setToast("Usage · /cron " + action + " <name or id>")
-		return nil
+		return m, nil
 	}
 	job, err := m.findCronJob(ref)
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "no scheduled job ") && cron.ParseNatural(args).Matched {
-			m.openCronDraft(args)
-			return nil
+			return m.sendCronAssist(snap, cmd, args)
 		}
 		m.setErrorToast(err.Error())
-		return nil
+		return m, nil
 	}
 	switch action {
 	case "run":
-		return m.runCronJob(job)
+		return m, m.runCronJob(job)
 	case "rm":
 		m.deleteCronJob(job)
 	default:
 		m.setCronEnabled(job, action == "enable")
 	}
-	return nil
+	return m, nil
+}
+
+func (m *Model) sendCronAssist(snap manager.TaskSnapshot, cmd, args string) (tea.Model, tea.Cmd) {
+	raw := "/" + cmd + " " + args
+	model, c := m.sendPromptText(snap, raw, nil)
+	if len(m.inputRunes) == 0 {
+		m.setToast(fmt.Sprintf("◷ Asking %s to inspect & propose your cron job…", snap.Task.ActiveHarness))
+	}
+	return model, c
 }

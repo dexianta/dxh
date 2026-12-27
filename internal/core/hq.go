@@ -103,6 +103,12 @@ const topicsPromptStart = legacyTopicsPromptStart +
 
 const topicsPromptEnd = "</ADDITIONAL_METADATA>\n\n"
 
+const cronAssistPromptStart = "<ADDITIONAL_METADATA>\n" +
+	"DXH /cron assistant: the user wants to schedule recurring or deferred work using DXH's persistent cron scheduler (NOT any harness-internal or in-session timer).\n" +
+	"1. Look around read-only first if the request is brief or references repo files, scripts, topics, or sessions (`dxh sessions`, `dxh read`, git, files) so you can craft a concrete, self-contained prompt that works in a fresh cold session with no memory of this chat.\n" +
+	"2. Do NOT create or modify the cron job yet. Present a concise proposed job summary (Name, Schedule + human-readable cadence, Timezone, Session mode fresh/reuse, Topic if relevant, and the full proposed standalone Prompt) and ask the user to confirm or tweak it.\n" +
+	"3. Once the user confirms, create it with `dxh_cron_add` (or `dxh cron add` CLI if MCP tools are unavailable).\n"
+
 const TopicsInstructions = topicsPromptStart + topicsPromptEnd
 
 // HQInstructions is kept for compatibility with the HQ clients.
@@ -117,12 +123,30 @@ func TopicsPromptPrefix(index string) string {
 	return topicsPromptStart + "<PROJECT_TOPICS>\n" + index + "\n</PROJECT_TOPICS>\n" + topicsPromptEnd
 }
 
+func CronAssistPromptPrefix(context string) string {
+	if strings.TrimSpace(context) == "" {
+		return cronAssistPromptStart + topicsPromptEnd
+	}
+	context = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(strings.TrimSpace(context))
+	return cronAssistPromptStart + "<CRON_CONTEXT>\n" + context + "\n</CRON_CONTEXT>\n" + topicsPromptEnd
+}
+
 func HQPromptPrefix(index string) string {
 	return TopicsPromptPrefix(index)
 }
 
-// StripTopicsPromptPrefix removes the generated metadata from a prompt.
+// StripTopicsPromptPrefix removes DXH-generated metadata prefixes (Topics and /cron assistant) from a prompt.
 func StripTopicsPromptPrefix(text string) string {
+	for {
+		stripped := stripOneDXHPromptPrefix(text)
+		if stripped == text {
+			return text
+		}
+		text = stripped
+	}
+}
+
+func stripOneDXHPromptPrefix(text string) string {
 	for _, start := range []string{topicsPromptStart, legacyTopicsPromptStart} {
 		rest, ok := strings.CutPrefix(text, start)
 		if !ok {
@@ -133,6 +157,16 @@ func StripTopicsPromptPrefix(text string) string {
 		}
 		if strings.HasPrefix(rest, "<PROJECT_TOPICS>\n") {
 			if _, body, ok := strings.Cut(rest, "\n</PROJECT_TOPICS>\n"+topicsPromptEnd); ok {
+				return body
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(text, cronAssistPromptStart); ok {
+		if body, ok := strings.CutPrefix(rest, topicsPromptEnd); ok {
+			return body
+		}
+		if strings.HasPrefix(rest, "<CRON_CONTEXT>\n") {
+			if _, body, ok := strings.Cut(rest, "\n</CRON_CONTEXT>\n"+topicsPromptEnd); ok {
 				return body
 			}
 		}

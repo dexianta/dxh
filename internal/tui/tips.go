@@ -25,7 +25,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/usage", Body: "check 5h & weekly remaining limits across harnesses", IsCmd: true},
 	{Trigger: "/park", Body: "summarize & shelf a thread, or pick up a parked brief", IsCmd: true},
 	{Trigger: "/note", Body: "save a folder-linked idea without interrupting the agent", IsCmd: true},
-	{Trigger: "/cron", Body: "run a prompt on a schedule: /cron every weekday at 9am check CI", IsCmd: true},
+	{Trigger: "/cron", Body: "ask the agent to inspect & propose a scheduled job: /cron every weekday at 9am check CI", IsCmd: true},
 	{Trigger: "/model", Body: "switch model & thinking tier mid-session", IsCmd: true},
 	{Trigger: "/permission", Body: "tune per-provider permissions, sandbox & safety guard", IsCmd: true},
 	{Trigger: "/fork codex", Body: "continue on another harness (shares folder when clean, or add -w for a worktree)", IsCmd: true},

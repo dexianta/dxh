@@ -2650,7 +2650,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v105';
+const PWA_VERSION = 'v106';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4741,8 +4741,8 @@ function startRemote(gateway, distributed) {
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
     { name: 'topics', args: '[history <query> | add <slug> [title]]', desc: 'Open, search or add topics', needsArgs: false },
-    { name: 'cron', args: 'add · <prompt> · run|pause|enable|rm <name or id>', desc: 'Manage scheduled jobs', needsArgs: false },
-    { name: 'schedule', args: 'add · <prompt> · run|pause|enable|rm <name or id>', desc: 'Alias for /cron', needsArgs: false, hiddenWhenEmpty: true },
+    { name: 'cron', args: '<prompt> · add [prompt] · run|pause|enable|rm <name>', desc: 'Ask agent to draft a cron job, or manage jobs', needsArgs: false },
+    { name: 'schedule', args: '<prompt> · add [prompt] · run|pause|enable|rm <name>', desc: 'Alias for /cron', needsArgs: false, hiddenWhenEmpty: true },
     { name: 'agents', args: '', desc: 'Open Topics & Agents', needsArgs: false },
     { name: 'clear', args: '[--fresh]', desc: 'Clear the view or start a fresh thread', needsArgs: false },
     { name: 'restore', args: '', desc: 'Restore the cleared view', needsArgs: false },
@@ -9933,23 +9933,37 @@ function startRemote(gateway, distributed) {
     ['rm', {type: 'cron_delete', message: 'Deleted'}],
   ]);
 
-  function cronCommand(arg) {
-    if (!state.task) { openDrawer(); return; }
+  // Returns true when handled locally; returns false to forward `/cron <sentence>` to the
+  // active agent so it can inspect the project and propose a standalone job for confirmation.
+  function cronCommand(cmd, arg) {
+    if (!state.task) { openDrawer(); return true; }
     const [, first = '', rest = ''] = arg.match(/^(\S+)(?:\s+([\s\S]*))?$/) || [];
     const subcommand = first.toLowerCase();
     if (!arg || (subcommand === 'add' && !rest)) {
       showHQPanel('cron');
       if (arg) openCronEditor();
       clearComposerInput();
-      return;
+      return true;
     }
 
     const input = elInput.value;
     const taskID = state.task.id;
     const isCurrentInput = () => state.task?.id === taskID && elInput.value === input && !state.pendingAttachments.length;
+    if (subcommand === 'add') {
+      cronRequest('cron_draft', {text: rest}, msg => {
+        // Keep the command in the composer until its draft is ready to review.
+        if (!isCurrentInput() || cronDialog.open) return;
+        const draft = msg.ok && msg.cron_draft;
+        showHQPanel('cron');
+        openCronEditor(draft || {prompt: rest, matched: false});
+        clearComposerInput();
+      });
+      return true;
+    }
+
     const action = cronCommandActions.get(subcommand);
     if (action) {
-      if (!rest) { showToast('Usage: /cron ' + subcommand + ' <name or id>'); return; }
+      if (!rest) { showToast('Usage: /cron ' + subcommand + ' <name or id>'); return true; }
       const ref = rest.toLowerCase();
       const jobs = state.cronJobs;
       const byID = jobs.find(job => job.id === rest);
@@ -9959,7 +9973,7 @@ function startRemote(gateway, distributed) {
       const matches = here.length ? here : byName;
       if (!byID && matches.length > 1) {
         showToast('Multiple cron jobs named “' + rest + '”. Use the job ID.');
-        return;
+        return true;
       }
       const job = byID || matches[0];
       if (!job) {
@@ -9967,17 +9981,18 @@ function startRemote(gateway, distributed) {
           cronRequest('cron_draft', {text: arg}, msg => {
             if (!isCurrentInput() || cronDialog.open) return;
             if (msg.ok && msg.cron_draft?.matched) {
-              showHQPanel('cron');
-              openCronEditor(msg.cron_draft);
               clearComposerInput();
+              queueMessage('/' + cmd + ' ' + arg, []);
+              scrollTimelineToBottom(true);
+              showToast('Asking agent to inspect & propose cron job…');
               return;
             }
             showToast('Cron job “' + rest + '” not found');
           });
-          return;
+          return true;
         }
         showToast('Cron job “' + rest + '” not found');
-        return;
+        return true;
       }
       cronRequest(action.type, {job_id: job.id, enabled: action.enabled}, msg => {
         const error = msg.error || msg.cron_run?.error;
@@ -9985,18 +10000,11 @@ function startRemote(gateway, distributed) {
         if (isCurrentInput()) clearComposerInput();
         showToast(action.message + ' “' + job.name + '”');
       });
-      return;
+      return true;
     }
 
-    const sentence = subcommand === 'add' ? rest : arg;
-    cronRequest('cron_draft', {text: sentence}, msg => {
-      // Keep the command in the composer until its draft is ready to review.
-      if (!isCurrentInput() || cronDialog.open) return;
-      const draft = msg.ok && msg.cron_draft;
-      showHQPanel('cron');
-      openCronEditor(draft || {prompt: sentence, matched: false});
-      clearComposerInput();
-    });
+    showToast('Asking agent to inspect & propose cron job…');
+    return false;
   }
 
   function receiveCron(msg) {
@@ -13778,7 +13786,7 @@ function startRemote(gateway, distributed) {
     const hasAttachments = state.pendingAttachments.length > 0;
     if (!text && !hasAttachments) return;
     const slashM = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
-    if (slashM && (!hasAttachments || slashM[1].toLowerCase() === 'sub')) {
+    if (slashM && (!hasAttachments || /^(sub|cron|schedule)$/i.test(slashM[1]))) {
       const cmd = slashM[1].toLowerCase();
       const arg = (slashM[2] || '').trim();
       if (HOST_COMMANDS.has(cmd) && !(state.connected && state.hostOnline)) {
@@ -13808,8 +13816,8 @@ function startRemote(gateway, distributed) {
         }
         case 'cron':
         case 'schedule':
-          cronCommand(arg);
-          return;
+          if (cronCommand(cmd, arg)) return;
+          break;
         case 'hq':
         case 'topics':
         case 'agents':

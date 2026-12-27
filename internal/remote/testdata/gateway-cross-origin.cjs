@@ -159,7 +159,7 @@ async function admin(action) {
     await page.locator('#sessTitle',{hasText:'Gateway release notes'}).waitFor();
     assert.ok(sent.includes('rename_task') && received.includes('action_result'));
 
-    await page.fill('#promptInput','/schedule every day at 6pm Barcelona time, Review the dashboard.');
+    await page.fill('#promptInput','/schedule add every day at 6pm Barcelona time, Review the dashboard.');
     await page.click('#btnSend');
     await visible('#cronDialog[open]');
     assert.ok(sent.includes('cron_draft'));

@@ -155,7 +155,7 @@ func chatKeymap() []keySection {
 			{Keys: "x", Desc: "Delete a note or parked item"},
 		}},
 		{"CRON", []keyBinding{
-			{Keys: "/cron", Desc: "Open Cron · add · <prompt> · run|pause|enable|rm <name>"},
+			{Keys: "/cron", Desc: "Open Cron · <prompt> (agent drafts) · add · run|pause|enable|rm"},
 			{Keys: "a +", Desc: "Add a scheduled job"},
 			{Keys: "Enter o", Desc: "Open the session of the last run"},
 			{Keys: "r", Desc: "Run the selected job now"},
