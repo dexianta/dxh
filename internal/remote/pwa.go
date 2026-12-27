@@ -1,5 +1,7 @@
 package remote
 
+//go:generate go run ./webgen
+
 import (
 	"io/fs"
 	"net/http"

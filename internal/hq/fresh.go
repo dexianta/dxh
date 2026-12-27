@@ -60,9 +60,17 @@ func ClearFresh(m FreshSessions, rootID string, _ []manager.TaskSnapshot, previo
 	if root.Task.CustomName {
 		name = root.Task.Name
 	}
+	var forkedFrom *core.ForkedFrom
+	if root.Task.ForkedFrom != nil && root.Task.ForkedFrom.SourcePeerID != "" {
+		forkedFrom = &core.ForkedFrom{
+			SourcePeerID: root.Task.ForkedFrom.SourcePeerID,
+			SourcePeer:   root.Task.ForkedFrom.SourcePeer,
+		}
+	}
 	task, err := m.SpawnSession(manager.SpawnRequest{
 		Name: name, Cwd: root.Task.Cwd, Harness: root.Task.ActiveHarness,
 		Model: root.Task.Model, Effort: root.Task.Effort, PermissionMode: root.Task.PermissionMode,
+		ForkedFrom: forkedFrom,
 	})
 	if err != nil {
 		return "", fmt.Errorf("create fresh thread: %w", err)

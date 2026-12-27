@@ -611,6 +611,14 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmParked)
 		}
+	case manager.UpdateCron:
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarmProject(rewarmCron, m.activeProject())
+		}
+	case manager.UpdateHQTopics:
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarmProject(rewarmTopics, m.activeProject())
+		}
 	case "tasks", "task":
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmAll)
@@ -1052,6 +1060,8 @@ const (
 	rewarmSessionMeta uint8 = 1 << iota
 	rewarmFolders
 	rewarmParked
+	rewarmCron
+	rewarmTopics
 	rewarmAll
 )
 
@@ -1065,6 +1075,7 @@ type remoteAsyncWorker struct {
 	ops              []func()
 	opWake           chan struct{}
 	rewarmBits       uint8
+	rewarmProject    string
 	rewarmWake       chan struct{}
 	completedMetaSeq atomic.Uint64
 }
@@ -1125,6 +1136,7 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 				}
 				w.mu.Lock()
 				bits := w.rewarmBits
+				project := w.rewarmProject
 				w.rewarmBits = 0
 				w.mu.Unlock()
 				if bits == 0 {
@@ -1146,6 +1158,15 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 						if bits&rewarmParked != 0 {
 							_ = rc.RefreshCachedRead(rctx, "ListParked")
 						}
+						if bits&rewarmCron != 0 {
+							_ = rc.RefreshCachedRead(rctx, "CronList", "")
+							if project != "" {
+								_ = rc.RefreshCachedRead(rctx, "CronList", project)
+							}
+						}
+						if bits&rewarmTopics != 0 && project != "" {
+							_ = rc.RefreshCachedRead(rctx, "ListHQTopics", project)
+						}
 						rcancel()
 					} else {
 						if bits&rewarmSessionMeta != 0 {
@@ -1157,6 +1178,15 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 						}
 						if bits&rewarmParked != 0 {
 							_ = mgr.ListParked()
+						}
+						if bits&rewarmCron != 0 {
+							_ = mgr.CronList("")
+							if project != "" {
+								_ = mgr.CronList(project)
+							}
+						}
+						if bits&rewarmTopics != 0 && project != "" {
+							_ = mgr.ListHQTopics(project)
 						}
 					}
 				}
@@ -1191,8 +1221,15 @@ func (w *remoteAsyncWorker) enqueue(fn func()) {
 }
 
 func (w *remoteAsyncWorker) scheduleRewarm(bits uint8) {
+	w.scheduleRewarmProject(bits, "")
+}
+
+func (w *remoteAsyncWorker) scheduleRewarmProject(bits uint8, project string) {
 	w.mu.Lock()
 	w.rewarmBits |= bits
+	if project != "" {
+		w.rewarmProject = project
+	}
 	w.mu.Unlock()
 	select {
 	case w.rewarmWake <- struct{}{}:

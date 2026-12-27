@@ -1,0 +1,1163 @@
+  function normFolderCwd(cwd) {
+    const s = String(cwd || '').trim();
+    if (s.length > 1) return s.replace(/\/+$/, '');
+    return s;
+  }
+
+  const REMOTE_FORKS_TAB = '__remote_forks__';
+  const OTHER_FOLDER = '__other__'; // sessions without a folder
+
+  // Mirror desktop Catalog's projectRootForTab so ephemeral git worktrees & Codex scratch dirs
+  // roll into their logical project root pill (matching desktop's pinned folders 1:1).
+  function projectRootForCwd(cwd) {
+    const dir = normFolderCwd(cwd);
+    if (!dir) return '';
+    if (dir === REMOTE_FORKS_TAB || dir === OTHER_FOLDER) return dir;
+    const claudeIdx = dir.indexOf('/.claude/worktrees');
+    if (claudeIdx > 0) return normFolderCwd(dir.slice(0, claudeIdx));
+    const dxhIdx = dir.indexOf('/.dxh/worktrees');
+    if (dxhIdx > 0) {
+      const prefix = normFolderCwd(dir.slice(0, dxhIdx));
+      // Outside worktrees live at ~/.dxh/worktrees/<repo>-<root8>/<name>: never collapse
+      // them into $HOME (/Users/<user> or /home/<user> or ~). Hosts send s.project_root.
+      if (prefix !== '~' && !/^\/(Users|home)\/[^/]+$/.test(prefix)) {
+        return prefix;
+      }
+      return dir;
+    }
+    const codexIdx = dir.indexOf('/Documents/Codex/');
+    if (codexIdx > 0) return normFolderCwd(dir.slice(0, codexIdx + '/Documents/Codex'.length));
+    return dir;
+  }
+
+  function sessionProjectRoot(s) {
+    if (s && s.project_root) return normFolderCwd(s.project_root);
+    return projectRootForCwd((s && s.cwd) || '');
+  }
+
+  function folderBaseLabel(cwd) {
+    const norm = projectRootForCwd(cwd);
+    if (!norm || norm === OTHER_FOLDER) return '(other)';
+    if (norm === REMOTE_FORKS_TAB) return '⑂ Remote';
+    if (norm === '/' || norm === '~') return norm;
+    const idx = norm.lastIndexOf('/');
+    return idx >= 0 ? norm.slice(idx + 1) : norm;
+  }
+
+  function compactFolderPath(cwd) {
+    const norm = projectRootForCwd(cwd);
+    if (!norm) return '';
+    if (norm === REMOTE_FORKS_TAB) return 'Remote worktrees';
+    return norm.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  }
+
+  function fuzzySubsequenceMatch(hay, needle) {
+    if (!needle || !hay) return false;
+    let i = 0;
+    for (let j = 0; j < hay.length && i < needle.length; j++) {
+      if (hay[j] === needle[i]) i++;
+    }
+    return i === needle.length;
+  }
+
+  function rankFolderSearchMatch(f, q) {
+    const name = (f.name || '').toLowerCase();
+    const cleanName = name.replace(/^[^a-z0-9]+/i, '') || name;
+    const cwd = (f.cwd || '').toLowerCase();
+    const compact = compactFolderPath(f.cwd).toLowerCase();
+    if (name === q || cleanName === q) return 0;
+    if (name.startsWith(q) || cleanName.startsWith(q)) return 1;
+    const words = cleanName.split(/[^a-z0-9]+/).filter(Boolean);
+    if (words.some(w => w.startsWith(q))) return 2;
+    if (name.includes(q)) return 3;
+    if (cwd.includes(q) || compact.includes(q)) return 4;
+    if (q.length >= 2 && !/[\s/]/.test(q) && fuzzySubsequenceMatch(cleanName, q)) return 5;
+    return -1;
+  }
+
+  function matchFoldersForSearch(sessions, q, canPin) {
+    if (!q) return [];
+    const folders = folderSummaryStats(sessions, canPin);
+    const seen = new Set(folders.map(f => f.cwd));
+    const pinMap = canPin ? pinnedIndexMap() : new Map();
+    if (canPin) {
+      for (const raw of (state.folders || [])) {
+        const cwd = projectRootForCwd(raw);
+        if (!cwd || seen.has(cwd)) continue;
+        seen.add(cwd);
+        folders.push({
+          cwd,
+          name: folderBaseLabel(cwd),
+          count: 0,
+          attn: 0,
+          unread: 0,
+          running: 0,
+          latest: 0,
+          pinned: pinMap.has(cwd),
+          pinIdx: pinMap.has(cwd) ? pinMap.get(cwd) : -1,
+        });
+      }
+    }
+    const selFolder = projectRootForCwd(state.selectedFolder);
+    if (selFolder && !seen.has(selFolder)) {
+      seen.add(selFolder);
+      folders.push({
+        cwd: selFolder,
+        name: folderBaseLabel(selFolder),
+        count: 0,
+        attn: 0,
+        unread: 0,
+        running: 0,
+        latest: 0,
+        pinned: pinMap.has(selFolder),
+        pinIdx: pinMap.has(selFolder) ? pinMap.get(selFolder) : -1,
+      });
+    }
+    const scored = [];
+    for (const f of folders) {
+      if (!f.cwd) continue;
+      const rank = rankFolderSearchMatch(f, q);
+      if (rank >= 0) scored.push({ f, rank });
+    }
+    scored.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.f.pinned !== b.f.pinned) return a.f.pinned ? -1 : 1;
+      if ((b.f.attn > 0) !== (a.f.attn > 0)) return b.f.attn - a.f.attn;
+      if ((b.f.running > 0) !== (a.f.running > 0)) return b.f.running - a.f.running;
+      if ((b.f.unread > 0) !== (a.f.unread > 0)) return b.f.unread - a.f.unread;
+      if (b.f.latest !== a.f.latest) return b.f.latest - a.f.latest;
+      return a.f.name.localeCompare(b.f.name);
+    });
+    return scored.map(x => x.f);
+  }
+
+  function pinnedIndexMap() {
+    const map = new Map();
+    (state.pinnedFolders || []).forEach((cwd, idx) => {
+      const norm = projectRootForCwd(cwd);
+      if (norm && !map.has(norm)) map.set(norm, idx);
+    });
+    return map;
+  }
+
+  function toggleFolderPin(cwd) {
+    const norm = projectRootForCwd(cwd);
+    if (!norm) return;
+    if (!sendWS({ type: 'toggle_folder_pin', req_id: nextReqId(), cwd: norm })) {
+      showToast('Host offline — cannot update pin');
+      return;
+    }
+    const cur = Array.isArray(state.pinnedFolders) ? state.pinnedFolders.slice() : [];
+    const idx = cur.findIndex(f => projectRootForCwd(f) === norm);
+    if (idx >= 0) cur.splice(idx, 1);
+    else cur.push(norm);
+    state.pinnedFolders = cur;
+    populateFolderSelect();
+    renderSessions();
+  }
+
+  function folderSummaryStats(sessions, includeEmptyPinned) {
+    const pinMap = includeEmptyPinned ? pinnedIndexMap() : new Map();
+    const map = new Map();
+    for (const s of sessions) {
+      const cwd = sessionProjectRoot(s);
+      const name = folderBaseLabel(cwd);
+      let entry = map.get(cwd);
+      if (!entry) {
+        entry = { cwd, name, count: 0, attn: 0, unread: 0, running: 0, latest: 0, pinned: false, pinIdx: -1 };
+        map.set(cwd, entry);
+      }
+      entry.count++;
+      if (s.state === 'needs_input' || s.needs_input) entry.attn++;
+      else if (s.unread) entry.unread++;
+      if (isWorkingSession(s)) entry.running++;
+      const ts = s.updated_at ? new Date(s.updated_at).getTime() : 0;
+      if (ts > entry.latest) entry.latest = ts;
+    }
+    if (includeEmptyPinned) {
+      for (const [cwd] of pinMap) {
+        if (!map.has(cwd)) {
+          map.set(cwd, { cwd, name: folderBaseLabel(cwd), count: 0, attn: 0, unread: 0, running: 0, latest: 0, pinned: true, pinIdx: pinMap.get(cwd) });
+        }
+      }
+    }
+    for (const entry of map.values()) {
+      if (pinMap.has(entry.cwd)) {
+        entry.pinned = true;
+        entry.pinIdx = pinMap.get(entry.cwd);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned) return a.pinIdx - b.pinIdx;
+      if ((b.attn > 0) !== (a.attn > 0)) return b.attn - a.attn;
+      if ((b.running > 0) !== (a.running > 0)) return b.running - a.running;
+      if ((b.unread > 0) !== (a.unread > 0)) return b.unread - a.unread;
+      return b.latest - a.latest;
+    });
+  }
+
+  function sessionItemKey(s) {
+    return `${s.machine || ''}:${s.kind || ''}:${s.harness || ''}:${s.task_id || ''}:${s.native_id || ''}`;
+  }
+
+  function applyIncomingSessions(list) {
+    if (!Array.isArray(list)) return [];
+    if (!state.pendingKillIds.size) return list;
+    const now = Date.now();
+    for (const [kid, entry] of state.pendingKillIds) {
+      if (now > entry.until || (entry.acked && !list.some(s => s.task_id === kid))) {
+        state.pendingKillIds.delete(kid);
+      }
+    }
+    if (!state.pendingKillIds.size) return list;
+    return list.filter(s => !s.task_id || !state.pendingKillIds.has(s.task_id));
+  }
+
+  function performKillTask(id, opts = {}) {
+    if (!id) return;
+    if (!state.connected) { showToast('Not connected — try again in a moment'); return; }
+    const selFolder = projectRootForCwd(state.selectedFolder);
+    if (selFolder) state.keepEmptyFolder = selFolder;
+    const reqId = nextReqId();
+    state.pendingKillIds.set(id, { reqId, acked: false, until: Date.now() + 10000 });
+    state.bgActionReqIds.set(reqId, { kind: 'kill_task', taskId: id });
+    state.sessions = state.sessions.filter(x => x.task_id !== id);
+    state.outbox = state.outbox.filter(e => e.tid !== tunnelId || e.taskId !== id);
+    saveOutbox();
+
+    let nextSelectId = '';
+    if (id === state.selectedTaskId) {
+      clearComposerInput();
+      const sameFolderNext = selFolder
+        ? state.sessions.find(x => x.task_id && sessionProjectRoot(x) === selFolder)
+        : null;
+      if (sameFolderNext) {
+        nextSelectId = sameFolderNext.task_id;
+        state.selectedTaskId = nextSelectId;
+        state.pendingSelectTaskId = nextSelectId;
+        saveCurrentViewState();
+      } else {
+        state.task = null;
+        state.selectedTaskId = '';
+        state.pendingSelectTaskId = '';
+        saveCurrentViewState();
+      }
+    } else if (state.selectedTaskId) {
+      state.pendingSelectTaskId = state.selectedTaskId;
+    }
+
+    state.renderedSessionsSig = '';
+    if (opts.openDrawerAfter) {
+      closeOverlays();
+      openDrawer();
+    } else {
+      renderSessions();
+      renderHeader();
+    }
+    sendWS({ type: 'kill_task', req_id: reqId, task_id: id });
+    if (nextSelectId) {
+      sendWS({ type: 'select_task', task_id: nextSelectId });
+    }
+  }
+
+  function resetSessMenuKillArm() {
+    const btn = $('btnSessMenuKill');
+    if (!btn) return;
+    btn.dataset.armed = '0';
+    btn.classList.remove('armed');
+    const lbl = btn.querySelector('span');
+    if (lbl) lbl.textContent = 'Kill & archive';
+  }
+
+  function findLocalSessionRow(s) {
+    if (!s) return null;
+    return state.sessions.find(x =>
+      s.task_id ? x.task_id === s.task_id
+        : (s.native_id && x.native_id === s.native_id && x.harness === s.harness)
+    ) || null;
+  }
+
+  function openSessionItemMenu(s, anchorEl) {
+    if (!s || !elSessionItemActions) return;
+    if (elSessionItemActions.open) return;
+    resetSessMenuKillArm();
+    state.sessionMenuTarget = s;
+    if (state.sessionMenuAnchor) state.sessionMenuAnchor.classList.remove('menu-target');
+    state.sessionMenuAnchor = anchorEl || null;
+    if (anchorEl) anchorEl.classList.add('menu-target');
+
+    const onCurrentHost = !s.machine || s.machine === tunnelId;
+    const needsTurn = isYourTurnSession(s);
+    const isUnread = !s.hostOffline && !needsTurn && !isWorkingSession(s) && !!s.unread;
+    const canDismissIdleQuestion = needsTurn && s.state !== 'needs_input';
+    const statusLabel = needsTurn ? 'Needs you' : isUnread ? 'Unread' : isWorkingSession(s) ? 'Running' : '';
+    $('sessMenuTitle').textContent = s.name || 'Untitled session';
+    $('sessMenuSub').textContent = [s.machineName, s.folder || s.cwd, s.harness, statusLabel].filter(Boolean).join(' · ');
+
+    $('btnSessMenuSeen').hidden = !(onCurrentHost && (isUnread || canDismissIdleQuestion));
+    $('btnSessMenuUnread').hidden = !(onCurrentHost && !isUnread && !needsTurn);
+    $('btnSessMenuKill').hidden = !(onCurrentHost && !!s.task_id);
+
+    const showOpen = !onCurrentHost || (needsTurn && s.state === 'needs_input');
+    $('btnSessMenuOpen').hidden = !showOpen;
+    if (showOpen) {
+      $('lblSessMenuOpen').textContent = !onCurrentHost
+        ? `Open on ${s.machineName || 'host'}`
+        : 'Open to reply';
+    }
+
+    const noteEl = $('sessMenuNote');
+    if (!onCurrentHost) {
+      noteEl.textContent = `Switch to ${s.machineName || 'this host'} to mark seen or kill & archive.`;
+      noteEl.hidden = false;
+    } else if (!s.task_id) {
+      noteEl.textContent = 'External session — open it first to kill & archive.';
+      noteEl.hidden = false;
+    } else {
+      noteEl.hidden = true;
+    }
+
+    elSessionItemActions.showModal();
+    const vv = window.visualViewport;
+    const vTop = vv ? vv.offsetTop : 0;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vW = vv ? vv.width : window.innerWidth;
+    const vH = vv ? vv.height : window.innerHeight;
+    const m = elSessionItemActions.getBoundingClientRect();
+    const pad = 10;
+    let left = vLeft + (vW - m.width) / 2;
+    let top = vTop + (vH - m.height) / 2;
+    if (anchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      left = r.left + (r.width - m.width) / 2;
+      if (r.bottom + 6 + m.height <= vTop + vH - pad) {
+        top = r.bottom + 6;
+      } else if (r.top - 6 - m.height >= vTop + pad) {
+        top = r.top - 6 - m.height;
+      } else {
+        top = Math.min(r.bottom + 6, vTop + vH - m.height - pad);
+      }
+    }
+    left = Math.round(Math.max(vLeft + pad, Math.min(left, vLeft + vW - m.width - pad)));
+    top = Math.round(Math.max(vTop + pad, Math.min(top, vTop + vH - m.height - pad)));
+    elSessionItemActions.style.setProperty('--menu-left', `${left}px`);
+    elSessionItemActions.style.setProperty('--menu-top', `${top}px`);
+  }
+
+  function bindSessionItemGestures(el) {
+    let pressTimer = null;
+    let hintTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let longPressed = false;
+    const clearTimers = () => {
+      if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      el.classList.remove('pressing');
+    };
+    const triggerMenu = () => {
+      clearTimers();
+      longPressed = true;
+      el._suppressClickUntil = Date.now() + 550;
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
+      openSessionItemMenu(el._sess, el);
+    };
+    el.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      clearTimers();
+      longPressed = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      hintTimer = setTimeout(() => { el.classList.add('pressing'); }, 120);
+      pressTimer = setTimeout(triggerMenu, 450);
+    });
+    el.addEventListener('pointermove', e => {
+      if (!pressTimer && !hintTimer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) clearTimers();
+    });
+    el.addEventListener('pointerup', clearTimers);
+    el.addEventListener('pointercancel', clearTimers);
+    el.addEventListener('pointerleave', clearTimers);
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (!longPressed) triggerMenu();
+    });
+    el.addEventListener('click', e => {
+      if (Date.now() < (el._suppressClickUntil || 0)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      openSessionEntry(el._sess);
+    });
+  }
+
+  const sessionHostColors = ['--accent', '--cmd', '--agy', '--green', '--amber'];
+
+  function sessionHostColor(id) {
+    let hash = 2166136261;
+    for (let i = 0; i < id.length; i++) {
+      hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+    }
+    return 'var(' + sessionHostColors[(hash >>> 0) % sessionHostColors.length] + ')';
+  }
+
+  function syncSessionButton(el, s, hideFolder) {
+    if (!el) {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'sess-item';
+      el.innerHTML =
+        '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"><span class="sess-thread-name"></span></span><span class="pill"></span><span class="sess-time"></span></div>' +
+        '<div class="sess-meta"><span class="project"></span></div>' +
+        '<div class="sess-hq-rollup" hidden><span class="sess-hq-wait" hidden></span><span class="sess-hq-working" hidden></span><span class="sess-hq-owner" hidden></span></div>' +
+        '<div class="sess-snip" style="display:none"></div>';
+      bindSessionItemGestures(el);
+    }
+    el._sess = s;
+    el.dataset.skey = sessionItemKey(s);
+    const needsTurn = isYourTurnSession(s);
+    const isUnread = !s.hostOffline && !needsTurn && !isWorkingSession(s) && !!s.unread;
+    el.classList.toggle('active', !!((!s.machine || s.machine === tunnelId) && s.task_id && s.task_id === state.selectedTaskId));
+
+    const stEl = el.querySelector('.sess-status');
+    const stKey = needsTurn ? 'needs_input' : (isUnread ? 'unread' : (isWorkingSession(s) ? 'running' : (s.state || 'idle')));
+    if (stEl.dataset.state !== stKey) {
+      stEl.dataset.state = stKey;
+      stEl.innerHTML = statusIcon(stKey);
+    }
+    const selected = el.classList.contains('active');
+    el.setAttribute('aria-current', selected ? 'true' : 'false');
+    const status = s.hostOffline ? 'Offline' : needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
+    const clock = el.querySelector('.sess-time');
+    clock.textContent = relTime(s.updated_at);
+    if (s.updated_at) clock.dataset.relTs = s.updated_at;
+    else delete clock.dataset.relTs;
+    const root = !!s.hq_root && s.hq_root === s.task_id;
+    const waiting = s.hqWaiting ? `▲ ${s.hqWaiting} waiting` : '';
+    const working = s.hqWorking ? `● ${s.hqWorking} working` : '';
+    const owner = s.hqOwner ? 'Sub-agent · ' + s.hqOwner : '';
+    el.querySelector('.sess-thread-name').textContent = s.name || 'Untitled session';
+    el.querySelector('.sess-hq-rollup').hidden = !waiting && !working && !owner;
+    for (const [kind, label] of [['wait', waiting], ['working', working], ['owner', owner]]) {
+      const badge = el.querySelector('.sess-hq-' + kind);
+      badge.hidden = !label;
+      badge.textContent = label;
+    }
+    el.setAttribute('aria-label', [s.name, root ? 'Main thread' : owner, status, waiting, working, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
+    const pillEl = el.querySelector('.pill');
+    const h = s.harness || '';
+    if (pillEl.textContent !== h) pillEl.textContent = h;
+    const pillCls = 'pill ' + h;
+    if (pillEl.className !== pillCls) pillEl.className = pillCls;
+
+    const host = el.querySelector('.sess-host');
+    host.hidden = !s.machineName || ((!!machineFilter || availableHosts().length < 2) && !s.hostOffline);
+    host.parentElement.classList.toggle('with-host', !host.hidden);
+    host.textContent = [s.machineName, s.hostOffline ? 'Offline' : ''].filter(Boolean).join(' · ');
+    host.style.setProperty('--host-color', sessionHostColor(s.machine || ''));
+    const project = el.querySelector('.project');
+    const folder = hideFolder ? '' : (s.folder || s.cwd || '');
+    project.textContent = folder;
+    project.parentElement.hidden = !folder;
+    const snipEl = el.querySelector('.sess-snip');
+    const isGenericAct = a => {
+      const low = String(a || '').trim().toLowerCase();
+      return !low || low === 'idle' || low === 'running' || low === 'ready' || low === 'turn complete';
+    };
+    let snipText = '';
+    let snipRole = '';
+    let snipCls = 'sess-snip';
+    if (s.state === 'needs_input' || s.needs_input) {
+      snipText = s.attention_note || s.last_message || s.summary || 'Waiting for your input';
+      snipRole = '';
+      snipCls = 'sess-snip attn';
+    } else if (isWorkingSession(s)) {
+      const act = !isGenericAct(s.last_activity) ? s.last_activity.trim() : '';
+      const msg = (s.last_message || s.summary || '').trim();
+      if (act && msg && act !== msg) {
+        snipText = act + ' · ' + msg;
+        snipCls = 'sess-snip working';
+      } else if (act) {
+        snipText = act;
+        snipCls = 'sess-snip working';
+      } else if (msg) {
+        snipText = msg;
+        snipRole = s.last_role === 'user' ? 'You:' : '';
+      } else {
+        snipText = 'Working…';
+        snipCls = 'sess-snip working';
+      }
+    } else {
+      const msg = (s.last_message || s.summary || (!isGenericAct(s.last_activity) ? s.last_activity : '') || '').trim();
+      snipText = msg;
+      if (msg && s.last_role === 'user') snipRole = 'You:';
+    }
+    const snipSig = snipCls + '|' + snipRole + '|' + snipText;
+    if (snipEl.dataset.ssig !== snipSig) {
+      snipEl.dataset.ssig = snipSig;
+      snipEl.className = snipCls;
+      if (snipText) {
+        snipEl.innerHTML = (snipRole ? `<span class="sess-snip-role">${esc(snipRole)}</span>` : '') + esc(snipText);
+        snipEl.style.display = '';
+      } else {
+        snipEl.textContent = '';
+        snipEl.style.display = 'none';
+      }
+    }
+    return el;
+  }
+
+  function patchSessionList(container, items, hideFolder) {
+    const existing = new Map();
+    Array.from(container.children).forEach(ch => {
+      if (ch.dataset && ch.dataset.skey) existing.set(ch.dataset.skey, ch);
+    });
+    const wanted = new Set(items.map(sessionItemKey));
+    Array.from(container.children).forEach(ch => {
+      if (!ch.dataset || !wanted.has(ch.dataset.skey)) ch.remove();
+    });
+    items.forEach((s, idx) => {
+      const key = sessionItemKey(s);
+      const node = syncSessionButton(existing.get(key), s, hideFolder);
+      const cur = container.children[idx];
+      if (cur !== node) container.insertBefore(node, cur || null);
+    });
+  }
+
+  const PIN_ICON_FILLED = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  const PIN_ICON_OUTLINE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  const FOLDER_RESULT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>';
+
+  function selectSearchFolder(cwd) {
+    openFolder(cwd);
+    const filter = $('sessFilter');
+    if (filter.value) filter.value = '';
+    if (document.activeElement === filter) filter.blur();
+    elDrawer.classList.remove('searching');
+    renderSessions();
+    revealFolder(state.selectedFolder);
+  }
+
+  function syncFolderResultButton(el, f, isActive) {
+    if (!el) {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'folder-result';
+      el.innerHTML =
+        '<span class="folder-result-icon" aria-hidden="true">' + FOLDER_RESULT_ICON + '</span>' +
+        '<span class="folder-result-main"><span class="folder-result-title"><span class="folder-result-name"></span><span class="folder-result-pin" aria-hidden="true" hidden>' + PIN_ICON_FILLED + '</span></span><span class="folder-result-path"></span></span>' +
+        '<span class="folder-result-meta"><span class="folder-badges"></span><span class="folder-count"></span><span class="folder-result-go" aria-hidden="true">›</span></span>';
+      el.onclick = () => selectSearchFolder(el.dataset.folderRes || '');
+    }
+    el.dataset.folderRes = f.cwd;
+    el.className = 'folder-result' + (isActive ? ' active' : '');
+    const pathText = compactFolderPath(f.cwd);
+    el.title = f.cwd === REMOTE_FORKS_TAB ? 'Remote worktrees' : f.cwd;
+    el.setAttribute('aria-label', folderAriaLabel(f));
+    const nameEl = el.querySelector('.folder-result-name');
+    if (nameEl.textContent !== f.name) nameEl.textContent = f.name;
+    const pinEl = el.querySelector('.folder-result-pin');
+    pinEl.hidden = !f.pinned;
+    const pathEl = el.querySelector('.folder-result-path');
+    const showPath = !!pathText && pathText !== f.name;
+    pathEl.hidden = !showPath;
+    if (showPath && pathEl.textContent !== pathText) pathEl.textContent = pathText;
+    syncFolderBadges(el, f);
+    return el;
+  }
+
+  function patchFolderResultList(container, folders, activeFolder) {
+    const existing = new Map();
+    Array.from(container.children).forEach(ch => {
+      if (ch.dataset && ch.dataset.folderRes) existing.set(ch.dataset.folderRes, ch);
+    });
+    const wanted = new Set(folders.map(f => f.cwd));
+    Array.from(container.children).forEach(ch => {
+      if (!ch.dataset || !wanted.has(ch.dataset.folderRes)) ch.remove();
+    });
+    folders.forEach((f, idx) => {
+      const node = syncFolderResultButton(existing.get(f.cwd), f, f.cwd === activeFolder);
+      const cur = container.children[idx];
+      if (cur !== node) container.insertBefore(node, cur || null);
+    });
+  }
+
+  // The folders to list, with the open one checked: pinned first, then the most active.
+  function listFolders(sessions) {
+    // Pins are the connected host's: none on another host's folders.
+    const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
+    const folders = folderSummaryStats(sessions, canPin);
+    for (const f of folders) f.cwd = f.cwd || OTHER_FOLDER;
+    if (!state.selectedFolder && !state.foldersClosed) {
+      // Start with the folder of the session on screen open.
+      const cur = sessions.find(x => x.task_id && x.task_id === state.selectedTaskId && (!x.machine || x.machine === tunnelId));
+      if (cur) state.selectedFolder = folderKey(cur);
+      else if (folders.length === 1) state.selectedFolder = folders[0].cwd;
+    }
+    const selFolder = projectRootForCwd(state.selectedFolder);
+    if (selFolder && !folders.some(f => f.cwd === selFolder)) {
+      const keepActive = elDrawer.classList.contains('open') || (state.keepEmptyFolder && state.keepEmptyFolder === selFolder);
+      if (keepActive) {
+        const pinMap = pinnedIndexMap();
+        folders.push({
+          cwd: selFolder,
+          name: folderBaseLabel(selFolder),
+          count: 0,
+          attn: 0,
+          unread: 0,
+          running: 0,
+          latest: 0,
+          pinned: pinMap.has(selFolder),
+          pinIdx: pinMap.has(selFolder) ? pinMap.get(selFolder) : -1,
+        });
+      } else if (sessions.length > 0) {
+        state.selectedFolder = '';
+        state.keepEmptyFolder = '';
+        saveCurrentViewState();
+      }
+    } else if (selFolder !== state.selectedFolder) {
+      state.selectedFolder = selFolder;
+    }
+
+    // Keep unpinned folder order steady while the drawer stays open so killing or
+    // marking sessions seen never makes a folder jump away under the finger.
+    if (elDrawer.classList.contains('open')) {
+      if (!state.drawerFolderOrder) {
+        state.drawerFolderOrder = new Map(folders.map((f, i) => [f.cwd, i]));
+      } else {
+        let nextIdx = state.drawerFolderOrder.size;
+        for (const f of folders) {
+          if (!state.drawerFolderOrder.has(f.cwd)) {
+            state.drawerFolderOrder.set(f.cwd, nextIdx++);
+          }
+        }
+        folders.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          if (a.pinned) return a.pinIdx - b.pinIdx;
+          const ia = state.drawerFolderOrder.get(a.cwd) ?? 1e9;
+          const ib = state.drawerFolderOrder.get(b.cwd) ?? 1e9;
+          return ia - ib;
+        });
+      }
+    }
+
+    return { folders, canPin };
+  }
+
+  function folderKey(s) { return sessionProjectRoot(s) || OTHER_FOLDER; }
+
+  // What is going on in a folder, in words, the most pressing two.
+  function folderNews(f) {
+    const news = [];
+    if (f.attn) news.push(['attention', f.attn === 1 ? '1 needs you' : f.attn + ' need you']);
+    if (f.unread) news.push(['unread', f.unread + ' new']);
+    if (f.running) news.push(['running', f.running + ' running']);
+    return news.slice(0, 2);
+  }
+  function folderAriaLabel(f) {
+    return [f.name + ' folder', f.count + (f.count === 1 ? ' session' : ' sessions'), ...folderNews(f).map(n => n[1])].join(', ');
+  }
+  function syncFolderBadges(el, f) {
+    const news = folderNews(f);
+    const badges = el.querySelector('.folder-badges');
+    const sig = JSON.stringify(news);
+    if (badges.dataset.sig !== sig) {
+      badges.dataset.sig = sig;
+      badges.innerHTML = news.map(([kind, text]) =>
+        `<span class="folder-badge ${kind}">${kind === 'running' ? statusIcon('running') : ''}${text}</span>`).join('');
+    }
+    el.querySelector('.folder-count').textContent = f.count;
+  }
+
+  const FOLDER_ROWS = 5;
+  const FOLDER_CHEVRON = '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>';
+
+  function openFolder(cwd) {
+    state.selectedFolder = projectRootForCwd(cwd || '');
+    state.keepEmptyFolder = state.selectedFolder;
+    state.foldersClosed = !state.selectedFolder;
+    state.folderShowAll = '';
+    saveCurrentViewState();
+  }
+
+  // Opening a folder closes the one before, which may be above it: keep the tapped row under
+  // the finger, then bring in as many of its sessions as fit.
+  function toggleFolder(section) {
+    const listEl = $('sessList');
+    const top = section.getBoundingClientRect().top;
+    openFolder(state.selectedFolder === section.dataset.sec ? '' : section.dataset.sec);
+    renderSessions();
+    listEl.scrollTop += section.getBoundingClientRect().top - top;
+    revealFolder(state.selectedFolder);
+  }
+  function revealFolder(cwd) {
+    const listEl = $('sessList');
+    const section = cwd && Array.from(listEl.children).find(el => el.dataset.sec === cwd);
+    if (!section) return;
+    const list = listEl.getBoundingClientRect();
+    const box = section.getBoundingClientRect();
+    if (box.top < list.top) listEl.scrollTop += box.top - list.top;
+    else if (box.bottom > list.bottom) listEl.scrollTop += Math.min(box.bottom - list.bottom, box.top - list.top);
+  }
+
+  function syncFolderSection(section, f, rows, canPin) {
+    if (!section) {
+      section = document.createElement('section');
+      section.dataset.sec = f.cwd;
+      section.innerHTML = '<button type="button" class="folder-row">' + FOLDER_CHEVRON +
+        '<span class="folder-row-icon" aria-hidden="true">' + FOLDER_RESULT_ICON + '</span><span class="folder-row-name"></span>' +
+        '<span class="folder-row-pin" aria-hidden="true">' + PIN_ICON_FILLED + '</span><span class="folder-badges"></span><span class="folder-count"></span></button>' +
+        '<div class="folder-kids"><div class="sess-sec-body"></div><div class="folder-empty">No sessions here yet</div>' +
+        '<div class="folder-foot"><button type="button" class="folder-more"></button><button type="button" class="folder-new">New session</button><button type="button" class="folder-pin"></button></div></div>';
+      section.querySelector('.folder-row').onclick = () => toggleFolder(section);
+      section.querySelector('.folder-more').onclick = () => {
+        state.folderShowAll = state.folderShowAll === section.dataset.sec ? '' : section.dataset.sec;
+        renderSessions();
+      };
+      section.querySelector('.folder-new').onclick = () => openNewSheet(section.dataset.sec);
+      section.querySelector('.folder-pin').onclick = () => toggleFolderPin(section.dataset.sec);
+    }
+    const special = f.cwd === REMOTE_FORKS_TAB || f.cwd === OTHER_FOLDER;
+    const open = f.cwd === state.selectedFolder;
+    const head = section.querySelector('.folder-row');
+    head.setAttribute('aria-expanded', String(open));
+    head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : ''));
+    head.title = special ? '' : f.cwd;
+    section.querySelector('.folder-row-name').textContent = f.name;
+    section.querySelector('.folder-row-pin').hidden = !f.pinned;
+    syncFolderBadges(head, f);
+    const kids = section.querySelector('.folder-kids');
+    const all = state.folderShowAll === f.cwd;
+    let shown = rows.filter(s => s.hqOwner && hqAgentNeedsAttention(s));
+    if (open) {
+      shown = all ? rows : rows.filter((s, i) => i < FOLDER_ROWS || isYourTurnSession(s) ||
+        isWorkingSession(s) || s.hqWaiting || s.hqWorking || (s.hqOwner && hqAgentNeedsAttention(s)) ||
+        (s.task_id && s.task_id === state.selectedTaskId));
+      if (rows.length - shown.length === 1) shown = rows;
+    }
+    kids.hidden = !open && !shown.length;
+    section.querySelector('.folder-foot').hidden = !open;
+    section.querySelector('.folder-empty').hidden = !open || rows.length > 0;
+    patchSessionList(section.querySelector('.sess-sec-body'), shown, true);
+    if (!open) return section;
+    const more = section.querySelector('.folder-more');
+    more.hidden = rows.length === shown.length && !all;
+    more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
+    section.querySelector('.folder-new').hidden = rows.length > 0 || special;
+    const pin = section.querySelector('.folder-pin');
+    pin.hidden = !canPin || special;
+    pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : 'Pin folder');
+    return section;
+  }
+
+  function renderSessions() {
+    const choosingHost = renderMachines();
+    if (choosingHost) return;
+    const sessions = workspaceSessions(machineFilter);
+    const search = $('sessFilter');
+    const hqKey = (s, id) => JSON.stringify([s.machine, id]);
+    const roots = new Map(sessions.filter(s => s.hq_root && s.hq_root === s.task_id)
+      .map(s => [hqKey(s, s.task_id), s]));
+    for (const s of sessions) {
+      if (!s.hq_root || s.hq_root === s.task_id) continue;
+      const owner = roots.get(hqKey(s, s.hq_root));
+      if (!owner) continue;
+      s.hqOwner = owner.name || 'Main';
+      s.project_root = sessionProjectRoot(owner);
+      if (hqAgentNeedsAttention(s)) owner.hqWaiting = (owner.hqWaiting || 0) + 1;
+      if (isWorkingSession(s)) owner.hqWorking = (owner.hqWorking || 0) + 1;
+    }
+    const rawQ = search.value.trim();
+    const q = rawQ.toLowerCase();
+    const filteredList = !!q;
+    const { folders, canPin } = listFolders(sessions);
+    const selFolder = projectRootForCwd(state.selectedFolder);
+    const matchedFolders = q ? matchFoldersForSearch(sessions, q, canPin) : [];
+    const list = sessions.filter(s => {
+      if (!q) return !s.hqOwner || hqAgentNeedsAttention(s) ||
+        (s.machine === tunnelId && s.task_id === state.selectedTaskId);
+      return (s.machineName || '').toLowerCase().includes(q)
+        || (s.name || '').toLowerCase().includes(q)
+        || (s.folder || '').toLowerCase().includes(q)
+        || (s.cwd || '').toLowerCase().includes(q)
+        || folderBaseLabel(sessionProjectRoot(s)).toLowerCase().includes(q)
+        || (s.harness || '').toLowerCase().includes(q);
+    });
+    const waiting = list.filter(isYourTurnSession).sort(compareSessionRecency);
+    const rest = list.filter(s => !isYourTurnSession(s));
+    const working = rest.filter(isWorkingSession).sort(compareSessionNames);
+    const recent = rest.filter(s => !isWorkingSession(s)).sort(compareSessionRecency);
+    const ordered = [...waiting, ...working, ...recent];
+    const sessSig = JSON.stringify([
+      selFolder, state.folderShowAll, canPin, availableHosts().length > 1,
+      folders.map(f => [f.cwd, f.count, f.attn, f.unread, f.running, f.pinned]),
+      rawQ,
+      state.selectedTaskId,
+      machineFilter, directoryError, state.netOffline, getHostEffectiveStatus(availableHosts().find(h => h.tunnelId === machineFilter)).status, tunnelId,
+      matchedFolders.map(f => [f.cwd, f.name, f.count, f.attn, f.unread, f.running, f.pinned]),
+      ordered.map(s => [s.machine, s.machineName, s.hostOffline, s.folder, s.cwd, s.project_root, s.hq_root, s.hqOwner, s.hqWaiting, s.hqWorking, s.kind, s.task_id, s.native_id, s.name, s.state, !!s.working, !!s.needs_input, !!s.unread, s.harness, s.attention_note, s.last_activity, s.summary, s.last_message, s.last_role, s.updated_at]),
+    ]);
+    if (sessSig === state.renderedSessionsSig) {
+      return;
+    }
+    state.renderedSessionsSig = sessSig;
+
+    const listEl = $('sessList');
+    const filtered = availableHosts().find(host => host.tunnelId === machineFilter);
+    const filteredStatus = filtered && getHostEffectiveStatus(filtered).status;
+    const unreachable = !!filtered && filteredStatus !== 'online';
+    if (!list.length && (filteredList ? !matchedFolders.length : !folders.length || unreachable)) {
+      state.renderedDrawerMode = 'empty';
+      let label = 'No sessions yet';
+      let action = 'New session';
+      let run = () => openNewSheet(selFolder);
+      if (unreachable) {
+        label = machineName(filtered) + (filteredStatus === 'offline' ? ' is offline.' : ' status unavailable.');
+        action = 'Choose a host';
+        run = availableHosts().length > 1 ? browseDrawerHosts : openConnectSheet;
+      } else if (q) {
+        label = 'No matching folders or sessions';
+        if (rawQ.includes('/')) {
+          action = 'New session in ' + rawQ;
+          run = () => openNewSheet(rawQ);
+        } else {
+          action = 'Clear search';
+          run = () => { $('sessFilter').value = ''; renderSessions(); };
+        }
+      } else if (workspaceKey && !Array.from(machines.values()).some(h => workspaceStatus(h) === 'online')) {
+        label = directoryError || state.netOffline ? 'Host status unavailable' : 'No hosts online';
+        action = 'View hosts';
+        run = openConnectSheet;
+      }
+      listEl.innerHTML = '<div class="drawer-empty"><span></span><button type="button" class="opt-btn"></button></div>';
+      listEl.querySelector('span').textContent = label;
+      const button = listEl.querySelector('button');
+      button.textContent = action;
+      button.onclick = run;
+
+      return;
+    }
+
+    if (filteredList) {
+      if (state.renderedDrawerMode !== 'search') {
+        listEl.replaceChildren();
+        state.renderedDrawerMode = 'search';
+        listEl.scrollTop = 0;
+      }
+      const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
+      let position = 0;
+      const searchGroups = [
+        ['folders', 'Folders', matchedFolders, (body, rows) => patchFolderResultList(body, rows, selFolder)],
+        ['sessions', 'Sessions', ordered, (body, rows) => patchSessionList(body, rows, false)],
+      ];
+      for (const [id, label, rows, renderRows] of searchGroups) {
+        let section = sections.get(id);
+        sections.delete(id);
+        if (!rows.length) { section?.remove(); continue; }
+        if (!section) {
+          section = document.createElement('section');
+          section.dataset.sec = id;
+          section.innerHTML = '<div class="sess-sec-head"></div><div class="sess-sec-body"></div>';
+        }
+        if (listEl.children[position] !== section) listEl.insertBefore(section, listEl.children[position] || null);
+        const heading = section.firstElementChild;
+        heading.classList.remove('attn');
+        heading.textContent = label + ' · ' + rows.length;
+        renderRows(section.lastElementChild, rows);
+        position++;
+      }
+      for (const section of sections.values()) section.remove();
+      return;
+    }
+
+    if (state.renderedDrawerMode !== 'folders') {
+      listEl.replaceChildren();
+      state.renderedDrawerMode = 'folders';
+    }
+    const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
+    folders.forEach((f, i) => {
+      const section = syncFolderSection(sections.get(f.cwd), f, ordered.filter(x => folderKey(x) === f.cwd), canPin);
+      sections.delete(f.cwd);
+      if (listEl.children[i] !== section) listEl.insertBefore(section, listEl.children[i] || null);
+    });
+    for (const section of sections.values()) section.remove();
+  }
+
+  function populateFolderSelect() {
+    const sel = $('newFolderSelect');
+    const prev = sel.value;
+    const pinMap = pinnedIndexMap();
+    const seen = new Set();
+    const opts = [];
+    for (const pf of (state.pinnedFolders || [])) {
+      const norm = normFolderCwd(pf);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        opts.push(norm);
+      }
+    }
+    for (const f of (state.folders || [])) {
+      const norm = normFolderCwd(f);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        opts.push(norm);
+      }
+    }
+    if (opts.length === 0) opts.push('');
+    sel.innerHTML = opts.map(f => {
+      const label = f ? (pinMap.has(f) ? `📌 ${f}` : f) : '(current working directory)';
+      return `<option value="${esc(f)}">${esc(label)}</option>`;
+    }).join('');
+    if (prev && opts.includes(prev)) sel.value = prev;
+    else if (state.task) {
+      const tr = sessionProjectRoot(state.task);
+      if (tr && opts.includes(tr)) sel.value = tr;
+    }
+  }
+
+  function parseLeadingSlash(raw) {
+    const trimmed = String(raw || '').trimStart();
+    if (!trimmed.startsWith('/')) return null;
+    const m = trimmed.match(/^\/([a-zA-Z0-9_-]*)(?:\s+([\s\S]*))?$/);
+    if (!m) return null;
+    return { name: m[1].toLowerCase(), arg: (m[2] || '').trim(), hasSpace: /\s/.test(trimmed) };
+  }
+
+  function matchingSlashCommands(prefix) {
+    const p = String(prefix || '').toLowerCase();
+    if (!p) return MOBILE_COMMANDS.filter(c => !c.hiddenWhenEmpty);
+    const pref = [];
+    const sub = [];
+    for (const c of MOBILE_COMMANDS) {
+      if (c.name.startsWith(p)) pref.push(c);
+      else if (c.name.includes(p)) sub.push(c);
+    }
+    return pref.concat(sub);
+  }
+
+  function updateSlashUI() {
+    const raw = elInput.value;
+    const parsed = parseLeadingSlash(raw);
+    const isCmd = !!(parsed && (parsed.name.length > 0 || raw.trimStart() === '/'));
+    if (elComposerBox) elComposerBox.classList.toggle('is-cmd', isCmd);
+
+    if (isCmd && parsed.name) {
+      const name = parsed.name === 'hq' ? 'topics' : parsed.name;
+      const exact = MOBILE_COMMANDS.find(c => c.name === name);
+      if (exact) {
+        elCmdHintPill.textContent = '/' + parsed.name + (exact.args ? ' ' + exact.args : '');
+        elCmdHintDesc.textContent = exact.desc;
+      } else {
+        elCmdHintPill.textContent = '/' + parsed.name;
+        elCmdHintDesc.textContent = 'Forward command to agent';
+      }
+      elCmdHintRow.style.display = 'flex';
+    } else {
+      elCmdHintRow.style.display = 'none';
+    }
+
+    const showDropdown = !state.voice && ((state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
+      || (parsed && !parsed.hasSpace && !raw.includes('\n')));
+    if (!showDropdown) {
+      state.slashOpen = false;
+      state.slashForced = false;
+      elSlashMenu.style.display = 'none';
+      if (elBtnSlash) elBtnSlash.classList.remove('active');
+      return;
+    }
+
+    const matches = matchingSlashCommands(parsed ? parsed.name : '');
+    if (matches.length === 0) {
+      state.slashOpen = false;
+      elSlashMenu.style.display = 'none';
+      if (elBtnSlash) elBtnSlash.classList.toggle('active', !!state.slashForced);
+      return;
+    }
+    state.slashOpen = true;
+    if (state.slashCursor >= matches.length) state.slashCursor = 0;
+    if (elBtnSlash) elBtnSlash.classList.add('active');
+    elSlashMenu.innerHTML = matches.map((c, idx) =>
+      `<button class="slash-row${idx === state.slashCursor ? ' active' : ''}" type="button" data-scmd="${esc(c.name)}">` +
+        `<span class="slash-name">/${esc(c.name)}</span>` +
+        (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +
+        `<span class="slash-desc">${esc(c.desc)}</span>` +
+      `</button>`
+    ).join('');
+    elSlashMenu.style.display = 'flex';
+    elSlashMenu.querySelectorAll('.slash-row').forEach(btn => {
+      btn.onclick = () => pickSlashCommand(btn.dataset.scmd || '');
+    });
+  }
+
+  function pickSlashCommand(name) {
+    const cmd = MOBILE_COMMANDS.find(c => c.name === name);
+    state.slashForced = false;
+    state.slashOpen = false;
+    elSlashMenu.style.display = 'none';
+    if (elBtnSlash) elBtnSlash.classList.remove('active');
+    if (!cmd) return;
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
+      elInput.value = '/' + cmd.name + ' ';
+      resizeComposerInput();
+      updateComposerState();
+      elInput.focus();
+      return;
+    }
+    elInput.value = '/' + cmd.name;
+    sendPrompt();
+  }
+
+  function formatCompactTokens(n) {
+    if (!n || n <= 0) return '0';
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+    return String(n);
+  }
+  function formatLocalBucket(b) {
+    if (!b) return '';
+    const tok = (b.input_tokens || 0) + (b.output_tokens || 0) + (b.cache_tokens || 0);
+    const sess = b.sessions || 0;
+    const cost = b.cost_usd || 0;
+    if (tok === 0 && sess === 0 && cost < 0.01) return '';
+    let s = `${formatCompactTokens(tok)} tok · ${sess} sess`;
+    if (cost >= 0.01) s += ` · $${cost.toFixed(2)}`;
+    return s;
+  }
+  function formatUsageReset(iso) {
+    const ms = tsMs(iso);
+    if (!ms) return '';
+    const diff = ms - Date.now();
+    if (diff <= 0) return 'resets soon';
+    const mins = Math.max(1, Math.floor(diff / 60000));
+    if (mins < 60) return `resets in ${mins}m`;
+    const hours = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hours < 24) return remM > 0 ? `resets in ${hours}h ${remM}m` : `resets in ${hours}h`;
+    const days = Math.floor(hours / 24);
+    const remH = hours % 24;
+    const dStr = new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: '2-digit' });
+    return `resets in ${days}d ${remH}h (${dStr})`;
+  }
+  function isFiveHourWin(w) {
+    const low = String(w.label || '').trim().toLowerCase();
+    return low === '5h' || (w.window_mins > 0 && w.window_mins <= 360 && !low.includes(' '));
+  }
+  function isWeeklyWin(w) {
+    const low = String(w.label || '').trim().toLowerCase();
+    return low === 'weekly' || low === '7d' || (w.window_mins >= 9000 && w.window_mins <= 11520 && !low.includes(' '));
+  }
+  function renderUsageWindowHTML(label, w, fallback, localBrief) {
+    if (w) {
+      const rejected = w.status === 'rejected';
+      const rem = rejected ? 0 : Math.max(0, Math.min(100, 100 - (Number(w.used_percent) || 0)));
+      const remInt = Math.round(rem);
+      const cls = (rejected || rem <= 10) ? 'err' : (rem <= 35 ? 'warn' : 'ok');
+      const rst = formatUsageReset(w.resets_at);
+      let right = '';
+      let barHtml = '';
+      if (w.has_percent) {
+        right = `<span class="usage-pct ${cls}">${rejected ? '0% left (LIMIT)' : `${remInt}% left`}</span>`;
+        barHtml = `<div class="usage-bar"><div class="usage-bar-fill ${cls}" style="width:${remInt}%"></div></div>`;
+      } else if (w.status) {
+        const stCls = rejected ? 'err' : (w.status === 'allowed_warning' ? 'warn' : '');
+        right = `<span class="usage-pct ${stCls}">${esc(w.status)}</span>`;
+      }
+      const footParts = [];
+      if (rst) footParts.push(`<span>${esc(rst)}</span>`);
+      if (localBrief) footParts.push(`<span>${esc(localBrief)}</span>`);
+      const foot = footParts.length ? `<div class="usage-row-foot">${footParts.join('')}</div>` : '';
+      return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span>${right}</div>${barHtml}${foot}</div>`;
+    }
+    const parts = [];
+    if (fallback) parts.push(fallback);
+    if (localBrief) parts.push(localBrief);
+    return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span><span class="usage-meta">${esc(parts.join(' · ') || '—')}</span></div></div>`;
+  }
+  function renderUsageSheet() {
+    const sub = $('usageSub');
+    const list = $('usageList');
+    if (!sub || !list) return;
+    if (state.usageLoading) {
+      sub.textContent = 'Refreshing usage & limits…';
+    } else if (state.usageUpdatedAt) {
+      sub.textContent = 'Remaining quota · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
+    } else {
+      sub.textContent = 'Remaining quota across harnesses';
+    }
+    const raw = Array.isArray(state.usage) ? state.usage.slice() : [];
+    if (raw.length === 0) {
+      list.innerHTML = `<div class="usage-card"><div class="usage-meta">${state.usageLoading ? 'Loading usage from host…' : 'No usage data yet. Tap ↻ to refresh.'}</div></div>`;
+      return;
+    }
+    const activeH = state.task && state.task.harness;
+    if (activeH) {
+      raw.sort((a, b) => (a.harness === activeH ? -1 : (b.harness === activeH ? 1 : 0)));
+    }
+    list.innerHTML = raw.map(u => {
+      const h = String(u.harness || '');
+      const wins = Array.isArray(u.windows) ? u.windows : [];
+      let win5h = null, winWeekly = null;
+      const extras = [];
+      for (const w of wins) {
+        if (!win5h && isFiveHourWin(w)) win5h = w;
+        else if (!winWeekly && isWeeklyWin(w)) winWeekly = w;
+        else extras.push(w);
+      }
+      const meta = [];
+      if (u.plan) meta.push(u.plan);
+      if (u.reset_credits > 0) meta.push(`${u.reset_credits} ${u.reset_credits === 1 ? 'reset credit' : 'reset credits'}`);
+      if (u.extra_credits) meta.push('credits: ' + u.extra_credits);
+      if (wins.length === 0) {
+        if (u.note) meta.push(u.note);
+        else if (h === 'agy') meta.push('5h/weekly % in native agy /usage');
+        else if (h === 'claude') meta.push('5h/weekly % updates on turns');
+      }
+      let fb5h = '—';
+      if (h === 'codex' && winWeekly && !win5h) {
+        fb5h = u.plan ? `no 5h cap on ${u.plan}` : 'no 5h cap';
+      }
+      const rows = [
+        renderUsageWindowHTML('5h', win5h, fb5h, formatLocalBucket(u.local_5h)),
+        renderUsageWindowHTML('Weekly', winWeekly, '—', formatLocalBucket(u.local_7d)),
+        ...extras.map(ew => renderUsageWindowHTML(ew.label || 'Limit', ew, '', '')),
+      ].join('');
+      return `<div class="usage-card"><div class="usage-card-head"><span class="usage-harness ${esc(h)}">${esc(h)}</span>${meta.length ? `<span class="usage-meta">${esc(meta.join(' · '))}</span>` : ''}</div>${rows}</div>`;
+    }).join('');
+  }
+  function openUsageSheet(forceRefresh) {
+    if (!elUsage) return;
+    showTool(elUsage);
+    if (state.connected && state.hostOnline) {
+      state.usageLoading = true;
+      sendWS({ type: 'get_usage', req_id: nextReqId(), refresh: !!forceRefresh });
+    }
+    renderUsageSheet();
+  }
+
+  function openHelpSheet() {
+    closeOverlays();
+    const listEl = $('helpCmdList');
+    if (listEl && !listEl.dataset.built) {
+      listEl.dataset.built = '1';
+      listEl.innerHTML = MOBILE_COMMANDS.map(c =>
+        `<button class="help-cmd-row" type="button" data-hcmd="${esc(c.name)}">` +
+          `<span class="slash-name">/${esc(c.name)}</span>` +
+          (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +
+          `<span class="slash-desc">${esc(c.desc)}</span>` +
+        `</button>`
+      ).join('');
+      listEl.querySelectorAll('.help-cmd-row').forEach(btn => {
+        btn.onclick = () => {
+          closeOverlays();
+          pickSlashCommand(btn.dataset.hcmd || '');
+        };
+      });
+    }
+    elHelp.classList.add('open');
+    elBackdrop.classList.add('open');
+  }
+

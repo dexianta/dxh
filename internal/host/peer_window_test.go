@@ -839,3 +839,340 @@ func TestPeerWindowRespondInputCeilingEnforcesActiveRequestAndClearsOptionID(t *
 		t.Fatalf("expected OptionID stripped on permission response, got %+v", stub.responses[1])
 	}
 }
+
+func TestPeerWindowTopicsAndCron(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+
+	remoteDir := filepath.Join(homeDir, "work", "proj")
+	if err := os.MkdirAll(remoteDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initHostGitRepo(t, remoteDir)
+
+	secretDir := t.TempDir() // outside $HOME and without any accessible task
+	foreignDir := filepath.Join(homeDir, "other-peer-proj")
+	if err := os.MkdirAll(foreignDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteSt, err := store.Open(filepath.Join(t.TempDir(), "mini.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSt.Close()
+
+	// Seed a foreign peer's task in foreignDir.
+	foreignTask := core.Task{
+		ID:             "t_foreign_topic_cron",
+		Name:           "foreign-secret",
+		ActiveHarness:  core.HarnessClaude,
+		Cwd:            foreignDir,
+		State:          core.StateIdle,
+		PermissionMode: core.PermAsk,
+		ForkedFrom:     &core.ForkedFrom{SourcePeerID: "p_other", SourcePeer: "other"},
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	}
+	if err := remoteSt.CreateTask(foreignTask); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteMgr, err := manager.New(remoteSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteMgr.Close()
+
+	// Create accessible ask task in remoteDir.
+	askTask, err := remoteMgr.CreateTask("mini-main", core.HarnessClaude, remoteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteMgr.SetPermissionMode(askTask.ID, core.PermAsk); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed host topics in remoteDir, foreignDir, and secretDir.
+	tTitle := "Release"
+	if _, err := remoteMgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: remoteDir, Slug: "release", Title: &tTitle, LinkTaskIDs: []string{askTask.ID, foreignTask.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteMgr.AddHQEntry(core.HQTopicEntry{
+		ProjectRoot: remoteDir, TopicSlug: "release", Kind: "note", TaskID: foreignTask.ID, Summary: "foreign-only entry",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteMgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: foreignDir, Slug: "foreign-topic"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteMgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: secretDir, Slug: "secret-topic"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed cron jobs: auto in remoteDir, ask in remoteDir, and one each in foreignDir & secretDir.
+	sched, harness, prompt := "@daily", core.HarnessClaude, "check health"
+	permAuto, permAsk := core.PermAuto, core.PermAsk
+	autoJob, err := remoteMgr.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &remoteDir, Permission: &permAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignJob, err := remoteMgr.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &foreignDir, Permission: &permAsk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretJob, err := remoteMgr.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &secretDir, Permission: &permAsk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remoteHost := Wrap(remoteMgr, WrapOptions{})
+	defer remoteHost.StopNetwork()
+	remoteSrv, err := peer.StartServer(peer.ServerConfig{
+		Store:        remoteSt,
+		Manager:      remoteMgr,
+		ListenAddr:   "127.0.0.1:0",
+		ReposBaseDir: filepath.Join(t.TempDir(), "repos"),
+		PeerName:     "mini",
+		OnWindow:     remoteHost.ServePeerWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remoteSrv.Close()
+
+	rawURI, _, err := remoteSrv.MintInvite(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := peer.ParseInviteURI(rawURI)
+	inv.URL = "http://" + remoteSrv.Addr()
+	pairResp, err := peer.NewClient().Pair(context.Background(), inv, peer.PairRequest{CallerName: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start with MaxPermission = PermAsk to test ceiling enforcement.
+	peersList, err := remoteSt.ListPeers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var laptopRec store.PeerRecord
+	for _, pr := range peersList {
+		if pr.Name == "laptop" {
+			pr.MaxPermission = core.PermAsk
+			if err := remoteSt.UpdatePeer(pr); err != nil {
+				t.Fatal(err)
+			}
+			laptopRec = pr
+		}
+	}
+
+	laptopSt, err := store.Open(filepath.Join(t.TempDir(), "laptop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer laptopSt.Close()
+	if err := laptopSt.CreatePeer(store.PeerRecord{
+		ID: "p_mini", Name: "mini", URL: inv.URL, OutboundToken: pairResp.IssuedToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	laptopMgr, err := manager.New(laptopSt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer laptopMgr.Close()
+	laptopHost := Wrap(laptopMgr, WrapOptions{})
+	defer laptopHost.StopNetwork()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, _, err := laptopHost.DialPeerBackend(ctx, backend.PeerRef{Name: "mini"}, backend.Hello{DxhVersion: core.Version})
+	if err != nil {
+		t.Fatalf("DialPeerBackend: %v", err)
+	}
+	defer client.Close()
+
+	// 1. Topics isolation & CRUD on accessible project.
+	if got := client.ListHQTopics(foreignDir); len(got) != 0 {
+		t.Fatalf("foreignDir topics leaked: %+v", got)
+	}
+	if got := client.ListHQTopics(secretDir); len(got) != 0 {
+		t.Fatalf("secretDir topics leaked: %+v", got)
+	}
+	topics := client.ListHQTopics(remoteDir)
+	if len(topics) != 1 || topics[0].Slug != "release" {
+		t.Fatalf("remoteDir topics = %+v, want [release]", topics)
+	}
+	// Foreign task ID must be scrubbed from topic.TaskIDs and entries.
+	for _, tid := range topics[0].TaskIDs {
+		if tid == foreignTask.ID {
+			t.Fatalf("foreign task ID leaked in topic.TaskIDs: %+v", topics[0].TaskIDs)
+		}
+	}
+	_, entries, ok := client.GetHQTopic(remoteDir, "release")
+	if !ok || len(entries) != 0 {
+		t.Fatalf("GetHQTopic(remoteDir, release): ok=%v entries=%+v (foreign entry should be filtered)", ok, entries)
+	}
+
+	// Upsert topic + add entry + spawn worker linked to topic.
+	newSummary := "remote update"
+	if _, err := client.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: remoteDir, Slug: "release", Summary: &newSummary,
+	}); err != nil {
+		t.Fatalf("UpsertHQTopic(remoteDir): %v", err)
+	}
+	if _, err := client.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: secretDir, Slug: "hack"}); err == nil {
+		t.Fatal("UpsertHQTopic(secretDir) must fail")
+	}
+	if _, err := client.AddHQEntry(core.HQTopicEntry{
+		ProjectRoot: remoteDir, TopicSlug: "release", Kind: "note", TaskID: askTask.ID, Summary: "from laptop",
+	}); err != nil {
+		t.Fatalf("AddHQEntry(remoteDir): %v", err)
+	}
+	worker, err := client.SpawnSession(manager.SpawnRequest{
+		ParentTaskID: askTask.ID, Name: "worker", Harness: core.HarnessClaude, Cwd: remoteDir, TopicSlug: "release",
+	})
+	if err != nil {
+		t.Fatalf("SpawnSession with TopicSlug: %v", err)
+	}
+	if worker.PermissionMode != core.PermAsk {
+		t.Fatalf("spawned worker perm = %q, want ask", worker.PermissionMode)
+	}
+
+	// 2. Cron scoping & ask-ceiling enforcement.
+	if _, ok := client.CronGet(foreignJob.ID); ok {
+		t.Fatal("CronGet leaked foreignJob")
+	}
+	if _, ok := client.CronGet(secretJob.ID); ok {
+		t.Fatal("CronGet leaked secretJob")
+	}
+	visibleJobs := client.CronList("")
+	if len(visibleJobs) != 1 || visibleJobs[0].ID != autoJob.ID {
+		t.Fatalf("CronList(\"\") = %+v, want only autoJob", visibleJobs)
+	}
+	// Ask-capped peer CANNOT modify, toggle, run, or delete autoJob, nor create an auto job.
+	newName := "hijack"
+	if _, err := client.CronUpdate(autoJob.ID, core.CronJobInput{Name: &newName}); err == nil {
+		t.Fatal("ask-capped peer must not update autoJob")
+	}
+	if _, err := client.CronSetEnabled(autoJob.ID, false); err == nil {
+		t.Fatal("ask-capped peer must not toggle autoJob")
+	}
+	if _, err := client.CronRunNow(autoJob.ID); err == nil {
+		t.Fatal("ask-capped peer must not run autoJob")
+	}
+	if err := client.CronDelete(autoJob.ID); err == nil {
+		t.Fatal("ask-capped peer must not delete autoJob")
+	}
+	if _, err := client.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &remoteDir, Permission: &permAuto,
+	}); err == nil {
+		t.Fatal("ask-capped peer must not create auto cron job")
+	}
+	if _, err := client.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &secretDir,
+	}); err == nil {
+		t.Fatal("ask-capped peer must not create cron job in secretDir")
+	}
+	// Ask-capped peer CAN create (forced to ask), update, toggle, and delete an ask job in remoteDir.
+	peerJob, err := client.CronCreate(core.CronJobInput{
+		Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &remoteDir,
+	})
+	if err != nil {
+		t.Fatalf("CronCreate(remoteDir): %v", err)
+	}
+	if peerJob.Permission != core.PermAsk {
+		t.Fatalf("ask-capped peer created cron job with permission %q, want ask", peerJob.Permission)
+	}
+	if _, err := client.CronSetEnabled(peerJob.ID, false); err != nil {
+		t.Fatalf("CronSetEnabled(peerJob): %v", err)
+	}
+	if err := client.CronDelete(peerJob.ID); err != nil {
+		t.Fatalf("CronDelete(peerJob): %v", err)
+	}
+
+	// 3. Uncapped peer CAN manage autoJob in remoteDir, but STILL cannot see foreignJob or secretJob.
+	laptopRec.MaxPermission = ""
+	if err := remoteSt.UpdatePeer(laptopRec); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := client.CronGet(foreignJob.ID); ok {
+		t.Fatal("uncapped peer must still not see foreignJob")
+	}
+	if _, ok := client.CronGet(secretJob.ID); ok {
+		t.Fatal("uncapped peer must still not see secretJob")
+	}
+	if _, err := client.CronSetEnabled(autoJob.ID, false); err != nil {
+		t.Fatalf("uncapped peer CronSetEnabled(autoJob): %v", err)
+	}
+	if err := client.CronDelete(autoJob.ID); err != nil {
+		t.Fatalf("uncapped peer CronDelete(autoJob): %v", err)
+	}
+
+	// 4. Uncapped peer must NOT SpawnSession into a foreign-only folder (even under $HOME).
+	foreignHomeDir := filepath.Join(os.Getenv("HOME"), "foreign-only-proj")
+	if err := os.MkdirAll(foreignHomeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignHomeTask := core.Task{
+		ID:             "t_foreign_home_peer",
+		Name:           "other-peer-home",
+		ActiveHarness:  core.HarnessClaude,
+		Cwd:            foreignHomeDir,
+		State:          core.StateIdle,
+		PermissionMode: core.PermAsk,
+		ForkedFrom:     &core.ForkedFrom{SourcePeerID: "p_other_peer", SourcePeer: "other-peer-name"},
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	}
+	if err := remoteSt.CreateTask(foreignHomeTask); err != nil {
+		t.Fatal(err)
+	}
+	// Reload into manager via SpawnSession using host-internal provenance so SortedSnapshots sees it.
+	if _, err := remoteMgr.SpawnSession(manager.SpawnRequest{
+		Name: "other-peer-live", Harness: core.HarnessClaude, Cwd: foreignHomeDir,
+		ForkedFrom: &core.ForkedFrom{SourcePeerID: "p_other_peer", SourcePeer: "other-peer-name"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SpawnSession(manager.SpawnRequest{
+		Name: "hijack-foreign", Harness: core.HarnessClaude, Cwd: foreignHomeDir, TopicSlug: "stolen",
+	}); err == nil {
+		t.Fatal("uncapped peer must not SpawnSession into a foreign-only folder under $HOME")
+	}
+
+	// 5. ClearHQFresh on a peer-private thread must preserve SourcePeerID provenance so other peers
+	//    cannot see the replacement thread.
+	privateRoot, err := remoteMgr.SpawnSession(manager.SpawnRequest{
+		Name: "laptop-private", Harness: core.HarnessClaude, Cwd: remoteDir,
+		ForkedFrom: &core.ForkedFrom{SourcePeerID: laptopRec.ID, SourcePeer: laptopRec.Name},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshID, err := client.ClearHQFresh(privateRoot.ID, nil)
+	if err != nil {
+		t.Fatalf("ClearHQFresh on peer-owned thread failed: %v", err)
+	}
+	freshSnap, ok := remoteMgr.SnapshotMeta(freshID)
+	if !ok {
+		t.Fatalf("replacement thread %s missing", freshID)
+	}
+	if freshSnap.Task.ForkedFrom == nil || freshSnap.Task.ForkedFrom.SourcePeerID != laptopRec.ID {
+		t.Fatalf("replacement thread lost peer provenance: %+v", freshSnap.Task.ForkedFrom)
+	}
+	otherPeer := store.PeerRecord{ID: "p_other_peer", Name: "other-peer-name"}
+	if peer.CanAccessTask(otherPeer, freshSnap.Task) {
+		t.Fatal("replacement thread from peer-private ClearHQFresh must stay hidden from other peers")
+	}
+}

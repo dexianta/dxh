@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,7 +95,7 @@ func (l *Local) networkOn() string {
 }
 
 // StopNetwork stops the phone link (keeping the link, so phones reattach on the next start), the
-// peer listener, any peer views and any pickup of paused work. The manager keeps running.
+// peer listener, and any pickup of paused work. The manager keeps running.
 func (l *Local) StopNetwork() {
 	l.stopOnce.Do(func() { close(l.stopping) })
 	l.network.close()
@@ -248,20 +247,6 @@ func (l *Local) UploadAttachments(_ context.Context, images []backend.UploadImag
 		imgs[i] = uploads.Image{Name: im.Name, Data: im.Data}
 	}
 	return uploads.Save(imgs, peer.MaxStreamImages, peer.MaxStreamImageBytes)
-}
-
-// Deprecated: removed in Stage 2/3.
-func (l *Local) PromoteToHQ(taskID string) error {
-	if err := hq.Promote(l.Manager, taskID); err != nil {
-		return err
-	}
-	l.Manager.Notify("", manager.UpdateHQTopics)
-	return nil
-}
-
-// Deprecated: removed in Stage 2/3.
-func (l *Local) CreateHQ(cwd, name string) (string, error) {
-	return hq.Create(l.Manager, core.ExpandHome(strings.TrimSpace(cwd)), name, l.InstalledHarnesses)
 }
 
 // ClearHQFresh replaces a top-level thread while keeping its unfinished workers.

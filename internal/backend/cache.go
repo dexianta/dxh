@@ -182,7 +182,7 @@ func domainAffected(dom cacheDomain, taskID string, u manager.Update) bool {
 		}
 		return isTaskUpdateKind(u.Kind) && u.TaskID == taskID
 	case domHQTopics:
-		return u.Kind == manager.UpdateHQTopics || isTaskUpdateKind(u.Kind)
+		return u.Kind == manager.UpdateHQTopics || u.Kind == "tasks"
 	case domCron:
 		return u.Kind == manager.UpdateCron
 	case domParked:
@@ -386,7 +386,7 @@ func (rc *readCache) cmdEpochForLocked(method, taskID string) uint64 {
 	case "PinnedFolders", "ArchivedFolders":
 		return rc.epochFolders + rc.epochSettings
 	case "ListHQTopics", "GetHQTopic", "ListHQEntries", "SearchHQ", "BuildHQIndex":
-		return rc.epochHQTopics + rc.epochTasks + rc.epochList
+		return rc.epochHQTopics + rc.epochTasks
 	case "CronList", "CronGet", "CronRuns":
 		return rc.epochCron
 	case "ListParked", "GetParked":
@@ -450,8 +450,8 @@ func (rc *readCache) noteCommand(method string, args []any) {
 		// started arrives through its own updates.
 		rc.epochCron++
 		rc.invalidateLocked(manager.Update{Kind: manager.UpdateCron})
-	case "PromoteToHQ", "CreateHQ", "ClearHQFresh":
-		// The window reindexes HQ as soon as the command returns.
+	case "ClearHQFresh":
+		// The window reindexes the thread as soon as the command returns.
 		rc.epochTasks++
 		rc.epochSettings++
 		rc.epochHQTopics++

@@ -1,0 +1,798 @@
+  // Topics and agents follow the selected thread. Clear cutoffs are local to this window.
+  const hqWide = matchMedia('(min-width: 980px)');
+  const hqDialog = $('hqDialog');
+  const hqHidden = new Map();
+  const hqStatuses = {
+    blocked: ['▲', 'Blocked', 'wait', 'active'],
+    active: ['●', 'Active', 'live', 'parked'],
+    parked: ['◐', 'Parked', 'idle', 'done'],
+    done: ['✓', 'Done', 'idle', 'active'],
+  };
+  let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
+  let hqTopicsRoot = '', hqExplicit = false;
+  let hqTab = 'hq';
+  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab')};
+  const hqRequests = new Map();
+
+  function hqSession(id) {
+    if (id) return state.sessions.find(s => s.task_id === id);
+  }
+
+  function threadRoot(id) {
+    return hqSession(id)?.hq_root || id || '';
+  }
+
+  function hqError(action, message) {
+    if (action === 'history' && hqHistoryOpen) $('hqResults').textContent = message;
+    else showToast(message);
+  }
+
+  function receiveHQState(msg, root = msg.hq_root || threadRoot(msg.task_id || msg.task?.id)) {
+    state.hqTopics = msg.hq_topics || [];
+    hqTopicsRoot = root;
+  }
+
+  function hqRequest(action, extra = {}) {
+    const task = state.task?.id;
+    if (!task) return;
+    if (action !== 'history' && hqRequests.has(action)) return;
+    const req = nextReqId();
+    if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: task, req_id: req, ...extra})) {
+      return hqError(action, 'Host offline');
+    }
+    const request = {req, root: hqRoot, task};
+    hqRequests.set(action, request);
+    setTimeout(() => {
+      if (hqRequests.get(action) !== request) return;
+      hqRequests.delete(action);
+      hqError(action, 'Host did not respond. Try again.');
+    }, 12000);
+  }
+
+  function selectHQ(id) {
+    const row = hqSession(id);
+    if (!row) { showToast('Session archived · summary retained'); return; }
+    if (!state.connected || !state.hostOnline) { showToast('Host offline'); return; }
+    if (hqHistoryOpen) {
+      hqHidden.get(hqRoot)?.delete(id);
+      showHQHistory(false);
+    }
+    openSessionEntry(row);
+    renderAll();
+  }
+
+  function receiveHQ(msg) {
+    const request = hqRequests.get(msg.action);
+    if (!request || request.req !== msg.req_id) return;
+    hqRequests.delete(msg.action);
+    if (!msg.ok) return hqError(msg.action, msg.error || 'Topics and sub-agents are unavailable');
+    if (msg.action === 'clear_fresh') {
+      hqHidden.delete(request.root);
+      if (state.selectedTaskId !== request.task) return;
+      let row = hqSession(msg.task_id);
+      if (!row) {
+        const folder = folderBaseLabel(msg.cwd);
+        row = {kind: 'task', task_id: msg.task_id, cwd: msg.cwd, folder, name: state.task.name};
+        state.sessions = [...state.sessions, row];
+      }
+      receiveHQState(msg);
+      openSessionEntry(row);
+      showToast(msg.message || 'Fresh thread ready');
+      return;
+    }
+    if (msg.action === 'clear') {
+      const hidden = hqHidden.get(request.root) || new Map();
+      for (const [id, at] of Object.entries(msg.hq_cleared || {})) hidden.set(id, at);
+      if (hidden.size) hqHidden.set(request.root, hidden);
+      if (state.selectedTaskId !== request.task) return;
+      closeChatFind(false);
+      renderAll();
+      showToast(msg.message || 'View cleared · Saved in history');
+    } else if (msg.task_id !== hqRoot) {
+      return;
+    } else if (msg.action === 'topic_status' || msg.action === 'topic_add') {
+      receiveHQState(msg);
+      renderHQ();
+      if (msg.action === 'topic_add') showToast(msg.message);
+    } else if (msg.action === 'history' && hqHistoryOpen) {
+      renderHQHistory(msg);
+    }
+  }
+
+  function hqCommand(args) {
+    if (!state.task?.id) { openDrawer(); return; }
+    const [action, ...rest] = args.trim().split(/\s+/);
+    if (!action) {
+      if (hqHistoryOpen) showHQHistory(false);
+      showHQPanel();
+    } else if (action === 'history') {
+      showHQHistory(true, rest.join(' '));
+    } else if (action === 'add' && rest.length) {
+      const [topic_slug, ...title] = rest;
+      hqRequest('topic_add', {topic_slug, title: title.join(' ')});
+    } else if (action === 'clear' && (!rest.length || rest.join(' ') === '--fresh')) {
+      changeHQView(rest.length ? 'clear_fresh' : 'clear');
+    } else if (action === 'restore' && !rest.length) {
+      changeHQView('restore');
+    } else {
+      showToast('Use /topics, /topics add <slug> [title], /topics history [query], /clear [--fresh], or /restore');
+    }
+  }
+
+  function changeHQView(action) {
+    if (state.task?.id !== hqRoot) {
+      showToast('Return to Main to clear or restore the view');
+      return;
+    }
+    if (hqDialog.open) hqDialog.close();
+    if (action !== 'restore') {
+      hqRequest(action, {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
+      return;
+    }
+    hqRequests.delete('clear');
+    hqHidden.delete(hqRoot);
+    renderAll();
+    showToast('View restored');
+  }
+
+  const cronDialog = $('cronDialog');
+  const cronRequests = new Map();
+  let cronSelected = '', cronHistory = '', cronHistoryReq = 0, cronSaveReq = 0;
+  let cronRendered, cronEditing, cronEditValues;
+
+  function resetCron() {
+    cronSelected = cronHistory = '';
+    cronHistoryReq++;
+    cronRendered = cronEditing = cronEditValues = null;
+    $('cronList').replaceChildren();
+    if (cronDialog.open) cronDialog.close();
+    $('cronForm').reset();
+  }
+
+  function cronRequest(type, fields, done) {
+    const req_id = nextReqId();
+    const timer = setTimeout(() => {
+      cronRequests.get(req_id)?.({error: 'Host did not respond. Check the job before retrying.'});
+    }, type === 'cron_draft' ? 3000 : 12000);
+    cronRequests.set(req_id, msg => {
+      clearTimeout(timer);
+      cronRequests.delete(req_id);
+      done(msg);
+    });
+    if (state.netOffline || !state.connected || !state.hostOnline || !sendWS({type, req_id, ...fields})) {
+      cronRequests.get(req_id)({error: 'Host offline'});
+    }
+  }
+
+  const cronCommandActions = new Map([
+    ['run', {type: 'cron_run_now', message: 'Run requested for'}],
+    ['pause', {type: 'cron_set_enabled', enabled: false, message: 'Paused'}],
+    ['enable', {type: 'cron_set_enabled', enabled: true, message: 'Enabled'}],
+    ['rm', {type: 'cron_delete', message: 'Deleted'}],
+  ]);
+
+  // Returns true when handled locally; returns false to forward `/cron <sentence>` to the
+  // active agent so it can inspect the project and propose a standalone job for confirmation.
+  function cronCommand(cmd, arg) {
+    if (!state.task) { openDrawer(); return true; }
+    const [, first = '', rest = ''] = arg.match(/^(\S+)(?:\s+([\s\S]*))?$/) || [];
+    const subcommand = first.toLowerCase();
+    if (!arg || (subcommand === 'add' && !rest)) {
+      showHQPanel('cron');
+      if (arg) openCronEditor();
+      clearComposerInput();
+      return true;
+    }
+
+    const input = elInput.value;
+    const taskID = state.task.id;
+    const isCurrentInput = () => state.task?.id === taskID && elInput.value === input && !state.pendingAttachments.length;
+    if (subcommand === 'add') {
+      cronRequest('cron_draft', {text: rest}, msg => {
+        // Keep the command in the composer until its draft is ready to review.
+        if (!isCurrentInput() || cronDialog.open) return;
+        const draft = msg.ok && msg.cron_draft;
+        showHQPanel('cron');
+        openCronEditor(draft || {prompt: rest, matched: false});
+        clearComposerInput();
+      });
+      return true;
+    }
+
+    const action = cronCommandActions.get(subcommand);
+    if (action) {
+      if (!rest) { showToast('Usage: /cron ' + subcommand + ' <name or id>'); return true; }
+      const ref = rest.toLowerCase();
+      const jobs = state.cronJobs;
+      const byID = jobs.find(job => job.id === rest);
+      const byName = jobs.filter(job => job.name.toLowerCase() === ref);
+      const project = sessionProjectRoot(state.task);
+      const here = byName.filter(job => sessionProjectRoot(job) === project);
+      const matches = here.length ? here : byName;
+      if (!byID && matches.length > 1) {
+        showToast('Multiple cron jobs named “' + rest + '”. Use the job ID.');
+        return true;
+      }
+      const job = byID || matches[0];
+      if (!job) {
+        if (/\s/.test(rest)) {
+          cronRequest('cron_draft', {text: arg}, msg => {
+            if (!isCurrentInput() || cronDialog.open) return;
+            if (msg.ok && msg.cron_draft?.matched) {
+              clearComposerInput();
+              queueMessage('/' + cmd + ' ' + arg, []);
+              scrollTimelineToBottom(true);
+              showToast('Asking agent to inspect & propose cron job…');
+              return;
+            }
+            showToast('Cron job “' + rest + '” not found');
+          });
+          return true;
+        }
+        showToast('Cron job “' + rest + '” not found');
+        return true;
+      }
+      cronRequest(action.type, {job_id: job.id, enabled: action.enabled}, msg => {
+        const error = msg.error || msg.cron_run?.error;
+        if (error || !msg.ok) { showToast(error || 'Cron action failed'); return; }
+        if (isCurrentInput()) clearComposerInput();
+        showToast(action.message + ' “' + job.name + '”');
+      });
+      return true;
+    }
+
+    showToast('Asking agent to inspect & propose cron job…');
+    return false;
+  }
+
+  function receiveCron(msg) {
+    // A long timeline and the jobs can exceed a single sync frame.
+    if (msg.type === 'state_sync' && msg.error && !msg.cron_jobs) {
+      cronRequest('cron_list', {}, result => {
+        receiveCron(result);
+        renderHQ();
+      });
+      return;
+    }
+    if (hqTab === 'cron' && (state.cronJobs.length || msg.cron_jobs?.length)) hqExplicit = false;
+    state.cronJobs = msg.cron_jobs || [];
+    cronNotice(msg.error || '');
+    if (!state.cronJobs.some(j => j.id === cronSelected)) cronSelected = '';
+    if (!state.cronJobs.length) $('cronList').replaceChildren();
+  }
+
+  function cronNext(iso) {
+    const ms = tsMs(iso);
+    if (!ms) return 'paused';
+    const minutes = Math.ceil((ms - Date.now()) / 60000);
+    if (minutes <= 0) return 'due';
+    if (minutes < 60) return 'in ' + minutes + 'm';
+    const date = new Date(ms);
+    if (minutes >= 1440) return date.toLocaleDateString([], {month:'short', day:'numeric'});
+    return date.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+  }
+
+  function cronJobCard(job, other) {
+    const open = job.id === cronSelected;
+    const status = job.last_run_status === 'running' ? 'running' : !job.enabled ? 'paused'
+      : job.last_run_status === 'error' ? 'error' : 'enabled';
+    const last = job.last_run_at
+      ? `${esc(job.last_run_status)} · <span data-rel-ts="${esc(job.last_run_at)}">${relTime(job.last_run_at)}</span>`
+      : 'No runs yet';
+    const task = job.last_task_id || job.reuse_task_id;
+    const next = job.enabled ? job.next_run_at : '';
+    const schedule = esc(job.schedule_desc) + (job.timezone ? ' · ' + esc(job.timezone) : '');
+    return `<section class="cron-job" data-job="${esc(job.id)}">
+      <button type="button" class="cron-toggle" data-cron="expand" aria-expanded="${open}">
+        ${other ? `<small title="${esc(job.project_root)}">${esc(folderBaseLabel(job.project_root))}</small>` : ''}
+        <span class="cron-line"><span class="cron-dot ${status}" role="img" aria-label="${status}"></span>
+          <strong>${esc(job.name)}</strong>
+          <time data-cron-next="${esc(next)}" title="${esc(clockTime(tsMs(next)))}">${cronNext(next)}</time></span>
+        ${open ? '' : `<span>${schedule}</span>`}
+        <span class="cron-line">${hqPill(job.harness)}<small>${last}</small></span>
+      </button>
+      ${open ? `<div class="cron-details">
+        <p>${schedule}</p>
+        <p>${esc(job.prompt)}</p>
+        <small>Session · ${esc(job.session_mode)} &nbsp; Overlap · ${esc(job.overlap_policy)}</small>
+        ${job.topic_slug ? `<div><button class="cron-link" data-cron="topic">#${esc(job.topic_slug)}</button></div>` : ''}
+        <div class="cron-actions">
+          <button class="opt-btn primary" data-cron="run">Run now</button>
+          <button class="opt-btn" data-cron="toggle">${job.enabled ? 'Pause' : 'Resume'}</button>
+          <button class="opt-btn" data-cron="edit">Edit</button>
+          <button class="opt-btn danger" data-cron="delete">Delete</button>
+        </div>
+        ${task ? '<button class="cron-link" data-cron="session">Open last session →</button>' : ''}
+        <h3 class="hq-kicker">Recent runs</h3>
+        <div id="cronRuns" aria-live="polite">${cronHistory}</div>
+      </div>` : ''}
+    </section>`;
+  }
+
+  function loadCronRuns() {
+    const id = cronSelected;
+    const request = ++cronHistoryReq;
+    cronRequest('cron_runs', {job_id: id, limit: 10}, msg => {
+      if (cronHistoryReq !== request || cronSelected !== id) return;
+      cronHistory = esc(msg.error) || (msg.cron_runs || []).map(run => `<div class="cron-run">
+        <span class="${run.status === 'error' ? 'hq-error' : ''}">${esc(run.status)}</span> · ${esc(run.trigger)} · ${esc(clockTime(tsMs(run.started_at)))}
+        <small>${esc(run.error || run.summary)}</small></div>`).join('') || '<small>No runs yet</small>';
+      if ($('cronRuns')) $('cronRuns').innerHTML = cronHistory;
+    });
+  }
+
+  function renderCron() {
+    const project = sessionProjectRoot(state.task);
+    const jobs = state.cronJobs;
+    if (cronRendered?.jobs === jobs && cronRendered.project === project && cronRendered.selected === cronSelected) return;
+    cronRendered = {jobs, project, selected: cronSelected};
+    $('cronProject').textContent = folderBaseLabel(project);
+    $('cronProject').title = project;
+    const here = [], other = [];
+    for (const job of jobs) (sessionProjectRoot(job) === project ? here : other).push(job);
+    const list = $('cronList');
+    const expanded = !!list.querySelector('details[open]');
+    const focus = document.activeElement;
+    const jobID = focus?.closest('[data-job]')?.dataset.job;
+    list.innerHTML = (here.map(job => cronJobCard(job, false)).join('') || '<p>No scheduled jobs in this project.</p>') +
+      (other.length ? `<details class="hq-other" ${expanded ? 'open' : ''}><summary>Other projects (${other.length})</summary>
+        ${other.map(job => cronJobCard(job, true)).join('')}</details>` : '');
+    if (cronSelected) loadCronRuns();
+    if (jobID) list.querySelector(`[data-job="${CSS.escape(jobID)}"] [data-cron="${focus.dataset.cron}"]`)?.focus({preventScroll:true});
+  }
+
+  function cronNotice(message) {
+    $('cronNotice').textContent = message;
+    $('cronNotice').hidden = !message;
+    if (message) $('cronNotice').scrollIntoView({block:'nearest'});
+  }
+
+  $('cronList').onclick = ev => {
+    const button = ev.target.closest('[data-cron]');
+    if (!button) return;
+    const job = state.cronJobs.find(j => j.id === button.closest('[data-job]').dataset.job);
+    if (!job) return;
+    cronNotice('');
+    const fields = {job_id: job.id};
+    let type;
+    switch (button.dataset.cron) {
+      case 'expand':
+        cronSelected = cronSelected === job.id ? '' : job.id;
+        cronHistory = '<small>Loading…</small>';
+        renderCron();
+        return;
+      case 'session': {
+        const id = job.last_task_id || job.reuse_task_id;
+        if (hqSession(id)) selectHQ(id);
+        else cronNotice('The run session is unavailable.');
+        return;
+      }
+      case 'topic': {
+        const topic = $('hqList').querySelector(`[data-topic="${CSS.escape(job.topic_slug)}"]`);
+        if (sessionProjectRoot(job) !== sessionProjectRoot(hqSession(hqRoot) || state.task)) {
+          const session = hqSession(job.last_task_id || job.reuse_task_id);
+          if (session && sessionProjectRoot(session) === sessionProjectRoot(job)) selectHQ(session.task_id);
+          else cronNotice('Open a session in ' + job.project_root + ' to view this topic.');
+          return;
+        }
+        if (!topic) {
+          if (state.hqTopics.some(t => t.slug === job.topic_slug)) showHQHistory(true, job.topic_slug);
+          else cronNotice('Topic #' + job.topic_slug + ' will be linked when the job runs.');
+          return;
+        }
+        if (hqHistoryOpen) showHQHistory(false);
+        setHQTab('hq');
+        const other = topic.closest('details');
+        if (other) other.open = true;
+        topic.focus();
+        return;
+      }
+      case 'edit': openCronEditor(job); return;
+      case 'delete':
+        if (!confirm('Delete “' + job.name + '” and its run history?')) return;
+        type = 'cron_delete';
+        break;
+      case 'toggle':
+        type = 'cron_set_enabled';
+        fields.enabled = !job.enabled;
+        break;
+      case 'run': type = 'cron_run_now'; break;
+    }
+    button.disabled = true;
+    cronRequest(type, fields, msg => {
+      button.disabled = false;
+      if (msg.error || msg.cron_run?.error) cronNotice(msg.error || msg.cron_run.error);
+    });
+  };
+
+  function markCronPreset() {
+    for (const chip of document.querySelectorAll('[data-schedule]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.schedule === $('cronSchedule').value.trim()));
+    }
+  }
+
+  $('cronSchedule').oninput = markCronPreset;
+  for (const chip of document.querySelectorAll('[data-schedule]')) {
+    chip.onclick = () => {
+      $('cronSchedule').value = chip.dataset.schedule;
+      markCronPreset();
+    };
+  }
+
+  function openCronEditor(jobOrDraft) {
+    cronEditing = jobOrDraft?.id || null;
+    cronSaveReq++;
+    const form = $('cronForm');
+    form.reset();
+    $('cronHeading').textContent = cronEditing ? 'Edit cron job' : 'Add cron job';
+    $('cronCwd').value = state.task?.cwd || '';
+    if (state.task?.harness) $('cronHarness').value = state.task.harness;
+    for (const field of form.elements) {
+      if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
+    }
+    cronEditValues = cronEditing ? Object.fromEntries(new FormData(form)) : null;
+    const isDraft = !!jobOrDraft && !cronEditing;
+    $('cronDraftHint').textContent = jobOrDraft?.matched ? 'Schedule detected. Review it before saving.' : 'Enter a schedule for this prompt.';
+    $('cronDraftHint').hidden = !isDraft;
+    markCronPreset();
+    $('cronError').hidden = true;
+    $('cronSave').disabled = false;
+    cronDialog.showModal();
+    if (isDraft && !jobOrDraft.matched) $('cronSchedule').focus();
+    cronDialog.scrollTop = 0;
+  }
+
+  $('cronAdd').onclick = () => openCronEditor();
+  $('cronCancel').onclick = () => cronDialog.close();
+  $('cronForm').onsubmit = ev => {
+    ev.preventDefault();
+    if ($('cronSave').disabled) return;
+    const fields = Object.fromEntries(new FormData(ev.target));
+    fields.timezone = fields.timezone.trim();
+    if (cronEditing) {
+      // Send only intentional edits, keeping a custom project root and
+      // changes made from another client while this dialog was open.
+      for (const key of Object.keys(fields)) {
+        if (fields[key] === cronEditValues[key]) delete fields[key];
+      }
+      fields.job_id = cronEditing;
+    }
+    $('cronSave').disabled = true;
+    $('cronError').hidden = true;
+    const request = ++cronSaveReq;
+    cronRequest(cronEditing ? 'cron_update' : 'cron_create', fields, msg => {
+      if (!cronDialog.open || cronSaveReq !== request) return;
+      $('cronSave').disabled = false;
+      if (msg.ok) {
+        cronDialog.close();
+      } else {
+        $('cronError').textContent = msg.error || 'Could not save this job.';
+        $('cronError').hidden = false;
+        $('cronError').scrollIntoView({block:'nearest'});
+      }
+    });
+  };
+
+  function setHQTab(tab) {
+    hqTab = tab;
+    for (const [key, button] of Object.entries(hqTabs)) {
+      button.setAttribute('aria-selected', String(key === tab));
+      button.tabIndex = key === tab ? 0 : -1;
+      $(button.getAttribute('aria-controls')).hidden = key !== tab;
+    }
+    if (tab === 'cron') renderCron();
+    if (tab === 'notes') {
+      const content = $('notesContent');
+      if (content.parentNode !== $('hq-notes')) $('hq-notes').append(content);
+      renderNotesSheet();
+    }
+  }
+
+  function showHQPanel(tab = 'hq') {
+    hqExplicit = true;
+    renderHQ();
+    setHQTab(tab);
+    if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();
+    hqTabs[tab].focus({preventScroll:true});
+  }
+
+  function showHQHistory(open, query = '') {
+    clearTimeout(hqTimer);
+    hqRequests.delete('history');
+    hqHistoryOpen = open;
+    $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
+    $('hqList').hidden = open;
+    $('hqHistory').textContent = open ? '← Topics' : 'History';
+    if (open) {
+      showHQPanel();
+      $('hqQuery').value = query;
+      $('hqResults').textContent = 'Loading history…';
+      $('hqQuery').focus();
+      hqRequest('history', {text: query});
+    } else $('hqResults').replaceChildren();
+    renderHQ();
+  }
+
+  function hqRow(s) {
+    const isMain = s.task_id === hqRoot;
+    const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
+      : s.state === 'error' ? ['Error', 'error']
+      : isWorkingSession(s) ? ['Working', 'live'] : s.unread ? ['Unread', 'unread'] : ['Idle', 'idle'];
+    const cutoff = isMain && hqHidden.get(hqRoot)?.get(hqRoot);
+    const cleared = cutoff && tsMs(s.hq_message_at || s.updated_at) <= tsMs(cutoff) && s.state === 'idle';
+    const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
+      : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
+    return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
+      <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
+      <small><span class="hq-${style}">${status}</span>${s.harness ? ' · ' + esc(s.harness) : ''}</small>
+      ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
+  }
+
+  function hqPill(text, style = '') {
+    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${esc(text)}</span>`;
+  }
+
+  function renderHQMeta(topics, agents, native) {
+    const metaEl = $('hqMeta');
+    if (hqHistoryOpen) {
+      metaEl.hidden = true;
+      return;
+    }
+    const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
+    const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
+    const blocked = blockedAgents.size + blockedTopics;
+    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const done = topics.filter(t => t.status === 'done').length;
+    const rollup = [
+      topics.length > done ? hqPill(`${topics.length - done} open`) : '',
+      live ? hqPill(`${live} live`, 'hq-live') : '',
+      blocked ? hqPill(`▲${blocked} blocked`, 'hq-wait') : '',
+      done ? hqPill(`✓${done} done`) : '',
+    ].filter(Boolean);
+
+    const html = rollup.length ? `<div class="hq-meta-pills">${rollup.join('')}</div>` : '';
+    metaEl.hidden = !html;
+    if (html !== hqMetaSig) {
+      hqMetaSig = html;
+      metaEl.innerHTML = html;
+    }
+  }
+
+  function hqNativeRow(s) {
+    const [status, style] = isSubagentActive(s) ? ['Working', 'live']
+      : ['error', 'failed'].includes(s.status) ? ['Error', 'error']
+      : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
+    return `<div class="hq-row hq-native">
+      <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
+      <small class="hq-${style}">${esc(status)}</small>${hqPill('native')}
+      ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
+  }
+
+  function hqTopicCard(topic, agents) {
+    const [glyph, status, style, next] = hqStatuses[topic.status] || hqStatuses.active;
+    const waiting = agents.filter(s => isYourTurnSession(s) || s.state === 'error');
+    const working = agents.filter(isWorkingSession);
+    const unread = agents.filter(s => s.unread).length;
+    const blocker = waiting[0];
+    const blocked = topic.status === 'blocked' || !!blocker;
+    const quickStatus = (blocked && (topic.open_questions?.[0] || blocker?.attention_note || blocker?.last_message)) ||
+      working[0]?.last_activity || topic.summary || (topic.next_step && 'Next · ' + topic.next_step) ||
+      topic.decisions?.at(-1) || topic.refs?.[0];
+    const metadata = [
+      topic.decisions?.length && 'Decision · ' + topic.decisions.at(-1),
+      topic.refs?.length && 'Refs · ' + topic.refs.slice(0, 2).join(', '),
+    ].filter(Boolean).join('  ·  ');
+    const pills = [
+      blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
+      working.length ? hqPill(`●${working.length} working`, 'hq-live') : '',
+      unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
+      agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
+      hqPill(relTime(topic.updated_at)),
+    ].join('');
+    return `<section class="hq-topic"><div class="hq-topic-card">
+      <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
+        <button type="button" class="hq-topic-status hq-${style}" data-topic="${esc(topic.slug)}" data-next-status="${next}"
+          aria-keyshortcuts="S" aria-label="${esc(topic.title || topic.slug)} · ${status}. Set ${next}" title="Set ${next} (S)">${glyph} ${status}</button></div>
+      <div class="hq-meta-pills">${pills}</div>
+      ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
+      ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
+      </div>${agents.length ? `<div class="hq-topic-agents">${agents.map(hqRow).join('')}</div>` : ''}</section>`;
+  }
+
+  function renderHQHistory(msg) {
+    const outcomes = new Set();
+    const outcomeKey = (id, at, result, request) => JSON.stringify([id, tsMs(at), result, request]);
+    const groups = (msg.hq_hits || []).map(({topic, entries, match_note}) => {
+      const [glyph, status, style] = hqStatuses[topic.status] || [];
+      const details = [
+        topic.summary && esc(topic.summary),
+        topic.next_step && 'Next · ' + esc(topic.next_step),
+        topic.decisions?.length && 'Decisions · ' + esc(topic.decisions.join(' · ')),
+        topic.refs?.length && 'Refs · ' + esc(topic.refs.join(' · ')),
+      ].filter(Boolean).map(s => `<p>${s}</p>`).join('');
+      const ledger = (entries || []).map(e => {
+        if (e.kind === 'clear' || e.kind === 'worker') {
+          outcomes.add(outcomeKey(e.task_id, e.created_at, e.summary, e.details || ''));
+        }
+        const session = hqSession(e.task_id);
+        const owner = session?.hq_root !== hqRoot && hqSession(session?.hq_root);
+        const label = [e.actor || session?.name, owner && owner.task_id !== session.task_id ? owner.name : ''].filter(Boolean).join(' · ');
+        const open = session && label
+          ? `<button type="button" class="hq-row" data-hq="${esc(e.task_id)}">${esc(label)}</button>` : '';
+        const kind = e.kind === 'worker' ? 'Sub-agent' : e.kind;
+        return `<div class="hq-history-entry">
+          <small>${esc([open ? '' : label, kind, relTime(e.created_at)].filter(Boolean).join(' · '))}</small>
+          ${open}<p>${esc(e.summary)}</p>${e.details ? `<p>${esc(e.details)}</p>` : ''}
+        </div>`;
+      }).join('');
+      return `<section class="hq-history-group"><h3>${esc(topic.title || 'General')}</h3>
+        ${status ? hqPill(`${glyph} ${status}`, 'hq-' + style) : ''}
+        ${match_note ? `<small> ${esc(match_note)}</small>` : ''}${details}${ledger}</section>`;
+    });
+    const legacy = (msg.hq_history || []).filter(r => !outcomes.has(outcomeKey(r.ID, r.At, r.Result || r.Request, r.Result ? r.Request : '')));
+    const earlier = legacy.map(r => {
+      const available = !!hqSession(r.ID);
+      const contents = `<span class="hq-title"><strong>${esc(r.Name)}</strong><small>${available ? '' : 'Archived · '}${esc(relTime(r.At))}</small></span>
+        <div>${esc(r.Request)}</div><small>${esc(r.Result)}</small>`;
+      return available ? `<button type="button" class="hq-row" data-hq="${esc(r.ID)}">${contents}</button>`
+        : `<div class="hq-history-entry hq-row">${contents}</div>`;
+    }).join('');
+    if (earlier) groups.push(`<section class="hq-history-group"><h3>Earlier sessions</h3>${earlier}</section>`);
+    $('hqResults').innerHTML = (msg.message ? '<p>' + esc(msg.message) + '</p>' : '') +
+      (groups.join('') || '<p>No matching work in history.</p>');
+    $('hqResults').scrollTop = 0;
+  }
+
+  function renderHQ() {
+    const task = state.task;
+    const id = threadRoot(task?.id);
+    const container = hqWide.matches ? $('hqRail') : hqDialog;
+    if ($('hqPanel').parentNode !== container) {
+      if (hqDialog.open) hqDialog.close();
+      container.append($('hqPanel'));
+    }
+    const changedThread = id !== hqRoot;
+    if (changedThread) {
+      hqRoot = id;
+      resetCron();
+      hqExplicit = false;
+      hqSignature = hqMetaSig = '';
+      if (hqDialog.open) hqDialog.close();
+      setHQTab('hq');
+      $('hqList').replaceChildren();
+      if (hqHistoryOpen) return showHQHistory(false);
+    }
+    const hidden = hqHidden.get(id);
+    const main = id !== task?.id ? hqSession(id) : null;
+    const owned = id ? state.sessions.filter(s => s.task_id !== id && s.hq_root === id) : [];
+    const members = new Set([id, ...owned.map(s => s.task_id)]);
+    const topics = [], other = [];
+    for (const topic of hqTopicsRoot === id ? state.hqTopics : []) {
+      if (topic.task_ids?.some(taskID => members.has(taskID))) topics.push(topic);
+      else if (topic.status !== 'done') other.push(topic);
+    }
+    const agents = owned.filter(s => s.task_id === task?.id || hqAgentNeedsAttention(s) ||
+      !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id)))
+      .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
+    const cutoff = hidden?.get(task?.id);
+    const native = (task?.subagents || []).filter(s => s.origin === 'native' &&
+      (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
+    const notes = notesForCurrentView().length;
+    const work = main || topics.length || agents.length || native.length || notes;
+    const contextual = !!(work || state.cronJobs.length);
+    const cronOnly = !work && state.cronJobs.length > 0;
+    if (cronOnly && !hqExplicit && (changedThread || ($('hqRail').hidden && $('hqStrip').hidden))) setHQTab('cron');
+    const visible = !!id && (contextual || hqExplicit);
+    $('hqRail').hidden = !visible || !hqWide.matches;
+    $('hqStrip').hidden = !visible || hqWide.matches;
+    placeAttnPill();
+    $('hqClose').hidden = hqWide.matches && contextual;
+    $('hqBack').hidden = !main;
+    const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
+    const mainEl = $('hqMain');
+    mainEl.hidden = !main;
+    if (mainHTML !== mainEl._html) {
+      mainEl._html = mainHTML;
+      mainEl.innerHTML = mainHTML;
+    }
+    if (!visible) {
+      if (hqDialog.open) hqDialog.close();
+      return;
+    }
+    $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen;
+    $('hqRestore').hidden = !!main || hqHistoryOpen || !hidden?.size;
+    $('hqNotesTab').textContent = `Notes (${notes})`;
+    if (hqTab === 'cron') renderCron();
+    renderHQMeta(topics, agents, native);
+    const waiting = agents.filter(isYourTurnSession).length;
+    const count = agents.length + native.length;
+    const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
+    const waitingLabel = waiting ? `${waiting} waiting` : '';
+    $('hqCount').textContent = cronOnly ? '◷ Cron' : '◈ Topics & Agents';
+    $('hqWaiting').textContent = waitingLabel;
+    $('hqWaiting').hidden = !waiting;
+    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    const unassigned = new Set(agents);
+    const cards = topics.map(topic => {
+      const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
+      for (const s of linked) unassigned.delete(s);
+      return hqTopicCard(topic, linked);
+    }).join('');
+    const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
+    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const html = (cards ? '<h2 class="hq-kicker">Topics</h2>' + cards : '') +
+      (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
+      (!cards && !general ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '') + otherTopics;
+    if (html !== hqSignature) {
+      const focus = document.activeElement?.dataset;
+      const otherOpen = !!$('hqList').querySelector('.hq-other[open]');
+      hqSignature = html;
+      $('hqList').innerHTML = html;
+      if (otherOpen && otherTopics) $('hqList').querySelector('.hq-other').open = true;
+      if (focus?.hq || focus?.topic) {
+        const selector = focus.hq ? `[data-hq="${CSS.escape(focus.hq)}"]` : `[data-topic="${CSS.escape(focus.topic)}"]`;
+        $('hqList').querySelector(selector)?.focus({preventScroll:true});
+      }
+    }
+  }
+
+  function visibleHQTask(t) {
+    const at = t && hqHidden.get(hqRoot)?.get(t.id);
+    if (!at || t.id !== hqRoot || !$('chatFindBar').hidden) return t;
+    return {...t, timeline: (t.timeline || []).filter(it => tsMs(it.timestamp) > tsMs(at))};
+  }
+
+  hqWide.addEventListener('change', renderHQ);
+  $('hqAgents').onclick = () => showHQPanel(hqTab);
+  $('hqBack').onclick = () => selectHQ(hqRoot);
+  for (const [key, button] of Object.entries(hqTabs)) button.onclick = () => setHQTab(key);
+  $('hqTab').parentElement.addEventListener('keydown', ev => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+    ev.preventDefault();
+    const keys = Object.keys(hqTabs);
+    const step = ev.key === 'ArrowLeft' ? -1 : 1;
+    const tab = ev.key === 'Home' ? keys[0] : ev.key === 'End' ? keys.at(-1)
+      : keys[(keys.indexOf(hqTab) + step + keys.length) % keys.length];
+    setHQTab(tab);
+    hqTabs[tab].focus();
+  });
+  $('hqClear').onclick = () => changeHQView('clear');
+  $('hqFresh').onclick = () => changeHQView('clear_fresh');
+  $('hqRestore').onclick = () => changeHQView('restore');
+  $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
+  $('hqQuery').oninput = () => {
+    clearTimeout(hqTimer);
+    hqRequests.delete('history');
+    hqTimer = setTimeout(() => hqRequest('history', {text: $('hqQuery').value}), 200);
+  };
+  $('hqClose').onclick = () => {
+    if (hqDialog.open) hqDialog.close();
+    else {
+      hqExplicit = false;
+      showHQHistory(false);
+    }
+  };
+  hqDialog.onclick = ev => { if (ev.target === hqDialog) hqDialog.close(); };
+  hqDialog.onclose = () => {
+    if (hqWide.matches || hqDialog.open) return;
+    hqExplicit = false;
+    showHQHistory(false);
+  };
+  $('hqPanel').onclick = ev => {
+    const status = ev.target.closest('[data-topic]');
+    if (status) {
+      hqRequest('topic_status', {topic_slug: status.dataset.topic, topic_status: status.dataset.nextStatus});
+      return;
+    }
+    const row = ev.target.closest('[data-hq]');
+    if (row) selectHQ(row.dataset.hq);
+  };
+  $('hq-work').addEventListener('keydown', ev => {
+    if (ev.key.toLowerCase() !== 's' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    const status = ev.target.closest('.hq-topic')?.querySelector('[data-topic]');
+    if (status) {
+      ev.preventDefault();
+      status.click();
+    }
+  });
+

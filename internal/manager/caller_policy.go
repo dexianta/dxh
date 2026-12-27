@@ -61,6 +61,9 @@ type SpawnRequest struct {
 	Effort         string
 	TopicSlug      string
 	PermissionMode core.PermissionMode
+	// ForkedFrom carries peer ownership provenance across fresh-thread replacement and
+	// peer-owned child spawns; peerScopedBackend.SpawnSession always clears untrusted caller values.
+	ForkedFrom *core.ForkedFrom `json:"forked_from,omitempty"`
 }
 
 // SpawnSession creates a session for the bridge. A child spawned by a session in "ask"
@@ -107,14 +110,14 @@ func (m *Manager) SpawnSession(req SpawnRequest) (core.Task, error) {
 	}
 	m.mu.RUnlock()
 	if strings.TrimSpace(req.Name) == "" {
-		return m.createTaskInternalWithTopic(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, nil, slug)
+		return m.createTaskInternalWithTopic(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, req.ForkedFrom, slug)
 	}
-	return m.createNamedTask(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, slug)
+	return m.createNamedTask(req.ParentTaskID, name, req.Harness, cwd, req.Model, req.Effort, permMode, req.ForkedFrom, slug)
 }
 
 // createNamedTask creates a session that keeps its name.
-func (m *Manager) createNamedTask(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permMode core.PermissionMode, topicSlug string) (core.Task, error) {
-	task, err := m.createTaskInternalWithTopic(parentTaskID, name, harness, cwd, model, effort, permMode, nil, topicSlug)
+func (m *Manager) createNamedTask(parentTaskID, name string, harness core.Harness, cwd, model, effort string, permMode core.PermissionMode, forkedFrom *core.ForkedFrom, topicSlug string) (core.Task, error) {
+	task, err := m.createTaskInternalWithTopic(parentTaskID, name, harness, cwd, model, effort, permMode, forkedFrom, topicSlug)
 	if err != nil {
 		return task, err
 	}

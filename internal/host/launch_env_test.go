@@ -249,8 +249,6 @@ var notLaunching = map[string]string{
 	"LinkTaskToHQTopic":      "writes a topic link",
 	"AddHQEntry":             "appends a ledger entry",
 	"ReparentTask":           "changes the session tree",
-	"PromoteToHQ":            "marks an existing session as HQ",
-	"CreateHQ":               "creates an idle HQ",
 	"ClearHQFresh":           "archives sessions and creates an idle HQ",
 	"CronCreate":             "saves a scheduled job",
 	"CronUpdate":             "saves a scheduled job",
