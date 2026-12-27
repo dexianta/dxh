@@ -6740,20 +6740,20 @@ func (m *Model) viewCatalog() string {
 	if yourTurnCount > 0 {
 		rightParts = append(rightParts, headerPart{
 			full:  stateIcon(spinBlocked, nil) + styleWarnBadge.Render(fmt.Sprintf(" %d %s", yourTurnCount, needsYouWord(yourTurnCount))),
-			short: stateIcon(spinBlocked, nil) + styleWarnBadge.Render(strconv.Itoa(yourTurnCount)),
+			short: stateIcon(spinBlocked, nil) + styleWarnBadge.Render(" "+strconv.Itoa(yourTurnCount)),
 			keep:  true,
 		})
 	}
 	if unreadCount > 0 {
 		rightParts = append(rightParts, headerPart{
 			full:  stateIcon(spinUnread, nil) + styleUnreadBadge.Render(fmt.Sprintf(" %d unread", unreadCount)),
-			short: stateIcon(spinUnread, nil) + styleUnreadBadge.Render(strconv.Itoa(unreadCount)),
+			short: stateIcon(spinUnread, nil) + styleUnreadBadge.Render(" "+strconv.Itoa(unreadCount)),
 		})
 	}
 	if workingCount > 0 {
 		rightParts = append(rightParts, headerPart{
 			full:  renderSpinner(spin, "working") + styleRunBadge.Render(fmt.Sprintf(" %d working", workingCount)),
-			short: renderSpinner(spin, "working") + styleRunBadge.Render(strconv.Itoa(workingCount)),
+			short: renderSpinner(spin, "working") + styleRunBadge.Render(" "+strconv.Itoa(workingCount)),
 		})
 	}
 	if rb := m.remoteHeaderBadge(); rb != "" {

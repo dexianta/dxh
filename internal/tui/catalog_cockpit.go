@@ -600,17 +600,17 @@ func (m *Model) renderFolderBar(tabs []folderTab, width int, spin string) string
 		}
 		var parts []string
 		if t.YourTurn > 0 {
-			parts = append(parts, applyBg(styleWarnBadge).Render(stateShape(spinBlocked)+strconv.Itoa(t.YourTurn)))
+			parts = append(parts, applyBg(styleWarnBadge).Render(stateShape(spinBlocked)+" "+strconv.Itoa(t.YourTurn)))
 		}
 		if t.Unread > 0 {
-			parts = append(parts, applyBg(styleUnreadBadge).Render(stateShape(spinUnread)+strconv.Itoa(t.Unread)))
+			parts = append(parts, applyBg(styleUnreadBadge).Render(stateShape(spinUnread)+" "+strconv.Itoa(t.Unread)))
 		}
 		if t.Working > 0 {
 			glyph := renderSpinner(spin, t.Cwd)
 			if bg != nil { // its own colours could vanish into the tab's
 				glyph = applyBg(styleRunBadge).Render(spinnerShape(spin, t.Cwd))
 			}
-			parts = append(parts, glyph+applyBg(styleRunBadge).Render(strconv.Itoa(t.Working)))
+			parts = append(parts, glyph+applyBg(styleRunBadge).Render(" "+strconv.Itoa(t.Working)))
 		}
 		if len(parts) == 0 {
 			return ""

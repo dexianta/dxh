@@ -397,7 +397,7 @@ func (m *Manager) CronEnabled() (int, error) { return m.store.CountEnabledCronJo
 // CronCreate adds a scheduled job.
 func (m *Manager) CronCreate(input core.CronJobInput) (core.CronJob, error) {
 	now := time.Now().UTC()
-	job := core.CronJob{ID: newID("cr"), SessionMode: core.CronSessionFresh, OverlapPolicy: core.CronOverlapSkip, Enabled: true, CreatedAt: now}
+	job := core.CronJob{ID: newID("cr"), SessionMode: core.CronSessionReuse, OverlapPolicy: core.CronOverlapSkip, Enabled: true, CreatedAt: now}
 	m.cronMu.Lock()
 	err := m.applyCronInput(&job, input, now)
 	if err == nil {

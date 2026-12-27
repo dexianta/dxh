@@ -304,11 +304,11 @@ func (m *Model) cronHint(rows []cronRow, width int) string {
 		return fitHint(width, "Delete job?  d/y yes · Esc no", "Delete?  d / Esc")
 	}
 	if m.cronCursor >= len(rows) {
-		return "a add job · Tab · ← chat"
+		return "a add job · ←→ tabs"
 	}
 	row := rows[m.cronCursor]
 	if !row.isJob() {
-		return "↵ toggle · a add job · Tab"
+		return "↵ toggle · a add job · ←→"
 	}
 	toggle := "␣ pause"
 	if !row.job.Enabled {

@@ -177,12 +177,12 @@ func (m *Model) overlayNoteDeleteConfirm(chat, original []string, rightBoxByY ma
 func hqStatusBadges(blocked, working, unread int, spin string) []string {
 	var badges []string
 	if blocked > 0 {
-		badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(strconv.Itoa(blocked)))
+		badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(" "+strconv.Itoa(blocked)))
 	}
 	if working > 0 {
-		badges = append(badges, renderSpinner(spin, "agents")+styleRunBadge.Render(strconv.Itoa(working)))
+		badges = append(badges, renderSpinner(spin, "agents")+styleRunBadge.Render(" "+strconv.Itoa(working)))
 	} else if unread > 0 {
-		badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(strconv.Itoa(unread)))
+		badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(" "+strconv.Itoa(unread)))
 	}
 	return badges
 }
@@ -221,7 +221,7 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 			m.hqTabStart[i] = x + 2 + lipgloss.Width(header)
 			style := styleMuted
 			if hqSideTab(i) == m.hqSideTab {
-				style = styleUserLabel.Underline(true)
+				style = styleUserLabel
 			}
 			header += style.Render(label)
 			m.hqTabEnd[i] = x + 1 + lipgloss.Width(header)
@@ -262,18 +262,18 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 		body = append(body, rows...)
 		m.hqSideRows = append(m.hqSideRows, hits...)
 		if m.hqSideFocused {
-			hint = "↑↓ · ↵ open · / hist · Tab"
+			hint = "↑↓ · ↵ open · / hist · ←→"
 			if m.hqSideCursor < len(nodes) {
 				switch nodes[m.hqSideCursor].kind {
 				case hqNodeTopic:
-					hint = "↵ open · s status · / · Tab"
+					hint = "↵ open · s status · / · ←→"
 					if width >= 38 {
-						hint = "↵ open · s status · / hist · Tab"
+						hint = "↵ open · s status · / hist · ←→"
 					}
 				case hqNodeOtherTopics:
-					hint = "↵ toggle · / history · Tab"
+					hint = "↵ toggle · / history · ←→"
 				case hqNodeNative:
-					hint = "↵ inspect · / history · Tab"
+					hint = "↵ inspect · / history · ←→"
 				}
 			}
 		}
@@ -287,12 +287,12 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 	} else {
 		body = append(body, m.renderHQNotesBody(notes, innerW, listBudget, x+1, bodyY)...)
 		if m.hqSideFocused {
-			hint = "↵ use · v view · e edit · x del · Tab"
+			hint = "↵ use · v view · e edit · x del · ←→"
 			if lipgloss.Width(hint) > width-5 {
-				hint = "↵use v:view e:edit x:del Tab"
+				hint = "↵use v:view e:edit x:del ←→"
 			}
 			if len(notes) == 0 {
-				hint = "n new note · Tab · ← chat"
+				hint = "n new note · ←→ tabs"
 			}
 		}
 	}
@@ -517,13 +517,13 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		title, summary = it.Title, it.summary
 		var badges []string
 		if it.blocked > 0 {
-			badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(strconv.Itoa(it.blocked)))
+			badges = append(badges, stateIcon(spinBlocked, nil)+styleWarnBadge.Render(" "+strconv.Itoa(it.blocked)))
 		}
 		if it.working > 0 {
-			badges = append(badges, renderSpinner(spin, it.Slug)+styleRunBadge.Render(strconv.Itoa(it.working)))
+			badges = append(badges, renderSpinner(spin, it.Slug)+styleRunBadge.Render(" "+strconv.Itoa(it.working)))
 		}
 		if it.unread > 0 {
-			badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(strconv.Itoa(it.unread)))
+			badges = append(badges, stateIcon(spinUnread, nil)+styleUnreadBadge.Render(" "+strconv.Itoa(it.unread)))
 		}
 		if owned := it.ownedCount; owned > 0 {
 			label := pluralize(owned, "sub-agent", "sub-agents")

@@ -164,7 +164,7 @@ dxh cron rm morning-review
 ```
 
 - **Schedules** are 5-field cron (names, lists, ranges, `*/15`), `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`, `every <duration>` (at least `1m`), or one time (`YYYY-MM-DD HH:MM` or RFC 3339). Quote them. Times are the machine's local time unless `--tz` is given. `--once` runs a recurring schedule at its next time only.
-- **Write prompts that stand alone.** By default each run is a fresh session that knows nothing of this conversation. `--session reuse` keeps one session, and `--session-id <id>` picks an existing one.
+- **Reuses one session by default.** Each scheduled job keeps one session so context carries over across runs. Pass `--session fresh` for a brand-new session each run, or `--session-id <id>` to attach to an existing session.
 - **Overlap**: a run that comes up while the last one is still going is skipped. `--overlap queue` runs it anyway: behind the last one in a reused session, alongside it in fresh ones.
 - Other settings: `--cwd`, `--project`, `--model`, `--effort`, `--permission auto|ask`, `--topic <slug>`, `--disabled`. From a dxh session, `--harness` and `--cwd` default to that session's. **If you are in `ask` mode, jobs you add or edit run in `ask` mode**.
 - Jobs run in the dxh server, which stays up while any job is on. Times that pass while it isn't running are missed, not made up for (`history` shows it).

@@ -680,6 +680,26 @@ func (m *Model) nextHQBlocker() string {
 	return first
 }
 
+func (m *Model) hqSingleTabHeader() bool {
+	if m.hqShowTabs || m.hqSideTab == hqTabTopics {
+		return false
+	}
+	snap, ok := m.chatMeta()
+	if !ok {
+		return false
+	}
+	side := m.chatSidePanel(snap)
+	if !side.has(m.hqSideTab) {
+		return false
+	}
+	for tab := range hqTabCount {
+		if tab != m.hqSideTab && side.has(tab) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	m.clearHover()
@@ -705,7 +725,18 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c", "0":
 		return m, m.returnToMain()
 	case "left", "h":
+		if m.hqSideTab > hqTabTopics && !m.hqSingleTabHeader() {
+			m.selectHQTab(m.hqSideTab - 1)
+			return m, nil
+		}
 		m.blurHQSide()
+		return m, nil
+	case "right", "l":
+		if m.hqSideTab < hqTabCount-1 {
+			m.selectHQTab(m.hqSideTab + 1)
+		} else if !m.hqShowTabs {
+			m.selectHQTab(m.hqSideTab)
+		}
 		return m, nil
 	case "?":
 		m.blurHQSide()

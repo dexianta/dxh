@@ -38,7 +38,7 @@ Settings:
   --project <dir>       Project it is listed under (the working directory's)
   --tz <zone>           Timezone such as Europe/Berlin (this machine's)
   --topic <slug>        Link its sessions to a project topic
-  --session fresh|reuse Start a new session each run (default), or keep using one
+  --session reuse|fresh Keep using one session across runs (default), or start a new one each run
   --session-id <id>     Reuse this existing session
   --overlap skip|queue  While the previous run is still going: skip (default) or run anyway
   --once                Run only at the next scheduled time (edit: --once=false undoes it)

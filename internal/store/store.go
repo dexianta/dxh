@@ -200,7 +200,7 @@ func (s *Store) migrate() error {
 			permission TEXT NOT NULL DEFAULT '',
 			prompt TEXT NOT NULL,
 			topic_slug TEXT NOT NULL DEFAULT '',
-			session_mode TEXT NOT NULL DEFAULT 'fresh' CHECK (session_mode IN ('fresh', 'reuse')),
+			session_mode TEXT NOT NULL DEFAULT 'reuse' CHECK (session_mode IN ('fresh', 'reuse')),
 			reuse_task_id TEXT NOT NULL DEFAULT '',
 			overlap_policy TEXT NOT NULL DEFAULT 'skip' CHECK (overlap_policy IN ('skip', 'queue')),
 			enabled INTEGER NOT NULL DEFAULT 1,

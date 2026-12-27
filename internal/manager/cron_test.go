@@ -119,6 +119,7 @@ func (w *cronWorld) due(job core.CronJob) time.Time {
 func TestCronFreshRun(t *testing.T) {
 	w := newCronWorld(t)
 	in := w.input("@daily")
+	in.SessionMode = ptr(core.CronSessionFresh)
 	in.Model, in.Effort, in.Permission, in.TopicSlug = ptr("sonnet"), ptr("high"), ptr(core.PermAsk), ptr("Build Health")
 	job := w.create(in)
 	if !strings.HasPrefix(job.ID, "cr_") || len(job.ID) != 15 || job.ProjectRoot != HQProjectRoot(w.dir) || !job.NextRunAt.After(time.Now()) {
@@ -205,7 +206,9 @@ func TestCronRunOutcomes(t *testing.T) {
 
 func TestCronOverlap(t *testing.T) {
 	w := newCronWorld(t)
-	job := w.create(w.input("@daily"))
+	in := w.input("@daily")
+	in.SessionMode = ptr(core.CronSessionFresh)
+	job := w.create(in)
 	first := w.runNow(job)
 	w.prompted(1)
 	skipped := w.runNow(job)
@@ -236,8 +239,11 @@ func TestCronOverlap(t *testing.T) {
 func TestCronReusedSession(t *testing.T) {
 	w := newCronWorld(t)
 	in := w.input("@daily")
-	in.SessionMode, in.OverlapPolicy = ptr(core.CronSessionReuse), ptr(core.CronOverlapQueue)
+	in.OverlapPolicy = ptr(core.CronOverlapQueue)
 	job := w.create(in)
+	if job.SessionMode != core.CronSessionReuse {
+		t.Fatalf("default SessionMode = %q, want reuse", job.SessionMode)
+	}
 	first := w.runNow(job)
 	f := w.prompted(1)
 	waitCond(t, 2*time.Second, func() bool { s, _ := w.mgr.Snapshot(first.TaskID); return s.Live }, "the harness")

@@ -391,7 +391,7 @@ func TestHQCollapsedBadgeAndFloatingBox(t *testing.T) {
 		view := m.View()
 		assertLayoutFits(t, "Collapsed sub-agents badge", view, sz[0], sz[1])
 		divider := strings.Split(stripANSI(view), "\n")[1]
-		for _, want := range []string{"◈ 4 sub-agents", "⣠⣄2", "· →"} {
+		for _, want := range []string{"◈ 4 sub-agents", "⣠⣄ 2", "· →"} {
 			if !strings.Contains(divider, want) {
 				t.Fatalf("%v: badge missing %q in %s", sz, want, divider)
 			}
@@ -645,7 +645,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			view := m.View()
 			assertLayoutFits(t, "HQ topic pane", view, sz[0], sz[1])
 			plain := stripANSI(view)
-			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "⣠⣄1", "test-runner", "deploy-rele"} {
+			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "⣠⣄ 1", "test-runner", "deploy-rele"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q:\n%s", want, plain)
 				}
@@ -1072,8 +1072,12 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 			t.Fatal("Right should reveal and focus the same tab")
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		if !m.hqSideFocused || m.hqSideTab != hqTabTopics {
+			t.Fatal("Left from Notes should step to Topics & Agents")
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 		if m.hqSideFocused || m.mode != modeChat {
-			t.Fatal("Left should return focus to the composer")
+			t.Fatal("Left from leftmost tab should return focus to the composer")
 		}
 	}
 }
@@ -1114,7 +1118,9 @@ func TestHQDetailWrapAndPanelHeight(t *testing.T) {
 		}
 		_ = m.View()
 		before := append([]hqHitRow(nil), m.hqSideRows...)
-		m.Update(tea.KeyMsg{Type: tea.KeyRight})
+		if !m.hqSideFocused {
+			m.Update(tea.KeyMsg{Type: tea.KeyRight})
+		}
 		pressKey(m, "g")
 		frame := m.View()
 		assertLayoutFits(t, "Focused wrapped detail", frame, sz[0], sz[1])
@@ -1182,4 +1188,42 @@ func hqTestDetailText(view string, rect warpRect) string {
 		card = append(card, stripANSI(ansi.Cut(row, rect.x0+1, rect.x1)))
 	}
 	return strings.Join(strings.Fields(strings.Join(card, " ")), " ")
+}
+
+func TestFloatingBoxArrowTabNavigation(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
+	m.blurHQSide()
+
+	// Composer -> Topics & Agents -> Notes -> Cron (stops at right edge),
+	// then <- Notes <- Topics & Agents <- back to Composer.
+	pressKey(m, "right")
+	if !m.hqSideFocused || m.hqSideTab != hqTabTopics {
+		t.Fatalf("first right: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "right")
+	if !m.hqSideFocused || m.hqSideTab != hqTabNotes {
+		t.Fatalf("second right should open Notes: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "right")
+	if !m.hqSideFocused || m.hqSideTab != hqTabCron {
+		t.Fatalf("third right should open Cron: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "right")
+	if !m.hqSideFocused || m.hqSideTab != hqTabCron {
+		t.Fatalf("right at rightmost tab should stay on Cron: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "left")
+	if !m.hqSideFocused || m.hqSideTab != hqTabNotes {
+		t.Fatalf("left from Cron should step to Notes: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "left")
+	if !m.hqSideFocused || m.hqSideTab != hqTabTopics {
+		t.Fatalf("left from Notes should step to Topics & Agents: focused=%v tab=%v", m.hqSideFocused, m.hqSideTab)
+	}
+	pressKey(m, "left")
+	if m.hqSideFocused {
+		t.Fatalf("left from leftmost tab should return focus to the composer")
+	}
 }

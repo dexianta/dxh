@@ -105,8 +105,8 @@ const topicsPromptEnd = "</ADDITIONAL_METADATA>\n\n"
 
 const cronAssistPromptStart = "<ADDITIONAL_METADATA>\n" +
 	"DXH /cron assistant: the user wants to schedule recurring or deferred work using DXH's persistent cron scheduler (NOT any harness-internal or in-session timer).\n" +
-	"1. Look around read-only first if the request is brief or references repo files, scripts, topics, or sessions (`dxh sessions`, `dxh read`, git, files) so you can craft a concrete, self-contained prompt that works in a fresh cold session with no memory of this chat.\n" +
-	"2. Do NOT create or modify the cron job yet. Present a concise proposed job summary (Name, Schedule + human-readable cadence, Timezone, Session mode fresh/reuse, Topic if relevant, and the full proposed standalone Prompt) and ask the user to confirm or tweak it.\n" +
+	"1. Look around read-only first if the request is brief or references repo files, scripts, topics, or sessions (`dxh sessions`, `dxh read`, git, files) so you can craft a concrete, self-contained prompt that clearly states what to check on each run.\n" +
+	"2. Do NOT create or modify the cron job yet. Present a concise proposed job summary (Name, Schedule + human-readable cadence, Timezone, Session mode — default `reuse` so one session carries context across runs, or `fresh` if stateless is better — Topic if relevant, and the full proposed Prompt) and ask the user to confirm or tweak it.\n" +
 	"3. Once the user confirms, create it with `dxh_cron_add` (or `dxh cron add` CLI if MCP tools are unavailable).\n"
 
 const TopicsInstructions = topicsPromptStart + topicsPromptEnd

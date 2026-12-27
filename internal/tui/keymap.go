@@ -144,11 +144,10 @@ func chatKeymap() []keySection {
 			{Keys: "?", Desc: "This help (empty input) · /log for messages"},
 		}},
 		{"RIGHT PANEL", []keyBinding{
-			{Keys: "→", Desc: "Focus or expand the floating box"},
-			{Keys: "←", Desc: "Return to the composer from the floating box"},
+			{Keys: "→ / ←", Desc: "Enter floating box, step between tabs, and ← back to the composer"},
 			{Keys: "Ctrl+P", Desc: "Open Catalog from chat or the panel"},
 			{Keys: "Ctrl+\\ q", Desc: "Toggle the panel · q hides it when focused"},
-			{Keys: "Tab ⇧Tab", Desc: "Switch between Topics & Agents, Notes and Cron"},
+			{Keys: "Tab ⇧Tab", Desc: "Cycle between Topics & Agents, Notes and Cron"},
 			{Keys: "↑/↓ j/k", Desc: "Select a row in the focused panel"},
 			{Keys: "Enter v e n", Desc: "Use, view, edit, or add a note"},
 			{Keys: "d y/n", Desc: "Delete the selected note or parked item and confirm"},

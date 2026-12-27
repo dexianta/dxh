@@ -79,7 +79,7 @@ func TestCronFormAddsAJobSetUpLikeTheSession(t *testing.T) {
 	}
 	job := jobs[0]
 	if job.Name != "nightly q check" || job.Schedule != "0 9 * * 1-5" || job.Prompt != "First line\npasted\nlines" ||
-		job.Harness != allHarnesses[1] || job.SessionMode != core.CronSessionReuse || job.OverlapPolicy != core.CronOverlapQueue ||
+		job.Harness != allHarnesses[1] || job.SessionMode != core.CronSessionFresh || job.OverlapPolicy != core.CronOverlapQueue ||
 		job.TopicSlug != "ci-health" || job.Cwd != f.cwd || !job.Enabled {
 		t.Fatalf("saved %+v", job)
 	}
@@ -236,8 +236,8 @@ func TestCronFormFitsAndTakesClicks(t *testing.T) {
 			}
 			t.Fatalf("%v: no %q to click", sz, text)
 		}
-		clickText("reuse one")
-		if m.cronForm.session != core.CronSessionReuse || m.cronForm.field != cronFieldSession {
+		clickText("fresh each run")
+		if m.cronForm.session != core.CronSessionFresh || m.cronForm.field != cronFieldSession {
 			t.Fatalf("%v: clicking a choice: %v field %v", sz, m.cronForm.session, m.cronForm.field)
 		}
 		clickText("Timezone:")

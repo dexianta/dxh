@@ -2650,7 +2650,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v106';
+const PWA_VERSION = 'v107';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -2982,7 +2982,7 @@ const mobileTheme = (() => {
         <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
       </div>
       <div class="field"><label for="cronMode">Session mode</label>
-        <select id="cronMode" name="session_mode"><option>fresh</option><option>reuse</option></select>
+        <select id="cronMode" name="session_mode"><option>reuse</option><option>fresh</option></select>
       </div>
       <div class="field"><label for="cronOverlap">Overlap</label>
         <select id="cronOverlap" name="overlap_policy"><option>skip</option><option>queue</option></select>

@@ -116,7 +116,7 @@ func (f *lineField) edit(msg tea.KeyMsg, multiline bool) {
 
 // openCronForm opens the form for job, or for a new one set up like the open session.
 func (m *Model) openCronForm(job *core.CronJob) {
-	form := cronForm{harness: core.HarnessClaude, session: core.CronSessionFresh, overlap: core.CronOverlapSkip}
+	form := cronForm{harness: core.HarnessClaude, session: core.CronSessionReuse, overlap: core.CronOverlapSkip}
 	if job != nil {
 		form.base = *job
 	} else if snap, ok := m.mgr.SnapshotMeta(m.activeTaskID); ok {
@@ -189,7 +189,7 @@ func cycleChoice[T comparable](all []T, cur T, delta int) T {
 }
 
 var (
-	cronSessionModes = []core.CronSessionMode{core.CronSessionFresh, core.CronSessionReuse}
+	cronSessionModes = []core.CronSessionMode{core.CronSessionReuse, core.CronSessionFresh}
 	cronOverlaps     = []core.CronOverlapPolicy{core.CronOverlapSkip, core.CronOverlapQueue}
 )
 
@@ -543,8 +543,8 @@ func (m *Model) renderInlineCronForm(width int) []string {
 	}
 	under(styleDim.Render(truncateDisplay(" "+model+" · "+cronPermission(f.base.Permission), valueW)))
 	choice(cronFieldSession, "Session:",
-		option{"fresh each run", styleUserLabel, f.session == core.CronSessionFresh, func(f *cronForm) { f.session = core.CronSessionFresh }},
-		option{"reuse one", styleUserLabel, f.session == core.CronSessionReuse, func(f *cronForm) { f.session = core.CronSessionReuse }})
+		option{"reuse one", styleUserLabel, f.session == core.CronSessionReuse, func(f *cronForm) { f.session = core.CronSessionReuse }},
+		option{"fresh each run", styleUserLabel, f.session == core.CronSessionFresh, func(f *cronForm) { f.session = core.CronSessionFresh }})
 	choice(cronFieldOverlap, "If running:",
 		option{"skip", styleUserLabel, f.overlap == core.CronOverlapSkip, func(f *cronForm) { f.overlap = core.CronOverlapSkip }},
 		option{"queue", styleUserLabel, f.overlap == core.CronOverlapQueue, func(f *cronForm) { f.overlap = core.CronOverlapQueue }})
