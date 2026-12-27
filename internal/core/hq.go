@@ -95,8 +95,11 @@ const (
 	LegacyHQRootPrefix  = "desk.root."
 )
 
-const topicsPromptStart = "<ADDITIONAL_METADATA>\n" +
+const legacyTopicsPromptStart = "<ADDITIONAL_METADATA>\n" +
 	"DXH provides optional project Topics. For substantial ongoing work, reuse or create a topic with `dxh topics set <slug> --summary \"...\" --next \"...\"`. Record meaningful decisions or milestones with `dxh topics log <slug> \"...\"`. Skip routine questions and small tasks.\n"
+
+const topicsPromptStart = legacyTopicsPromptStart +
+	"For recurring or scheduled work that should persist across sessions and reloads, use `dxh cron add` (or the `dxh_cron_*` MCP tools) rather than any in-session timer.\n"
 
 const topicsPromptEnd = "</ADDITIONAL_METADATA>\n\n"
 
@@ -120,16 +123,18 @@ func HQPromptPrefix(index string) string {
 
 // StripTopicsPromptPrefix removes the generated metadata from a prompt.
 func StripTopicsPromptPrefix(text string) string {
-	rest, ok := strings.CutPrefix(text, topicsPromptStart)
-	if !ok {
-		return text
-	}
-	if body, ok := strings.CutPrefix(rest, topicsPromptEnd); ok {
-		return body
-	}
-	if strings.HasPrefix(rest, "<PROJECT_TOPICS>\n") {
-		if _, body, ok := strings.Cut(rest, "\n</PROJECT_TOPICS>\n"+topicsPromptEnd); ok {
+	for _, start := range []string{topicsPromptStart, legacyTopicsPromptStart} {
+		rest, ok := strings.CutPrefix(text, start)
+		if !ok {
+			continue
+		}
+		if body, ok := strings.CutPrefix(rest, topicsPromptEnd); ok {
 			return body
+		}
+		if strings.HasPrefix(rest, "<PROJECT_TOPICS>\n") {
+			if _, body, ok := strings.Cut(rest, "\n</PROJECT_TOPICS>\n"+topicsPromptEnd); ok {
+				return body
+			}
 		}
 	}
 	return text
