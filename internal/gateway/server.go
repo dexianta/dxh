@@ -18,15 +18,16 @@ import (
 )
 
 type Server struct {
-	cfg    Config
-	store  *Store
-	mux    *http.ServeMux
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	limit  limiter
-	mail   chan loginMail
-	google googleAuth
+	cfg      Config
+	store    *Store
+	mux      *http.ServeMux
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	limit    limiter
+	mail     chan loginMail
+	google   googleAuth
+	previews *remote.PreviewBroker
 	hub
 }
 
@@ -52,6 +53,10 @@ func NewServer(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	s := &Server{cfg: cfg, store: store, ctx: ctx, cancel: cancel, mux: mux, mail: make(chan loginMail, 128)}
+	s.previews = remote.NewPreviewBroker(cfg.PreviewDomain, cfg.PublicURL, s.ip)
+	if s.previews != nil {
+		mux.HandleFunc("GET /ws/preview-bridge", s.previews.HandleBridgeWS)
+	}
 	s.pendingAuth = make(chan struct{}, 64)
 	s.online = make(map[string]*liveHost)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +137,10 @@ func NewServer(cfg Config) (*Server, error) {
 func (s *Server) Handler() http.Handler { return s }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if id, ok := s.previews.MatchHost(r.Host); ok {
+		s.previews.ServePreview(w, r, id)
+		return
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -180,6 +189,7 @@ func (s *Server) allowedCrossOrigin(r *http.Request) bool {
 }
 
 func (s *Server) Close() {
+	s.previews.Close()
 	s.cancel()
 	s.wg.Wait()
 	s.store.Close()

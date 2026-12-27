@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,9 @@ type Agent struct {
 	localPort         int    // local-mode listen port (persisted so local links survive restarts)
 	directPort        int    // Tailscale direct TLS listen port (persisted across restarts)
 	directURL         string // e.g. "https://macbook-pro.tail3bebb9.ts.net:18789"
+	activeCert        *atomic.Pointer[tls.Certificate]
+	directListenIP    string
+	directPublicHost  string
 	relayClientCount  int
 	relaySupportsHMAC bool
 	relayPeerHub      bool
@@ -186,9 +190,12 @@ type Agent struct {
 	discovered        []discover.Session
 	discoveredAt      time.Time
 
-	localServer *Server
-	localHTTP   *http.Server
-	localAddrs  []string // addresses the local-mode relay listens on
+	localServer     *Server
+	localHTTP       *http.Server
+	localAddrs      []string // addresses the local-mode relay listens on
+	localListenIP   string
+	localPublicHost string
+	previews        *previewManager
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -275,6 +282,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		fetchModelsFn:   discover.FetchModels,
 		ctx:             ctx,
 		cancel:          cancel,
+		previews:        newPreviewManager(ctx),
 	}
 
 	serverURL := strings.TrimSpace(cfg.ServerURL)
@@ -286,6 +294,8 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		}
 		port := lns[0].Addr().(*net.TCPAddr).Port
 		a.localPort = port
+		a.localListenIP = lns[0].Addr().(*net.TCPAddr).IP.String()
+		a.localPublicHost = pubHost
 		publicURL := "http://" + net.JoinHostPort(pubHost, strconv.Itoa(port))
 		srv := NewServer(ServerConfig{PublicURL: publicURL, ServePWA: true})
 		httpSrv := NewHTTPServer(srv.Handler())
@@ -338,6 +348,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	a.wg.Add(2)
 	go a.connectLoop()
 	go a.updateLoop()
+	a.spawn(a.reapPreviews)
 
 	// Start a direct Tailscale HTTPS listener in the background whenever running against a
 	// non-loopback relay (or when explicitly configured via DirectTLS in tests).
@@ -618,6 +629,7 @@ func (a *Agent) RevokeWorkspaceLink() (bool, error) {
 			return false, errors.New(reply.Error)
 		}
 		a.cancel()
+		a.previews.close()
 		return true, nil
 	}
 }
@@ -658,6 +670,7 @@ func (a *Agent) Stop() {
 			}
 		}
 		a.cancel()
+		a.previews.close()
 		if directHTTP != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = directHTTP.Shutdown(ctx)
@@ -784,6 +797,8 @@ func (a *Agent) runOneConnection() (bool, error) {
 	a.wsRevokeResult = revokeResult
 	a.connMu.Unlock()
 	defer func() {
+		connCancel()
+		previewChanged := a.previews.clearRelay(connCtx)
 		a.connMu.Lock()
 		if a.wsSendQ == sendQ {
 			a.wsSendQ = nil
@@ -811,6 +826,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		a.mu.Unlock()
 		if hadPeers {
 			a.emitPeersChanged()
+		}
+		if previewChanged {
+			a.broadcastPreviews()
 		}
 	}()
 
@@ -953,7 +971,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.status.TunnelID = a.tunnelID
 			baseURL := strings.TrimRight(a.status.ServerURL, "/")
 			if env.ShareURL != "" {
-				if idx := strings.Index(env.ShareURL, "/r/"); idx > 0 {
+				if a.cfg.GatewayMode {
+					baseURL = strings.TrimRight(env.ShareURL, "/")
+				} else if idx := strings.Index(env.ShareURL, "/r/"); idx > 0 {
 					baseURL = strings.TrimRight(env.ShareURL[:idx], "/")
 				}
 			}
@@ -967,6 +987,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.status.ClientCount = env.ClientCount + directCount
 			a.status.LastError = ""
 			a.mu.Unlock()
+			if a.previews.setRelay(connCtx, connCancel, sendQ, env.PreviewDomain, baseURL) {
+				a.broadcastPreviews()
+			}
 			a.emitStatus()
 			a.persistIdentity() // the relay confirmed (or assigned) our tunnel ID
 
@@ -988,6 +1011,8 @@ func (a *Agent) runOneConnection() (bool, error) {
 			}
 		case "workspace_refresh":
 			a.publishWorkspace(sendQ, &lastSnapshot)
+		case "preview_connect":
+			a.startPreviewBridge(connCtx, env)
 		case "client_joined":
 			if a.workspacePhone != "" && !env.E2E {
 				continue
@@ -1490,8 +1515,11 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 
 	root := hq.ThreadRoot(selectedTaskID, snaps, parents)
 	hqState := a.readHQState(root)
+	previewDomain, previews := a.previews.state()
 	a.sendToClient(clientID, ClientEnvelope{
 		Type:            "state_sync",
+		PreviewDomain:   previewDomain,
+		Previews:        previews,
 		CronJobs:        a.cronJobs(),
 		HQRoot:          root,
 		HQTopics:        hqState.topics,
@@ -1571,6 +1599,8 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
+	case "preview_list", "preview_ports", "preview_open", "preview_close":
+		a.previewAction(clientID, msg)
 
 	case "cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft":
 		reply, err := a.cronAction(msg, raw)
@@ -2692,6 +2722,8 @@ func (a *Agent) sendToClient(clientID string, payload ClientEnvelope) bool {
 		replaceKey = "tu:" + clientID
 	} else if payload.Type == "cron_update" {
 		replaceKey = "cron:" + clientID
+	} else if payload.Type == "preview_update" {
+		replaceKey = "preview:" + clientID
 	}
 
 	if isDirectID {

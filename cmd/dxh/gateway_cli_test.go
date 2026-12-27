@@ -252,7 +252,7 @@ func TestRelayGatewayMode(t *testing.T) {
 		t.Fatal("empty gateway file fell back to personal relay", err)
 	}
 	for _, viaEnv := range []bool{false, true} {
-		args := []string{"--gateway-config", file}
+		args := []string{"--gateway-config", file, "--preview-domain", "preview.example.org"}
 		want := "https://file.example.org"
 		if viaEnv {
 			t.Setenv("DXH_GATEWAY_CONFIG", file)
@@ -281,4 +281,27 @@ func TestRelayGatewayMode(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestGatewayPreviewCLI(t *testing.T) {
+	file, _ := gatewayFile(t)
+	t.Setenv("DXH_PREVIEW_DOMAIN", "")
+	t.Setenv("DXH_GATEWAY_PREVIEW_DOMAIN", "")
+	check := func(config, want string, flags ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		args := append([]string{"serve", "--config", config, "--check"}, flags...)
+		if err := runGateway(args, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "preview_domain="+want+"\n") {
+			t.Fatalf("expected preview_domain=%s in %q", want, out.String())
+		}
+	}
+	check("../../docs/gateway.example.json", "")
+	t.Setenv("DXH_PREVIEW_DOMAIN", "preview.example.net")
+	check(file, "preview.example.net")
+	t.Setenv("DXH_GATEWAY_PREVIEW_DOMAIN", "gateway-preview.example.net")
+	check(file, "gateway-preview.example.net")
+	check(file, "flag-preview.example.net", "--preview-domain", "Flag-Preview.Example.NET.")
 }

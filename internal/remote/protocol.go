@@ -87,6 +87,32 @@ type HostEnvelope struct {
 	StreamID     string          `json:"stream_id,omitempty"`
 	FromID       string          `json:"from_id,omitempty"`
 	FromName     string          `json:"from_name,omitempty"`
+
+	PreviewDomain string `json:"preview_domain,omitempty"`
+	PreviewID     string `json:"preview_id,omitempty"`
+	StreamSecret  string `json:"stream_secret,omitempty"`
+}
+
+type PreviewView struct {
+	ID            string    `json:"id"`
+	Port          int       `json:"port"`
+	Label         string    `json:"label,omitempty"`
+	Path          string    `json:"path,omitempty"`
+	DirectURL     string    `json:"direct_url,omitempty"`
+	RelayURL      string    `json:"relay_url,omitempty"`
+	AuthURL       string    `json:"auth_url,omitempty"`
+	DirectAuthURL string    `json:"direct_auth_url,omitempty"`
+	RelayAuthURL  string    `json:"relay_auth_url,omitempty"`
+	Transport     string    `json:"transport,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at,omitempty"`
+	LastActiveAt  time.Time `json:"last_active_at,omitempty"`
+}
+
+type PreviewPortInfo struct {
+	Port      int    `json:"port"`
+	Process   string `json:"process,omitempty"`
+	Active    bool   `json:"active,omitempty"`
+	PreviewID string `json:"preview_id,omitempty"`
 }
 
 // CronJobView adds a display label without changing the editable schedule.
@@ -175,6 +201,14 @@ type ClientEnvelope struct {
 	CronJob   *CronJobView       `json:"cron_job,omitempty"`
 	CronRun   *CronRunView       `json:"cron_run,omitempty"`
 	CronDraft *cron.NaturalDraft `json:"cron_draft,omitempty"`
+
+	PreviewID     string            `json:"preview_id,omitempty"`
+	Port          int               `json:"port,omitempty"`
+	PreviewPath   string            `json:"preview_path,omitempty"`
+	PreviewDomain string            `json:"preview_domain,omitempty"`
+	Previews      []PreviewView     `json:"previews,omitzero"`
+	Preview       *PreviewView      `json:"preview,omitempty"`
+	PreviewPorts  []PreviewPortInfo `json:"preview_ports,omitzero"`
 
 	*FileListView // list_files reply only
 

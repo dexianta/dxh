@@ -78,6 +78,8 @@ type ServerConfig struct {
 	// PublicURL is the external base URL (e.g. "https://dxh.example.com") used when constructing share links.
 	// When empty, it is inferred from incoming Host / X-Forwarded-* headers.
 	PublicURL string
+	// PreviewDomain is the DNS suffix for wildcard localhost preview origins.
+	PreviewDomain string
 	// HostToken optionally requires local dxh hosts to present "Authorization: Bearer <HostToken>"
 	// when connecting to /ws/host. Leave empty for open/private-network relays.
 	HostToken     string
@@ -171,6 +173,7 @@ type Server struct {
 	activeBridges  int
 	activeByHost   map[string]int
 	mux            *http.ServeMux
+	previews       *PreviewBroker
 	stopCh         chan struct{}
 	stopOnce       sync.Once
 	// Semaphores of not-yet-authenticated phone / not-yet-registered host WebSocket connections.
@@ -255,6 +258,7 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg.DisconnectGrace = 5 * time.Minute
 	}
 	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	cfg.PreviewDomain, _ = ValidatePreviewDomain(cfg.PreviewDomain, cfg.PublicURL)
 	cfg.HostToken = strings.TrimSpace(cfg.HostToken)
 
 	s := &Server{
@@ -268,6 +272,11 @@ func NewServer(cfg ServerConfig) *Server {
 		pendingUnknown: make(chan struct{}, maxPendingUnknownTunnel),
 		pendingHosts:   make(chan struct{}, maxPendingConns),
 		statusSem:      make(chan struct{}, maxConcurrentStatusQueries),
+	}
+	s.previews = NewPreviewBroker(cfg.PreviewDomain, cfg.PublicURL, s.clientIP)
+	if s.previews != nil {
+		s.previews.publicBase = s.publicBaseURL
+		s.mux.HandleFunc("GET "+previewBridgePath, s.previews.HandleBridgeWS)
 	}
 	rate := cfg.HostConnectRatePerSec
 	burst := cfg.HostConnectBurst
@@ -352,7 +361,15 @@ func (s *Server) phoneAPI(method, path, headers string, handler http.HandlerFunc
 
 // Handler returns the HTTP handler for the relay server.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if id, ok := s.previews.MatchHost(r.Host); ok {
+		s.previews.ServePreview(w, r, id)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
 }
 
 // Close shuts down background maintenance and disconnects active tunnels.
@@ -362,6 +379,7 @@ func (s *Server) Close() {
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.previews.Close()
 	for id, t := range s.tunnels {
 		if t.hostCancel != nil {
 			t.hostCancel()
@@ -830,16 +848,18 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			s.updateTunnelCounts(t.id, sendQ, env.SessionCount, env.RunningCount, env.NeedsInputCount)
 		case "relay":
 			s.relayHostToClients(t.id, sendQ, env.ClientID, env.Payload)
+		case "preview_register", "preview_unregister":
+			s.handlePreviewRegistration(t.id, sendQ, env)
 		case "rotate":
 			if newSec := strings.TrimSpace(env.ClientSecret); newSec != "" {
 				newURL := s.rotateTunnelSecret(t.id, sendQ, newSec)
 				if newURL != "" {
 					sendQ.PushJSON(HostEnvelope{
-						Type:        "registered",
-						Protocol:    ProtocolVersion,
-						TunnelID:    t.id,
-						ShareURL:    newURL,
-						ClientCount: 0,
+						Type:          "registered",
+						Protocol:      ProtocolVersion,
+						TunnelID:      t.id,
+						ShareURL:      newURL,
+						PreviewDomain: s.previewDomain(newURL),
 					}, "")
 				}
 			}
@@ -937,6 +957,7 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 			if existing.hostCancel != nil {
 				existing.hostCancel()
 			}
+			s.previews.UnregisterOwner(tid)
 			existing.deviceCapable = reg.DeviceCapable
 			existing.offer = deviceOffer{}
 			existing.enrolledKey = ""
@@ -1075,6 +1096,7 @@ func (s *Server) announceRegistrationLocked(t *tunnel) {
 		Protocol:         ProtocolVersion,
 		TunnelID:         t.id,
 		ShareURL:         shareURL,
+		PreviewDomain:    s.previewDomain(t.shareBaseURL),
 		ClientCount:      len(t.clients),
 		PeerHub:          s.peerAllowedForScope(t.workspace),
 		WorkspaceEnabled: t.workspace != "" && !t.deviceCapable,
@@ -1207,6 +1229,7 @@ func (s *Server) revokeTunnel(tunnelID string, ownerQ *boundedQueue, reason stri
 	for _, c := range t.clients {
 		c.revoke(reason)
 	}
+	s.previews.UnregisterOwner(tunnelID)
 	delete(s.tunnels, tunnelID)
 	s.broadcastPeersLocked(t.workspace)
 	return nil
@@ -1219,6 +1242,7 @@ func (s *Server) markHostOffline(tunnelID string, ownerQ *boundedQueue) {
 		s.mu.Unlock()
 		return
 	}
+	s.previews.UnregisterOwner(tunnelID)
 	t.hostOnline = false
 	t.hostOfflineAt = time.Now()
 	t.hostSendQ = nil

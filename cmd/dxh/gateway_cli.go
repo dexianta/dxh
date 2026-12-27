@@ -24,7 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-const gatewayUsage = `dxh gateway serve [--config FILE] [--check] [--public-url URL] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--trust-proxy] [--dev-mail-log]
+const gatewayUsage = `dxh gateway serve [--config FILE] [--check] [--public-url URL] [--preview-domain DOMAIN] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--trust-proxy] [--dev-mail-log]
 dxh gateway user add EMAIL [--name NAME] [--admin] [--invite]
 dxh gateway user list [--json]
 dxh gateway user disable|enable|revoke|rm EMAIL
@@ -100,6 +100,7 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 		return err
 	}
 	cfg.Listen = cmp.Or(gatewayEnv("LISTEN"), cfg.Listen, ":8787")
+	cfg.PreviewDomain = cmp.Or(gatewayEnv("PREVIEW_DOMAIN"), strings.TrimSpace(os.Getenv("DXH_PREVIEW_DOMAIN")), cfg.PreviewDomain)
 	cfg.RegistrationMode = cmp.Or(gatewayEnv("REGISTRATION"), gatewayEnv("REGISTRATION_MODE"), cfg.RegistrationMode)
 	if v := cmp.Or(gatewayEnv("ALLOW_DOMAINS"), gatewayEnv("ALLOWED_DOMAINS")); v != "" {
 		cfg.AllowedDomains = strings.Split(v, ",")
@@ -128,6 +129,8 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 			cfg.Listen = v
 		case "public-url":
 			cfg.PublicURL = v
+		case "preview-domain":
+			cfg.PreviewDomain = v
 		case "registration":
 			cfg.RegistrationMode = v
 		case "allow-domains":
@@ -146,6 +149,7 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 	if check {
 		fmt.Fprintln(out, "Gateway configuration OK")
 		fmt.Fprintf(out, "public_url=%s listen=%s db=%s\n", cfg.PublicURL, cfg.Listen, cfg.DBPath)
+		fmt.Fprintf(out, "preview_domain=%s\n", cfg.PreviewDomain)
 		fmt.Fprintf(out, "registration=%s allow_domains=%s allowed_origins=%s\n", cfg.RegistrationMode,
 			strings.Join(cfg.AllowedDomains, ","), cmp.Or(strings.Join(cfg.AllowedOrigins, ","), "none"))
 		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t\n",
@@ -174,6 +178,7 @@ func runGateway(args []string, out io.Writer) error {
 		path := fs.String("config", gatewayEnv("CONFIG"), "JSON gateway settings (env DXH_GATEWAY_CONFIG)")
 		check := fs.Bool("check", false, "validate configuration offline and exit")
 		fs.String("public-url", "", "public gateway origin")
+		fs.String("preview-domain", "", "DNS suffix for wildcard localhost previews (env DXH_GATEWAY_PREVIEW_DOMAIN or DXH_PREVIEW_DOMAIN)")
 		fs.String("db", "", "gateway SQLite database")
 		fs.String("listen", ":8787", "listen address")
 		fs.String("registration", "open", "open, domain or invite")

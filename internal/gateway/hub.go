@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -168,7 +169,11 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		s.dropHost(old, "")
 	}
 	s.online[h.id] = h
-	h.envelope(remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id})
+	registered := remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id}
+	if s.previews != nil {
+		registered.PreviewDomain, registered.ShareURL = s.cfg.PreviewDomain, s.cfg.PublicURL
+	}
+	h.envelope(registered)
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.dropHost(h, ""); s.mu.Unlock() }()
 	go p.writeLoop(nil, func() {
@@ -205,6 +210,19 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 			}
 		case "revoke_client":
 			h.detach(env.ClientID, "Access revoked by host")
+		case "preview_register":
+			if s.previews != nil {
+				id := env.PreviewID
+				_ = s.previews.Register(h.id, id, func(streamID, secret string) error {
+					if h.ctx.Err() != nil {
+						return errors.New("preview host is unavailable")
+					}
+					h.envelope(remote.HostEnvelope{Type: "preview_connect", PreviewID: id, StreamID: streamID, StreamSecret: secret})
+					return nil
+				})
+			}
+		case "preview_unregister":
+			s.previews.Unregister(h.id, env.PreviewID)
 		case "ping":
 			h.envelope(remote.HostEnvelope{Type: "pong"})
 		}
@@ -381,6 +399,7 @@ func (s *Server) dropHost(h *liveHost, reason string) {
 		return
 	}
 	delete(s.online, h.id)
+	s.previews.UnregisterOwner(h.id)
 	h.cancel()
 	for id, c := range h.clients {
 		delete(h.clients, id)

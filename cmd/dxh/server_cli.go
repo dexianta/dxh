@@ -57,6 +57,7 @@ func runRelay(args []string, out io.Writer) error {
 	})
 	listen := fs.String("listen", defListen, "TCP address to listen on (env: DXH_SERVER_LISTEN)")
 	publicURL := fs.String("public-url", defPublic, "External public base URL, e.g. https://dxh.example.com (env: DXH_SERVER_PUBLIC_URL)")
+	previewDomain := fs.String("preview-domain", strings.TrimSpace(os.Getenv("DXH_PREVIEW_DOMAIN")), "DNS suffix for wildcard localhost previews (env: DXH_PREVIEW_DOMAIN)")
 	deviceFile := fs.String("device-file", "", "Private persistent directory for phone-approved computers on an open relay")
 	workspaces := fs.String("workspace-file", "", "Workspace verifier file, one entry per user")
 	newWorkspace := fs.Bool("new-workspace", false, "Append a user to --workspace-file, print the personal setup key and exit")
@@ -73,7 +74,7 @@ func runRelay(args []string, out io.Writer) error {
 		var conflict string
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "gateway-config", "listen", "public-url", "trust-proxy":
+			case "gateway-config", "listen", "public-url", "preview-domain", "trust-proxy":
 			default:
 				conflict = f.Name
 			}
@@ -159,9 +160,14 @@ func runRelay(args []string, out io.Writer) error {
 			return fmt.Errorf("device directory: %w", err)
 		}
 	}
+	domain, err := remote.ValidatePreviewDomain(*previewDomain, *publicURL)
+	if err != nil {
+		return err
+	}
 	srv := remote.NewServer(remote.ServerConfig{
 		Devices:           devices,
 		PublicURL:         *publicURL,
+		PreviewDomain:     domain,
 		HostToken:         resolvedToken,
 		WorkspaceAuth:     auth,
 		OpenRelay:         resolvedOpen,

@@ -13,10 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dexianta/dxh/internal/remote"
 )
 
 type Config struct {
 	Listen, PublicURL, DBPath, RegistrationMode                string
+	PreviewDomain                                              string
 	AllowedDomains, AllowedOrigins                             []string
 	AllowPublicPWA                                             *bool
 	ResendAPIKey, ResendFrom, ResendBaseURL                    string
@@ -38,6 +41,7 @@ func LoadConfigFile(path string) (Config, error) {
 	defer f.Close()
 	var settings *struct {
 		PublicURL         string   `json:"public_url"`
+		PreviewDomain     string   `json:"preview_domain"`
 		Listen            string   `json:"listen"`
 		DBPath            string   `json:"db"`
 		RegistrationMode  string   `json:"registration"`
@@ -60,6 +64,7 @@ func LoadConfigFile(path string) (Config, error) {
 	}
 	c := Config{
 		PublicURL: settings.PublicURL, Listen: settings.Listen, DBPath: settings.DBPath,
+		PreviewDomain:    settings.PreviewDomain,
 		RegistrationMode: settings.RegistrationMode, AllowedDomains: settings.AllowedDomains,
 		AllowedOrigins: settings.AllowedOrigins, AllowPublicPWA: settings.AllowPublicPWA,
 		ResendFrom: settings.ResendFrom, GoogleClientID: settings.GoogleClientID,
@@ -79,6 +84,11 @@ func (c *Config) Validate() error {
 	if err := c.defaults(); err != nil {
 		return err
 	}
+	domain, err := remote.ValidatePreviewDomain(c.PreviewDomain, c.PublicURL)
+	if err != nil {
+		return err
+	}
+	c.PreviewDomain = domain
 	if c.DBPath == "" {
 		return errors.New("gateway database path required")
 	}

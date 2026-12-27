@@ -1,5 +1,6 @@
 {
   "public_url": "https://gateway.example.org",
+  "preview_domain": "",
   "listen": "127.0.0.1:8787",
   "db": "/var/lib/dxh/gateway.db",
   "registration": "domain",

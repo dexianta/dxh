@@ -325,7 +325,7 @@ func (a *Agent) startDirectTailscaleListener() {
 	}
 	port := tcpLn.Addr().(*net.TCPAddr).Port
 
-	var activeCert atomic.Pointer[tls.Certificate]
+	activeCert := new(atomic.Pointer[tls.Certificate])
 	activeCert.Store(&cert)
 
 	if autoRenewDom != "" {
@@ -408,8 +408,12 @@ func (a *Agent) startDirectTailscaleListener() {
 	a.mu.Lock()
 	a.directURL = directURL
 	a.directPort = port
+	a.activeCert = activeCert
+	a.directListenIP = listenIP
+	a.directPublicHost = publicHost
 	a.status.DirectURL = directURL
 	a.mu.Unlock()
+	a.refreshDirectPreviews()
 
 	a.emitStatus()
 	a.persistIdentity()

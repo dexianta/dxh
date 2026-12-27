@@ -273,6 +273,7 @@ func (s *Server) changeDeviceLocked(action, id, owner string) (int, string) {
 		t.offer = deviceOffer{}
 		t.enrolledKey = rec.Key
 		// A fresh registration proves possession of this device's credential.
+		s.previews.UnregisterOwner(id)
 		if t.hostCancel != nil {
 			t.hostCancel()
 		}
@@ -290,6 +291,7 @@ func (s *Server) changeDeviceLocked(action, id, owner string) (int, string) {
 			t.enrolledKey = ""
 			t.bridgeSecret = ""
 			t.hostOnline = false
+			s.previews.UnregisterOwner(id)
 			if t.hostCancel != nil {
 				t.hostCancel()
 			}
