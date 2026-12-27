@@ -1,0 +1,1003 @@
+  function relTime(iso) {
+    if (!tsMs(iso)) return '';
+    const d = new Date(iso);
+    const diff = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+    return Math.floor(diff / 86400) + 'd ago';
+  }
+
+  function splitTableRow(raw) {
+    let s = String(raw || '').trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+    const cells = [];
+    let cur = '';
+    let inCode = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+        cur += '|';
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        inCode = !inCode;
+        cur += ch;
+        continue;
+      }
+      if (ch === '|' && !inCode) {
+        cells.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function parseTableSeparator(raw) {
+    const t = String(raw || '').trim();
+    if (!t.includes('-')) return null;
+    if (!/^[|\s:-]+$/.test(t)) return null;
+    const cells = splitTableRow(t);
+    if (cells.length === 0) return null;
+    if (cells.length === 1 && !t.startsWith('|')) return null;
+    const aligns = [];
+    for (const c of cells) {
+      if (!/^:?-{2,}:?$/.test(c)) return null;
+      const left = c.startsWith(':');
+      const right = c.endsWith(':');
+      aligns.push(left && right ? 'center' : (right ? 'right' : 'left'));
+    }
+    return aligns;
+  }
+
+  function looksLikeTableRow(raw) {
+    const t = String(raw || '').trim();
+    return t.includes('|') && !t.startsWith('\u0000BLOCK');
+  }
+
+  function renderMarkdown(text) {
+    if (!text) return '';
+    const norm = String(text).replace(/\r\n/g, '\n');
+    const blocks = [];
+    const fenced = norm.replace(/(```|~~~)([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)\1/g, (_, _f, lang, code) => {
+      const idx = blocks.length;
+      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre></div>`);
+      return `\n\u0000BLOCK${idx}\u0000\n`;
+    });
+
+    const lines = fenced.split('\n');
+    let out = [];
+    let listTag = '';
+    let listIndent = 0;
+    let olNext = 1;
+    let inQuote = false;
+    const closeList = () => { if (listTag) { out.push(`</${listTag}>`); listTag = ''; listIndent = 0; } };
+    const closeQuote = () => { if (inQuote) { out.push('</blockquote>'); inQuote = false; } };
+    const closeAll = () => { closeList(); closeQuote(); };
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      const bm = trimmed.match(/^\u0000BLOCK(\d+)\u0000$/);
+      if (bm) {
+        closeAll();
+        out.push(blocks[Number(bm[1])]);
+        continue;
+      }
+      if (!trimmed) { closeAll(); continue; }
+
+      // Horizontal rule (---, ***, ___)
+      if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+        closeAll();
+        out.push('<hr>');
+        continue;
+      }
+
+      // GFM pipe table (header row + separator row + 0+ body rows)
+      if (i + 1 < lines.length && looksLikeTableRow(trimmed)) {
+        const aligns = parseTableSeparator(lines[i + 1]);
+        if (aligns) {
+          closeAll();
+          const headers = splitTableRow(trimmed);
+          const colCount = Math.max(headers.length, aligns.length);
+          const ths = [];
+          for (let c = 0; c < colCount; c++) {
+            const al = aligns[c] || 'left';
+            const style = al !== 'left' ? ` style="text-align:${al}"` : '';
+            ths.push(`<th${style}>${inlineMD(headers[c] || '')}</th>`);
+          }
+          const rowsHtml = [];
+          let j = i + 2;
+          while (j < lines.length && looksLikeTableRow(lines[j])) {
+            const cells = splitTableRow(lines[j]);
+            const tds = [];
+            for (let c = 0; c < colCount; c++) {
+              const al = aligns[c] || 'left';
+              const style = al !== 'left' ? ` style="text-align:${al}"` : '';
+              tds.push(`<td${style}>${inlineMD(cells[c] || '')}</td>`);
+            }
+            rowsHtml.push(`<tr>${tds.join('')}</tr>`);
+            j++;
+          }
+          out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths.join('')}</tr></thead><tbody>${rowsHtml.join('')}</tbody></table></div>`);
+          i = j - 1;
+          continue;
+        }
+      }
+
+      // Blockquotes (> ...)
+      const qm = raw.match(/^\s*>\s?(.*)$/);
+      if (qm) {
+        closeList();
+        if (!inQuote) { out.push('<blockquote>'); inQuote = true; }
+        if (qm[1].trim()) out.push(`<p>${inlineMD(qm[1])}</p>`);
+        continue;
+      }
+      closeQuote();
+
+      // Headings (# .. ######)
+      const hm = raw.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) {
+        closeList();
+        const lvl = Math.min(6, hm[1].length);
+        out.push(`<h${lvl}>${inlineMD(hm[2])}</h${lvl}>`);
+        continue;
+      }
+
+      // Unordered list / task checklist (- , * , + , • )
+      const ulm = raw.match(/^(\s*)[-*+•]\s+(.*)$/);
+      if (ulm) {
+        const ind = ulm[1].length;
+        const isSub = ind >= 2;
+        if (listTag !== 'ul' || (isSub !== (listIndent >= 2))) {
+          closeList();
+          out.push(isSub ? '<ul class="sub-list">' : '<ul>');
+          listTag = 'ul';
+          listIndent = ind;
+        }
+        const body = ulm[2];
+        const tm = body.match(/^\[([ xX])\]\s+(.*)$/);
+        if (tm) {
+          const done = tm[1].toLowerCase() === 'x';
+          out.push(`<li class="task-li"><span class="task-box${done ? ' done' : ''}">${done ? '✓' : '□'}</span> ${inlineMD(tm[2])}</li>`);
+        } else {
+          out.push(`<li>${inlineMD(body)}</li>`);
+        }
+        continue;
+      }
+
+      // Ordered list (1. ...) — preserve explicit numbers across blank lines & nested sub-lists!
+      const olm = raw.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+      if (olm) {
+        const ind = olm[1].length;
+        const num = Number(olm[2]);
+        const isSub = ind >= 2;
+        if (listTag !== 'ol' || (isSub !== (listIndent >= 2))) {
+          closeList();
+          const cls = isSub ? ' class="sub-list"' : '';
+          const startAttr = num !== 1 ? ` start="${num}"` : '';
+          out.push(`<ol${cls}${startAttr}>`);
+          listTag = 'ol';
+          listIndent = ind;
+          olNext = num;
+        }
+        const valAttr = (num !== olNext && num > 1) ? ` value="${num}"` : '';
+        out.push(`<li${valAttr}>${inlineMD(olm[3])}</li>`);
+        olNext = (valAttr ? num : olNext) + 1;
+        continue;
+      }
+
+      closeList();
+      out.push(`<p>${inlineMD(raw)}</p>`);
+    }
+    closeAll();
+    return out.join('');
+  }
+
+  function fileExtGroup(path) {
+    const clean = String(path || '').split(/[?#]/)[0];
+    const base = clean.split('/').pop() || '';
+    const low = base.toLowerCase();
+    if (low === 'makefile' || low === 'dockerfile' || low === 'justfile') return 'sh';
+    const dot = low.lastIndexOf('.');
+    const ext = dot >= 0 ? low.slice(dot + 1) : '';
+    switch (ext) {
+      case 'go': return 'go';
+      case 'ts': case 'tsx': case 'mts': case 'cts': return 'ts';
+      case 'js': case 'jsx': case 'mjs': case 'cjs': return 'js';
+      case 'html': case 'htm': case 'css': case 'scss': case 'less': case 'vue': case 'svelte': case 'svg': return 'web';
+      case 'py': case 'pyi': case 'ipynb': return 'py';
+      case 'rs': case 'c': case 'cc': case 'cpp': case 'h': case 'hpp': case 'swift': case 'zig': case 'java': case 'kt': return 'sys';
+      case 'json': case 'yaml': case 'yml': case 'toml': case 'ini': case 'env': case 'xml': case 'webmanifest': return 'cfg';
+      case 'md': case 'mdx': case 'txt': case 'rst': return 'md';
+      case 'sh': case 'bash': case 'zsh': case 'fish': case 'sql': return 'sh';
+      default: return 'go';
+    }
+  }
+
+  function parseFileHref(rawHref) {
+    let href = String(rawHref || '').trim();
+    if (href.startsWith('dxh-artifact://')) return { path: href, lineRef: '' };
+    let isFile = false;
+    if (/^file:\/\//i.test(href)) {
+      isFile = true;
+      href = href.replace(/^file:\/\//i, '');
+    } else if (/^(?:\/|~\/|\.\.?\/)/.test(href)) {
+      isFile = true;
+    } else if (href && !href.startsWith('#') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
+      isFile = true;
+    }
+    if (!isFile) return null;
+
+    let lineRef = '';
+    const hashIdx = href.indexOf('#');
+    if (hashIdx >= 0) {
+      const frag = href.slice(hashIdx + 1);
+      href = href.slice(0, hashIdx);
+      const lm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+      if (lm) {
+        lineRef = lm[2] ? `L${lm[1]}-L${lm[2]}` : `L${lm[1]}`;
+      }
+    }
+    if (!lineRef) {
+      const cm = href.match(/:(\d+)(?:(?:-(\d+))|(?::\d+))?$/);
+      if (cm) {
+        lineRef = cm[2] ? `L${cm[1]}-L${cm[2]}` : `L${cm[1]}`;
+        href = href.slice(0, cm.index);
+      }
+    }
+    let decoded = href;
+    try { decoded = decodeURIComponent(href); } catch (_) {}
+    return { path: decoded, lineRef };
+  }
+
+  function renderFileChip(rawLabel, rawHref) {
+    const info = parseFileHref(rawHref);
+    if (!info) return null;
+    let label = String(rawLabel || '').trim();
+    if (label.startsWith('`') && label.endsWith('`') && label.length > 2) {
+      label = label.slice(1, -1).trim();
+    }
+    if (!label) {
+      label = info.path.split('/').pop() || info.path;
+    }
+
+    let lineRef = info.lineRef;
+    const labelLineM = label.match(/(?:#(L?\d+(?:-L?\d+)?)|:(\d+(?:-\d+)?)(?::\d+)?)$/i);
+    if (labelLineM) {
+      const rawRef = labelLineM[1] || labelLineM[2];
+      if (!lineRef) lineRef = /^L/i.test(rawRef) ? rawRef : ('L' + rawRef);
+      label = label.slice(0, labelLineM.index);
+    }
+
+    const slashIdx = label.lastIndexOf('/');
+    const dirPart = slashIdx >= 0 ? label.slice(0, slashIdx + 1) : '';
+    const namePart = slashIdx >= 0 ? label.slice(slashIdx + 1) : label;
+    const grp = fileExtGroup(info.path || label);
+    const copyPath = info.path + (lineRef ? ':' + lineRef.replace(/L/gi, '') : '');
+    const lineHtml = lineRef ? `<span class="fl-line">:${esc(lineRef.replace(/^L/i, '').replace(/-L/i, '-'))}</span>` : '';
+    const dirHtml = dirPart ? `<span class="fl-dir">${esc(dirPart)}</span>` : '';
+    return `<button type="button" class="file-link fl-${grp}" data-fpath="${esc(copyPath)}" title="${esc(copyPath)}"><span class="fl-dot" aria-hidden="true"></span><span>${dirHtml}<span class="fl-name">${esc(namePart || label)}</span>${lineHtml}</span></button>`;
+  }
+
+  function applyInlineFormatting(h) {
+    h = h.replace(/~~([^\n~]+?)~~/g, '<del>$1</del>');
+    h = h.replace(/\*\*\*(?!\s)([^\n]+?)\*\*\*/g, (m, inner) => /\s$/.test(inner) ? m : `<strong><em>${inner}</em></strong>`);
+    h = h.replace(/\*\*(?!\s)((?:(?!\*\*).)+?)\*\*/g, (m, inner) => /\s$/.test(inner) ? m : `<strong>${inner}</strong>`);
+    h = h.replace(/(^|[^A-Za-z0-9_])__(?!\s)([^\n_]+?)__(?=$|[^A-Za-z0-9_])/g, (m, pre, inner) => /\s$/.test(inner) ? m : `${pre}<strong>${inner}</strong>`);
+    h = h.replace(/(^|[^*])\*(?!\s|\*)([^*\n]+?)\*(?!\*)/g, (m, pre, inner) => /\s$/.test(inner) ? m : `${pre}<em>${inner}</em>`);
+    h = h.replace(/(^|[^A-Za-z0-9_])_(?!\s|_)([^_\n]+?)_(?=$|[^A-Za-z0-9_])/g, (m, pre, inner) => /\s$/.test(inner) ? m : `${pre}<em>${inner}</em>`);
+    return h;
+  }
+
+  const KNOWN_FILE_EXTS = new Set([
+    'go','ts','tsx','js','jsx','mjs','cjs','mts','cts','py','rs','rb','java','kt','kts','swift',
+    'c','cc','cpp','cxx','h','hh','hpp','cs','php','scala','zig','lua','ex','exs','erl','hs','ml',
+    'html','htm','css','scss','sass','less','vue','svelte','astro','svg','webmanifest',
+    'md','mdx','txt','rst','json','jsonc','yaml','yml','toml','ini','xml','csv','tsv',
+    'sql','graphql','gql','prisma','proto','tf','hcl',
+    'sh','bash','zsh','fish','ps1','dockerfile','makefile','mk','cmake','gradle','mod','sum','lock',
+    'env','gitignore','editorconfig','prettierrc','eslintrc','npmrc','gitconfig','zshrc',
+    'png','jpg','jpeg','gif','webp','pdf','log','doc','docx','xls','xlsx','ppt','pptx',
+    'zip','gz','tar','7z','epub','mp3','mp4','wav','mov','webm','parquet',
+  ]);
+  const KNOWN_BARE_FILES = new Set([
+    'Makefile','Dockerfile','Containerfile','Justfile','Gemfile','Rakefile','Procfile','README','LICENSE','CHANGELOG','go.mod','go.sum',
+  ]);
+  const NON_FILE_BARE_NAMES = new Set([
+    'next.js','node.js','vue.js','react.js','express.js','three.js','bun.sh','docs.rs',
+  ]);
+
+  function looksLikeInlineFilePath(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s.length > 260) return false;
+    if (/[\s()[\]{}=;$<>?*'"`|\\]/.test(s)) return false;
+    if (/^(?:https?|mailto|ws|wss):\/\//i.test(s)) return false;
+    if (/^file:\/\//i.test(s)) return true;
+    const stripped = s.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$/i, '');
+    if (!stripped || stripped === '/' || stripped === '.' || stripped === '..') return false;
+    if (/^-[a-zA-Z0-9-]/.test(stripped)) return false;
+    if (/^\d+(?:\.\d+)+$/.test(stripped)) return false;
+    const hasSlash = stripped.includes('/');
+    if (stripped.startsWith('/') && stripped.indexOf('/', 1) < 0) return false;
+    const base = stripped.slice(stripped.lastIndexOf('/') + 1);
+    if (!base || base === '.' || base === '..') return false;
+    if (KNOWN_BARE_FILES.has(base)) return true;
+    if (base.startsWith('.') && base.length > 1) {
+      const head = base.slice(1).split('.')[0].toLowerCase();
+      if (KNOWN_FILE_EXTS.has(head)) return true;
+    }
+    const dot = base.lastIndexOf('.');
+    if (dot > 0 && dot < base.length - 1) {
+      const ext = base.slice(dot + 1).toLowerCase();
+      if (!KNOWN_FILE_EXTS.has(ext)) return false;
+      if (!hasSlash) {
+        if (NON_FILE_BARE_NAMES.has(base.toLowerCase())) return false;
+        if (/^(?:console|window|document|Math|Object|Array|JSON|Promise|Number|String|Boolean|Error|process|this|self|state|msg|err|req|res|ctx|fmt|os|io)\./.test(base)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function inlineMD(s) {
+    const tokens = [];
+    const stash = html => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0001TOK${idx}\u0001`;
+    };
+
+    // 0. Preserve backslash-escaped markdown punctuation (e.g. \*literal\*).
+    let txt = String(s || '').replace(/\\([\\*_~`[\]|])/g, (_, ch) => stash(esc(ch)));
+
+    // 1. Tokenize inline code spans and markdown links before emphasis formatting.
+    txt = txt.replace(/`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g, (m, code, label, href) => {
+      if (code !== undefined) {
+        if (looksLikeInlineFilePath(code)) {
+          const chip = renderFileChip(code, code);
+          if (chip) return stash(chip);
+        }
+        return stash(`<code>${esc(code)}</code>`);
+      }
+      if (/^https?:\/\//i.test(href)) {
+        const labelHtml = label.replace(/`([^`]+)`|([^`]+)/g, (_, c, plain) => c !== undefined ? `<code>${esc(c)}</code>` : applyInlineFormatting(esc(plain)));
+        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
+      }
+      const chip = renderFileChip(label, href);
+      if (chip) return stash(chip);
+      return esc(label);
+    });
+
+    // 2. Also highlight bare file:// links outside markdown link syntax.
+    txt = txt.replace(/file:\/\/[^\s<>)"'`]+/gi, rawUrl => {
+      const clean = rawUrl.replace(/[.,;:!?]+$/, '');
+      const trail = rawUrl.slice(clean.length);
+      const chip = renderFileChip('', clean);
+      return (chip ? stash(chip) : esc(clean)) + trail;
+    });
+
+    // 3. Highlight known /slash commands outside code spans and URLs.
+    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
+      (_, pre, cmd) => pre + stash(`<span class="cmd-tok">${esc(cmd)}</span>`));
+
+    // 4. Escape remaining plain text and apply bold/italic/strikethrough.
+    let h = applyInlineFormatting(esc(txt));
+    h = h.replace(/\u0001TOK(\d+)\u0001/g, (_, idx) => tokens[Number(idx)] || '');
+    return h;
+  }
+
+  // Uploaded documents reach the agent as host paths. Show only their names.
+  function displayPrompt(text) {
+    return String(text || '').replace(
+      /^Attached file: .*[/\\](?:\.dxh[/\\]|dxh-)remote-uploads[/\\]file-\d+-(.+)$/gm, 'Attached file: $1');
+  }
+
+  function formatUserPromptHTML(text) {
+    const raw = displayPrompt(text);
+    const m = raw.match(/^(\/[a-zA-Z0-9_-]+)([\s\S]*)$/);
+    let html = m ? `<span class="cmd-tok">${esc(m[1])}</span>` : '';
+    let start = m ? m[1].length : 0;
+    for (const ref of draftFiles(raw)) {
+      html += esc(raw.slice(start,ref.start)) + `<button type="button" class="file-link" data-fpath="${esc(ref.path)}">${esc(raw.slice(ref.start,ref.end))}</button>`;
+      start = ref.end;
+    }
+    return html + esc(raw.slice(start));
+  }
+
+  function groupTurns(timeline) {
+    const turns = [];
+    let cur = null;
+    for (const it of (timeline || [])) {
+      if (it.kind === 'user') {
+        cur = { user: it, items: [] };
+        turns.push(cur);
+      } else {
+        if (!cur) {
+          cur = { user: null, items: [] };
+          turns.push(cur);
+        }
+        cur.items.push(it);
+      }
+    }
+    return turns;
+  }
+
+  function buildTurnBlocks(t, turn, ti, isLast) {
+    const blocks = [];
+    if (turn.user) {
+      blocks.push({
+        key: 'user',
+        sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
+        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${formatUserPromptHTML(turn.user.text)}</div>`,
+      });
+    }
+    const items = turn.items;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === 'tool') {
+        const startIdx = i;
+        const dk = `${t.id}:t${ti}:b${startIdx}`;
+        const burst = [];
+        while (i < items.length && items[i].kind === 'tool') {
+          burst.push(items[i]);
+          i++;
+        }
+        i--;
+        const anyRun = burst.some(x => x.tool && (x.tool.status === 'running' || x.tool.status === 'pending'));
+        const anyErr = burst.some(x => x.tool && x.tool.status === 'failed');
+        const dotCls = anyRun ? 'running' : (anyErr ? 'error' : 'ok');
+        const label = burst.length === 1 && burst[0].tool
+          ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
+          : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`);
+        const rows = burst.map(x => {
+          const tl = x.tool || {};
+          const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
+          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
+        }).join('');
+        const openAttr = state.openDetails.has(dk) ? ' open' : '';
+        blocks.push({
+          key: `tool:${startIdx}`,
+          sig: JSON.stringify([dotCls, label, rows]),
+          html: `<details class="tool-group" data-dk="${esc(dk)}"${openAttr}><summary>${statusIcon(dotCls)}<span class="${anyRun ? 'tool-running' : ''}">${esc(label)}</span></summary><div class="tool-list">${rows}</div></details>`,
+        });
+      } else if (it.kind === 'thinking') {
+        const dk = `${t.id}:t${ti}:th${i}`;
+        const openAttr = state.openDetails.has(dk) ? ' open' : '';
+        const preview = (it.text || '').trim().split('\n')[0].slice(0, 72);
+        blocks.push({
+          key: `think:${i}`,
+          sig: JSON.stringify([it.text || '']),
+          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`,
+        });
+      } else if (it.kind === 'assistant') {
+        const h = it.harness || t.harness || 'assistant';
+        const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
+        blocks.push({
+          key: `asst:${i}`,
+          sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+        });
+      } else if (it.kind === 'error') {
+        blocks.push({
+          key: `err:${i}`,
+          sig: it.text || '',
+          html: `<div class="err-note">✕ ${esc(it.text || '')}</div>`,
+        });
+      } else if (it.kind === 'system') {
+        blocks.push({
+          key: `sys:${i}`,
+          sig: it.text || '',
+          html: `<div class="sys-note">· ${esc(it.text || '')}</div>`,
+        });
+      }
+    }
+    // Turn footer: how long the turn took and when it last produced output, so the latest
+    // timestamp sits at the bottom instead of only in the header above a long reply.
+    // Skipped while the turn is still running — the working bar shows live elapsed then.
+    if (items.length && !(isLast && t.state === 'running')) {
+      let endMs = 0;
+      let endIso = '';
+      for (const it of items) {
+        const ms = tsMs(it.timestamp);
+        if (ms > endMs) { endMs = ms; endIso = it.timestamp; }
+      }
+      // A last turn that's paused on input or still has background work isn't finished, so a
+      // "took" figure would be partial — show only when it last produced output.
+      const bgActive = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+        || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+      const unfinished = isLast && (t.state === 'needs_input' || bgActive);
+      const startMs = turn.user && !unfinished ? tsMs(turn.user.timestamp) : 0;
+      if (endMs) {
+        const dur = startMs ? formatTurnDuration(endMs - startMs) : '';
+        const parts = [];
+        if (dur) parts.push(`<span class="tf-dur">took ${esc(dur)}</span>`);
+        parts.push(`<span>${esc(clockTime(endMs))}</span>`);
+        parts.push(`<span data-rel-ts="${esc(endIso)}">${esc(relTime(endIso))}</span>`);
+        blocks.push({
+          key: 'foot',
+          sig: JSON.stringify([startMs, endMs]),
+          html: `<div class="turn-foot">${parts.join('<span class="tf-sep">·</span>')}</div>`,
+        });
+      }
+    }
+    return blocks;
+  }
+
+  function bindCodeCopyButtons(root) {
+    root.querySelectorAll('.code-copy').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = () => {
+        const wrap = btn.closest('.code-wrap');
+        const pre = wrap ? wrap.querySelector('pre') : null;
+        if (pre && navigator.clipboard) {
+          navigator.clipboard.writeText(pre.textContent || '');
+          showToast('Copied code');
+        }
+      };
+    });
+  }
+
+  function patchTurnBody(bodyEl, blocks) {
+    // Remember open <details> before updating any changed block inside this turn.
+    bodyEl.querySelectorAll('details[data-dk]').forEach(d => {
+      if (d.open) state.openDetails.add(d.dataset.dk);
+      else state.openDetails.delete(d.dataset.dk);
+    });
+    const existing = new Map();
+    Array.from(bodyEl.children).forEach(ch => {
+      if (ch.dataset && ch.dataset.bkey) existing.set(ch.dataset.bkey, ch);
+    });
+    // Remove blocks no longer present.
+    const nextKeys = new Set(blocks.map(b => b.key));
+    Array.from(bodyEl.children).forEach(ch => {
+      if (!ch.dataset || !nextKeys.has(ch.dataset.bkey)) ch.remove();
+    });
+    // Patch or insert blocks in order, keeping unchanged DOM nodes (and their animations!) intact.
+    blocks.forEach((b, idx) => {
+      let node = existing.get(b.key);
+      if (!node) {
+        node = document.createElement('div');
+        node.dataset.bkey = b.key;
+        node.dataset.bsig = b.sig;
+        node.innerHTML = b.html;
+        bindCodeCopyButtons(node);
+      } else if (node.dataset.bsig !== b.sig) {
+        node.dataset.bsig = b.sig;
+        node.innerHTML = b.html;
+        bindCodeCopyButtons(node);
+      }
+      const curAtIdx = bodyEl.children[idx];
+      if (curAtIdx !== node) {
+        bodyEl.insertBefore(node, curAtIdx || null);
+      }
+    });
+  }
+
+  $('workIcon').innerHTML = statusIcon('running');
+  $('jumpDot').innerHTML = statusIcon('running');
+
+  function renderWorkingBar() {
+    const t = state.task;
+    if (!t) {
+      elWorkingBar.style.display = 'none';
+      return;
+    }
+    const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+    const isActive = t.state === 'running' || activeSubOrBg;
+    if (!isActive) {
+      elWorkingBar.style.display = 'none';
+      return;
+    }
+    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+    if (elWorkVerb.textContent !== verb) elWorkVerb.textContent = verb;
+    const sinceIso = t.running_since || '';
+    if (sinceIso) {
+      if (elWorkElapsed.dataset.since !== sinceIso) {
+        elWorkElapsed.dataset.since = sinceIso;
+        elWorkElapsed.textContent = formatElapsedSince(sinceIso);
+      }
+      elWorkElapsed.style.display = '';
+    } else {
+      elWorkElapsed.dataset.since = '';
+      elWorkElapsed.textContent = '';
+      elWorkElapsed.style.display = 'none';
+    }
+    const detailTxt = t.last_activity ? '· ' + t.last_activity : '';
+    if (elWorkDetail.textContent !== detailTxt) elWorkDetail.textContent = detailTxt;
+    const canExpand = activeSubOrBg || (Array.isArray(t.steps) && t.steps.length > 0);
+    elWorkingBar.classList.toggle('expandable', canExpand);
+    elWorkingBar.onclick = canExpand ? () => {
+      if (!state.task) return;
+      state.stripExpandedTaskId = state.task.id;
+      state.stripExpanded = !state.stripExpanded;
+      renderStrips();
+    } : null;
+    elWorkDetail.style.display = detailTxt ? '' : 'none';
+    elWorkingBar.style.display = 'flex';
+  }
+
+  function isTimelineAtBottom() {
+    const gap = elTimeline.scrollHeight - elTimeline.scrollTop - elTimeline.clientHeight;
+    return gap <= 36;
+  }
+
+  function updateJumpBottomUI() {
+    if (!elJumpBottom) return;
+    const canScroll = elTimeline.scrollHeight > elTimeline.clientHeight + 48;
+    const show = !!state.task && state.userScrolledUp && canScroll;
+    elJumpBottom.classList.toggle('show', show);
+    elJumpBottom.classList.toggle('has-new', show && state.hasNewBelow);
+    const label = state.hasNewBelow ? '↓ New content' : '↓ Jump to bottom';
+    if (elJumpBottomLabel.textContent !== label) elJumpBottomLabel.textContent = label;
+  }
+
+  function hideStickyPrompt() {
+    if (!elStickyQ) return;
+    elStickyQ.style.display = 'none';
+    elStickyQ.classList.remove('expanded');
+    state.stickyTurnEl = null;
+    placeAttnPill();
+  }
+
+  function computeTimelineSig(t, activeSubOrBg, turnLimit) {
+    const items = Array.isArray(t.timeline) ? t.timeline : [];
+    const n = items.length;
+    const parts = [t.id || '', t.loading ? 'loading' : '', t.state || '', activeSubOrBg ? '1' : '0', String(turnLimit), String(n)];
+    parts.push(hqHidden.get(t.id)?.get(t.id) || '');
+    for (let i = 0; i < n; i++) {
+      const it = items[i];
+      if (!it) continue;
+      const txt = typeof it.text === 'string' ? it.text : '';
+      const tl = txt.length;
+      const head = tl <= 64 ? txt : (txt.slice(0, 32) + '\u0002' + txt.slice(tl - 32));
+      let extra = '';
+      if (it.tool) {
+        const info = typeof it.tool.info === 'string' ? it.tool.info : '';
+        extra = '|' + (it.tool.id || '') + ':' + (it.tool.name || '') + ':' + (it.tool.status || '') + ':' + info.length + ':' + info.slice(-24);
+      }
+      if (it.side) {
+        const res = typeof it.side.result === 'string' ? it.side.result : '';
+        extra += '|s:' + (it.side.child_task_id || '') + ':' + (it.side.status || '') + ':' + res.length + ':' + res.slice(-24);
+      }
+      parts.push((it.kind || '') + ':' + (it.harness || '') + ':' + (it.ts || '') + ':' + tl + ':' + head + extra);
+    }
+    return parts.join('\u0001');
+  }
+
+  function updateStickyPrompt() {
+    if (!elStickyQ) return;
+    if (!state.stickyPromptOn || !state.task) {
+      hideStickyPrompt();
+      return;
+    }
+    const turns = state.promptTurnEls;
+    if (!turns || !turns.length) {
+      hideStickyPrompt();
+      return;
+    }
+    const tlTop = elTimeline.getBoundingClientRect().top;
+    // Binary search for the last turn whose top is <= tlTop + 4 (O(log N) instead of O(N) layout queries).
+    let lo = 0, hi = turns.length - 1, cand = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = turns[mid].getBoundingClientRect();
+      if (r.top <= tlTop + 4) {
+        cand = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let activeTurn = null;
+    if (cand >= 0) {
+      const turnEl = turns[cand];
+      const r = turnEl.getBoundingClientRect();
+      if (r.bottom > tlTop + 68) {
+        const bubble = turnEl.querySelector('.user-bubble');
+        const bRect = bubble ? bubble.getBoundingClientRect() : null;
+        if (!bRect || bRect.bottom <= tlTop + 4) {
+          activeTurn = turnEl;
+        }
+      }
+    }
+    if (!activeTurn) {
+      hideStickyPrompt();
+      return;
+    }
+    const promptTxt = activeTurn.dataset.prompt || '';
+    const turnNum = activeTurn.dataset.tnum || '';
+    if (state.stickyTurnEl !== activeTurn) {
+      elStickyQ.classList.remove('expanded');
+      state.stickyTurnEl = activeTurn;
+    }
+    const tag = turnNum ? `#${turnNum}` : 'YOU';
+    if (elStickyQTag.textContent !== tag) elStickyQTag.textContent = tag;
+    if (elStickyQText.textContent !== promptTxt) elStickyQText.textContent = promptTxt;
+    elStickyQ.style.display = 'flex';
+    placeAttnPill();
+  }
+
+  function scrollTimelineToBottom(smooth) {
+    state.userScrolledUp = false;
+    state.hasNewBelow = false;
+    if (state.renderedTaskId) delete state.scrollByTask[state.renderedTaskId];
+    updateJumpBottomUI();
+    if (smooth && elTimeline.scrollTo) {
+      elTimeline.scrollTo({ top: elTimeline.scrollHeight, behavior: 'smooth' });
+    } else {
+      elTimeline.scrollTop = elTimeline.scrollHeight;
+    }
+  }
+
+  function saveCurrentTaskScroll() {
+    if (!state.renderedTaskId) return;
+    if (state.userScrolledUp) {
+      state.scrollByTask[state.renderedTaskId] = {
+        top: elTimeline.scrollTop,
+        scrollHeight: elTimeline.scrollHeight,
+        hasNew: state.hasNewBelow,
+      };
+    } else {
+      delete state.scrollByTask[state.renderedTaskId];
+    }
+  }
+
+  function renderTimeline() {
+    const t = visibleHQTask(state.task);
+    renderWorkingBar();
+    if (!t) {
+      saveCurrentTaskScroll();
+      if (state.renderedTaskId && !state.userScrolledUp) {
+        delete state.turnLimitByTask[state.renderedTaskId];
+      }
+      state.renderedTaskId = '';
+      state.renderedTurnSigs = [];
+      state.renderedWindowStart = 0;
+      state.promptTurnEls = [];
+      if (elLoadEarlierBar) elLoadEarlierBar.hidden = true;
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+      updateJumpBottomUI();
+      hideStickyPrompt();
+      if (!tunnelId || (!gateway && !secret)) {
+        const checkingPair = !workspaceKey && !!directoryRequest;
+        const sig = 'unpaired:' + checkingPair + ':' + workspaceKey.length + ':' + directoryError + ':' + !!workspaceCheckedAt + ':' + loadSavedHosts().length;
+        if (state.renderedSignature !== sig) {
+          state.renderedSignature = sig;
+          if (checkingPair) {
+            elTimelineInner.innerHTML = '<div class="empty-state"><p>Checking workspace…</p></div>';
+            return;
+          }
+          if (workspaceKey) {
+            const message = directoryError ? 'Check your connection or scan a new workspace link.'
+              : workspaceCheckedAt ? 'No computers are online. Run /remote on an enrolled computer.' : 'Checking your computers…';
+            elTimelineInner.innerHTML = `<div class="empty-state"><h2>Your workspace</h2><p>${message}</p><button class="opt-btn" id="btnWorkspaceHosts">View hosts</button></div>`;
+            $('btnWorkspaceHosts').onclick = openConnectSheet;
+            return;
+          }
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>Run <code>/remote</code> on your computer. Scan the QR code here or paste the link.</p><div class="empty-actions"><button class="opt-btn primary" id="btnEmptyScan" type="button">Scan QR code</button><button class="opt-btn" id="btnEmptyConnect" type="button">Paste link</button></div></div>`;
+          const login = $('btnConnectGateway').cloneNode(true);
+          login.id = 'btnEmptyGateway';
+          login.onclick = () => distributed.openLogin();
+          elTimelineInner.querySelector('.empty-state').append(login);
+          if (hosted && !isStandalone()) {
+            const intro = elTimelineInner.querySelector('.empty-state p');
+            intro.insertAdjacentHTML('beforebegin', '<button id="btnEmptyInstall" class="opt-btn" type="button" aria-haspopup="dialog" hidden></button>');
+            $('btnEmptyInstall').onclick = () => $('btnInstallApp').click();
+            updateInstallButton();
+            if (!$('btnEmptyInstall').hidden) intro.prepend('Open DXH from your home screen first. ');
+          }
+          const scanBtn = $('btnEmptyScan');
+          if (scanBtn) scanBtn.onclick = () => openQRScanner();
+          const btn = $('btnEmptyConnect');
+          if (btn) btn.onclick = () => openConnectSheet();
+        }
+        return;
+      }
+      if (state.renderedSignature !== 'empty:' + state.sessions.length) {
+        state.renderedSignature = 'empty:' + state.sessions.length;
+        elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+      }
+      return;
+    }
+
+    const activeSubOrBg = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
+      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
+    const isWorking = t.state === 'running' || t.state === 'needs_input';
+    const isRunningNow = t.state === 'running' || activeSubOrBg;
+    const turnLimit = state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS;
+
+    const sig = computeTimelineSig(t, activeSubOrBg, turnLimit);
+    if (sig === state.renderedSignature) {
+      return;
+    }
+    state.renderedSignature = sig;
+
+    const sameTask = state.renderedTaskId === t.id && !!elTimelineInner.querySelector('.turn');
+    let savedScroll = null;
+    if (!sameTask) {
+      saveCurrentTaskScroll();
+      if (state.renderedTaskId && !state.userScrolledUp) {
+        delete state.turnLimitByTask[state.renderedTaskId];
+      }
+      savedScroll = state.scrollByTask[t.id] || null;
+    }
+    const shouldFollow = sameTask
+      ? (!state.userScrolledUp && isTimelineAtBottom())
+      : !savedScroll;
+    const turns = groupTurns(t.timeline);
+
+    if (turns.length === 0) {
+      state.renderedTaskId = '';
+      state.renderedTurnSigs = [];
+      state.renderedWindowStart = 0;
+      state.promptTurnEls = [];
+      if (elLoadEarlierBar) elLoadEarlierBar.hidden = true;
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+      updateJumpBottomUI();
+      hideStickyPrompt();
+      let hint = 'Ready for your prompt.';
+      if (t.loading) hint = '<span class="spinner" aria-hidden="true"></span> Loading conversation…';
+      else if (hqHidden.get(t.id)?.has(t.id)) hint = 'View cleared. Use /restore to show earlier messages.';
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${hint}</p></div>`;
+      return;
+    }
+
+    const hiddenCount = Math.max(0, turns.length - turnLimit);
+    const visibleTurns = hiddenCount > 0 ? turns.slice(hiddenCount) : turns;
+    if (elLoadEarlierBar && elBtnLoadEarlier) {
+      if (hiddenCount > 0) {
+        const nextChunk = Math.min(hiddenCount, LOAD_EARLIER_STEP);
+        elBtnLoadEarlier.textContent = `↑ Load ${nextChunk} earlier turn${nextChunk === 1 ? '' : 's'} (${hiddenCount} hidden)`;
+        elLoadEarlierBar.hidden = false;
+      } else {
+        elLoadEarlierBar.hidden = true;
+      }
+    }
+
+    // If switching tasks or leaving an empty-state placeholder, clear cleanly once.
+    if (!sameTask) {
+      elTimelineInner.innerHTML = '';
+      state.renderedTaskId = t.id;
+      state.renderedTurnSigs = [];
+      state.renderedWindowStart = hiddenCount;
+      state.userScrolledUp = !!savedScroll;
+      state.hasNewBelow = savedScroll ? !!savedScroll.hasNew : false;
+    } else if (state.renderedWindowStart > hiddenCount) {
+      // User expanded earlier turns: prepend empty wrappers so existing DOM nodes stay untouched.
+      const prepended = state.renderedWindowStart - hiddenCount;
+      const frag = document.createDocumentFragment();
+      for (let k = 0; k < prepended; k++) {
+        const turnEl = document.createElement('div');
+        turnEl.className = 'turn';
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'turn-body';
+        turnEl.appendChild(bodyEl);
+        frag.appendChild(turnEl);
+      }
+      elTimelineInner.prepend(frag);
+      state.renderedTurnSigs = new Array(prepended).fill('').concat(state.renderedTurnSigs);
+      state.renderedWindowStart = hiddenCount;
+    } else if (state.renderedWindowStart !== hiddenCount) {
+      state.renderedTurnSigs = [];
+      state.renderedWindowStart = hiddenCount;
+    }
+
+    // Trim extra turn wrappers if history shrank (e.g. /clear or window slide).
+    while (elTimelineInner.children.length > visibleTurns.length) {
+      elTimelineInner.lastElementChild.remove();
+    }
+
+    // Count user prompts in hidden prefix so visible turn numbers (#N) remain accurate.
+    let userTurnNum = 0;
+    for (let hi = 0; hi < hiddenCount; hi++) {
+      const ht = turns[hi];
+      if (ht.user && ht.user.text && ht.user.text.trim()) userTurnNum++;
+    }
+
+    // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
+    let contentChanged = false;
+    const nextPromptEls = [];
+    visibleTurns.forEach((turn, vi) => {
+      const ti = hiddenCount + vi;
+      const isLast = ti === turns.length - 1;
+      const turnActive = isLast && (isWorking || isRunningNow);
+      const turnRunning = isLast && isRunningNow;
+
+      let turnEl = elTimelineInner.children[vi];
+      if (!turnEl || !turnEl.classList.contains('turn')) {
+        turnEl = document.createElement('div');
+        turnEl.className = 'turn';
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'turn-body';
+        turnEl.appendChild(bodyEl);
+        elTimelineInner.appendChild(turnEl);
+        contentChanged = true;
+      }
+      turnEl.classList.toggle('active', turnActive);
+      turnEl.classList.toggle('running', turnRunning);
+      if (turn.user && turn.user.text && turn.user.text.trim()) {
+        userTurnNum++;
+        turnEl.dataset.prompt = displayPrompt(turn.user.text).trim();
+        turnEl.dataset.tnum = String(userTurnNum);
+        nextPromptEls.push(turnEl);
+      } else {
+        delete turnEl.dataset.prompt;
+        delete turnEl.dataset.tnum;
+      }
+
+      const blocks = buildTurnBlocks(t, turn, ti, isLast);
+      const tSig = blocks.map(b => b.key + '=' + b.sig).join('\u0001');
+      if (state.renderedTurnSigs[vi] !== tSig) {
+        state.renderedTurnSigs[vi] = tSig;
+        patchTurnBody(turnEl.firstElementChild, blocks);
+        contentChanged = true;
+      }
+    });
+    state.renderedTurnSigs.length = visibleTurns.length;
+    state.promptTurnEls = nextPromptEls;
+
+    if (shouldFollow) {
+      elTimeline.scrollTop = elTimeline.scrollHeight;
+      state.userScrolledUp = false;
+      state.hasNewBelow = false;
+    } else if (savedScroll) {
+      elTimeline.scrollTop = savedScroll.top;
+      if (elTimeline.scrollHeight > savedScroll.scrollHeight + 12) {
+        state.hasNewBelow = true;
+      }
+      if (isTimelineAtBottom()) {
+        state.userScrolledUp = false;
+        state.hasNewBelow = false;
+      }
+    } else if (sameTask && contentChanged) {
+      state.hasNewBelow = true;
+    }
+    updateJumpBottomUI();
+    updateStickyPrompt();
+  }
+
+  function formatElapsedSince(iso) {
+    if (!iso) return '';
+    const t0 = new Date(iso).getTime();
+    if (isNaN(t0)) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+    if (sec < 60) return sec + 's';
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m + 'm' + (s < 10 ? '0' : '') + s + 's';
+  }
+
+  function tickLiveElapsed() {
+    document.querySelectorAll('.work-elapsed[data-since]').forEach(el => {
+      const txt = formatElapsedSince(el.dataset.since);
+      if (txt && el.textContent !== txt) el.textContent = txt;
+    });
+  }
+  setInterval(tickLiveElapsed, 1000);
+
+  // Relative ages ("just now", "5m ago") are baked into block HTML that only re-renders when
+  // the block's content changes, so refresh them in place or they go stale.
+  function tickRelTimes() {
+    document.querySelectorAll('[data-cron-next]').forEach(el => {
+      el.textContent = cronNext(el.dataset.cronNext);
+    });
+    document.querySelectorAll('[data-rel-ts]').forEach(el => {
+      const txt = relTime(el.dataset.relTs);
+      if (el.textContent !== txt) el.textContent = txt;
+    });
+  }
+  setInterval(tickRelTimes, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickRelTimes(); });
+

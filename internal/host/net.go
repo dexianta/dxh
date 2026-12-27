@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,10 +74,6 @@ type network struct {
 	peerServer      *peer.Server
 	relayPeerServer *peer.Server
 
-	viewMu   sync.Mutex
-	views    map[string]*peer.StreamClient
-	nextView int
-
 	reloadMu sync.Mutex
 	reload   *pendingReload // the latest reload a peer asked for, for every window
 }
@@ -98,7 +93,6 @@ func newNetwork(mgr *manager.Manager, ownsLock bool, update UpdateFunc, restartS
 		restartServer: restartServer,
 		workReason:    workReason,
 		onWindow:      onWindow,
-		views:         map[string]*peer.StreamClient{},
 	}
 }
 
@@ -166,13 +160,6 @@ func (n *network) close() {
 		if s != nil {
 			_ = s.Close()
 		}
-	}
-	n.viewMu.Lock()
-	views := n.views
-	n.views = map[string]*peer.StreamClient{}
-	n.viewMu.Unlock()
-	for _, sc := range views {
-		_ = sc.Close()
 	}
 }
 
@@ -978,67 +965,6 @@ func (n *network) PeerUpdate(peerName string, req peer.UpdatePeerRequest) (peer.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	return n.peerClient().Update(ctx, p, req)
-}
-
-// viewOpen opens a peer view; the window's connection records that it owns it.
-func (n *network) viewOpen(target backend.PeerRef, taskID string) (string, error) {
-	p, err := n.resolveRef(target)
-	if err != nil {
-		return "", err
-	}
-	if p.URL == "" {
-		return "", fmt.Errorf("peer %q has no outbound URL", target.Name)
-	}
-	sc, err := n.peerClient().DialStream(context.Background(), p, taskID)
-	if err != nil {
-		return "", err
-	}
-	n.viewMu.Lock()
-	n.nextView++
-	id := "v" + strconv.Itoa(n.nextView)
-	n.views[id] = sc
-	n.viewMu.Unlock()
-	return id, nil
-}
-
-func (n *network) view(id string) *peer.StreamClient {
-	n.viewMu.Lock()
-	defer n.viewMu.Unlock()
-	return n.views[id]
-}
-
-func (n *network) viewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
-	sc := n.view(viewID)
-	if sc == nil {
-		return peer.StreamEnvelope{}, true, nil
-	}
-	select {
-	case frame, ok := <-sc.Frames():
-		if !ok {
-			return peer.StreamEnvelope{}, true, sc.Err()
-		}
-		return frame, false, nil
-	case <-ctx.Done():
-		return peer.StreamEnvelope{}, false, ctx.Err()
-	}
-}
-
-func (n *network) viewSend(viewID string, act peer.StreamAction) error {
-	sc := n.view(viewID)
-	if sc == nil {
-		return errors.New("peer view is closed")
-	}
-	return sc.Send(act)
-}
-
-func (n *network) viewClose(viewID string) {
-	n.viewMu.Lock()
-	sc := n.views[viewID]
-	delete(n.views, viewID)
-	n.viewMu.Unlock()
-	if sc != nil {
-		_ = sc.Close()
-	}
 }
 
 // handleInboundUpdate runs when a peer asks this host to update dxh. After a real update it

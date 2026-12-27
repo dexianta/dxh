@@ -42,40 +42,18 @@ func TestConnUpdatesAreNeverDropped(t *testing.T) {
 	}
 }
 
-// TestConnCloseReleasesItsState: a closed window stops getting updates, and gives up its open
-// session and its peer views; another window's are untouched.
+// TestConnCloseReleasesItsState: a closed window stops getting updates and gives up its open
+// session; another window's state is untouched.
 func TestConnCloseReleasesItsState(t *testing.T) {
 	mgr := newTestManager(t)
 	l := Wrap(mgr, WrapOptions{})
 	a, b := l.Connect(), l.Connect()
 	defer b.Close()
 
-	// A peer view A opened (a placeholder stream: only ownership is under test).
-	l.network.viewMu.Lock()
-	l.network.views["v-a"] = nil
-	l.network.viewMu.Unlock()
-	a.mu.Lock()
-	a.views["v-a"] = true
-	a.mu.Unlock()
-
-	if err := b.PeerViewSend("v-a", peer.StreamAction{}); err == nil {
-		t.Fatal("window B must not drive window A's peer view")
-	}
-	if _, closed, _ := b.PeerViewNext(context.Background(), "v-a"); !closed {
-		t.Fatal("window B must see A's peer view as closed")
-	}
-	b.PeerViewClose("v-a")
-	if !hasView(l, "v-a") {
-		t.Fatal("window B closed A's peer view")
-	}
-
 	_ = a.Updates()
 	a.SetOpenTask("task-a")
 	b.SetOpenTask("task-b")
 	a.Close()
-	if hasView(l, "v-a") {
-		t.Fatal("closing window A should close its peer view")
-	}
 	mgr.Notify("x", "event")
 	select {
 	case u := <-a.Updates():
@@ -116,13 +94,6 @@ func TestPeerReloadReachesEveryWindowOnce(t *testing.T) {
 	if _, ok := late.TakeReloadRequest(); ok {
 		t.Fatal("a window opened after the update must not reload for it")
 	}
-}
-
-func hasView(l *Local, id string) bool {
-	l.network.viewMu.Lock()
-	defer l.network.viewMu.Unlock()
-	_, ok := l.network.views[id]
-	return ok
 }
 
 // TestRemoteWindowLeavesTheJournalAlone: a window attached over the socket restarts on its own,

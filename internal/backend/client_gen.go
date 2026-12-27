@@ -85,8 +85,6 @@ var paramNames = map[string][]string{
 	"SetSubagentGCHours":             {"hours"},
 	"SetProviderPermissions":         {"p"},
 	"SetRemoteConfig":                {"serverURL", "hostToken"},
-	"PromoteToHQ":                    {"taskID"},
-	"CreateHQ":                       {"cwd", "name"},
 	"UpsertHQTopic":                  {"patch"},
 	"DeleteHQTopic":                  {"projectRoot", "slug"},
 	"LinkTaskToHQTopic":              {"projectRoot", "slug", "taskID"},
@@ -127,11 +125,6 @@ var paramNames = map[string][]string{
 	"TakeSubagentGCNotice":           {},
 	"TakeReloadRequest":              {},
 	"TimelineSince":                  {"taskID", "base"},
-	"PeerViewOpen":                   {"peerName", "taskID"},
-	"PeerViewOpenRef":                {"target", "taskID"},
-	"PeerViewNext":                   {"viewID"},
-	"PeerViewSend":                   {"viewID", "act"},
-	"PeerViewClose":                  {"viewID"},
 	"DiscoverProvider":               {"h", "opts"},
 	"PeekSession":                    {"session"},
 	"FetchModels":                    {"h"},
@@ -665,17 +658,6 @@ func (c *Client) SetRemoteConfig(serverURL string, hostToken string) error {
 	return err
 }
 
-func (c *Client) PromoteToHQ(taskID string) error {
-	err := c.call(context.Background(), "PromoteToHQ", []any{taskID})
-	return err
-}
-
-func (c *Client) CreateHQ(cwd string, name string) (string, error) {
-	var r0 string
-	err := c.call(context.Background(), "CreateHQ", []any{cwd, name}, &r0)
-	return r0, err
-}
-
 func (c *Client) UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error) {
 	var r0 core.HQTopic
 	err := c.call(context.Background(), "UpsertHQTopic", []any{patch}, &r0)
@@ -927,36 +909,6 @@ func (c *Client) TimelineSince(taskID string, base uint64) (manager.TaskSnapshot
 		c.report("TimelineSince", err)
 	}
 	return r0, r1, r2
-}
-
-func (c *Client) PeerViewOpen(peerName string, taskID string) (string, error) {
-	var r0 string
-	err := c.call(context.Background(), "PeerViewOpen", []any{peerName, taskID}, &r0)
-	return r0, err
-}
-
-func (c *Client) PeerViewOpenRef(target PeerRef, taskID string) (string, error) {
-	var r0 string
-	err := c.call(context.Background(), "PeerViewOpenRef", []any{target, taskID}, &r0)
-	return r0, err
-}
-
-func (c *Client) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
-	var r0 peer.StreamEnvelope
-	var r1 bool
-	err := c.call(ctx, "PeerViewNext", []any{viewID}, &r0, &r1)
-	return r0, r1, err
-}
-
-func (c *Client) PeerViewSend(viewID string, act peer.StreamAction) error {
-	err := c.call(context.Background(), "PeerViewSend", []any{viewID, act})
-	return err
-}
-
-func (c *Client) PeerViewClose(viewID string) {
-	if err := c.call(context.Background(), "PeerViewClose", []any{viewID}); err != nil {
-		c.report("PeerViewClose", err)
-	}
 }
 
 func (c *Client) DiscoverProvider(ctx context.Context, h core.Harness, opts discover.Options) ([]discover.Session, error) {

@@ -117,12 +117,6 @@ type Commands interface {
 	SetProviderPermissions(p core.ProviderPermissions) (int, error)
 	SetRemoteConfig(serverURL, hostToken string) error
 
-	// Legacy HQ controls.
-	// Deprecated: removed in Stage 2/3.
-	PromoteToHQ(taskID string) error
-	// Deprecated: removed in Stage 2/3.
-	CreateHQ(cwd, name string) (string, error)
-
 	// Project topics and thread history.
 	UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error)
 	DeleteHQTopic(projectRoot, slug string) error
@@ -195,15 +189,6 @@ type PerWindow interface {
 	// window last got from it, which the window names by that patch's Token (0: none). The
 	// socket client reads sessions through it (timeline.go).
 	TimelineSince(taskID string, base uint64) (snap manager.TaskSnapshot, patch TimelinePatch, ok bool)
-
-	// A peer view watches one of a peer's sessions live. It belongs to the window that opened
-	// it and closes with it. PeerViewNext blocks until the next frame; closed reports the stream
-	// ended.
-	PeerViewOpen(peerName, taskID string) (viewID string, err error)
-	PeerViewOpenRef(target PeerRef, taskID string) (viewID string, err error)
-	PeerViewNext(ctx context.Context, viewID string) (frame peer.StreamEnvelope, closed bool, err error)
-	PeerViewSend(viewID string, act peer.StreamAction) error
-	PeerViewClose(viewID string)
 }
 
 // Services provide discovery, workspace inspection, and recovery operations on the session owner.

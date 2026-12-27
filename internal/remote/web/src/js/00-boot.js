@@ -1,0 +1,55 @@
+// The static site declares its project path. Relay pages can also live at /r/<id>.
+const appBase = document.documentElement.dataset.appBase || '/';
+const hosted = appBase !== '/';
+const storagePrefix = hosted ? appBase : '';
+const PWA_VERSION = 'v107';
+const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
+let gatewayCallback = null;
+if (gatewayMode) {
+  document.documentElement.dataset.gateway = 'portal';
+  const params = new URLSearchParams(location.search);
+  if (params.has('magic') || params.has('auth_error')) {
+    history.replaceState({}, '', '/');
+    gatewayCallback = params;
+  }
+} else {
+  gatewayCallback = takeGatewayFragment();
+}
+// Scrub OAuth codes before any other boot logic or service-worker registration.
+function takeGatewayFragment() {
+  // A personal relay link owns its entire fragment, including any "=" or "&".
+  if (location.pathname.startsWith('/r/')) return;
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  if (['gateway','gw_gateway','gw_code','gw_error'].some(k => fragment.has(k))) {
+    history.replaceState(null, '', appBase);
+    return fragment;
+  }
+}
+// Set the page and browser chrome before the first paint, even on offline launches.
+const mobileTheme = (() => {
+  const key = storagePrefix + 'dxh_mobile_theme_v1';
+  const names = new Map([
+    ['system', 'Follow device'], ['midnight', 'Midnight'], ['daylight', 'Daylight'],
+    ['ember', 'Ember'], ['paper', 'Paper'], ['emerald', 'Emerald'], ['plum', 'Plum'],
+  ]);
+  const light = matchMedia('(prefers-color-scheme: light)');
+  const root = document.documentElement;
+  const chromeColor = document.querySelector('meta[name="theme-color"]');
+  let choice = 'system';
+  function apply(value) {
+    choice = names.has(value) ? value : 'system';
+    root.dataset.theme = choice === 'system' ? (light.matches ? 'daylight' : 'midnight') : choice;
+    chromeColor.content = getComputedStyle(root).getPropertyValue('--surface').trim();
+  }
+  let saved;
+  try { saved = localStorage.getItem(key); } catch (_) {}
+  apply(saved);
+  light.addEventListener('change', () => { if (choice === 'system') apply(choice); });
+  return {
+    names, get choice() { return choice; },
+    select(value) {
+      apply(value);
+      try { localStorage.setItem(key, choice); } catch (_) {}
+    },
+  };
+})();

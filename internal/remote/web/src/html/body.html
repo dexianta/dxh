@@ -1,0 +1,715 @@
+<template id="gatewayTemplate">
+  <main id="gwPortal">
+    <section class="gw-card" aria-labelledby="gwTitle">
+      <img class="gw-mark" src="/icons/icon.svg?v=5" width="54" height="54" alt="">
+      <div id="gwStatus" hidden></div>
+      <h1 id="gwTitle">Opening DXH…</h1>
+      <p id="gwDescription"></p>
+      <div id="gwBanner" class="gw-banner" role="status" hidden></div>
+      <button class="icon-btn" id="gwDismiss" type="button" aria-label="Close sign-in" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+      </button>
+      <form id="gwServerForm" hidden>
+        <label for="gwURL">Gateway URL</label>
+        <input id="gwURL" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false" placeholder="dxh.company.com" required>
+        <button class="gw-btn primary" type="submit">Continue</button>
+      </form>
+      <div id="gwSignin" hidden>
+        <button type="button" id="gwChangeServer" class="gw-link" hidden>Change server</button>
+        <a class="gw-btn" id="gwGoogle" href="/api/gateway/auth/google/start">
+          <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.76h3.56c2.08-1.92 3.28-4.74 3.28-8.09Z"/>
+            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.56-2.76A6.6 6.6 0 0 1 5.83 14.1H2.15v2.84A11 11 0 0 0 12 23Z"/>
+            <path fill="#FBBC05" d="M5.83 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.15a11 11 0 0 0 0 9.88Z"/>
+            <path fill="#EA4335" d="M12 5.38c1.62 0 3.07.56 4.21 1.64l3.15-3.15A10.57 10.57 0 0 0 12 1a11 11 0 0 0-9.85 6.06L5.83 9.9A6.56 6.56 0 0 1 12 5.38Z"/>
+          </svg>
+          Continue with Google
+        </a>
+        <div class="gw-divider" id="gwDivider">or</div>
+        <form id="gwEmailForm">
+          <label for="gwEmail">Email address</label>
+          <input id="gwEmail" type="email" placeholder="you@company.com" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+          <button type="submit" class="gw-btn primary">Send sign-in code
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg>
+          </button>
+        </form>
+        <form id="gwCodeForm" hidden>
+          <label for="gwCode">6-digit code</label>
+          <input id="gwCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+          <button type="submit" class="gw-btn primary">Verify &amp; sign in</button>
+          <div class="gw-actions">
+            <button type="button" class="gw-link" id="gwChange">Change email</button>
+            <button type="button" class="gw-link" id="gwResend">Resend code</button>
+          </div>
+        </form>
+      </div>
+      <div id="gwWaiting" hidden>
+        <p id="gwDestination" hidden></p>
+        <div class="gw-user"><span id="gwAvatar" aria-hidden="true"></span><span><strong id="gwName"></strong><span id="gwEmailLabel"></span></span></div>
+        <button id="gwSwitch" class="gw-btn" hidden>Switch host</button>
+        <button id="gwCheck" class="gw-btn primary">Check again</button>
+        <button id="gwLogout" class="gw-link">Sign out</button>
+      </div>
+      <button id="gwRetry" class="gw-btn" hidden>Try again</button>
+    </section>
+  </main>
+  <dialog id="gwHosts" aria-labelledby="gwHostsTitle">
+    <h2 id="gwHostsTitle">Switch host</h2>
+    <div id="gwOptions"></div>
+    <button class="gw-link" id="gwCancel">Cancel</button>
+  </dialog>
+  <div id="gwAccount">
+    <span id="gwMenuEmail"></span>
+    <button id="gwMenuLogout" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></svg>
+      Sign out
+    </button>
+  </div>
+</template>
+<div class="app">
+  <header class="topbar">
+    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h13M3 18h18"/></svg>
+      <span class="badge-dot" id="attnBadge" style="display:none">0</span>
+    </button>
+    <div class="title-wrap" id="headerTitle">
+      <div class="title-row">
+        <span class="sess-folder" id="sessFolder" style="display:none"><svg class="px-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 3h6l1 2h7v9H1V3z"/></svg><span id="sessFolderName"></span></span>
+        <span class="session-title" id="sessTitle">Connecting…</span>
+      </div>
+      <div class="sub-row">
+        <span class="sess-state" id="sessState" style="display:none"></span>
+        <span class="sub-harness" id="sessHarness" style="display:none"></span>
+        <span class="sub-meta" id="sessSub">DXH remote control</span>
+      </div>
+    </div>
+    <button class="host-bar" id="hostBar" type="button" aria-label="Switch host" aria-controls="connectSheet">
+      <span class="host-dot" id="hostBarDot" aria-hidden="true"></span>
+      <span class="host-bar-name" id="hostBarName">No host</span>
+      <span class="host-bar-state">
+        <span id="hostBarState">Not paired</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 3 3 3-3"/></svg>
+      </span>
+    </button>
+    <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+    </button>
+  </header>
+
+  <div class="conn-banner" id="connBanner" style="display:none"></div>
+
+  <div class="chat-layout">
+  <main class="main-area">
+    <div class="timeline-wrap">
+      <div class="chat-find-bar" id="chatFindBar" hidden>
+        <input id="chatFindInput" type="search" placeholder="Find in conversation…" aria-label="Find in conversation">
+        <span class="chat-find-count" id="chatFindCount"></span>
+        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Previous match" aria-label="Previous match">↑</button>
+        <button class="chat-find-btn" id="btnFindNext" type="button" title="Next match" aria-label="Next match">↓</button>
+        <button class="chat-find-btn" id="btnFindTurns" type="button" title="Jump to turn" aria-label="Jump to turn">≡</button>
+        <button class="chat-find-btn" id="btnFindClose" type="button" title="Close search" aria-label="Close search">✕</button>
+      </div>
+      <div class="turn-jump-pop" id="turnJumpPop" hidden></div>
+      <div class="sticky-q" id="stickyQ" style="display:none">
+        <button class="sticky-q-main" id="stickyQMain" type="button" title="Tap to expand/collapse question">
+          <span class="sticky-q-tag" id="stickyQTag">YOU</span>
+          <span class="sticky-q-text" id="stickyQText"></span>
+        </button>
+        <button class="sticky-q-btn" id="btnStickyTurns" type="button" title="Jump to any turn" aria-label="Jump to any turn">≡</button>
+        <button class="sticky-q-btn" id="btnStickyJump" type="button" title="Jump to prompt" aria-label="Jump to prompt">↑</button>
+        <button class="sticky-q-btn" id="btnStickyHide" type="button" title="Hide sticky question" aria-label="Hide sticky question">✕</button>
+      </div>
+      <div class="chat-float-corner" id="chatFloatCorner">
+        <div id="hqStrip" hidden>
+          <button id="hqBack" type="button" hidden>← Main</button>
+          <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
+            <span id="hqCount"></span><span id="hqWaiting" hidden></span><span aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <button class="attn-pill" id="attnPill" type="button" hidden></button>
+      </div>
+      <div class="timeline" id="timeline">
+        <div class="load-earlier-bar" id="loadEarlierBar" hidden>
+          <button type="button" class="load-earlier-btn" id="btnLoadEarlier"></button>
+        </div>
+        <div class="timeline-inner" id="timelineInner">
+          <div class="empty-state">
+            <img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2>
+            <p>Connecting to your local dxh instance…</p>
+          </div>
+        </div>
+        <div class="working-bar" id="workingBar" style="display:none">
+          <span id="workIcon" aria-hidden="true"></span>
+          <span class="shimmer-text" id="workVerb"></span>
+          <span class="work-elapsed" id="workElapsed"></span>
+          <span class="work-detail" id="workDetail"></span>
+        </div>
+        <div class="timeline-inner outbox" id="outbox" aria-live="polite"></div>
+      </div>
+      <button class="jump-bottom-btn" id="jumpBottomBtn" type="button">
+        <span class="jump-dot" id="jumpDot" aria-hidden="true"></span>
+        <span id="jumpBottomLabel">↓ Jump to bottom</span>
+      </button>
+    </div>
+
+    <div class="steps-strip" id="stepsStrip" style="display:none"></div>
+    <div class="dock-strip" id="queueStrip" style="display:none"></div>
+    <div class="input-card" id="inputCard" style="display:none"></div>
+
+    <div class="composer-wrap">
+      <div class="slash-menu" id="filePicker" aria-label="Project files" hidden></div>
+      <div class="slash-menu" id="slashMenu" style="display:none"></div>
+      <div class="composer" id="composerBox">
+        <div class="cmd-hint-row" id="cmdHintRow" style="display:none">
+          <span class="cmd-hint-pill" id="cmdHintPill"></span>
+          <span id="cmdHintDesc"></span>
+        </div>
+        <div class="attach-strip" id="attachStrip" style="display:none"></div>
+        <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
+        <input id="imgFileInput" type="file" multiple style="display:none">
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Attach files" aria-label="Attach files">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+            </button>
+            <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
+            <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>
+              <svg width="18" height="12" viewBox="0 0 20 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 6 4-3h10.5A1.5 1.5 0 0 1 18 4.5v3A1.5 1.5 0 0 1 16.5 9H6L2 6ZM14 3v6"/></svg>
+              <span class="action-label">Note</span>
+            </button>
+            <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?</button>
+          </div>
+          <div class="composer-right">
+            <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
+            <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg>
+            </button>
+            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (⌘/Ctrl + Enter)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+          </div>
+        </div>
+        <div class="composer-bar voice-bar">
+          <button type="button" id="btnVoiceCancel" aria-label="Cancel dictation" title="Cancel dictation">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+          </button>
+          <div class="voice-progress">
+            <div class="voice-status" id="voiceStatus">
+              <span id="voiceSpinner" aria-hidden="true" hidden></span>
+              <span id="voiceLabel" role="status"></span>
+              <span id="voiceTime"></span>
+              <span id="voiceHost"></span>
+            </div>
+            <canvas id="voiceWave" class="voice-wave" aria-hidden="true" hidden></canvas>
+          </div>
+          <button type="button" id="btnVoiceFinish" aria-label="Stop recording and transcribe" title="Stop recording"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span>Stop</span></button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <aside id="hqRail" aria-label="Topics, agents, notes and cron" hidden>
+    <div id="hqPanel">
+      <div class="hq-head">
+        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes and cron">
+          <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents"><span aria-hidden="true">◈</span> Topics &amp; Agents</button>
+          <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
+          <button id="hqCronTab" type="button" role="tab" aria-controls="hq-cron" aria-selected="false" tabindex="-1">Cron</button>
+        </div>
+        <button type="button" id="hqClose">Done</button>
+      </div>
+      <div id="hqMain" hidden></div>
+      <div id="hq-work" role="tabpanel" aria-labelledby="hqTab" tabindex="0">
+        <div class="hq-meta" id="hqMeta" hidden></div>
+        <div id="hqList"></div>
+        <h2 id="hqHistoryHeading" hidden>Topics &amp; history</h2>
+        <input id="hqQuery" type="search" placeholder="Search topics and history" aria-label="Search topics and history" hidden>
+        <div id="hqResults" hidden></div>
+        <div class="hq-actions">
+          <button id="hqHistory" type="button">History</button>
+          <button id="hqClear" type="button">Clear view</button>
+          <button id="hqRestore" type="button" hidden>Restore</button>
+          <button id="hqFresh" type="button" hidden>Fresh thread</button>
+        </div>
+      </div>
+      <div id="hq-notes" role="tabpanel" aria-labelledby="hqNotesTab" tabindex="0" hidden></div>
+      <div id="hq-cron" role="tabpanel" aria-labelledby="hqCronTab" tabindex="0" hidden>
+        <div class="cron-toolbar">
+          <h2 class="hq-kicker" id="cronProject"></h2>
+          <button class="opt-btn" id="cronAdd" type="button">+ Add job</button>
+        </div>
+        <div id="cronNotice" role="status" hidden></div>
+        <div id="cronList"></div>
+      </div>
+    </div>
+  </aside>
+  </div>
+</div>
+<dialog id="hqDialog" aria-label="Topics, agents, notes and cron"></dialog>
+
+<dialog id="cronDialog" aria-labelledby="cronHeading">
+  <form id="cronForm" autocomplete="off">
+    <h2 id="cronHeading">Add cron job</h2>
+    <div class="field">
+      <label for="cronName">Name</label>
+      <input id="cronName" name="name" placeholder="Morning review" autofocus>
+    </div>
+    <div class="field">
+      <label for="cronSchedule">Schedule</label>
+      <input id="cronSchedule" name="schedule" placeholder="0 9 * * 1-5" required aria-describedby="cronHint cronDraftHint" spellcheck="false">
+      <div class="cron-presets">
+        <button type="button" data-schedule="@every 30m">Every 30m</button>
+        <button type="button" data-schedule="0 9 * * *">Daily 9:00</button>
+        <button type="button" data-schedule="0 9 * * 1-5">Weekdays 9:00</button>
+      </div>
+      <small id="cronHint">Use cron or a one-time date (YYYY-MM-DD HH:MM).</small>
+      <small id="cronDraftHint" hidden></small>
+    </div>
+    <div class="field">
+      <label for="cronTimezone">Timezone</label>
+      <input id="cronTimezone" name="timezone" placeholder="Host local (e.g. Europe/Madrid)" aria-describedby="cronTimezoneHint" spellcheck="false" autocapitalize="off">
+      <small id="cronTimezoneHint">Blank uses host local time · IANA name like Europe/Madrid</small>
+    </div>
+    <div class="field">
+      <label for="cronPrompt">Prompt</label>
+      <textarea id="cronPrompt" name="prompt" rows="3" placeholder="What should the agent do?" required></textarea>
+    </div>
+    <div class="cron-settings">
+      <div class="field"><label for="cronHarness">Harness</label>
+        <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
+      </div>
+      <div class="field"><label for="cronMode">Session mode</label>
+        <select id="cronMode" name="session_mode"><option>reuse</option><option>fresh</option></select>
+      </div>
+      <div class="field"><label for="cronOverlap">Overlap</label>
+        <select id="cronOverlap" name="overlap_policy"><option>skip</option><option>queue</option></select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="cronCwd">Working directory</label>
+      <input id="cronCwd" name="cwd" required spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="cronTopic">Topic slug (optional)</label>
+      <input id="cronTopic" name="topic_slug" placeholder="release" spellcheck="false">
+    </div>
+    <div id="cronError" role="alert" hidden></div>
+    <div class="opt-grid">
+      <button type="button" class="opt-btn" id="cronCancel">Cancel</button>
+      <button type="submit" class="opt-btn primary" id="cronSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="backdrop" id="backdrop"></div>
+
+<aside class="drawer" id="drawer">
+  <div id="drawerCatalog">
+    <div class="drawer-head">
+      <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
+      <button class="drawer-brand-col" type="button" id="drawerHostCard" aria-controls="connectSheet" title="Switch host or check status">
+        <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
+        <span class="drawer-current">
+          <span class="host-dot" id="drawerHostDot" aria-hidden="true"></span>
+          <span id="hostLabel">No host</span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+        </span>
+      </button>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
+        </button>
+        <button class="icon-btn" id="btnNewDrawer" aria-controls="newSheet" title="New session" aria-label="New session">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+        </button>
+        <button class="icon-btn" id="btnCloseDrawer" title="Close" aria-label="Close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+        </button>
+      </div>
+    </div>
+    <h2 id="catalogScope" hidden></h2>
+    <div id="workspaceNotice" role="status" hidden></div>
+    <div id="machineFilters" role="group" aria-label="Choose a host" hidden></div>
+    <div class="drawer-tools">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+      <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search folders or sessions">
+    </div>
+    <div class="drawer-list" id="sessList"></div>
+    <div class="drawer-foot">
+      <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
+      <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
+      <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
+      <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
+      <button class="drawer-foot-btn" id="btnSwitchHost" aria-controls="connectSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg><span id="switchHostLabel">Hosts</span></button>
+      <button class="drawer-foot-btn" id="btnDrawerTheme" type="button" aria-controls="themeSheet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10c0 3-2 4-5 4h-1a2 2 0 0 0-1.6 3.2A1.8 1.8 0 0 1 13 22Z"/><path stroke-width="3" d="M7 10h.01M12 7h.01M17 10h.01"/></svg> Theme</button>
+      <button class="drawer-foot-btn accent" id="btnInstallApp" type="button" aria-controls="installSheet" style="display:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 18h4M18 2v6m-3-3h6"/></svg><span id="installLabel">Install</span></button>
+    </div>
+  </div>
+  <div id="drawerPage" hidden>
+    <button class="icon-btn" id="btnDrawerBack" type="button" aria-label="Back to sessions" title="Back to sessions">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+    </button>
+  </div>
+</aside>
+
+<dialog id="headerActions" aria-label="Session actions">
+  <button id="btnFindTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    Find &amp; jump turns
+  </button>
+  <button id="btnBrowseFiles" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
+    Browse files
+  </button>
+  <button id="btnDiffTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
+    Git diff
+  </button>
+  <button id="btnNotesTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
+    Notes &amp; Parked <span class="action-count" id="notesBadge" hidden></span>
+  </button>
+  <button id="btnNewTop" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+    New session
+  </button>
+  <button id="btnControls" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
+    Session controls
+  </button>
+  <button id="btnReloadApp" type="button">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+    Reload app <span class="action-meta" id="pwaVersionMenu"></span>
+  </button>
+</dialog>
+
+<dialog id="sessionItemActions" aria-labelledby="sessMenuTitle">
+  <div class="sess-menu-head">
+    <div class="sess-menu-title" id="sessMenuTitle"></div>
+    <div class="sess-menu-sub" id="sessMenuSub"></div>
+  </div>
+  <div class="sess-menu-list">
+    <button id="btnSessMenuSeen" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Mark seen</span>
+    </button>
+    <button id="btnSessMenuUnread" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10.5V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9.5"/><path d="m2 7 10 6 4.5-2.7"/><circle cx="19" cy="6" r="2.5" fill="currentColor" stroke="none"/></svg>
+      <span>Mark unread</span>
+    </button>
+    <button id="btnSessMenuOpen" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      <span id="lblSessMenuOpen">Open session</span>
+    </button>
+    <button class="danger" id="btnSessMenuKill" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+      <span>Kill &amp; archive</span>
+    </button>
+  </div>
+  <div class="sess-menu-note" id="sessMenuNote" hidden></div>
+</dialog>
+
+<section class="sheet" id="controlsSheet" aria-labelledby="controlsTitle">
+  <div class="ctl-head">
+    <h3 id="controlsTitle">Session controls</h3>
+    <div>
+      <button id="btnControlsTheme" type="button" aria-haspopup="dialog" aria-controls="themeSheet">Theme</button>
+      <button id="btnCloseControls" type="button">Done</button>
+    </div>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlHarness">Fork to</label>
+    <select id="ctrlHarness">
+      <option value="agy">agy</option>
+      <option value="codex">codex</option>
+      <option value="claude">claude</option>
+    </select>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlPermissions">Permissions</label>
+    <select id="ctrlPermissions">
+      <option value="auto">Auto (guarded)</option>
+      <option value="ask">Ask every tool</option>
+    </select>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlModel">Model</label>
+    <select id="ctrlModel"></select>
+  </div>
+  <div class="ctl-row" id="ctrlEffortRow" hidden>
+    <label for="ctrlEffort" id="ctrlEffortLabel">Effort</label>
+    <select id="ctrlEffort"></select>
+  </div>
+  <div class="ctl-row">
+    <label for="ctrlRename">Session name</label>
+    <div class="ctl-edit">
+      <input id="ctrlRename" placeholder="Session name">
+      <button id="btnSaveRename" type="button">Save</button>
+    </div>
+  </div>
+  <label class="ctl-row">
+    <span>Sticky question header</span>
+    <input id="ctrlSticky" class="ctl-switch" type="checkbox" role="switch">
+  </label>
+  <div class="ctl-actions">
+    <button id="btnMarkUnread" type="button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10.5V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9.5"/><path d="m2 7 10 6 4.5-2.7"/><circle cx="19" cy="6" r="2.5" fill="currentColor" stroke="none"/></svg>
+      <span>Mark unread</span>
+    </button>
+    <button id="btnDismissQuestion" type="button" style="display:none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Dismiss question</span>
+    </button>
+    <button class="danger" id="btnKillSess" type="button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+      <span>Kill &amp; archive</span>
+    </button>
+  </div>
+</section>
+
+<section class="sheet" id="newSheet">
+  <h3>New Session</h3>
+  <div id="newMachineField" class="field" hidden><label for="newMachine">Host</label><select id="newMachine"></select></div>
+  <div class="field">
+    <label>Harness</label>
+    <div class="seg-row" id="newHarnessSeg">
+      <button class="seg-btn active" type="button" data-h="agy">agy</button>
+      <button class="seg-btn" type="button" data-h="codex">codex</button>
+      <button class="seg-btn" type="button" data-h="claude">claude</button>
+    </div>
+  </div>
+  <div class="field">
+    <label for="newFolderSelect">Project folder</label>
+    <select id="newFolderSelect"></select>
+    <input id="newFolderCustom" autocomplete="off" autocapitalize="off" spellcheck="false"
+           aria-label="Custom folder path" placeholder="Or enter a folder path">
+  </div>
+  <div class="new-folder-confirm" id="newFolderConfirm" role="alert">
+    <div class="new-folder-confirm-title">Folder doesn't exist</div>
+    <div class="new-folder-confirm-path" id="newFolderConfirmPath"></div>
+    <div class="new-folder-confirm-hint">Create this folder on host and start the session?</div>
+    <div class="new-folder-confirm-actions">
+      <button class="opt-btn" id="btnNewFolderEdit" type="button">Edit path</button>
+      <button class="opt-btn primary" id="btnNewFolderCreate" type="button">Create folder</button>
+    </div>
+  </div>
+  <div class="sheet-error" id="newSheetError" role="alert"></div>
+  <div class="field">
+    <label for="newName">Name (optional)</label>
+    <input id="newName" placeholder="Use the first prompt as the name">
+  </div>
+  <div class="field">
+    <label for="newPrompt">First prompt (optional)</label>
+    <textarea id="newPrompt" rows="3" placeholder="What should the agent work on?"></textarea>
+  </div>
+  <div class="new-actions">
+    <button class="opt-btn" id="btnCancelNew" type="button">Cancel</button>
+    <button class="opt-btn primary" id="btnCreateNew" type="button">Create</button>
+  </div>
+</section>
+
+<section class="sheet" id="connectSheet">
+  <div class="host-list-head">
+    <div><h3>Hosts</h3><div id="savedHostsSummary" role="status"></div></div>
+    <button class="icon-btn" id="btnCheckHosts" type="button" aria-label="Refresh host status" title="Refresh host status">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
+    </button>
+    <button class="icon-btn" id="btnCancelConnect" type="button" aria-label="Close hosts">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+    </button>
+  </div>
+  <div class="host-list" id="savedHostsList"></div>
+  <div id="gwGroups"></div>
+  <div class="sheet-divider" id="connectNewSection">
+    <div class="host-actions">
+      <button class="opt-btn primary" id="btnConnectScan" type="button">Scan QR code</button>
+      <button class="opt-btn" id="btnPasteLink" type="button" aria-controls="pairByLink">Paste link</button>
+    </div>
+    <button class="opt-btn" id="btnConnectGateway" type="button" aria-haspopup="dialog">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/></svg>
+      Sign in to gateway
+    </button>
+    <p class="link-hint">Computers you scan can open each other’s sessions. Scan only ones you trust, or turn it off on a computer’s card.</p>
+    <div class="field" id="pairByLink" hidden>
+      <input id="connectUrlInput" type="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+             aria-label="Remote control link" placeholder="Paste a dxh link">
+      <button class="opt-btn primary" id="btnDoConnect" type="button">Connect</button>
+    </div>
+  </div>
+  <details id="workspaceSettings" hidden>
+    <summary>Workspace settings</summary>
+    <button class="opt-btn" id="forgetWorkspace" type="button">Forget workspace on this phone</button>
+  </details>
+</section>
+
+<dialog id="attachmentPreview" aria-labelledby="attachmentPreviewTitle">
+  <form method="dialog" class="theme-head">
+    <h2 id="attachmentPreviewTitle">Image preview</h2>
+    <button>Done</button>
+  </form>
+  <img id="attachmentPreviewImage" alt="">
+</dialog>
+
+<dialog id="themeSheet" aria-labelledby="themeTitle">
+  <form method="dialog" class="theme-head"><h2 id="themeTitle">Theme</h2><button>Done</button></form>
+  <div id="themeOptions" role="radiogroup" aria-labelledby="themeTitle"></div>
+  <template id="themePreview">
+    <svg class="theme-preview" viewBox="0 0 128 64" aria-hidden="true">
+      <rect x="2" y="10" width="124" height="19" rx="6" fill="var(--user-bg)"/>
+      <rect x="10" y="17" width="34" height="5" rx="2.5" fill="var(--accent)"/>
+      <rect x="49" y="17" width="54" height="5" rx="2.5" fill="var(--text)" opacity=".72"/>
+      <circle cx="7" cy="40" r="3.5" fill="var(--codex)"/>
+      <rect x="16" y="38" width="80" height="4" rx="2" fill="var(--text)"/>
+      <rect x="16" y="48" width="31" height="4" rx="2" fill="var(--cmd)"/>
+      <rect x="51" y="48" width="21" height="4" rx="2" fill="var(--muted)"/>
+    </svg>
+  </template>
+</dialog>
+
+<dialog id="installSheet" aria-labelledby="installTitle" aria-describedby="installStatus">
+  <div class="install-head">
+    <img src="/icons/icon-192.png?v=5" alt="" width="58" height="58">
+    <div><h2 id="installTitle">Install DXH</h2><small>Remote sessions</small></div>
+    <button class="icon-btn" type="button" aria-label="Close" id="closeInstall">×</button>
+  </div>
+  <p id="installStatus" role="status"></p>
+  <button class="opt-btn primary" type="button" id="installNative" hidden>Install DXH</button>
+  <div id="installShortcut" hidden>
+    <h3>Download stuck?</h3>
+    <p>In Chrome, tap <strong>⋮</strong>, then <strong>Install and create shortcut</strong> or <strong>Add to Home screen</strong>. Choose <strong>Create shortcut</strong> to open DXH in Chrome without a download.</p>
+  </div>
+</dialog>
+
+<section class="sheet" id="qrSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>Scan dxh QR</h3>
+    <button class="icon-btn" id="btnCloseQR" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="qr-stage" id="qrStage">
+    <video id="qrVideo" playsinline autoplay muted></video>
+    <div class="qr-reticle" aria-hidden="true"></div>
+  </div>
+  <div class="qr-status" id="qrStatus">Starting camera…</div>
+  <input id="qrFileInput" type="file" accept="image/*" capture="environment" style="display:none">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
+    <button class="opt-btn" id="btnQRPhoto" type="button">🖼 Take / Pick Photo</button>
+    <div style="display:flex;gap:8px">
+      <button class="opt-btn" id="btnQRManual" type="button">Paste link</button>
+      <button class="opt-btn" id="btnQRCancel" type="button">Cancel</button>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="notesSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>Notes &amp; Parked</h3>
+    <button class="icon-btn" id="btnCloseNotes" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div id="notesContent">
+    <div class="seg-row" id="notesTabSeg">
+      <button class="seg-btn active" type="button" data-tab="note">✎ Notes <span id="notesTabCount"></span></button>
+      <button class="seg-btn" type="button" data-tab="park">❖ Parked <span id="parkedTabCount"></span></button>
+    </div>
+    <div class="field">
+      <label id="noteQuickLabel" for="noteQuickInput">Quick Note</label>
+      <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis"></span>
+        <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>
+      </div>
+    </div>
+    <div class="field" id="noteEditField" style="display:none">
+      <label for="noteEditInput">Edit note</label>
+      <textarea id="noteEditInput" rows="4"></textarea>
+      <div class="note-card-actions">
+        <button class="queue-btn" id="btnCancelNoteEdit" type="button">Cancel</button>
+        <button class="queue-btn primary" id="btnSaveNoteEdit" type="button">Save changes</button>
+      </div>
+    </div>
+    <div class="notes-list" id="notesList"></div>
+  </div>
+</section>
+
+<section class="sheet" id="usageSheet" aria-label="Usage & Limits">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>◔ Usage &amp; Limits</h3>
+    <div style="display:flex;gap:6px">
+      <button class="icon-btn" id="btnRefreshUsage" type="button" title="Refresh usage" aria-label="Refresh usage" style="min-width:34px;height:34px">↻</button>
+      <button class="icon-btn" id="btnCloseUsage" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+    </div>
+  </div>
+  <div class="usage-sub" id="usageSub">Remaining quota across harnesses</div>
+  <div class="usage-list" id="usageList"></div>
+</section>
+
+<section class="sheet" id="helpSheet">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3>? Commands &amp; Quick Keys</h3>
+    <button class="icon-btn" id="btnCloseHelp" type="button" title="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="field">
+    <label>Slash Commands (tap to run or insert)</label>
+    <div class="help-grid" id="helpCmdList"></div>
+  </div>
+  <div class="field">
+    <label>Mobile Tips &amp; Shortcuts</label>
+    <div class="help-tips">
+      <div><strong>/</strong> button — open slash command palette above input</div>
+      <div><strong>✎ Note</strong> — stash input text as a folder note without sending</div>
+      <div><strong>Microphone</strong> — record up to a minute. Tap <strong>Stop</strong> to send audio to the displayed host and add the text to your draft.</div>
+      <div><strong>Sticky question</strong> — tap text to expand, <strong>↑</strong> jump, <strong>✕</strong> hide</div>
+      <div><strong>Attach files</strong> — choose + or drop up to four files into chat. Documents upload when you send.</div>
+      <div><strong>Download</strong> — open a file link or choose Browse files in the session menu.</div>
+      <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
+      <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="serverRestartSheet" aria-label="Restart server">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h3 id="serverRestartTitle">↻ Restart server?</h3>
+    <button class="icon-btn" id="btnCloseServerRestart" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+  </div>
+  <div class="usage-sub" id="serverRestartSub">Restarting now pauses ongoing work and resumes it automatically once the server is back.</div>
+  <div id="serverRestartOngoing" style="font-size:12.5px;color:var(--muted);line-height:1.45;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
+  <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+    <button class="opt-btn primary" id="btnServerRestartNow" type="button">Restart server now</button>
+    <button class="opt-btn" id="btnServerRestartIdle" type="button">Wait until idle</button>
+    <button class="opt-btn" id="btnServerRestartCancel" type="button">Cancel</button>
+  </div>
+</section>
+
+<section class="sheet file-sheet" id="fileSheet" aria-label="File viewer">
+  <div class="file-sheet-head">
+    <button class="file-act-btn" id="btnFileTree" type="button" aria-controls="fileTree" aria-label="Toggle Files" title="Files" hidden>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
+    </button>
+    <button class="icon-btn" id="btnFileBack" type="button" title="Back" aria-label="Back" style="display:none;min-width:34px;height:34px">←</button>
+    <div class="file-sheet-titles">
+      <div class="file-sheet-name"><span id="fileSheetName">File</span><span class="file-sheet-range" id="fileSheetRange" style="display:none"></span></div>
+      <div class="file-sheet-path" id="fileSheetPath"></div>
+    </div>
+    <div class="file-sheet-actions">
+      <button class="file-act-btn" id="btnFileScripts" type="button" aria-pressed="false" hidden>Run scripts</button>
+      <button class="file-act-btn" id="btnFileViewport" type="button" style="display:none" title="Switch between phone width and scaled desktop width">1280px</button>
+      <button class="file-act-btn" id="btnFileMdMode" type="button" style="display:none">Preview</button>
+      <button class="file-act-btn" id="btnFileWrap" type="button" title="Toggle line wrap">Wrap</button>
+      <button class="file-act-btn" id="btnDownload" type="button" hidden>Download</button>
+      <button class="file-act-btn" id="btnFileCopy" type="button" title="Copy path">Copy</button>
+      <button class="file-act-btn" id="btnFileFull" type="button" aria-label="Full screen" title="Full screen" hidden>⤢</button>
+      <button class="icon-btn" id="btnCloseFile" type="button" title="Close" aria-label="Close" style="min-width:34px;height:34px">✕</button>
+    </div>
+  </div>
+  <div class="file-sheet-meta" id="fileSheetMeta"></div>
+  <div class="fv-workspace">
+    <button type="button" id="fileTreeShade" aria-label="Dismiss Files"></button>
+    <aside id="fileTree" aria-label="Files">
+      <div class="fv-tree-title">Files<button type="button" id="btnFileRefresh">Refresh</button></div>
+      <input type="search" id="fileFilter" placeholder="Find a file…" aria-label="Find a file" autocomplete="off" spellcheck="false">
+      <div id="fileRows"></div>
+      <div id="fileTreeNote" hidden></div>
+    </aside>
+    <div class="file-viewer-body" id="fileViewerBody"></div>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+

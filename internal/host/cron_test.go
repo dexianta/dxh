@@ -1,7 +1,6 @@
 package host
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -66,35 +65,79 @@ func TestWindowSchedulesJobs(t *testing.T) {
 	}
 }
 
-func TestPeersCantSchedule(t *testing.T) {
+func TestPeerCronScoping(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	mgr := newTestManager(t)
 	l := Wrap(mgr, WrapOptions{OwnsLock: true})
 	t.Cleanup(l.StopNetwork)
-	schedule, harness, prompt, dir := "@daily", core.HarnessClaude, "hi", t.TempDir()
-	in := core.CronJobInput{Schedule: &schedule, Harness: &harness, Prompt: &prompt, Cwd: &dir}
-	job, err := mgr.CronCreate(in)
+
+	schedule, harness, prompt := "@daily", core.HarnessClaude, "hi"
+	permAuto, permAsk := core.PermAuto, core.PermAsk
+	secretDir := t.TempDir() // outside $HOME and without any accessible task
+	secretIn := core.CronJobInput{Schedule: &schedule, Harness: &harness, Prompt: &prompt, Cwd: &secretDir, Permission: &permAsk}
+	secretJob, err := mgr.CronCreate(secretIn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := newPeerScopedBackend(l, l.Connect(), store.PeerRecord{ID: "p", Name: "peer"})
-	t.Cleanup(p.close)
 
-	if _, ok := p.CronGet(job.ID); ok || len(p.CronList("")) != 0 || len(p.CronRuns(job.ID, 0)) != 0 {
-		t.Fatal("a peer sees the host's jobs")
+	projDir := t.TempDir()
+	if _, err := mgr.CreateTask("main", core.HarnessClaude, projDir); err != nil {
+		t.Fatal(err)
 	}
-	if p.AllowUpdate(manager.Update{Kind: manager.UpdateCron}) {
-		t.Fatal("a peer hears of the host's jobs")
+	autoJob, err := mgr.CronCreate(core.CronJobInput{
+		Schedule: &schedule, Harness: &harness, Prompt: &prompt, Cwd: &projDir, Permission: &permAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, create := p.CronCreate(in)
-	_, update := p.CronUpdate(job.ID, in)
-	_, enable := p.CronSetEnabled(job.ID, false)
-	_, run := p.CronRunNow(job.ID)
-	for i, err := range []error{create, update, enable, run, p.CronDelete(job.ID)} {
-		if !errors.Is(err, errPeerCron) {
-			t.Errorf("mutation %d by a peer: %v", i, err)
+
+	peerRec := store.PeerRecord{ID: "p", Name: "peer", URL: "http://127.0.0.1:1", OutboundToken: "tok", MaxPermission: core.PermAsk}
+	if err := mgr.Store().CreatePeer(peerRec); err != nil {
+		t.Fatal(err)
+	}
+	askPeer := newPeerScopedBackend(l, l.Connect(), peerRec)
+	t.Cleanup(askPeer.close)
+
+	// Out-of-scope folder is invisible and immutable.
+	if _, ok := askPeer.CronGet(secretJob.ID); ok || len(askPeer.CronRuns(secretJob.ID, 0)) != 0 {
+		t.Fatal("a peer sees an out-of-scope job")
+	}
+	if got := askPeer.CronList(""); len(got) != 1 || got[0].ID != autoJob.ID {
+		t.Fatalf("askPeer CronList = %+v, want only accessible project job", got)
+	}
+	if !askPeer.AllowUpdate(manager.Update{Kind: manager.UpdateCron}) {
+		t.Fatal("peer should receive UpdateCron cache invalidation")
+	}
+	_, createSecret := askPeer.CronCreate(secretIn)
+	_, updateSecret := askPeer.CronUpdate(secretJob.ID, secretIn)
+	_, enableSecret := askPeer.CronSetEnabled(secretJob.ID, false)
+	_, runSecret := askPeer.CronRunNow(secretJob.ID)
+	for i, err := range []error{createSecret, updateSecret, enableSecret, runSecret, askPeer.CronDelete(secretJob.ID)} {
+		if err == nil {
+			t.Errorf("out-of-scope mutation %d unexpectedly succeeded", i)
 		}
 	}
-	if got, ok := mgr.CronGet(job.ID); !ok || got != job {
-		t.Fatalf("a peer changed %+v into %+v", job, got)
+	if got, ok := mgr.CronGet(secretJob.ID); !ok || got != secretJob {
+		t.Fatalf("a peer changed out-of-scope %+v into %+v", secretJob, got)
+	}
+
+	// Ask-capped peer cannot modify/run/delete an existing auto-mode job, but can manage an ask job.
+	if _, err := askPeer.CronSetEnabled(autoJob.ID, false); err == nil {
+		t.Fatal("ask-capped peer toggled auto-mode job")
+	}
+	if err := askPeer.CronDelete(autoJob.ID); err == nil {
+		t.Fatal("ask-capped peer deleted auto-mode job")
+	}
+	created, err := askPeer.CronCreate(core.CronJobInput{
+		Schedule: &schedule, Harness: &harness, Prompt: &prompt, Cwd: &projDir,
+	})
+	if err != nil {
+		t.Fatalf("ask-capped peer CronCreate in accessible project failed: %v", err)
+	}
+	if created.Permission != core.PermAsk {
+		t.Fatalf("ask-capped peer job permission = %q, want ask", created.Permission)
+	}
+	if err := askPeer.CronDelete(created.ID); err != nil {
+		t.Fatalf("ask-capped peer CronDelete own ask job failed: %v", err)
 	}
 }

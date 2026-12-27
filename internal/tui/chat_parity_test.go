@@ -1448,3 +1448,80 @@ func TestRemoteReconnectRunsUsageAndDrainingOffUIThread(t *testing.T) {
 			m.usageLoading, m.remoteReconnectWarming)
 	}
 }
+
+func TestUnifiedHost_RemoteTopicsAndCron(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startUnifiedOnMini(t, unifiedHostOpts{})
+	m := f.m
+	m.width, m.height = 140, 40
+	m.showSidebar = true
+
+	// Seed a topic and a cron job on mini, then verify the attached remote TUI sees and manages both.
+	title := "Remote Parity"
+	if _, err := f.remoteMgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: f.remoteDir, Slug: "remote-parity", Title: &title, LinkTaskIDs: []string{f.remoteTask.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sched, harness, prompt := "@daily", core.HarnessClaude, "check nightly build"
+	jobName := "Nightly"
+	job, err := f.remoteMgr.CronCreate(core.CronJobInput{
+		Name: &jobName, Schedule: &sched, Harness: &harness, Prompt: &prompt, Cwd: &f.remoteDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Deliver host updates to invalidate the remote client's cache cleanly.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		topics := m.mgr.ListHQTopics(f.remoteDir)
+		jobs := m.mgr.CronList(f.remoteDir)
+		if len(topics) == 1 && len(jobs) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	snap, ok := m.mgr.SnapshotMeta(f.remoteTask.ID)
+	if !ok {
+		t.Fatal("missing active remote task snapshot")
+	}
+	side := m.chatSidePanel(snap)
+	if len(side.topics) != 1 || side.topics[0].Slug != "remote-parity" {
+		t.Fatalf("remote chatSidePanel topics = %+v, want [remote-parity]", side.topics)
+	}
+	if len(side.cron) != 1 || side.cron[0].ID != job.ID {
+		t.Fatalf("remote chatSidePanel cron = %+v, want [%s]", side.cron, job.ID)
+	}
+
+	// Render chat view with Topics and Cron tabs without error and mutate both from the remote TUI.
+	m.hqSideTab = hqTabTopics
+	viewTopics := m.View()
+	if !strings.Contains(viewTopics, "Remote Parity") {
+		t.Fatalf("expected remote chat view to render topic title")
+	}
+	m.hqSideTab = hqTabCron
+	m.hqShowTabs = true
+	viewCron := m.View()
+	if !strings.Contains(viewCron, "Nightly") {
+		t.Fatalf("expected remote chat view to render cron job name")
+	}
+
+	// Mutate cron job & topic through the attached remote backend.
+	if _, err := m.mgr.CronSetEnabled(job.ID, false); err != nil {
+		t.Fatalf("remote CronSetEnabled failed: %v", err)
+	}
+	if got, ok := f.remoteMgr.CronGet(job.ID); !ok || got.Enabled {
+		t.Fatalf("expected remote CronSetEnabled to pause host job, got ok=%v enabled=%v", ok, got.Enabled)
+	}
+	doneStatus := core.HQTopicDone
+	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{
+		ProjectRoot: f.remoteDir, Slug: "remote-parity", Status: &doneStatus,
+	}); err != nil {
+		t.Fatalf("remote UpsertHQTopic failed: %v", err)
+	}
+	if got, _, ok := f.remoteMgr.GetHQTopic(f.remoteDir, "remote-parity"); !ok || got.Status != core.HQTopicDone {
+		t.Fatalf("expected remote UpsertHQTopic to mark topic done, got ok=%v status=%q", ok, got.Status)
+	}
+}

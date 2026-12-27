@@ -8,7 +8,6 @@ import (
 
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/manager"
-	"github.com/dexianta/dxh/internal/peer"
 )
 
 // Conn is one window's connection to the host, and the backend.Backend that window uses. The
@@ -36,9 +35,8 @@ type Conn struct {
 	mu         sync.Mutex // innermost: never held while calling the manager or the network
 	closed     bool
 	stopWatch  func()
-	views      map[string]bool // peer views this window opened
-	gcSeen     int             // sub-agent sweep total this window has reported
-	reloadSeen uint64          // peer reload generation this window has taken
+	gcSeen     int    // sub-agent sweep total this window has reported
+	reloadSeen uint64 // peer reload generation this window has taken
 
 	sentMu    sync.Mutex // held across the manager call, so patches go out in order
 	sent      map[string]sentTimeline
@@ -88,7 +86,6 @@ func (l *Local) connect(remote, isPeer bool, env []string) *Conn {
 		remote:     remote,
 		isPeer:     isPeer,
 		updates:    backend.NewUpdateQueue(),
-		views:      map[string]bool{},
 		gcSeen:     gcTotal,
 		reloadSeen: l.network.reloadGen(),
 	}
@@ -158,7 +155,7 @@ func (c *Conn) DialPeerBackend(ctx context.Context, target backend.PeerRef, hell
 	return c.l.DialPeerBackend(ctx, target, hello)
 }
 
-// Close ends the connection: the window's open session, older-turn holds, peer views and update
+// Close ends the connection: the window's open session, older-turn holds, and update
 // subscription all go with it.
 func (c *Conn) Close() {
 	c.closeOnce.Do(func() {
@@ -166,14 +163,9 @@ func (c *Conn) Close() {
 		c.mu.Lock()
 		c.closed = true
 		stop := c.stopWatch
-		views := c.views
-		c.views = map[string]bool{}
 		c.mu.Unlock()
 		if stop != nil {
 			stop()
-		}
-		for id := range views {
-			c.l.network.viewClose(id)
 		}
 		c.sentMu.Lock()
 		c.sent = nil
@@ -392,65 +384,7 @@ func (c *Conn) TakeReloadRequest() (backend.ReloadRequest, bool) {
 	return req, true
 }
 
-// ---- peer views ----
-
-var (
-	errViewClosed = errors.New("peer view is closed")
-	errConnClosed = errors.New("window connection is closed")
-)
-
-func (c *Conn) owns(viewID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.views[viewID]
-}
-
-func (c *Conn) PeerViewOpen(peerName, taskID string) (string, error) {
-	return c.PeerViewOpenRef(backend.PeerRef{Name: peerName}, taskID)
-}
-
-func (c *Conn) PeerViewOpenRef(target backend.PeerRef, taskID string) (string, error) {
-	id, err := c.l.network.viewOpen(target, taskID)
-	if err != nil {
-		return "", err
-	}
-	c.mu.Lock()
-	closed := c.closed
-	if !closed {
-		c.views[id] = true
-	}
-	c.mu.Unlock()
-	if closed {
-		c.l.network.viewClose(id)
-		return "", errViewClosed
-	}
-	return id, nil
-}
-
-// PeerViewNext reports a view this window doesn't own as closed.
-func (c *Conn) PeerViewNext(ctx context.Context, viewID string) (peer.StreamEnvelope, bool, error) {
-	if !c.owns(viewID) {
-		return peer.StreamEnvelope{}, true, nil
-	}
-	return c.l.network.viewNext(ctx, viewID)
-}
-
-func (c *Conn) PeerViewSend(viewID string, act peer.StreamAction) error {
-	if !c.owns(viewID) {
-		return errViewClosed
-	}
-	return c.l.network.viewSend(viewID, act)
-}
-
-func (c *Conn) PeerViewClose(viewID string) {
-	c.mu.Lock()
-	owned := c.views[viewID]
-	delete(c.views, viewID)
-	c.mu.Unlock()
-	if owned {
-		c.l.network.viewClose(viewID)
-	}
-}
+var errConnClosed = errors.New("window connection is closed")
 
 // ---- holds on older turns (shared by all windows) ----
 

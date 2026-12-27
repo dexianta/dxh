@@ -611,6 +611,10 @@ func (m *Model) handleRemoteHostUpdate(msg remoteHostUpdateMsg) (tea.Model, tea.
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmParked)
 		}
+	case manager.UpdateCron:
+		if m.hostBg != nil {
+			m.hostBg.scheduleRewarm(rewarmCron)
+		}
 	case "tasks", "task":
 		if m.hostBg != nil {
 			m.hostBg.scheduleRewarm(rewarmAll)
@@ -1052,6 +1056,7 @@ const (
 	rewarmSessionMeta uint8 = 1 << iota
 	rewarmFolders
 	rewarmParked
+	rewarmCron
 	rewarmAll
 )
 
@@ -1146,6 +1151,9 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 						if bits&rewarmParked != 0 {
 							_ = rc.RefreshCachedRead(rctx, "ListParked")
 						}
+						if bits&rewarmCron != 0 {
+							_ = rc.RefreshCachedRead(rctx, "CronList", "")
+						}
 						rcancel()
 					} else {
 						if bits&rewarmSessionMeta != 0 {
@@ -1157,6 +1165,9 @@ func newRemoteAsyncWorker(ctx context.Context, mgr backend.Backend) *remoteAsync
 						}
 						if bits&rewarmParked != 0 {
 							_ = mgr.ListParked()
+						}
+						if bits&rewarmCron != 0 {
+							_ = mgr.CronList("")
 						}
 					}
 				}

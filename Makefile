@@ -2,7 +2,7 @@ VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"/\1/p' internal/core/types.g
 PREFIX  ?= $(HOME)/.local/bin
 LDFLAGS  = -s -w -X github.com/dexianta/dxh/internal/core.Version=$(VERSION)
 
-.PHONY: build install test test-backends vet release clean pixel-web pixel-web-check pwa-icons pwa-zip pwa-pages
+.PHONY: build install test test-backends vet release clean pixel-web pixel-web-check pwa-icons pwa-build pwa-zip pwa-pages
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o ./dxh.new ./cmd/dxh && mv -f ./dxh.new ./dxh
@@ -14,6 +14,10 @@ pwa-icons:
 	done
 	cd internal/remote/web/icons && sed 's/<g id="mark">/<g transform="translate(28 28) scale(.890625)">/' icon.svg | \
 		rsvg-convert -w 512 -o icon-maskable-512.png
+
+# Assemble internal/remote/web/index.html from modular sources in internal/remote/web/src/.
+pwa-build:
+	go generate ./internal/remote
 
 # Static files only. The hosting site must proxy the relay routes on the same origin.
 pwa-zip:

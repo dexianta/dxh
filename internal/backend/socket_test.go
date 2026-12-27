@@ -1593,3 +1593,93 @@ func (g *gatedListViewStub) TimelineSince(taskID string, base uint64) (manager.T
 	}
 	return sn, TimelinePatch{Token: uint64(p), Items: []manager.TimelineItem{{Kind: "assistant", Text: sn.Task.Name}}}, true
 }
+
+type hqCacheStub struct {
+	sockStub
+	mu        sync.Mutex
+	topics    []core.HQTopic
+	listCalls atomic.Int32
+}
+
+func (h *hqCacheStub) ListHQTopics(projectRoot string) []core.HQTopic {
+	h.listCalls.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]core.HQTopic, len(h.topics))
+	copy(out, h.topics)
+	return out
+}
+
+func (h *hqCacheStub) SendPrompt(taskID, text string) error { return nil }
+
+func TestDomHQTopicsNotInvalidatedByStreamingEvents(t *testing.T) {
+	b := &hqCacheStub{
+		sockStub: sockStub{q: NewUpdateQueue()},
+		topics:   []core.HQTopic{{ProjectRoot: "/proj", Slug: "alpha", Title: "Alpha", Status: core.HQTopicActive}},
+	}
+	path, _, _ := serve(t, b)
+	c := dial(t, path)
+
+	if got := c.ListHQTopics("/proj"); len(got) != 1 || got[0].Slug != "alpha" {
+		t.Fatalf("initial ListHQTopics = %+v", got)
+	}
+	if calls := b.listCalls.Load(); calls != 1 {
+		t.Fatalf("initial ListHQTopics calls = %d, want 1", calls)
+	}
+
+	// Streaming "event" and "state" updates must not invalidate domHQTopics.
+	b.q.Add(manager.Update{TaskID: "t1", Kind: "event"})
+	b.q.Add(manager.Update{TaskID: "t1", Kind: "state"})
+	b.q.Add(manager.Update{TaskID: "t1", Kind: "task"})
+	for i := 0; i < 3; i++ {
+		select {
+		case <-c.Updates():
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for update %d", i)
+		}
+	}
+	if got := c.ListHQTopics("/proj"); len(got) != 1 {
+		t.Fatalf("cached ListHQTopics after streaming = %+v", got)
+	}
+	if calls := b.listCalls.Load(); calls != 1 {
+		t.Fatalf("ListHQTopics refetched on streaming updates: calls = %d, want 1", calls)
+	}
+
+	// Sending a prompt (which bumps epochList) must not change domHQTopics's command epoch.
+	_, epochBefore, _ := c.cache.readMark("ListHQTopics\x00\"/proj\"", "")
+	if err := c.SendPrompt("t1", "hello"); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	_, epochAfter, _ := c.cache.readMark("ListHQTopics\x00\"/proj\"", "")
+	if epochAfter != epochBefore {
+		t.Fatalf("SendPrompt bumped ListHQTopics cmdEpoch: %d -> %d", epochBefore, epochAfter)
+	}
+
+	// UpdateHQTopics and "tasks" updates must invalidate domHQTopics.
+	b.mu.Lock()
+	b.topics = append(b.topics, core.HQTopic{ProjectRoot: "/proj", Slug: "beta", Title: "Beta", Status: core.HQTopicActive})
+	b.mu.Unlock()
+	b.q.Add(manager.Update{Kind: manager.UpdateHQTopics})
+	select {
+	case <-c.Updates():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for UpdateHQTopics")
+	}
+	if got := c.ListHQTopics("/proj"); len(got) != 2 {
+		t.Fatalf("ListHQTopics after UpdateHQTopics = %+v, want 2", got)
+	}
+	if calls := b.listCalls.Load(); calls != 2 {
+		t.Fatalf("ListHQTopics calls after UpdateHQTopics = %d, want 2", calls)
+	}
+
+	b.q.Add(manager.Update{Kind: "tasks"})
+	select {
+	case <-c.Updates():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tasks update")
+	}
+	_ = c.ListHQTopics("/proj")
+	if calls := b.listCalls.Load(); calls != 3 {
+		t.Fatalf("ListHQTopics calls after tasks update = %d, want 3", calls)
+	}
+}

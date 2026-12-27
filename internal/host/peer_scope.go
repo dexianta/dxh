@@ -16,6 +16,7 @@ import (
 	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 	"github.com/dexianta/dxh/internal/store"
@@ -143,8 +144,10 @@ func (b *peerScopedBackend) AllowUpdate(u manager.Update) bool {
 		return false
 	}
 	switch u.Kind {
-	case manager.UpdateRemote, manager.UpdateHQTopics, manager.UpdateCron:
+	case manager.UpdateRemote:
 		return false
+	case manager.UpdateHQTopics, manager.UpdateCron:
+		return true
 	case "usage", "permissions", manager.UpdateSettings, manager.UpdateDraining, "subagent_gc":
 		return true
 	case "parked":
@@ -973,13 +976,31 @@ func (b *peerScopedBackend) QueuedDraft(selection backend.QueueSelection) (backe
 	return d, nil
 }
 
-func (b *peerScopedBackend) RemoteConfig() (string, string)        { return "", "" }
-func (b *peerScopedBackend) Theme() string                         { return "" }
-func (b *peerScopedBackend) Setting(string) string                 { return "" }
-func (b *peerScopedBackend) SettingKeysWithPrefix(string) []string { return nil }
-func (b *peerScopedBackend) BackgroundFirst() bool                 { return b.conn.BackgroundFirst() }
-func (b *peerScopedBackend) SubagentGCHours() int                  { return b.conn.SubagentGCHours() }
-func (b *peerScopedBackend) Draining() string                      { return b.conn.Draining() }
+func (b *peerScopedBackend) RemoteConfig() (string, string) { return "", "" }
+func (b *peerScopedBackend) Theme() string                  { return "" }
+func (b *peerScopedBackend) Setting(key string) string {
+	p, err := b.currentPeer()
+	if err != nil {
+		return ""
+	}
+	if taskID, ok := peerHistoryTaskIDFromKey(key); ok && b.canReadHistoryTask(p, taskID) {
+		return b.conn.Setting(key)
+	}
+	return ""
+}
+func (b *peerScopedBackend) SettingKeysWithPrefix(prefix string) []string {
+	p, err := b.currentPeer()
+	if err != nil {
+		return nil
+	}
+	if taskID, ok := peerHistoryTaskIDFromPrefix(prefix); ok && b.canReadHistoryTask(p, taskID) {
+		return b.conn.SettingKeysWithPrefix(prefix)
+	}
+	return nil
+}
+func (b *peerScopedBackend) BackgroundFirst() bool { return b.conn.BackgroundFirst() }
+func (b *peerScopedBackend) SubagentGCHours() int  { return b.conn.SubagentGCHours() }
+func (b *peerScopedBackend) Draining() string      { return b.conn.Draining() }
 
 // ---- backend.Commands ----
 
@@ -1052,13 +1073,15 @@ func (b *peerScopedBackend) CreateTaskFromParked(parkedID, name string, harness 
 }
 
 func (b *peerScopedBackend) SpawnSession(req manager.SpawnRequest) (core.Task, error) {
-	if req.TopicSlug != "" {
-		return core.Task{}, errPeerHQ
-	}
 	req.PermissionMode = ""
 	p, err := b.currentPeer()
 	if err != nil {
 		return core.Task{}, err
+	}
+	if req.CallerTaskID != "" {
+		if _, _, err := b.checkMutateTask(req.CallerTaskID); err != nil {
+			return core.Task{}, err
+		}
 	}
 	if req.ParentTaskID != "" {
 		parentSnap, _, err := b.checkMutateTask(req.ParentTaskID)
@@ -1583,47 +1606,635 @@ func (b *peerScopedBackend) RefreshUsage(ctx context.Context) map[core.Harness]c
 	return b.conn.RefreshUsage(ctx)
 }
 
-var errPeerHQ = errors.New("HQ sessions, topics and history are only available on the host itself")
+// resolvedPeerProjectDirs returns symlink-resolved directories for accessible tasks and for
+// tasks owned by other peers (foreign), computed in a single snapshot pass.
+func (b *peerScopedBackend) resolvedPeerProjectDirs(ctx context.Context, p store.PeerRecord) (accessible, foreign []string, snaps []manager.TaskSnapshot) {
+	snaps = b.conn.SortedSnapshots()
+	seenAcc := make(map[string]struct{}, len(snaps)*2)
+	seenFor := make(map[string]struct{}, 4)
+	addTo := func(dst *[]string, seen map[string]struct{}, d string) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		eval, err := filepath.EvalSymlinks(filepath.Clean(d))
+		if err != nil {
+			return
+		}
+		c := filepath.Clean(eval)
+		if _, dup := seen[c]; !dup {
+			seen[c] = struct{}{}
+			*dst = append(*dst, c)
+		}
+	}
+	for _, sn := range snaps {
+		if !peer.CanAccessTask(p, sn.Task) {
+			addTo(&foreign, seenFor, sn.Task.Cwd)
+			if root := manager.ResolveProjectRootForCwd(sn.Task.Cwd); root != "" {
+				addTo(&foreign, seenFor, root)
+			}
+			if top := b.cachedRepoTopLevel(ctx, sn.Task.Cwd); top != "" {
+				addTo(&foreign, seenFor, top)
+			}
+			continue
+		}
+		if sn.Task.Archived {
+			continue
+		}
+		addTo(&accessible, seenAcc, sn.Task.Cwd)
+		if root := manager.ResolveProjectRootForCwd(sn.Task.Cwd); root != "" {
+			addTo(&accessible, seenAcc, root)
+		}
+		if top := b.cachedRepoTopLevel(ctx, sn.Task.Cwd); top != "" {
+			addTo(&accessible, seenAcc, top)
+		}
+	}
+	return accessible, foreign, snaps
+}
 
-func (b *peerScopedBackend) PromoteToHQ(string) error                { return errPeerHQ }
-func (b *peerScopedBackend) CreateHQ(string, string) (string, error) { return "", errPeerHQ }
-func (b *peerScopedBackend) ListHQTopics(string) []core.HQTopic      { return nil }
-func (b *peerScopedBackend) GetHQTopic(string, string) (core.HQTopic, []core.HQTopicEntry, bool) {
-	return core.HQTopic{}, nil, false
-}
-func (b *peerScopedBackend) ListHQEntries(string, string, int) []core.HQTopicEntry { return nil }
-func (b *peerScopedBackend) SearchHQ(string, string, int) []core.HQSearchHit       { return nil }
-func (b *peerScopedBackend) BuildHQIndex(string) string                            { return "" }
-func (b *peerScopedBackend) UpsertHQTopic(core.HQTopicPatch) (core.HQTopic, error) {
-	return core.HQTopic{}, errPeerHQ
-}
-func (b *peerScopedBackend) DeleteHQTopic(string, string) error             { return errPeerHQ }
-func (b *peerScopedBackend) LinkTaskToHQTopic(string, string, string) error { return errPeerHQ }
-func (b *peerScopedBackend) AddHQEntry(core.HQTopicEntry) (core.HQTopicEntry, error) {
-	return core.HQTopicEntry{}, errPeerHQ
-}
-func (b *peerScopedBackend) ReparentTask(string, string) error { return errPeerHQ }
-func (b *peerScopedBackend) ClearHQFresh(string, map[string]time.Time) (string, error) {
-	return "", errPeerHQ
+func (b *peerScopedBackend) canAccessProjectRootWithRoots(p store.PeerRecord, raw string, accessible, foreign []string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if resolved, ok := resolveWithinDirs(raw, accessible); ok {
+		return resolved, true
+	}
+	if p.MaxPermission == core.PermAsk {
+		return "", false
+	}
+	clean := filepath.Clean(core.ExpandHome(raw))
+	eval, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return "", false
+	}
+	resolved := filepath.Clean(eval)
+	if _, isForeign := resolveWithinDirs(resolved, foreign); isForeign {
+		return "", false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", false
+	}
+	resolvedHome, err := filepath.EvalSymlinks(filepath.Clean(home))
+	if err != nil {
+		return "", false
+	}
+	resolvedHome = filepath.Clean(resolvedHome)
+	if !sameOrSubdir(resolved, resolvedHome) || hasSensitiveDotSegment(resolved, resolvedHome) {
+		return "", false
+	}
+	return resolved, true
 }
 
-var errPeerCron = errors.New("scheduled jobs are only available on the host itself")
+func canonicalHostPath(raw, resolved string, p store.PeerRecord, snaps []manager.TaskSnapshot, forProject bool) string {
+	for _, sn := range snaps {
+		if sn.Task.Archived || !peer.CanAccessTask(p, sn.Task) {
+			continue
+		}
+		cand := sn.Task.Cwd
+		if forProject {
+			cand = manager.HQProjectRoot(sn.Task.Cwd)
+		}
+		if cand == "" {
+			continue
+		}
+		if eval, err := filepath.EvalSymlinks(filepath.Clean(cand)); err == nil && filepath.Clean(eval) == resolved {
+			return cand
+		}
+	}
+	clean := filepath.Clean(core.ExpandHome(strings.TrimSpace(raw)))
+	if forProject {
+		clean = manager.HQProjectRoot(clean)
+	}
+	if clean == resolved || "/private"+clean == resolved {
+		return clean
+	}
+	return resolved
+}
 
-func (b *peerScopedBackend) CronList(string) []core.CronJob      { return nil }
-func (b *peerScopedBackend) CronGet(string) (core.CronJob, bool) { return core.CronJob{}, false }
-func (b *peerScopedBackend) CronRuns(string, int) []core.CronRun { return nil }
-func (b *peerScopedBackend) CronCreate(core.CronJobInput) (core.CronJob, error) {
-	return core.CronJob{}, errPeerCron
+func (b *peerScopedBackend) peerProjectRoot(ctx context.Context, p store.PeerRecord, raw string) (string, bool) {
+	accessible, foreign, snaps := b.resolvedPeerProjectDirs(ctx, p)
+	resolved, ok := b.canAccessProjectRootWithRoots(p, raw, accessible, foreign)
+	if !ok {
+		return "", false
+	}
+	return canonicalHostPath(raw, resolved, p, snaps, true), true
 }
-func (b *peerScopedBackend) CronUpdate(string, core.CronJobInput) (core.CronJob, error) {
-	return core.CronJob{}, errPeerCron
+
+func (b *peerScopedBackend) isForeignTaskID(p store.PeerRecord, taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	if sn, ok := b.conn.SnapshotMeta(taskID); ok {
+		return !peer.CanAccessTask(p, sn.Task)
+	}
+	if sn, ok := b.l.Manager.ArchivedTaskSnapshot(taskID); ok {
+		return !peer.CanAccessTask(p, sn.Task)
+	}
+	return false
 }
-func (b *peerScopedBackend) CronSetEnabled(string, bool) (core.CronJob, error) {
-	return core.CronJob{}, errPeerCron
+
+func (b *peerScopedBackend) filterTopicForPeer(p store.PeerRecord, t core.HQTopic) core.HQTopic {
+	if len(t.TaskIDs) == 0 {
+		return t
+	}
+	filtered := make([]string, 0, len(t.TaskIDs))
+	for _, id := range t.TaskIDs {
+		if !b.isForeignTaskID(p, id) {
+			filtered = append(filtered, id)
+		}
+	}
+	t.TaskIDs = filtered
+	return t
 }
-func (b *peerScopedBackend) CronDelete(string) error { return errPeerCron }
-func (b *peerScopedBackend) CronRunNow(string) (core.CronRun, error) {
-	return core.CronRun{}, errPeerCron
+
+func (b *peerScopedBackend) filterEntriesForPeer(p store.PeerRecord, entries []core.HQTopicEntry) []core.HQTopicEntry {
+	if len(entries) == 0 {
+		return entries
+	}
+	out := make([]core.HQTopicEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.TaskID != "" && b.isForeignTaskID(p, e.TaskID) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func peerHistoryTaskIDFromKey(key string) (string, bool) {
+	if id, ok := strings.CutPrefix(key, "hq.history.previous."); ok {
+		if id != "" && !strings.Contains(id, ".") {
+			return id, true
+		}
+		return "", false
+	}
+	for _, prefix := range []string{"hq.history.", "desk.history."} {
+		if rest, ok := strings.CutPrefix(key, prefix); ok {
+			id, tail, found := strings.Cut(rest, ".")
+			if found && id != "" && id != "previous" && tail != "" {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+func peerHistoryTaskIDFromPrefix(prefix string) (string, bool) {
+	for _, base := range []string{"hq.history.", "desk.history."} {
+		if rest, ok := strings.CutPrefix(prefix, base); ok {
+			if id, found := strings.CutSuffix(rest, "."); found && id != "" && id != "previous" && !strings.Contains(id, ".") {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (b *peerScopedBackend) canReadHistoryTask(p store.PeerRecord, taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	if sn, ok := b.conn.SnapshotMeta(taskID); ok {
+		return peer.CanAccessTask(p, sn.Task)
+	}
+	if sn, ok := b.l.Manager.ArchivedTaskSnapshot(taskID); ok {
+		return peer.CanAccessTask(p, sn.Task)
+	}
+	return false
+}
+
+func (b *peerScopedBackend) ListHQTopics(projectRoot string) []core.HQTopic {
+	p, err := b.currentPeer()
+	if err != nil {
+		return nil
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return nil
+	}
+	topics := b.conn.ListHQTopics(root)
+	out := make([]core.HQTopic, len(topics))
+	for i, t := range topics {
+		out[i] = b.filterTopicForPeer(p, t)
+	}
+	return out
+}
+
+func (b *peerScopedBackend) GetHQTopic(projectRoot, slug string) (core.HQTopic, []core.HQTopicEntry, bool) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.HQTopic{}, nil, false
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return core.HQTopic{}, nil, false
+	}
+	topic, entries, found := b.conn.GetHQTopic(root, slug)
+	if !found {
+		return core.HQTopic{}, nil, false
+	}
+	return b.filterTopicForPeer(p, topic), b.filterEntriesForPeer(p, entries), true
+}
+
+func (b *peerScopedBackend) ListHQEntries(projectRoot, topicSlug string, limit int) []core.HQTopicEntry {
+	p, err := b.currentPeer()
+	if err != nil {
+		return nil
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return nil
+	}
+	return b.filterEntriesForPeer(p, b.conn.ListHQEntries(root, topicSlug, limit))
+}
+
+func (b *peerScopedBackend) SearchHQ(projectRoot, query string, limit int) []core.HQSearchHit {
+	p, err := b.currentPeer()
+	if err != nil {
+		return nil
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return nil
+	}
+	hits := b.conn.SearchHQ(root, query, limit)
+	out := make([]core.HQSearchHit, 0, len(hits))
+	for _, h := range hits {
+		hadEntries := len(h.Entries) > 0
+		h.Entries = b.filterEntriesForPeer(p, h.Entries)
+		if h.Topic.Slug == "" && hadEntries && len(h.Entries) == 0 {
+			continue
+		}
+		h.Topic = b.filterTopicForPeer(p, h.Topic)
+		out = append(out, h)
+	}
+	return out
+}
+
+func (b *peerScopedBackend) BuildHQIndex(projectRoot string) string {
+	p, err := b.currentPeer()
+	if err != nil {
+		return ""
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return ""
+	}
+	return b.conn.BuildHQIndex(root)
+}
+
+func (b *peerScopedBackend) UpsertHQTopic(patch core.HQTopicPatch) (core.HQTopic, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.HQTopic{}, err
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, patch.ProjectRoot)
+	if !ok {
+		return core.HQTopic{}, errors.New("project folder is outside accessible folders")
+	}
+	for _, id := range patch.LinkTaskIDs {
+		if _, _, err := b.checkMutateTask(id); err != nil {
+			return core.HQTopic{}, err
+		}
+	}
+	patch.ProjectRoot = root
+	topic, err := b.conn.UpsertHQTopic(patch)
+	if err != nil {
+		return core.HQTopic{}, err
+	}
+	return b.filterTopicForPeer(p, topic), nil
+}
+
+func (b *peerScopedBackend) DeleteHQTopic(projectRoot, slug string) error {
+	p, err := b.currentPeer()
+	if err != nil {
+		return err
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return errors.New("project folder is outside accessible folders")
+	}
+	return b.conn.DeleteHQTopic(root, slug)
+}
+
+func (b *peerScopedBackend) LinkTaskToHQTopic(projectRoot, slug, taskID string) error {
+	p, err := b.currentPeer()
+	if err != nil {
+		return err
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return errors.New("project folder is outside accessible folders")
+	}
+	if _, _, err := b.checkMutateTask(taskID); err != nil {
+		return err
+	}
+	return b.conn.LinkTaskToHQTopic(root, slug, taskID)
+}
+
+func (b *peerScopedBackend) AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.HQTopicEntry{}, err
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, entry.ProjectRoot)
+	if !ok {
+		return core.HQTopicEntry{}, errors.New("project folder is outside accessible folders")
+	}
+	if entry.TaskID != "" {
+		if _, _, err := b.checkMutateTask(entry.TaskID); err != nil {
+			return core.HQTopicEntry{}, err
+		}
+	}
+	entry.ProjectRoot = root
+	return b.conn.AddHQEntry(entry)
+}
+
+func (b *peerScopedBackend) ReparentTask(taskID, newParentTaskID string) error {
+	if _, _, err := b.checkMutateTask(taskID); err != nil {
+		return err
+	}
+	if newParentTaskID != "" {
+		if _, _, err := b.checkMutateTask(newParentTaskID); err != nil {
+			return err
+		}
+	}
+	return b.conn.ReparentTask(taskID, newParentTaskID)
+}
+
+func (b *peerScopedBackend) ClearHQFresh(rootID string, previous map[string]time.Time) (string, error) {
+	_, p, err := b.checkMutateTask(rootID)
+	if err != nil {
+		return "", err
+	}
+	for _, worker := range hq.ChildWorkers(rootID, b.conn.SortedSnapshots(), nil) {
+		if _, _, err := b.checkMutateTask(worker.Task.ID); err != nil {
+			return "", err
+		}
+	}
+	id, err := b.conn.ClearHQFresh(rootID, previous)
+	if err != nil {
+		return "", err
+	}
+	if sn, ok := b.conn.SnapshotMeta(id); ok {
+		if _, err := b.capNewTaskPerm(p, sn.Task); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+func (b *peerScopedBackend) effectiveCronPerm(job core.CronJob) core.PermissionMode {
+	if job.Permission != "" {
+		return job.Permission
+	}
+	if d := b.l.Manager.ProviderPermissions(job.Harness).DefaultMode; d != "" {
+		return d
+	}
+	return core.PermAuto
+}
+
+func (b *peerScopedBackend) canSeeCronJob(p store.PeerRecord, job core.CronJob, accessible, foreign []string) bool {
+	if _, ok := b.canAccessProjectRootWithRoots(p, job.ProjectRoot, accessible, foreign); !ok {
+		return false
+	}
+	if _, ok := b.canAccessProjectRootWithRoots(p, job.Cwd, accessible, foreign); !ok {
+		return false
+	}
+	if job.ReuseTaskID != "" && b.isForeignTaskID(p, job.ReuseTaskID) {
+		return false
+	}
+	return true
+}
+
+func (b *peerScopedBackend) checkMutateCronJob(p store.PeerRecord, id string) (core.CronJob, error) {
+	job, ok := b.conn.CronGet(id)
+	if !ok {
+		return core.CronJob{}, fmt.Errorf("scheduled job %q not found", id)
+	}
+	accessible, foreign, _ := b.resolvedPeerProjectDirs(context.Background(), p)
+	if !b.canSeeCronJob(p, job, accessible, foreign) {
+		return core.CronJob{}, fmt.Errorf("scheduled job %q not found", id)
+	}
+	if p.MaxPermission == core.PermAsk {
+		if b.effectiveCronPerm(job) != core.PermAsk {
+			return core.CronJob{}, errors.New("peer permission ceiling is ask; cannot modify an auto-mode scheduled job")
+		}
+		if job.ReuseTaskID != "" {
+			if sn, ok := b.conn.SnapshotMeta(job.ReuseTaskID); ok && sn.Task.PermissionMode == core.PermAuto {
+				return core.CronJob{}, errors.New("peer permission ceiling is ask; cannot modify an auto-mode scheduled job")
+			}
+		}
+	}
+	return job, nil
+}
+
+func (b *peerScopedBackend) CronList(projectRoot string) []core.CronJob {
+	p, err := b.currentPeer()
+	if err != nil {
+		return nil
+	}
+	accessible, foreign, snaps := b.resolvedPeerProjectDirs(context.Background(), p)
+	queryRoot := ""
+	if strings.TrimSpace(projectRoot) != "" {
+		resolved, ok := b.canAccessProjectRootWithRoots(p, projectRoot, accessible, foreign)
+		if !ok {
+			return nil
+		}
+		queryRoot = canonicalHostPath(projectRoot, resolved, p, snaps, true)
+	}
+	jobs := b.conn.CronList(queryRoot)
+	out := make([]core.CronJob, 0, len(jobs))
+	for _, job := range jobs {
+		if b.canSeeCronJob(p, job, accessible, foreign) {
+			out = append(out, job)
+		}
+	}
+	return out
+}
+
+func (b *peerScopedBackend) CronGet(id string) (core.CronJob, bool) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.CronJob{}, false
+	}
+	job, ok := b.conn.CronGet(id)
+	if !ok {
+		return core.CronJob{}, false
+	}
+	accessible, foreign, _ := b.resolvedPeerProjectDirs(context.Background(), p)
+	if !b.canSeeCronJob(p, job, accessible, foreign) {
+		return core.CronJob{}, false
+	}
+	return job, true
+}
+
+func (b *peerScopedBackend) CronRuns(jobID string, limit int) []core.CronRun {
+	if _, ok := b.CronGet(jobID); !ok {
+		return nil
+	}
+	return b.conn.CronRuns(jobID, limit)
+}
+
+func (b *peerScopedBackend) CronCreate(in core.CronJobInput) (core.CronJob, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.CronJob{}, err
+	}
+	ctx := context.Background()
+	accessible, foreign, snaps := b.resolvedPeerProjectDirs(ctx, p)
+	rawCwd := ""
+	if in.Cwd != nil {
+		rawCwd = strings.TrimSpace(*in.Cwd)
+	}
+	rawProject := ""
+	if in.ProjectRoot != nil {
+		rawProject = strings.TrimSpace(*in.ProjectRoot)
+	}
+	if rawCwd == "" && rawProject == "" {
+		return core.CronJob{}, errors.New("a scheduled job needs a project or working directory")
+	}
+	if rawCwd == "" {
+		rawCwd = rawProject
+	}
+	validCwd, err := b.validateCreateCwd(ctx, p, rawCwd)
+	if err != nil {
+		return core.CronJob{}, err
+	}
+	if _, inAcc := resolveWithinDirs(validCwd, accessible); !inAcc {
+		if _, isFor := resolveWithinDirs(validCwd, foreign); isFor {
+			return core.CronJob{}, errors.New("directory is outside allowed host folders")
+		}
+	}
+	canonCwd := canonicalHostPath(rawCwd, validCwd, p, snaps, false)
+	in.Cwd = &canonCwd
+	if rawProject != "" {
+		validProj, err := b.validateCreateCwd(ctx, p, rawProject)
+		if err != nil {
+			return core.CronJob{}, err
+		}
+		if _, inAcc := resolveWithinDirs(validProj, accessible); !inAcc {
+			if _, isFor := resolveWithinDirs(validProj, foreign); isFor {
+				return core.CronJob{}, errors.New("directory is outside allowed host folders")
+			}
+		}
+		canonProj := canonicalHostPath(rawProject, validProj, p, snaps, true)
+		in.ProjectRoot = &canonProj
+	}
+	harness := core.HarnessClaude
+	if in.Harness != nil && strings.TrimSpace(string(*in.Harness)) != "" {
+		harness = *in.Harness
+	}
+	var reqPerm core.PermissionMode
+	if in.Permission != nil {
+		reqPerm = *in.Permission
+	}
+	if _, err := b.effectiveCeiling(p, harness, reqPerm); err != nil {
+		return core.CronJob{}, err
+	}
+	if p.MaxPermission == core.PermAsk {
+		ask := core.PermAsk
+		in.Permission = &ask
+	}
+	if in.ReuseTaskID != nil && strings.TrimSpace(*in.ReuseTaskID) != "" {
+		if _, _, err := b.checkMutateTask(strings.TrimSpace(*in.ReuseTaskID)); err != nil {
+			return core.CronJob{}, err
+		}
+	}
+	return b.conn.CronCreate(in)
+}
+
+func (b *peerScopedBackend) CronUpdate(id string, in core.CronJobInput) (core.CronJob, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.CronJob{}, err
+	}
+	job, err := b.checkMutateCronJob(p, id)
+	if err != nil {
+		return core.CronJob{}, err
+	}
+	ctx := context.Background()
+	accessible, foreign, snaps := b.resolvedPeerProjectDirs(ctx, p)
+	if in.Cwd != nil && strings.TrimSpace(*in.Cwd) != "" {
+		validCwd, err := b.validateCreateCwd(ctx, p, *in.Cwd)
+		if err != nil {
+			return core.CronJob{}, err
+		}
+		if _, inAcc := resolveWithinDirs(validCwd, accessible); !inAcc {
+			if _, isFor := resolveWithinDirs(validCwd, foreign); isFor {
+				return core.CronJob{}, errors.New("directory is outside allowed host folders")
+			}
+		}
+		canonCwd := canonicalHostPath(*in.Cwd, validCwd, p, snaps, false)
+		in.Cwd = &canonCwd
+	}
+	if in.ProjectRoot != nil && strings.TrimSpace(*in.ProjectRoot) != "" {
+		validProj, err := b.validateCreateCwd(ctx, p, *in.ProjectRoot)
+		if err != nil {
+			return core.CronJob{}, err
+		}
+		if _, inAcc := resolveWithinDirs(validProj, accessible); !inAcc {
+			if _, isFor := resolveWithinDirs(validProj, foreign); isFor {
+				return core.CronJob{}, errors.New("directory is outside allowed host folders")
+			}
+		}
+		canonProj := canonicalHostPath(*in.ProjectRoot, validProj, p, snaps, true)
+		in.ProjectRoot = &canonProj
+	}
+	harness := job.Harness
+	if in.Harness != nil && strings.TrimSpace(string(*in.Harness)) != "" {
+		harness = *in.Harness
+	}
+	if in.Permission != nil {
+		if _, err := b.effectiveCeiling(p, harness, *in.Permission); err != nil {
+			return core.CronJob{}, err
+		}
+	}
+	if p.MaxPermission == core.PermAsk {
+		ask := core.PermAsk
+		in.Permission = &ask
+	}
+	if in.ReuseTaskID != nil && strings.TrimSpace(*in.ReuseTaskID) != "" {
+		if _, _, err := b.checkMutateTask(strings.TrimSpace(*in.ReuseTaskID)); err != nil {
+			return core.CronJob{}, err
+		}
+	}
+	return b.conn.CronUpdate(id, in)
+}
+
+func (b *peerScopedBackend) CronSetEnabled(id string, enabled bool) (core.CronJob, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.CronJob{}, err
+	}
+	if _, err := b.checkMutateCronJob(p, id); err != nil {
+		return core.CronJob{}, err
+	}
+	return b.conn.CronSetEnabled(id, enabled)
+}
+
+func (b *peerScopedBackend) CronDelete(id string) error {
+	p, err := b.currentPeer()
+	if err != nil {
+		return err
+	}
+	if _, err := b.checkMutateCronJob(p, id); err != nil {
+		return err
+	}
+	return b.conn.CronDelete(id)
+}
+
+func (b *peerScopedBackend) CronRunNow(id string) (core.CronRun, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return core.CronRun{}, err
+	}
+	if _, err := b.checkMutateCronJob(p, id); err != nil {
+		return core.CronRun{}, err
+	}
+	return b.conn.CronRunNow(id)
 }
 
 func (b *peerScopedBackend) SetProviderPermissions(core.ProviderPermissions) (int, error) {
@@ -1638,7 +2249,16 @@ func (b *peerScopedBackend) SetTheme(string) error {
 	return errors.New("theme is a local window setting")
 }
 
-func (b *peerScopedBackend) SaveSetting(string, string) error {
+func (b *peerScopedBackend) SaveSetting(key, value string) error {
+	if rest, ok := strings.CutPrefix(key, "hq.history."); ok {
+		id, tail, found := strings.Cut(rest, ".")
+		if found && id != "" && id != "previous" && tail != "" {
+			if _, _, err := b.checkMutateTask(id); err != nil {
+				return err
+			}
+			return b.conn.SaveSetting(key, value)
+		}
+	}
 	return errors.New("host settings cannot be modified by a remote peer")
 }
 
@@ -1707,21 +2327,6 @@ func (b *peerScopedBackend) TimelineSince(taskID string, base uint64) (manager.T
 	}
 	return b.conn.TimelineSince(taskID, base)
 }
-
-// Block nested peer hops from a peer-scoped window.
-func (b *peerScopedBackend) PeerViewOpen(string, string) (string, error) {
-	return "", errors.New("peer views are only available from your local host")
-}
-func (b *peerScopedBackend) PeerViewOpenRef(backend.PeerRef, string) (string, error) {
-	return "", errors.New("peer views are only available from your local host")
-}
-func (b *peerScopedBackend) PeerViewNext(context.Context, string) (peer.StreamEnvelope, bool, error) {
-	return peer.StreamEnvelope{}, true, errors.New("peer views are only available from your local host")
-}
-func (b *peerScopedBackend) PeerViewSend(string, peer.StreamAction) error {
-	return errors.New("peer views are only available from your local host")
-}
-func (b *peerScopedBackend) PeerViewClose(string) {}
 
 // ---- backend.Services ----
 

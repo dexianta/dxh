@@ -313,12 +313,12 @@ func (c *Client) RunAsyncMetaOp(ctx context.Context, method string, args ...any)
 // readCache.refreshing (never spawning detached context.Background SWR goroutines). If an
 // earlier refresh for the same key is already in flight, it waits under ctx and re-checks
 // freshness so post-mutation callers see the post-mutation state without duplicate RPCs.
-func (c *Client) RefreshCachedRead(ctx context.Context, method string) error {
+func (c *Client) RefreshCachedRead(ctx context.Context, method string, args ...any) error {
 	if c == nil || c.cache == nil || ctx.Err() != nil {
 		return ctx.Err()
 	}
 	var out json.RawMessage
-	return c.warmReadWait(ctx, method, nil, true, &out)
+	return c.warmReadWait(ctx, method, args, true, &out)
 }
 
 func (c *Client) warmRead(ctx context.Context, method string, args []any, results ...any) error {
@@ -410,24 +410,49 @@ func (c *Client) WarmRemoteCatalog(ctx context.Context, taskID string, warmTopTa
 	}
 	run(func() {
 		rows, _ := c.warmList(ctx)
-		if warmTopTask && taskID == "" && ctx.Err() == nil {
-			chosen := ""
+		targetID := taskID
+		if warmTopTask && targetID == "" && ctx.Err() == nil {
 			for _, sn := range rows {
 				if sn.Task.Archived {
 					continue
 				}
 				if sn.Task.State == core.StateNeedsInput || sn.PendingInput != nil {
-					chosen = sn.Task.ID
+					targetID = sn.Task.ID
 					break
 				}
-				if chosen == "" {
-					chosen = sn.Task.ID
+				if targetID == "" {
+					targetID = sn.Task.ID
 				}
 			}
-			if chosen != "" {
-				_ = c.warmView(ctx, chosen)
+			if targetID != "" {
+				_ = c.warmView(ctx, targetID)
 			}
 		}
+		if targetID != "" && ctx.Err() == nil {
+			for _, sn := range rows {
+				if sn.Task.ID == targetID && sn.ProjectRoot != "" {
+					project := sn.ProjectRoot
+					var pw sync.WaitGroup
+					pw.Add(2)
+					go func() {
+						defer pw.Done()
+						var topics []core.HQTopic
+						_ = c.warmRead(ctx, "ListHQTopics", []any{project}, &topics)
+					}()
+					go func() {
+						defer pw.Done()
+						var jobs []core.CronJob
+						_ = c.warmRead(ctx, "CronList", []any{project}, &jobs)
+					}()
+					pw.Wait()
+					break
+				}
+			}
+		}
+	})
+	run(func() {
+		var jobs []core.CronJob
+		_ = c.warmRead(ctx, "CronList", []any{""}, &jobs)
 	})
 	run(func() {
 		var m map[string]bool
