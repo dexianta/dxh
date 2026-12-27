@@ -1074,6 +1074,7 @@ func (b *peerScopedBackend) CreateTaskFromParked(parkedID, name string, harness 
 
 func (b *peerScopedBackend) SpawnSession(req manager.SpawnRequest) (core.Task, error) {
 	req.PermissionMode = ""
+	req.ForkedFrom = nil
 	p, err := b.currentPeer()
 	if err != nil {
 		return core.Task{}, err
@@ -1083,6 +1084,7 @@ func (b *peerScopedBackend) SpawnSession(req manager.SpawnRequest) (core.Task, e
 			return core.Task{}, err
 		}
 	}
+	var parentFork *core.ForkedFrom
 	if req.ParentTaskID != "" {
 		parentSnap, _, err := b.checkMutateTask(req.ParentTaskID)
 		if err != nil {
@@ -1091,12 +1093,26 @@ func (b *peerScopedBackend) SpawnSession(req manager.SpawnRequest) (core.Task, e
 		if strings.TrimSpace(req.Cwd) == "" {
 			req.Cwd = parentSnap.Task.Cwd
 		}
+		if parentSnap.Task.ForkedFrom != nil && parentSnap.Task.ForkedFrom.SourcePeerID != "" {
+			parentFork = &core.ForkedFrom{
+				SourcePeerID: parentSnap.Task.ForkedFrom.SourcePeerID,
+				SourcePeer:   parentSnap.Task.ForkedFrom.SourcePeer,
+			}
+		}
 	}
-	validCwd, err := b.validateCreateCwd(context.Background(), p, req.Cwd)
+	ctx := context.Background()
+	validCwd, err := b.validateCreateCwd(ctx, p, req.Cwd)
 	if err != nil {
 		return core.Task{}, err
 	}
-	req.Cwd = validCwd
+	accessible, foreign, snaps := b.resolvedPeerProjectDirs(ctx, p)
+	if _, inAcc := resolveWithinDirs(validCwd, accessible); !inAcc {
+		if _, isFor := resolveWithinDirs(validCwd, foreign); isFor {
+			return core.Task{}, errors.New("directory is outside allowed host folders")
+		}
+	}
+	req.Cwd = canonicalHostPath(req.Cwd, validCwd, p, snaps, false)
+	req.ForkedFrom = parentFork
 	t, err := b.conn.SpawnSession(req)
 	if err != nil {
 		return core.Task{}, err

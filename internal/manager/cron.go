@@ -322,7 +322,7 @@ func (m *Manager) cronTask(job core.CronJob) (task core.Task, created bool, err 
 	if err := checkCronDir(job.Cwd); err != nil {
 		return core.Task{}, false, err
 	}
-	task, err = m.createNamedTask("", job.Name, job.Harness, job.Cwd, job.Model, job.Effort, job.Permission, "")
+	task, err = m.createNamedTask("", job.Name, job.Harness, job.Cwd, job.Model, job.Effort, job.Permission, nil, "")
 	return task, err == nil, err
 }
 

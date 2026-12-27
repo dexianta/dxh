@@ -1118,4 +1118,61 @@ func TestPeerWindowTopicsAndCron(t *testing.T) {
 	if err := client.CronDelete(autoJob.ID); err != nil {
 		t.Fatalf("uncapped peer CronDelete(autoJob): %v", err)
 	}
+
+	// 4. Uncapped peer must NOT SpawnSession into a foreign-only folder (even under $HOME).
+	foreignHomeDir := filepath.Join(os.Getenv("HOME"), "foreign-only-proj")
+	if err := os.MkdirAll(foreignHomeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignHomeTask := core.Task{
+		ID:             "t_foreign_home_peer",
+		Name:           "other-peer-home",
+		ActiveHarness:  core.HarnessClaude,
+		Cwd:            foreignHomeDir,
+		State:          core.StateIdle,
+		PermissionMode: core.PermAsk,
+		ForkedFrom:     &core.ForkedFrom{SourcePeerID: "p_other_peer", SourcePeer: "other-peer-name"},
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	}
+	if err := remoteSt.CreateTask(foreignHomeTask); err != nil {
+		t.Fatal(err)
+	}
+	// Reload into manager via SpawnSession using host-internal provenance so SortedSnapshots sees it.
+	if _, err := remoteMgr.SpawnSession(manager.SpawnRequest{
+		Name: "other-peer-live", Harness: core.HarnessClaude, Cwd: foreignHomeDir,
+		ForkedFrom: &core.ForkedFrom{SourcePeerID: "p_other_peer", SourcePeer: "other-peer-name"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SpawnSession(manager.SpawnRequest{
+		Name: "hijack-foreign", Harness: core.HarnessClaude, Cwd: foreignHomeDir, TopicSlug: "stolen",
+	}); err == nil {
+		t.Fatal("uncapped peer must not SpawnSession into a foreign-only folder under $HOME")
+	}
+
+	// 5. ClearHQFresh on a peer-private thread must preserve SourcePeerID provenance so other peers
+	//    cannot see the replacement thread.
+	privateRoot, err := remoteMgr.SpawnSession(manager.SpawnRequest{
+		Name: "laptop-private", Harness: core.HarnessClaude, Cwd: remoteDir,
+		ForkedFrom: &core.ForkedFrom{SourcePeerID: laptopRec.ID, SourcePeer: laptopRec.Name},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshID, err := client.ClearHQFresh(privateRoot.ID, nil)
+	if err != nil {
+		t.Fatalf("ClearHQFresh on peer-owned thread failed: %v", err)
+	}
+	freshSnap, ok := remoteMgr.SnapshotMeta(freshID)
+	if !ok {
+		t.Fatalf("replacement thread %s missing", freshID)
+	}
+	if freshSnap.Task.ForkedFrom == nil || freshSnap.Task.ForkedFrom.SourcePeerID != laptopRec.ID {
+		t.Fatalf("replacement thread lost peer provenance: %+v", freshSnap.Task.ForkedFrom)
+	}
+	otherPeer := store.PeerRecord{ID: "p_other_peer", Name: "other-peer-name"}
+	if peer.CanAccessTask(otherPeer, freshSnap.Task) {
+		t.Fatal("replacement thread from peer-private ClearHQFresh must stay hidden from other peers")
+	}
 }
