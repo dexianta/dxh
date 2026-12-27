@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 )
 
@@ -209,7 +213,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 	html := string(htmlBytes)
 	sw := string(swBytes)
 	for _, needle := range []string{
-		"const PWA_VERSION = 'v107';",
+		"const PWA_VERSION = 'v108';",
 		`id="hqTab"`,
 		`id="hqNotesTab"`,
 		`id="hqDialog"`,
@@ -248,8 +252,8 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 			t.Fatalf("index.html still contains the legacy HQ control or label %q", removed)
 		}
 	}
-	if !strings.Contains(sw, "dxh-pwa-v107") {
-		t.Fatalf("sw.js cache version out of sync with index.html v107")
+	if !strings.Contains(sw, "dxh-pwa-v108") {
+		t.Fatalf("sw.js cache version out of sync with index.html v108")
 	}
 }
 
@@ -276,6 +280,120 @@ func TestCronBrowser(t *testing.T) {
 	}
 	if jobs := m.CronList(""); len(jobs) != 0 {
 		t.Fatalf("jobs remain after delete: %+v", jobs)
+	}
+}
+
+type previewBrowserAdapter struct {
+	*mockAdapter
+	port int
+}
+
+func (a *previewBrowserAdapter) Prompt(_ context.Context, _ string) error {
+	a.events <- core.Event{
+		Type: core.EventToolActivity, Timestamp: time.Now(), ToolID: "dev", ToolName: "dev server",
+		ToolInfo: fmt.Sprintf("Listening at http://127.0.0.1:%d/logs", a.port), ToolState: core.ToolCompleted,
+	}
+	a.events <- core.Event{Type: core.EventTextDelta, Timestamp: time.Now(), Text: fmt.Sprintf(
+		"Dev server running at http://localhost:%d/app\n\n[View dashboard](http://[::1]:%d/dashboard?q=a&mode=dev) · [README](file:///tmp/README.md)",
+		a.port, a.port)}
+	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	return nil
+}
+
+// DXH_DEVICE_BROWSER=1 go test -run TestPreviewBrowser ./internal/remote
+func TestPreviewBrowser(t *testing.T) {
+	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
+		t.Skip("requires Playwright Chromium")
+	}
+	dev := httptest.NewUnstartedServer(nil)
+	host := fmt.Sprintf("localhost:%d", dev.Listener.Addr().(*net.TCPAddr).Port)
+	dev.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			t.Errorf("%s reached upstream with Host %q, want %q", r.URL.Path, r.Host, host)
+			http.Error(w, "unexpected host", http.StatusBadRequest)
+			return
+		}
+		for _, cookie := range r.Cookies() {
+			if strings.HasPrefix(cookie.Name, "_dxh_pv") {
+				t.Errorf("preview credential reached upstream at %s", r.URL.Path)
+				http.Error(w, "unexpected preview cookie", http.StatusBadRequest)
+				return
+			}
+		}
+		switch r.URL.Path {
+		case "/app", "/dashboard":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, `<!doctype html><meta name="viewport" content="width=device-width">
+<h1>Preview dev app</h1>
+<p id="ping">Waiting for API</p>
+<p id="hmr">Waiting for HMR</p>
+<script>
+fetch('/api/ping').then(res => res.json()).then(data => {
+  document.querySelector('#ping').textContent = data.message;
+});
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/hmr');
+ws.onopen = () => ws.send('browser ready');
+ws.onmessage = event => { document.querySelector('#hmr').textContent = event.data; };
+</script>`)
+		case "/api/ping":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"message":"API ping received"}`)
+		case "/hmr":
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Errorf("accept upstream WebSocket: %v", err)
+				return
+			}
+			defer ws.CloseNow()
+			for {
+				kind, data, err := ws.Read(r.Context())
+				if err != nil || ws.Write(r.Context(), kind, append([]byte("HMR echo: "), data...)) != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	dev.Start()
+	t.Cleanup(dev.Close)
+	port := dev.Listener.Addr().(*net.TCPAddr).Port
+
+	m, dir := hqFixture(t, nil)
+	m.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &previewBrowserAdapter{mockAdapter: newMockAdapter(h), port: port}, nil
+	})
+	root := hqTestThread(t, m, dir, "Preview chat")
+	if err := m.SendPrompt(root, "Start the dev server"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 5*time.Second, "assistant preview reply", func() bool {
+		s, _ := m.Snapshot(root)
+		return s.Task.State == core.StateIdle && strings.Contains(s.LastAssistant, "Dev server running")
+	})
+
+	ts := httptest.NewUnstartedServer(nil)
+	srv := NewServer(ServerConfig{HostToken: "tok", ServePWA: true,
+		PublicURL: "http://" + ts.Listener.Addr().String(), PreviewDomain: "preview.localhost"})
+	ts.Config.Handler = srv.Handler()
+	ts.Start()
+	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Close)
+	a, err := StartAgent(m, AgentConfig{ServerURL: ts.URL, HostToken: "tok", DefaultTaskID: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Stop)
+	waitForCondition(t, 5*time.Second, "preview relay registration", func() bool { return a.Status().Connected })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "testdata/preview.cjs")
+	cmd.Env = append(os.Environ(), "DXH_TEST_LINK="+a.Status().ShareURL, fmt.Sprintf("DXH_PREVIEW_PORT=%d", port))
+	out, err := cmd.CombinedOutput()
+	t.Log(string(out))
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

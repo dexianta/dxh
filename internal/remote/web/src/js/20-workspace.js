@@ -632,6 +632,7 @@ function startRemote(gateway, distributed) {
   const MOBILE_COMMANDS = [
     { name: 'sub', args: '[harness] <prompt>', desc: 'Spawn side sub-agent in parallel', needsArgs: true },
     { name: 'diff', args: '', desc: 'Inspect git diff for this session', needsArgs: false },
+    { name: 'preview', args: '[port[/path] | stop <port>]', desc: 'Preview a localhost web server on your phone', needsArgs: false },
     { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
@@ -700,6 +701,9 @@ function startRemote(gateway, distributed) {
     archivedFolders: [],
     hqTopics: [],
     cronJobs: [],
+    previews: [],
+    previewPorts: [],
+    previewDomain: '',
     parked: [],
     usage: [],
     usageLoading: false,

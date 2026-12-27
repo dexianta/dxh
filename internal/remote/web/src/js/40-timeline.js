@@ -60,13 +60,15 @@
     return t.includes('|') && !t.startsWith('\u0000BLOCK');
   }
 
-  function renderMarkdown(text) {
+  function renderMarkdown(text, withPreviews = false) {
     if (!text) return '';
+    const inline = raw => inlineMD(raw, withPreviews);
     const norm = String(text).replace(/\r\n/g, '\n');
     const blocks = [];
     const fenced = norm.replace(/(```|~~~)([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)\1/g, (_, _f, lang, code) => {
       const idx = blocks.length;
-      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre></div>`);
+      const chips = withPreviews ? [...new Set(Array.from(code.matchAll(bareWebURLs), ([url]) => renderBarePreviewChip(url)))].filter(Boolean).join('') : '';
+      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre>${chips ? `<div class="preview-code-actions">${chips}</div>` : ''}</div>`);
       return `\n\u0000BLOCK${idx}\u0000\n`;
     });
 
@@ -109,7 +111,7 @@
           for (let c = 0; c < colCount; c++) {
             const al = aligns[c] || 'left';
             const style = al !== 'left' ? ` style="text-align:${al}"` : '';
-            ths.push(`<th${style}>${inlineMD(headers[c] || '')}</th>`);
+            ths.push(`<th${style}>${inline(headers[c] || '')}</th>`);
           }
           const rowsHtml = [];
           let j = i + 2;
@@ -119,7 +121,7 @@
             for (let c = 0; c < colCount; c++) {
               const al = aligns[c] || 'left';
               const style = al !== 'left' ? ` style="text-align:${al}"` : '';
-              tds.push(`<td${style}>${inlineMD(cells[c] || '')}</td>`);
+              tds.push(`<td${style}>${inline(cells[c] || '')}</td>`);
             }
             rowsHtml.push(`<tr>${tds.join('')}</tr>`);
             j++;
@@ -135,7 +137,7 @@
       if (qm) {
         closeList();
         if (!inQuote) { out.push('<blockquote>'); inQuote = true; }
-        if (qm[1].trim()) out.push(`<p>${inlineMD(qm[1])}</p>`);
+        if (qm[1].trim()) out.push(`<p>${inline(qm[1])}</p>`);
         continue;
       }
       closeQuote();
@@ -145,7 +147,7 @@
       if (hm) {
         closeList();
         const lvl = Math.min(6, hm[1].length);
-        out.push(`<h${lvl}>${inlineMD(hm[2])}</h${lvl}>`);
+        out.push(`<h${lvl}>${inline(hm[2])}</h${lvl}>`);
         continue;
       }
 
@@ -164,9 +166,9 @@
         const tm = body.match(/^\[([ xX])\]\s+(.*)$/);
         if (tm) {
           const done = tm[1].toLowerCase() === 'x';
-          out.push(`<li class="task-li"><span class="task-box${done ? ' done' : ''}">${done ? '✓' : '□'}</span> ${inlineMD(tm[2])}</li>`);
+          out.push(`<li class="task-li"><span class="task-box${done ? ' done' : ''}">${done ? '✓' : '□'}</span> ${inline(tm[2])}</li>`);
         } else {
-          out.push(`<li>${inlineMD(body)}</li>`);
+          out.push(`<li>${inline(body)}</li>`);
         }
         continue;
       }
@@ -187,13 +189,13 @@
           olNext = num;
         }
         const valAttr = (num !== olNext && num > 1) ? ` value="${num}"` : '';
-        out.push(`<li${valAttr}>${inlineMD(olm[3])}</li>`);
+        out.push(`<li${valAttr}>${inline(olm[3])}</li>`);
         olNext = (valAttr ? num : olNext) + 1;
         continue;
       }
 
       closeList();
-      out.push(`<p>${inlineMD(raw)}</p>`);
+      out.push(`<p>${inline(raw)}</p>`);
     }
     closeAll();
     return out.join('');
@@ -347,7 +349,33 @@
     return false;
   }
 
-  function inlineMD(s) {
+  const bareWebURLs = /\bhttps?:\/\/[^\s<>)"'`\u0001]+/gi;
+
+  function renderPreviewChip(url) {
+    const target = parsePreviewTarget(url, false);
+    if (!target) return '';
+    const {port, path} = target;
+    return `<button type="button" class="preview-chip" data-preview-port="${port}"${path ? ` data-preview-path="${esc(path)}"` : ''} title="Preview localhost:${port}${esc(path)}"><span aria-hidden="true">🌐</span> Preview :${port}</button>`;
+  }
+
+  function renderBarePreviewChip(url) {
+    return renderPreviewChip(url.replace(/[.,;:!?]+$/, ''));
+  }
+
+  function previewTextHTML(text, wrap = esc) {
+    let html = '';
+    let start = 0;
+    for (const match of text.matchAll(bareWebURLs)) {
+      const chip = renderBarePreviewChip(match[0]);
+      if (!chip) continue;
+      const end = match.index + match[0].length;
+      html += wrap(text.slice(start, end)) + ' ' + chip;
+      start = end;
+    }
+    return html + (start < text.length ? wrap(text.slice(start)) : '');
+  }
+
+  function inlineMD(s, withPreviews) {
     const tokens = [];
     const stash = html => {
       const idx = tokens.length;
@@ -365,11 +393,12 @@
           const chip = renderFileChip(code, code);
           if (chip) return stash(chip);
         }
-        return stash(`<code>${esc(code)}</code>`);
+        return stash(withPreviews ? previewTextHTML(code, text => `<code>${esc(text)}</code>`) : `<code>${esc(code)}</code>`);
       }
       if (/^https?:\/\//i.test(href)) {
         const labelHtml = label.replace(/`([^`]+)`|([^`]+)/g, (_, c, plain) => c !== undefined ? `<code>${esc(c)}</code>` : applyInlineFormatting(esc(plain)));
-        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
+        const chip = withPreviews && renderPreviewChip(href);
+        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>${chip ? ' ' + chip : ''}`);
       }
       const chip = renderFileChip(label, href);
       if (chip) return stash(chip);
@@ -384,8 +413,18 @@
       return (chip ? stash(chip) : esc(clean)) + trail;
     });
 
+    if (withPreviews) {
+      txt = txt.replace(bareWebURLs, (url, offset, text) => {
+        const emphasis = text.slice(Math.max(0, offset - 3), offset).match(/(\*{1,3}|_{1,2}|~~)$/)?.[0];
+        const closing = emphasis && url.endsWith(emphasis) ? emphasis : '';
+        const raw = closing ? url.slice(0, -closing.length) : url;
+        const chip = renderBarePreviewChip(raw);
+        return chip ? stash(esc(raw)) + closing + ' ' + stash(chip) : url;
+      });
+    }
+
     // 3. Highlight known /slash commands outside code spans and URLs.
-    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
+    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|preview|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
       (_, pre, cmd) => pre + stash(`<span class="cmd-tok">${esc(cmd)}</span>`));
 
     // 4. Escape remaining plain text and apply bold/italic/strikethrough.
@@ -460,7 +499,7 @@
         const rows = burst.map(x => {
           const tl = x.tool || {};
           const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
-          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
+          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${previewTextHTML(tl.info || '')}</div>`;
         }).join('');
         const openAttr = state.openDetails.has(dk) ? ' open' : '';
         blocks.push({
@@ -475,7 +514,7 @@
         blocks.push({
           key: `think:${i}`,
           sig: JSON.stringify([it.text || '']),
-          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`,
+          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${previewTextHTML(it.text || '')}</div></details>`,
         });
       } else if (it.kind === 'assistant') {
         const h = it.harness || t.harness || 'assistant';
@@ -483,19 +522,19 @@
         blocks.push({
           key: `asst:${i}`,
           sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
-          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
         });
       } else if (it.kind === 'error') {
         blocks.push({
           key: `err:${i}`,
           sig: it.text || '',
-          html: `<div class="err-note">✕ ${esc(it.text || '')}</div>`,
+          html: `<div class="err-note">✕ ${previewTextHTML(it.text || '')}</div>`,
         });
       } else if (it.kind === 'system') {
         blocks.push({
           key: `sys:${i}`,
           sig: it.text || '',
-          html: `<div class="sys-note">· ${esc(it.text || '')}</div>`,
+          html: `<div class="sys-note">· ${previewTextHTML(it.text || '')}</div>`,
         });
       }
     }

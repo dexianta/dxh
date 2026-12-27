@@ -55,7 +55,7 @@ If a harness misbehaves (the Catalog never finishes scanning it, or its models w
 
 ```bash
 # Pin a release or choose an install directory
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.19 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.20 --dir /usr/local/bin
 
 # Or build from source (Go 1.27+)
 git clone https://github.com/dexianta/dxh.git && cd dxh
@@ -118,7 +118,7 @@ Every conversation stays plain and full-width until it has topics, sub-agents, n
 - **`/cron <sentence>`** (alias `/schedule`, CLI `dxh cron`, MCP `dxh_cron_*`) — asks the active agent to inspect the project read-only, propose a concrete prompt, schedule, and IANA timezone in chat, and create it once you confirm. Use **`/cron add [sentence]`** to open the form directly (with natural-language schedule & timezone pre-fill) or **`/cron run|pause|enable|rm <name>`** for direct control. Jobs **reuse one session by default** so context carries over across runs (`fresh` available per job), support 5-field cron, `@macros`, `every <dur>`, and one-shots, and keep `dxh server` alive while enabled.
 - **`/topics [history [query] | add <slug> [title]]`** and **`/agents`** — manage project-wide Topics and search the FTS5 history ledger (`dxh topics`, `dxh spawn ... --topic <slug>`).
 - **`/clear`** / **`/restore`** / **`/clear --fresh`** — reversibly clear the view, or start a fresh thread while migrating still-running sub-agents and their pending replies forward.
-- **Web & mobile PWA (`v107`):** floating top-right pills (`◈ Topics & Agents`, `Needs you`) on phones and an inset side card on desktop (`≥ 980px`), with full Topics, Notes, and Cron management.
+- **Web & mobile PWA (`v108`):** floating top-right pills (`◈ Topics & Agents`, `Needs you`) on phones and an inset side card on desktop (`≥ 980px`), with full Topics, Notes, and Cron management.
 
 ## Chat, Side Sub-Agents & Workflow
 
@@ -146,6 +146,7 @@ Run `/remote` (or `/remote dxh.example.com` to configure a relay and open the QR
 
 - **Host catalog & grouped search.** With multiple paired hosts, the phone drawer opens to **Hosts** showing live online/offline status on each host card, with a switch for whether your other computers can reach it. Pick a host to browse its folders (tap one to open its sessions in place; each says what needs you, is new or is running), search across the whole host with results grouped into **Folders** first and **Sessions** second, or start a session there. **All hosts** opens the combined inbox. Use **‹ Hosts** to switch, or **Hosts** in the drawer for pairing and connection settings. A single host opens directly to sessions.
 - **File transfers.** Choose **+**, drop files into chat, or paste them into the composer. Attach up to four files per prompt. Documents such as PDFs upload on send to `~/.dxh/remote-uploads` on the host. The agent receives their paths. Photos still use the compressed image flow. To download an original file, open a link in chat or choose **⋯ → Browse files** in the session and select **Download**. Document uploads and file downloads support up to 32 MiB per file.
+- **Localhost web UI preview (`/preview`).** Open local dev servers (`localhost:5173`, `127.0.0.1:3000`, etc.) right on your phone with full HTTP, SSE, cookies, and WebSocket HMR support. Auto-detects `localhost:<port>` links in chat as clickable **`🌐 Preview :<port>`** chips, or browse listening host ports via **`⋯ → Preview localhost`** / `/preview`. Works over **Tailscale direct TLS** (zero DNS setup, isolated ephemeral TLS port per preview) or over `dxh relay` / `dxh gateway` on 4G/5G via `--preview-domain preview.example.com` (wildcard `*.preview.example.com` routed over the host’s existing WebSocket with single-use ticket → host-only `HttpOnly` cookie auth and loopback-only SSRF protection).
 - **Repo file reader, syntax highlighting & interactive HTML previews.** Tap the folder pill in the PWA topbar, click any `file://` or relative file link (with `#L10-L40` line highlight & scroll), or type `@` in the composer for instant `@file` quick-peek. Browse an expandable folder tree + fuzzy filter (left rail on desktop/tablet, slide-over drawer on phone), read code with zero-dependency syntax highlighting (Python docstrings/comments/code, Go, JS/TS, JSON, HTML/CSS, Bash), expand into edge-to-edge full-screen reading mode, follow relative links across rendered Markdown chapters with Back history, and opt in to sandboxed **`Run scripts`** previews for interactive HTML visualizations (`sandbox="allow-scripts"` inside an opaque-origin launcher).
 - **Live voice dictation with waveform.** Tap the microphone in the composer, speak with a real-time WhatsApp-style loudness waveform (accent color on speech, red on clipping, Screen Wake Lock active while recording, safe chunked capture), and tap **■ Stop** to transcribe privately on your connected Mac via local `whisper.cpp`.
 - **Full mobile workflow.** Clean Markdown replies, scrollable GFM tables, tap-to-copy syntax-colored file links, an expandable running bar to inspect active sub-agents, background tasks, and steps, dismissible sticky question bar, `/` slash command palette + `?` quick help sheet, queued `Send now`, Notes & Parked sheet, scroll-up pinning, photo attachments with draft previews, six themes (`/theme`, [preview](docs/images/mobile-themes.png)), in-app high-res QR scanner (`/scan`, offline `jsQR` + photo fallback), PWA version badge, and **`Reload app`** in the top-right `⋯` menu.
@@ -327,6 +328,7 @@ Type `/` at the start of the composer to see available commands.
 - `/background [on|off]` — ask claude to run long work in the background so you can keep talking (on by default)
 - `/sticky [on|off]` — show or hide the pinned question header while scrolling long replies
 - `/topics [history [query]|add <slug> [title]]` / `/agents` — open Topics & Agents, add a topic, or search project history
+- `/preview [port[/path]|stop <port>]` — preview a host `localhost:<port>` dev server on your phone (PWA; works over Tailscale direct TLS or `--preview-domain`)
 - `/cron [<prompt>|add [prompt]|run|pause|enable|rm <name>]` — ask the agent to inspect & propose a scheduled job, open the form directly (`add`), or manage jobs (alias `/schedule`, CLI `dxh cron`, MCP `dxh_cron_*`; reuses one session by default)
 - `/spinner [<name>|reload]` — live-animated picker for 8 built-in 2-column icon packs and custom `~/.dxh/spinners/*.json` runtime packs (alias `/icon`)
 - `/pixel [on|off|color|mono|trivia|<scene>]` — ambient braille art in the blank space around the chat, driven by your typing

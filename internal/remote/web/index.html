@@ -2644,13 +2644,106 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 #btnEmptyGateway { margin: 12px auto 0; background: transparent; color: var(--accent); border: none; }
 #gwAdd, #gwPersonal { margin-top: 8px; width: 100%; }
 #gwDynamic .gw-btn, #gwDynamic input { max-width: 100%; }
+.preview-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 32px; max-width: 100%; padding: 2px 9px;
+  vertical-align: middle; white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--accent); font: 600 12px var(--sans); cursor: pointer;
+  transition: transform 120ms var(--ease-out);
+}
+.preview-chip:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) {
+  .preview-chip:hover { background: color-mix(in srgb, var(--accent) 17%, var(--surface)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preview-chip { transition: none; }
+  .preview-chip:active { transform: none; }
+}
+.preview-code-actions {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px 8px;
+  border-top: 1px solid var(--border);
+}
+:is(.tool-list, .think-body, .sys-note, .err-note):has(.preview-chip) { overflow-wrap: anywhere; }
+#previewHeaderDot {
+  position: absolute; top: 4px; right: 4px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green); box-shadow: 0 0 0 2px var(--surface-2);
+}
+#previewCount {
+  border-radius: 999px; padding: 1px 6px;
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  color: var(--green); font-variant-numeric: tabular-nums;
+}
+
+#previewDialog {
+  width: min(460px, 100%); max-width: 100%;
+  max-height: min(82dvh, var(--view-h, 100dvh));
+  margin: auto auto 0; padding: 14px 14px calc(16px + env(safe-area-inset-bottom));
+  border: 1px solid var(--border); border-radius: 18px 18px 0 0;
+  color: var(--text); background: var(--surface);
+  overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+#previewDialog::backdrop { background: rgb(0 0 0 / 48%); }
+.preview-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.preview-head h2 { flex: 1; margin: 0; color: var(--bright); font-size: 18px; }
+#previewDialog :is(.opt-btn, .icon-btn) { min-height: 38px; }
+#previewDialog .opt-btn { padding-inline: 10px; white-space: nowrap; }
+#previewForm { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+#previewPortInput {
+  min-width: 0; width: 100%; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--bright); font-size: 16px;
+}
+#previewRefresh:disabled { opacity: .6; cursor: default; }
+.preview-section { margin-top: 16px; }
+.preview-section h3 { margin: 0 0 6px; font-size: 13px; font-weight: 650; color: var(--muted); }
+.preview-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--border);
+}
+.preview-row-main {
+  flex: 1 1 120px; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px;
+}
+.preview-port { color: var(--bright); font: 650 14px var(--mono); white-space: nowrap; }
+.preview-tag {
+  padding: 2px 6px; border-radius: 999px; white-space: nowrap;
+  color: var(--muted); background: var(--surface-2); font-size: 11px; font-weight: 650;
+}
+.preview-live { color: var(--green); }
+.preview-label { color: var(--muted); font-size: 12px; flex-basis: 100%; }
+.preview-row-actions { display: flex; gap: 6px; }
+#previewDialog .preview-stop { color: var(--red); }
+.preview-empty {
+  margin: 0; padding: 8px 0 2px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 13px;
+}
+#previewStatus, #previewReadyLink {
+  margin: 10px 0 0; border-radius: 10px; padding: 9px 10px;
+}
+#previewStatus { background: var(--surface-2); font-size: 13px; }
+#previewStatus.error { background: color-mix(in srgb, var(--red) 12%, var(--surface)); color: var(--red); }
+#previewReadyLink:not([hidden]) { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+:is(.preview-chip, #previewDialog :is(button, input, a)):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+#previewPortInput:focus-visible { outline-offset: -2px; }
+@media (pointer: coarse) {
+  #previewDialog :is(.opt-btn, .icon-btn) { min-height: 44px; }
+}
+@media (min-width: 980px) {
+  #previewDialog { margin: auto; padding: 16px; border-radius: 18px; }
+}
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v107';
+const PWA_VERSION = 'v108';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -2799,6 +2892,7 @@ const mobileTheme = (() => {
     </button>
     <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+      <span id="previewHeaderDot" aria-hidden="true" hidden></span>
     </button>
   </header>
 
@@ -3068,6 +3162,10 @@ const mobileTheme = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
     Git diff
   </button>
+  <button id="btnPreviewTop" type="button" aria-haspopup="dialog" aria-controls="previewDialog">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg>
+    Preview localhost <span class="action-count" id="previewCount" hidden></span>
+  </button>
   <button id="btnNotesTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg>
     Notes &amp; Parked <span class="action-count" id="notesBadge" hidden></span>
@@ -3084,6 +3182,30 @@ const mobileTheme = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
     Reload app <span class="action-meta" id="pwaVersionMenu"></span>
   </button>
+</dialog>
+
+<dialog id="previewDialog" aria-labelledby="previewHeading">
+  <div class="preview-head">
+    <h2 id="previewHeading">Localhost preview</h2>
+    <button class="opt-btn" id="previewRefresh" type="button">Refresh</button>
+    <button class="icon-btn" id="previewClose" type="button" title="Close" aria-label="Close preview sheet" autofocus>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <form id="previewForm" autocomplete="off">
+    <input id="previewPortInput" type="text" aria-label="Localhost port and optional path" placeholder="Port, e.g. 5173 or 3000/app" autocapitalize="none" spellcheck="false">
+    <button class="opt-btn primary" type="submit">Open</button>
+  </form>
+  <p id="previewStatus" role="status" hidden></p>
+  <a id="previewReadyLink" class="opt-btn primary" target="_blank" rel="noopener noreferrer" hidden></a>
+  <section class="preview-section" aria-labelledby="previewActiveHeading">
+    <h3 id="previewActiveHeading">Active previews</h3>
+    <div id="previewActive"></div>
+  </section>
+  <section class="preview-section" aria-labelledby="previewListeningHeading">
+    <h3 id="previewListeningHeading">Listening on host</h3>
+    <div id="previewListening"></div>
+  </section>
 </dialog>
 
 <dialog id="sessionItemActions" aria-labelledby="sessMenuTitle">
@@ -4737,6 +4859,7 @@ function startRemote(gateway, distributed) {
   const MOBILE_COMMANDS = [
     { name: 'sub', args: '[harness] <prompt>', desc: 'Spawn side sub-agent in parallel', needsArgs: true },
     { name: 'diff', args: '', desc: 'Inspect git diff for this session', needsArgs: false },
+    { name: 'preview', args: '[port[/path] | stop <port>]', desc: 'Preview a localhost web server on your phone', needsArgs: false },
     { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
@@ -4805,6 +4928,9 @@ function startRemote(gateway, distributed) {
     archivedFolders: [],
     hqTopics: [],
     cronJobs: [],
+    previews: [],
+    previewPorts: [],
+    previewDomain: '',
     parked: [],
     usage: [],
     usageLoading: false,
@@ -5365,6 +5491,7 @@ function startRemote(gateway, distributed) {
     state.connected = false;
     state.connRoute = '';
     state.wsDialStartedAt = 0;
+    resetPreviews();
     outboxDisconnected();
     if (wasConnected && !o.quiet) {
       state.pendingNoteSave = null;
@@ -5907,6 +6034,7 @@ function startRemote(gateway, distributed) {
       state.connected = false;
       state.connRoute = '';
       state.wsDialStartedAt = 0;
+      resetPreviews();
       updateHostUI();
       updateComposerState();
       if (state.revoked) return;
@@ -5969,6 +6097,7 @@ function startRemote(gateway, distributed) {
       const stale = state.ws;
       state.ws = null;
       interruptFileTransfers();
+      resetPreviews();
       detachAndCloseWS(stale);
     }
     state.wsDialStartedAt = Date.now();
@@ -6118,7 +6247,7 @@ function startRemote(gateway, distributed) {
     const index = fileIndexes.get(indexKey());
     if (index?.request || index?.pending.size) return true;
     if (outboxBusy()) return true;
-    if (cronRequests.size) return true;
+    if (cronRequests.size || previewRequests.size) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
@@ -6304,6 +6433,7 @@ function startRemote(gateway, distributed) {
       case 'host_status':
         state.hostOnline = !!msg.online;
         if (!state.hostOnline) {
+          resetPreviews();
           state.voiceStatus = '';
           closeVoice('Host offline. Dictation stopped.');
         }
@@ -6351,12 +6481,17 @@ function startRemote(gateway, distributed) {
         renderHQ();
         break;
 
+      case 'preview_update':
+        receivePreviewState(msg);
+        break;
+
       case 'state_sync':
         state.fileLimit = msg.file_limit || 0;
         state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
         receiveCron(msg);
+        receivePreviewState(msg);
         if (!gateway && msg.host_name) {
           state.hostName = msg.host_name;
           upsertSavedHost(tunnelId, secret, state.hostName, msg.direct_url || state.directUrl);
@@ -6451,6 +6586,11 @@ function startRemote(gateway, distributed) {
         break;
 
       case 'action_result': {
+        const previewDone = previewRequests.get(msg.req_id);
+        if (previewDone || msg.action?.startsWith('preview_')) {
+          previewDone?.(msg);
+          break;
+        }
         const cronDone = cronRequests.get(msg.req_id);
         if (cronDone || msg.action?.startsWith('cron_')) {
           cronDone?.(msg);
@@ -6688,13 +6828,15 @@ function startRemote(gateway, distributed) {
     return t.includes('|') && !t.startsWith('\u0000BLOCK');
   }
 
-  function renderMarkdown(text) {
+  function renderMarkdown(text, withPreviews = false) {
     if (!text) return '';
+    const inline = raw => inlineMD(raw, withPreviews);
     const norm = String(text).replace(/\r\n/g, '\n');
     const blocks = [];
     const fenced = norm.replace(/(```|~~~)([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)\1/g, (_, _f, lang, code) => {
       const idx = blocks.length;
-      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre></div>`);
+      const chips = withPreviews ? [...new Set(Array.from(code.matchAll(bareWebURLs), ([url]) => renderBarePreviewChip(url)))].filter(Boolean).join('') : '';
+      blocks.push(`<div class="code-wrap"><div class="code-head"><span>${esc(lang || 'code')}</span><button class="code-copy" data-copy="${idx}">Copy</button></div><pre data-code="${idx}">${esc(code.replace(/\n$/, ''))}</pre>${chips ? `<div class="preview-code-actions">${chips}</div>` : ''}</div>`);
       return `\n\u0000BLOCK${idx}\u0000\n`;
     });
 
@@ -6737,7 +6879,7 @@ function startRemote(gateway, distributed) {
           for (let c = 0; c < colCount; c++) {
             const al = aligns[c] || 'left';
             const style = al !== 'left' ? ` style="text-align:${al}"` : '';
-            ths.push(`<th${style}>${inlineMD(headers[c] || '')}</th>`);
+            ths.push(`<th${style}>${inline(headers[c] || '')}</th>`);
           }
           const rowsHtml = [];
           let j = i + 2;
@@ -6747,7 +6889,7 @@ function startRemote(gateway, distributed) {
             for (let c = 0; c < colCount; c++) {
               const al = aligns[c] || 'left';
               const style = al !== 'left' ? ` style="text-align:${al}"` : '';
-              tds.push(`<td${style}>${inlineMD(cells[c] || '')}</td>`);
+              tds.push(`<td${style}>${inline(cells[c] || '')}</td>`);
             }
             rowsHtml.push(`<tr>${tds.join('')}</tr>`);
             j++;
@@ -6763,7 +6905,7 @@ function startRemote(gateway, distributed) {
       if (qm) {
         closeList();
         if (!inQuote) { out.push('<blockquote>'); inQuote = true; }
-        if (qm[1].trim()) out.push(`<p>${inlineMD(qm[1])}</p>`);
+        if (qm[1].trim()) out.push(`<p>${inline(qm[1])}</p>`);
         continue;
       }
       closeQuote();
@@ -6773,7 +6915,7 @@ function startRemote(gateway, distributed) {
       if (hm) {
         closeList();
         const lvl = Math.min(6, hm[1].length);
-        out.push(`<h${lvl}>${inlineMD(hm[2])}</h${lvl}>`);
+        out.push(`<h${lvl}>${inline(hm[2])}</h${lvl}>`);
         continue;
       }
 
@@ -6792,9 +6934,9 @@ function startRemote(gateway, distributed) {
         const tm = body.match(/^\[([ xX])\]\s+(.*)$/);
         if (tm) {
           const done = tm[1].toLowerCase() === 'x';
-          out.push(`<li class="task-li"><span class="task-box${done ? ' done' : ''}">${done ? '✓' : '□'}</span> ${inlineMD(tm[2])}</li>`);
+          out.push(`<li class="task-li"><span class="task-box${done ? ' done' : ''}">${done ? '✓' : '□'}</span> ${inline(tm[2])}</li>`);
         } else {
-          out.push(`<li>${inlineMD(body)}</li>`);
+          out.push(`<li>${inline(body)}</li>`);
         }
         continue;
       }
@@ -6815,13 +6957,13 @@ function startRemote(gateway, distributed) {
           olNext = num;
         }
         const valAttr = (num !== olNext && num > 1) ? ` value="${num}"` : '';
-        out.push(`<li${valAttr}>${inlineMD(olm[3])}</li>`);
+        out.push(`<li${valAttr}>${inline(olm[3])}</li>`);
         olNext = (valAttr ? num : olNext) + 1;
         continue;
       }
 
       closeList();
-      out.push(`<p>${inlineMD(raw)}</p>`);
+      out.push(`<p>${inline(raw)}</p>`);
     }
     closeAll();
     return out.join('');
@@ -6975,7 +7117,33 @@ function startRemote(gateway, distributed) {
     return false;
   }
 
-  function inlineMD(s) {
+  const bareWebURLs = /\bhttps?:\/\/[^\s<>)"'`\u0001]+/gi;
+
+  function renderPreviewChip(url) {
+    const target = parsePreviewTarget(url, false);
+    if (!target) return '';
+    const {port, path} = target;
+    return `<button type="button" class="preview-chip" data-preview-port="${port}"${path ? ` data-preview-path="${esc(path)}"` : ''} title="Preview localhost:${port}${esc(path)}"><span aria-hidden="true">🌐</span> Preview :${port}</button>`;
+  }
+
+  function renderBarePreviewChip(url) {
+    return renderPreviewChip(url.replace(/[.,;:!?]+$/, ''));
+  }
+
+  function previewTextHTML(text, wrap = esc) {
+    let html = '';
+    let start = 0;
+    for (const match of text.matchAll(bareWebURLs)) {
+      const chip = renderBarePreviewChip(match[0]);
+      if (!chip) continue;
+      const end = match.index + match[0].length;
+      html += wrap(text.slice(start, end)) + ' ' + chip;
+      start = end;
+    }
+    return html + (start < text.length ? wrap(text.slice(start)) : '');
+  }
+
+  function inlineMD(s, withPreviews) {
     const tokens = [];
     const stash = html => {
       const idx = tokens.length;
@@ -6993,11 +7161,12 @@ function startRemote(gateway, distributed) {
           const chip = renderFileChip(code, code);
           if (chip) return stash(chip);
         }
-        return stash(`<code>${esc(code)}</code>`);
+        return stash(withPreviews ? previewTextHTML(code, text => `<code>${esc(text)}</code>`) : `<code>${esc(code)}</code>`);
       }
       if (/^https?:\/\//i.test(href)) {
         const labelHtml = label.replace(/`([^`]+)`|([^`]+)/g, (_, c, plain) => c !== undefined ? `<code>${esc(c)}</code>` : applyInlineFormatting(esc(plain)));
-        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
+        const chip = withPreviews && renderPreviewChip(href);
+        return stash(`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>${chip ? ' ' + chip : ''}`);
       }
       const chip = renderFileChip(label, href);
       if (chip) return stash(chip);
@@ -7012,8 +7181,18 @@ function startRemote(gateway, distributed) {
       return (chip ? stash(chip) : esc(clean)) + trail;
     });
 
+    if (withPreviews) {
+      txt = txt.replace(bareWebURLs, (url, offset, text) => {
+        const emphasis = text.slice(Math.max(0, offset - 3), offset).match(/(\*{1,3}|_{1,2}|~~)$/)?.[0];
+        const closing = emphasis && url.endsWith(emphasis) ? emphasis : '';
+        const raw = closing ? url.slice(0, -closing.length) : url;
+        const chip = renderBarePreviewChip(raw);
+        return chip ? stash(esc(raw)) + closing + ' ' + stash(chip) : url;
+      });
+    }
+
     // 3. Highlight known /slash commands outside code spans and URLs.
-    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
+    txt = txt.replace(/(^|[\s(])(\/(?:new|parallel|note|park|btw|model|permission|usage|skills|theme|diff|preview|clear|compact|notify|copy|find|sessions|rename|switch|auto|ask|send|sidebar|sticky|expand|thinking|history|native|cancel|stop|kill|remote|update|reload|controls|refresh|host|help|quit|exit)\b)/g,
       (_, pre, cmd) => pre + stash(`<span class="cmd-tok">${esc(cmd)}</span>`));
 
     // 4. Escape remaining plain text and apply bold/italic/strikethrough.
@@ -7088,7 +7267,7 @@ function startRemote(gateway, distributed) {
         const rows = burst.map(x => {
           const tl = x.tool || {};
           const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
-          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${esc(tl.info || '')}</div>`;
+          return `<div>${st} <strong>${esc(tl.name || 'tool')}</strong> ${previewTextHTML(tl.info || '')}</div>`;
         }).join('');
         const openAttr = state.openDetails.has(dk) ? ' open' : '';
         blocks.push({
@@ -7103,7 +7282,7 @@ function startRemote(gateway, distributed) {
         blocks.push({
           key: `think:${i}`,
           sig: JSON.stringify([it.text || '']),
-          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${esc(it.text || '')}</div></details>`,
+          html: `<details class="think-box" data-dk="${esc(dk)}"${openAttr}><summary><span>○ Thought${preview ? ' · ' + esc(preview) : ''}</span></summary><div class="think-body">${previewTextHTML(it.text || '')}</div></details>`,
         });
       } else if (it.kind === 'assistant') {
         const h = it.harness || t.harness || 'assistant';
@@ -7111,19 +7290,19 @@ function startRemote(gateway, distributed) {
         blocks.push({
           key: `asst:${i}`,
           sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
-          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '')}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
         });
       } else if (it.kind === 'error') {
         blocks.push({
           key: `err:${i}`,
           sig: it.text || '',
-          html: `<div class="err-note">✕ ${esc(it.text || '')}</div>`,
+          html: `<div class="err-note">✕ ${previewTextHTML(it.text || '')}</div>`,
         });
       } else if (it.kind === 'system') {
         blocks.push({
           key: `sys:${i}`,
           sig: it.text || '',
-          html: `<div class="sys-note">· ${esc(it.text || '')}</div>`,
+          html: `<div class="sys-note">· ${previewTextHTML(it.text || '')}</div>`,
         });
       }
     }
@@ -10662,6 +10841,7 @@ function startRemote(gateway, distributed) {
 
   function closeOverlays() {
     if (hqDialog.open) hqDialog.close();
+    if (previewDialog.open) previewDialog.close();
     catalogOpenAttempt++;
     if (workspaceTarget?.fromDrawer) workspaceTarget = null;
     elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);
@@ -11725,6 +11905,252 @@ function startRemote(gateway, distributed) {
     }
   }
 
+  const previewDialog = $('previewDialog');
+  const previewReadyLink = $('previewReadyLink');
+  const previewRequests = new Map();
+  let previewRefreshPending = 0;
+  const localhostPreviewURL = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})(\/[^\s<>)"'`]*)?$/i;
+
+  function parsePreviewTarget(value, allowPort = true) {
+    const match = value.match(localhostPreviewURL) ||
+      (allowPort && value.match(/^(\d{1,5})(\/[^\s<>)"'`]*)?$/));
+    if (!match) return null;
+    const port = Number(match[1]);
+    return port > 0 && port <= 65535 ? {port, path: match[2] || ''} : null;
+  }
+
+  function previewRequest(type, fields, cb) {
+    const req_id = nextReqId();
+    const timeout = setTimeout(() => {
+      previewRequests.get(req_id)?.({error: 'Host did not respond. Try again in a moment.'});
+    }, 10000);
+    const finish = msg => {
+      clearTimeout(timeout);
+      previewRequests.delete(req_id);
+      if (Array.isArray(msg.previews) && type !== 'preview_ports') {
+        state.previews = msg.previews;
+        renderPreviews();
+      }
+      cb(msg);
+    };
+    previewRequests.set(req_id, finish);
+    if (!state.netOffline && state.connected && state.hostOnline) {
+      try { if (sendWS({type, req_id, ...fields})) return; } catch (_) {}
+    }
+    finish({error: 'Host is offline'});
+  }
+
+  function receivePreviewState(msg) {
+    state.previewDomain = msg.preview_domain || '';
+    if (Array.isArray(msg.previews)) state.previews = msg.previews;
+    renderPreviews();
+  }
+
+  function resetPreviews() {
+    for (const finish of previewRequests.values()) finish({canceled: true});
+    state.previews = [];
+    state.previewPorts = [];
+    state.previewDomain = '';
+    previewRefreshPending = 0;
+    $('previewForm').reset();
+    clearPreviewFeedback();
+    if (previewDialog.open) previewDialog.close();
+    $('previewActive').replaceChildren();
+    $('previewListening').replaceChildren();
+    renderPreviews();
+  }
+
+  function previewTransport(preview) {
+    if (state.connRoute === 'direct' && preview.direct_url) {
+      return preview.direct_url.startsWith('http:') ? 'Local' : 'Tailscale';
+    }
+    if (preview.transport === 'relay') return 'Relay';
+    if (preview.transport === 'local') return 'Local';
+    return 'Tailscale';
+  }
+
+  function renderPreviews() {
+    const count = state.previews.length;
+    $('previewHeaderDot').hidden = !count;
+    $('btnHeaderActions').setAttribute('aria-label', count ? `Session actions, ${count} active localhost ${count === 1 ? 'preview' : 'previews'}` : 'Session actions');
+    $('previewCount').hidden = !count;
+    $('previewCount').textContent = count || '';
+    if (!previewDialog.open) return;
+
+    $('previewRefresh').disabled = !!previewRefreshPending;
+    const active = $('previewActive');
+    const activeHTML = state.previews.map(preview => `
+      <div class="preview-row">
+        <div class="preview-row-main">
+          <strong class="preview-port">:${esc(preview.port)}</strong>
+          <span class="preview-tag">${previewTransport(preview)}</span>
+          ${preview.label ? `<span class="preview-label">${esc(preview.label)}</span>` : ''}
+        </div>
+        <div class="preview-row-actions">
+          <button class="opt-btn" type="button" data-preview-open="${esc(preview.port)}" aria-label="Open preview :${esc(preview.port)}">Open ↗</button>
+          <button class="opt-btn preview-stop" type="button" data-preview-stop="${esc(preview.port)}" aria-label="Stop preview :${esc(preview.port)}">Stop</button>
+        </div>
+      </div>`).join('') || `<p class="preview-empty">${previewRefreshPending ? 'Checking active previews…' : 'No active previews.'}</p>`;
+    if (active.innerHTML !== activeHTML) active.innerHTML = activeHTML;
+
+    const listening = $('previewListening');
+    const portsHTML = state.previewPorts.map(({port, process}) => `
+      <div class="preview-row">
+        <div class="preview-row-main">
+          <strong class="preview-port">:${esc(port)}</strong>
+          ${process ? `<span class="preview-label">${esc(process)}</span>` : ''}
+        </div>
+        ${state.previews.some(preview => preview.port === port)
+          ? '<span class="preview-tag preview-live">Active</span>'
+          : `<button class="opt-btn" type="button" data-preview-open="${esc(port)}" aria-label="Preview localhost :${esc(port)}">Preview</button>`}
+      </div>`).join('') || `<p class="preview-empty">${previewRefreshPending
+        ? 'Looking for listening ports…'
+        : 'Start a local dev server like <code>npm run dev</code>, then refresh or enter a port above.'}</p>`;
+    if (listening.innerHTML !== portsHTML) listening.innerHTML = portsHTML;
+  }
+
+  function showPreviewStatus(message, error = false) {
+    if (!previewDialog.open) {
+      if (message) showToast(message, error ? 6000 : 2600);
+      return;
+    }
+    const status = $('previewStatus');
+    status.textContent = message;
+    status.hidden = !message;
+    status.classList.toggle('error', error);
+  }
+
+  function clearPreviewFeedback() {
+    const status = $('previewStatus');
+    status.hidden = true;
+    status.textContent = '';
+    previewReadyLink.hidden = true;
+    previewReadyLink.removeAttribute('href');
+    previewReadyLink.textContent = '';
+  }
+
+  function refreshPreviews() {
+    if (previewRefreshPending) return;
+    clearPreviewFeedback();
+    previewRefreshPending = 2;
+    renderPreviews();
+    for (const type of ['preview_list', 'preview_ports']) {
+      previewRequest(type, {}, msg => {
+        if (msg.canceled) return;
+        previewRefreshPending--;
+        if (type === 'preview_ports' && msg.ok) state.previewPorts = msg.preview_ports || [];
+        if (!msg.ok && previewDialog.open) showPreviewStatus(msg.error || 'Could not refresh localhost previews.', true);
+        renderPreviews();
+      });
+    }
+  }
+
+  function openPreviewSheet() {
+    if (!previewDialog.open) {
+      closeOverlays();
+      previewDialog.showModal();
+    }
+    refreshPreviews();
+  }
+
+  function openLocalPreview(port, path = '', label = '') {
+    clearPreviewFeedback();
+    let win;
+    try { win = window.open('', '_blank'); } catch (_) {}
+    try { if (win) win.opener = null; } catch (_) {}
+    try {
+      if (win) {
+        win.document.open();
+        win.document.write(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>Localhost preview</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#14171c;color:#e6edf3;font:16px system-ui">Connecting to localhost:${esc(port)}…</body>`);
+        win.document.close();
+      }
+    } catch (_) {}
+
+    const closeWindow = () => {
+      try { if (win && !win.closed) win.close(); } catch (_) {}
+    };
+    if (previewDialog.open) showPreviewStatus(`Connecting to localhost:${port}…`);
+    previewRequest('preview_open', {port, preview_path: path, text: label}, msg => {
+      if (msg.canceled) return closeWindow();
+      const preview = msg.preview || {};
+      const authUrl = (state.connRoute === 'direct' && preview.direct_auth_url) ||
+        preview.auth_url || preview.relay_auth_url || preview.direct_auth_url;
+      if (!msg.ok || !/^https?:\/\//i.test(authUrl || '')) {
+        closeWindow();
+        showPreviewStatus(msg.error || 'Host did not return a preview link.', true);
+        return;
+      }
+      try {
+        if (win && !win.closed) {
+          win.location.replace(authUrl);
+          showPreviewStatus('');
+          return;
+        }
+      } catch (_) { closeWindow(); }
+
+      if (!previewDialog.open) openPreviewSheet();
+      showPreviewStatus('');
+      previewReadyLink.href = authUrl;
+      previewReadyLink.textContent = `Open Preview :${port} ↗`;
+      previewReadyLink.hidden = false;
+      previewReadyLink.focus({preventScroll: true});
+    });
+  }
+
+  function stopLocalPreview(port) {
+    clearPreviewFeedback();
+    previewRequest('preview_close', {port}, msg => {
+      if (msg.canceled) return;
+      if (!msg.ok) showPreviewStatus(msg.error || 'Could not stop preview.', true);
+      else if (!previewDialog.open) showToast(`Preview :${port} stopped`);
+    });
+  }
+
+  function previewCommand(arg) {
+    if (!arg) return openPreviewSheet();
+    const stop = arg.match(/^(?:stop|close)\s+(\d{1,5})$/i);
+    const target = parsePreviewTarget(stop ? stop[1] : arg);
+    if (!target) return showToast('Use /preview [port[/path] | stop <port>]');
+    if (stop) stopLocalPreview(target.port);
+    else openLocalPreview(target.port, target.path);
+  }
+
+  $('btnPreviewTop').onclick = () => {
+    elHeaderActions.close();
+    openPreviewSheet();
+  };
+  $('previewRefresh').onclick = refreshPreviews;
+  $('previewClose').onclick = () => previewDialog.close();
+  previewDialog.addEventListener('close', () => {
+    if (!previewDialog.open) clearPreviewFeedback();
+  });
+  $('previewForm').onsubmit = ev => {
+    ev.preventDefault();
+    const target = parsePreviewTarget($('previewPortInput').value.trim());
+    if (!target) return showPreviewStatus('Enter a port from 1 to 65535, with an optional path like 3000/app.', true);
+    openLocalPreview(target.port, target.path);
+  };
+  previewDialog.addEventListener('click', ev => {
+    const open = ev.target.closest('[data-preview-open]');
+    if (open) {
+      const port = Number(open.dataset.previewOpen);
+      const active = state.previews.find(preview => preview.port === port);
+      const listening = state.previewPorts.find(listener => listener.port === port);
+      openLocalPreview(port, active?.path, active?.label || listening?.process);
+    }
+    const stop = ev.target.closest('[data-preview-stop]');
+    if (stop) stopLocalPreview(Number(stop.dataset.previewStop));
+  });
+  previewReadyLink.onclick = () => {
+    const href = previewReadyLink.href;
+    setTimeout(() => {
+      if (previewReadyLink.href === href) clearPreviewFeedback();
+    }, 0);
+  };
+  elTimeline.addEventListener('click', ev => {
+    const chip = ev.target.closest('button[data-preview-port]');
+    if (chip) openLocalPreview(Number(chip.dataset.previewPort), chip.dataset.previewPath);
+  });
   let qrStream = null;
   let qrAttempt = 0;
   let qrLoopTimer = null;
@@ -13464,7 +13890,7 @@ function startRemote(gateway, distributed) {
   }
 
   const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
-    'rename', 'stop', 'cancel', 'kill']);
+    'rename', 'stop', 'cancel', 'kill', 'preview']);
 
   // The outbox: every message is on screen from the moment Send is tapped until it is in the
   // conversation. It survives a dropped connection, and the app being closed (text only), and
@@ -13802,6 +14228,10 @@ function startRemote(gateway, distributed) {
         case 'diff':
           clearComposerInput();
           openDiffSheet();
+          return;
+        case 'preview':
+          clearComposerInput();
+          previewCommand(arg);
           return;
         case 'find':
           clearComposerInput();

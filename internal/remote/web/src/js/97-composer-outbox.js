@@ -647,7 +647,7 @@
   }
 
   const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
-    'rename', 'stop', 'cancel', 'kill']);
+    'rename', 'stop', 'cancel', 'kill', 'preview']);
 
   // The outbox: every message is on screen from the moment Send is tapped until it is in the
   // conversation. It survives a dropped connection, and the app being closed (text only), and
@@ -985,6 +985,10 @@
         case 'diff':
           clearComposerInput();
           openDiffSheet();
+          return;
+        case 'preview':
+          clearComposerInput();
+          previewCommand(arg);
           return;
         case 'find':
           clearComposerInput();

@@ -189,6 +189,7 @@
     state.connected = false;
     state.connRoute = '';
     state.wsDialStartedAt = 0;
+    resetPreviews();
     outboxDisconnected();
     if (wasConnected && !o.quiet) {
       state.pendingNoteSave = null;
@@ -731,6 +732,7 @@
       state.connected = false;
       state.connRoute = '';
       state.wsDialStartedAt = 0;
+      resetPreviews();
       updateHostUI();
       updateComposerState();
       if (state.revoked) return;
@@ -793,6 +795,7 @@
       const stale = state.ws;
       state.ws = null;
       interruptFileTransfers();
+      resetPreviews();
       detachAndCloseWS(stale);
     }
     state.wsDialStartedAt = Date.now();
@@ -942,7 +945,7 @@
     const index = fileIndexes.get(indexKey());
     if (index?.request || index?.pending.size) return true;
     if (outboxBusy()) return true;
-    if (cronRequests.size) return true;
+    if (cronRequests.size || previewRequests.size) return true;
     if (state.pendingNoteSave) return true;
     if (state.pendingCreateTask) return true;
     if (state.fileReqId && elFileSheet && elFileSheet.classList.contains('open') && !state.fileView) return true;
@@ -1128,6 +1131,7 @@
       case 'host_status':
         state.hostOnline = !!msg.online;
         if (!state.hostOnline) {
+          resetPreviews();
           state.voiceStatus = '';
           closeVoice('Host offline. Dictation stopped.');
         }
@@ -1175,12 +1179,17 @@
         renderHQ();
         break;
 
+      case 'preview_update':
+        receivePreviewState(msg);
+        break;
+
       case 'state_sync':
         state.fileLimit = msg.file_limit || 0;
         state.voiceStatus = msg.voice || '';
         if (elToast.textContent === connectionNotice) elToast.classList.remove('show');
         state.hostOnline = true;
         receiveCron(msg);
+        receivePreviewState(msg);
         if (!gateway && msg.host_name) {
           state.hostName = msg.host_name;
           upsertSavedHost(tunnelId, secret, state.hostName, msg.direct_url || state.directUrl);
@@ -1275,6 +1284,11 @@
         break;
 
       case 'action_result': {
+        const previewDone = previewRequests.get(msg.req_id);
+        if (previewDone || msg.action?.startsWith('preview_')) {
+          previewDone?.(msg);
+          break;
+        }
         const cronDone = cronRequests.get(msg.req_id);
         if (cronDone || msg.action?.startsWith('cron_')) {
           cronDone?.(msg);

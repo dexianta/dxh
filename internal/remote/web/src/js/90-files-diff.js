@@ -102,6 +102,7 @@
 
   function closeOverlays() {
     if (hqDialog.open) hqDialog.close();
+    if (previewDialog.open) previewDialog.close();
     catalogOpenAttempt++;
     if (workspaceTarget?.fromDrawer) workspaceTarget = null;
     elDrawer.classList.toggle('closing-tool', drawerPages.length > 0);
