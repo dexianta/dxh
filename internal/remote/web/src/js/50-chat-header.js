@@ -124,12 +124,38 @@
   let visitAt = -1;
   let visitGoal = -1; // where an arrow is heading, until that session is on screen
 
+  // Note which visited sessions have closed since. What isn't known stays as it was.
+  function checkVisits() {
+    const hosts = availableHosts();
+    // Until the host has sent its list, an empty one says nothing.
+    const listed = state.connected && state.hostOnline && !workspaceTarget;
+    for (const v of visits) {
+      const shown = s => s.task_id === v.taskId;
+      if (v.machine === (tunnelId || '')) {
+        if (listed) v.closed = !state.sessions.some(shown);
+        continue;
+      }
+      const h = hosts.find(host => host.tunnelId === v.machine);
+      const rows = h && (machines.has(h.tunnelId) ? h.sessions : savedCatalog.get(hostCatalogKey(h))?.sessions);
+      if (!rows) continue;
+      // Another computer's list runs late and may be cut short, so a session missing from it
+      // has only closed if it was listed before and the list is whole.
+      if (rows.some(shown)) { v.listed = true; v.closed = false; }
+      else if (v.listed && rows.length >= (h.sessionCount || 0)) v.closed = true;
+    }
+  }
+
   function recordVisit(t) {
+    // The session an arrow was heading for closed meanwhile: whatever opened instead takes its place.
+    if (visitGoal >= 0) checkVisits();
+    const goal = visits[visitGoal];
+    const goalClosed = !!goal?.closed && goal.machine === (tunnelId || '') && !workspaceTarget;
+    if (goalClosed && !t?.id && !state.selectedTaskId) { visitAt = visitGoal; visitGoal = -1; }
     // While a session is closing or a host is connecting, what's on screen isn't a choice.
     if (!t?.id || (state.selectedTaskId && state.selectedTaskId !== t.id)) return;
     const here = { taskId: t.id, machine: tunnelId || '', machineName: activeMachineName(), name: t.name || t.id };
-    if (sameVisit(visits[visitAt], here)) { visits[visitAt] = here; return; }
-    if (sameVisit(visits[visitGoal], here)) {
+    if (!goalClosed && sameVisit(visits[visitAt], here)) { visits[visitAt] = here; return; }
+    if (goalClosed || sameVisit(goal, here)) {
       visitAt = visitGoal;
       visits[visitAt] = here;
     } else {
@@ -144,7 +170,7 @@
   function findVisit(step) {
     for (let i = visitAt + step; i >= 0 && i < visits.length; i += step) {
       const v = visits[i];
-      if (sameVisit(v, visits[visitAt])) continue;
+      if (v.closed || sameVisit(v, visits[visitAt])) continue;
       if (v.machine !== (tunnelId || '')) {
         const host = availableHosts().find(h => h.tunnelId === v.machine);
         if (host && getHostEffectiveStatus(host).status === 'online') return i;
@@ -169,6 +195,7 @@
   }
 
   function renderVisitArrows() {
+    checkVisits();
     for (const [id, step, word] of [['btnNavBack', -1, 'Back'], ['btnNavForward', 1, 'Forward']]) {
       const v = visits[findVisit(step)];
       const button = $(id);

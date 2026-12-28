@@ -373,6 +373,7 @@
 
   function updateHostUI() {
     renderMachines();
+    renderVisitArrows();
     if (elNew.classList.contains('open')) updateMachinePicker();
     const cur = getCurrentHostStatus();
     const rawName = state.hostName || ((availableHosts().find(h => h.tunnelId === tunnelId) || {}).hostName) || '';

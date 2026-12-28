@@ -32,7 +32,7 @@ function packet(host) {
   const c = createCipheriv('aes-256-gcm', derive('dxh-e2e-aes256-v1'), iv);
   const ct = Buffer.concat([c.update(JSON.stringify(host)), c.final(), c.getAuthTag()]);
   return {
-    tunnel_id: host.tunnel_id, online: host.name !== 'Studio',
+    tunnel_id: host.tunnel_id, online: host.name !== 'Studio' && !host.offline,
     iv: iv.toString('base64'), ct: ct.toString('base64'),
   };
 }
@@ -85,6 +85,64 @@ async function checkComposer(page) {
   await page.setViewportSize({width: 320, height: 780});
   await page.waitForFunction(() => document.querySelector('.app').clientHeight === 780);
   assert.equal(await timeline.evaluate(chat => chat.scrollTop), 90);
+}
+
+// Sessions can close while they are in the back and forward history. Starts and ends on the
+// Office Mac mini, with the MacBook behind it.
+async function checkClosedVisits(page) {
+  const el = selector => page.locator(selector);
+  const title = text => el('#sessTitle').getByText(text, {exact: true}).waitFor();
+  const back = name => el(`#btnNavBack[aria-label="${name ? 'Back to ' + name : 'Back'}"]`);
+  const forward = name => el(`#btnNavForward[aria-label="${name ? 'Forward to ' + name : 'Forward'}"]`);
+  const attached = {state: 'attached'};
+  // The page asks for the directory again when it comes back into view.
+  const refresh = async () => {
+    const answered = page.waitForResponse(res => res.url().endsWith('/api/workspace') && res.request().method() === 'GET');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await answered;
+    await page.waitForTimeout(100);
+  };
+  const mac = hosts[0];
+  const macSessions = mac.sessions;
+  const other = {...macSessions[0], id: 'other', task_id: 'other', name: 'Other work'};
+
+  // A list that was cut short doesn't show that a session closed, so it is still offered.
+  await back('MacBook · Build app').waitFor();
+  mac.sessions = [other];
+  mac.session_count = 2;
+  await refresh();
+  await back('MacBook · Build app').waitFor();
+  // It did close: the session that opens instead takes its place, and forward still works.
+  await back('MacBook · Build app').tap();
+  await title('Other work');
+  await el('#toast').getByText('Session no longer available').waitFor();
+  await forward('Office Mac mini · Review changes').waitFor();
+  await back('').waitFor(attached);
+  assert.ok(await back('').isDisabled(), 'every session behind it has closed');
+  delete mac.session_count;
+  await forward('Office Mac mini · Review changes').tap();
+  await title('Review changes');
+  await back('MacBook · Other work').waitFor();
+
+  // The other computer going offline takes the arrow away, and it returns with it.
+  mac.offline = true;
+  await refresh();
+  await back('').waitFor(attached);
+  delete mac.offline;
+  await refresh();
+  await back('MacBook · Other work').waitFor();
+
+  // Closed on the other computer while this one is on screen: skipped for the one before it.
+  mac.sessions = macSessions;
+  await refresh();
+  await back('MacBook · Build app').waitFor();
+  mac.sessions = [];
+  await refresh();
+  await back('').waitFor(attached);
+  assert.ok(await back('').isDisabled(), 'nothing is left to go back to');
+  mac.sessions = macSessions;
+  await refresh();
+  await back('MacBook · Build app').waitFor();
 }
 
 async function check(browser) {
@@ -198,12 +256,12 @@ async function check(browser) {
         ws.send(JSON.stringify({type: 'auth_ok', online: true, host_name: host.name}));
         ws.send(JSON.stringify(buildStateSync(host.sessions[0])));
       } else if (msg.type === 'read_file' && msg.path === artifact) {
-        assert.equal(msg.task_id, 'a');
+        assert.ok(host.sessions.some(s => s.id === msg.task_id));
         ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
           name: 'phone.png', path: artifact, image_data: artifactData, mime_type: 'image/png',
         }}));
       } else if (msg.type === 'read_file' && (msg.path === sentArt1 || msg.path === sentArt2)) {
-        assert.equal(msg.task_id, 'a');
+        assert.ok(host.sessions.some(s => s.id === msg.task_id));
         const isTwo = msg.path === sentArt2;
         ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
           name: isTwo ? 'sent-two.png' : 'sent-one.png',
@@ -322,6 +380,9 @@ async function check(browser) {
   await tap('#btnDrawer');
   updateSessions(hosts[0].sessions);
   await el('.sess-name').getByText('Zulu').waitFor({state: 'detached'});
+  for (const id of ['btnNavBack', 'btnNavForward']) {
+    assert.ok(await page.locator('#' + id).isDisabled(), id + ' skips sessions closed on this computer');
+  }
   await tap('#btnBrowseCatalogHosts');
   await tap('[data-machine=machine2]');
   await page.getByText('Studio is offline.').waitFor();
@@ -430,6 +491,7 @@ async function check(browser) {
   await tap('#btnNavForward[aria-label="Forward to Office Mac mini · Review changes"]');
   await el('#sessTitle').getByText('Review changes').waitFor();
   assert.equal(await draft.inputValue(), '');
+  await checkClosedVisits(page);
 
   await tap('#btnHeaderActions');
   await tap('#btnNewTop');
