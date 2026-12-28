@@ -441,7 +441,47 @@ function startGateway() {
     const list = await api('hosts');
     if (leaving) return;
     hosts = list;
+    if (selected) bindAccountModeSwitch();
     if ($('gwHosts').open) showHosts();
+  }
+  function syncModeSwitch(activeMode, available) {
+    const sw = $('modeSwitch');
+    const head = document.querySelector('#drawerCatalog .drawer-head');
+    if (!sw) return;
+    sw.hidden = !available;
+    if (head) head.classList.toggle('has-mode-switch', !!available);
+    if (!available) return;
+    $('btnModeCode')?.setAttribute('aria-pressed', String(activeMode === 'code'));
+    $('btnModeWork')?.setAttribute('aria-pressed', String(activeMode === 'work'));
+  }
+  function bindAccountModeSwitch() {
+    const workHosts = hosts.filter(isWorkHost);
+    const codingHosts = hosts.filter(h => !isWorkHost(h));
+    const hasWork = workHosts.length > 0;
+    const hasCode = codingHosts.length > 0 || openRelay || canEnroll;
+    const available = hasWork && hasCode;
+    const activeMode = isWorkHost(selected) ? 'work' : 'code';
+    syncModeSwitch(activeMode, available);
+    if (!available) return;
+    $('btnModeWork').onclick = () => {
+      if (isWorkHost(selected)) return;
+      const target = workHosts.find(h => h.online) || workHosts[0];
+      if (target) leave({host: target.host_id});
+    };
+    $('btnModeCode').onclick = () => {
+      if (!isWorkHost(selected)) return;
+      const target = codingHosts.find(h => h.online) || codingHosts[0];
+      if (target) {
+        leave({host: target.host_id});
+        return;
+      }
+      if (openRelay) {
+        enterPersonalMode({pair: readPersonalHosts().length === 0});
+        return;
+      }
+      showHosts();
+      $('gwEnrollHost')?.click();
+    };
   }
   function connected() {
     if (leaving) return;
@@ -453,6 +493,7 @@ function startGateway() {
       $(id).setAttribute('aria-controls', 'gwHosts');
       $(id).setAttribute('aria-haspopup', 'dialog');
     }
+    bindAccountModeSwitch();
   }
   async function checkSession() {
     const me = await api('auth/me');
@@ -583,6 +624,10 @@ function startGateway() {
             : ('Sign in to Work & Account · ' + location.host);
           acctBtn.onclick = () => enterAccountMode();
         }
+        let preferredWorkHostId = '';
+        syncModeSwitch('code', true);
+        $('btnModeCode').onclick = () => {};
+        $('btnModeWork').onclick = () => enterAccountMode(preferredWorkHostId);
         const renderAccountGroups = async () => {
           const box = $('gwGroups');
           if (!box) return;
@@ -592,6 +637,8 @@ function startGateway() {
           }
           try {
             const list = await api('hosts');
+            const wh = Array.isArray(list) ? (list.find(h => isWorkHost(h) && h.online) || list.find(isWorkHost)) : null;
+            preferredWorkHostId = wh ? wh.host_id : '';
             const g = makeGroup('Work & Account · ' + location.host, me.user?.email || '');
             if (Array.isArray(list) && list.length) {
               for (const h of list) {

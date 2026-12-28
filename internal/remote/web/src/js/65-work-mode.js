@@ -62,6 +62,10 @@
     if ($('workQuickWrap')) $('workQuickWrap').hidden = !on;
     if ($('workProjectsBar')) $('workProjectsBar').hidden = !on;
     if (!on && $('workNewProjForm')) $('workNewProjForm').hidden = true;
+    const needsAuth = on && Array.isArray(state.workMode.integrations) &&
+      state.workMode.integrations.some(ig => ig.ready && ig.auth_supported && !ig.connected);
+    $('btnHeaderTools')?.classList.toggle('needs-auth', needsAuth);
+    $('btnDrawerTools')?.classList.toggle('needs-auth', needsAuth);
     document.title = on ? (state.workMode.title || 'DXH Work') : 'DXH remote';
 
     if (prev !== on) {
@@ -97,56 +101,119 @@
     elInput.setSelectionRange(elInput.value.length, elInput.value.length);
   }
 
+  let workToolsTab = 'all';
+  let workToolsQuery = '';
+
   function renderWorkToolsDialog() {
     const body = $('workToolsBody');
     const sub = $('workToolsSub');
+    const bar = $('workToolsBar');
+    const tabsEl = $('workToolsTabs');
+    const filterEl = $('workToolsFilter');
     if (!body) return;
     if (!isWorkMode()) {
       body.innerHTML = '';
+      if (bar) bar.hidden = true;
       return;
     }
     const integrations = Array.isArray(state.workMode.integrations) ? state.workMode.integrations : [];
     const allSkills = Array.isArray(state.workMode.skills) ? state.workMode.skills : [];
-    const standaloneSkills = allSkills.filter(sk => !sk.integration);
+    const integrationLabelByName = new Map(integrations.map(ig => [String(ig.name || '').toLowerCase(), ig.label || ig.name]));
     if (sub) {
       const parts = [];
       if (integrations.length) {
         const connectedCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
-        parts.push(`${connectedCount}/${integrations.length} integrations ready`);
+        parts.push(`${connectedCount}/${integrations.length} connected`);
       }
-      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'skill' : 'skills'}`);
-      sub.textContent = parts.join(' · ') || 'No server tools configured yet';
+      if (allSkills.length) parts.push(`${allSkills.length} ${allSkills.length === 1 ? 'skill' : 'skills'}`);
+      sub.textContent = parts.join(' · ') || 'No tools or skills configured yet';
     }
-    if (!integrations.length && !standaloneSkills.length) {
+    if (!integrations.length && !allSkills.length) {
+      if (bar) bar.hidden = true;
       body.innerHTML = '<div class="work-tools-empty">No integrations or skills are configured on this server yet.</div>';
       return;
     }
+
+    const showTabs = integrations.length > 0 && allSkills.length > 0;
+    const showFilter = (integrations.length + allSkills.length) >= 4;
+    if (!showTabs) workToolsTab = 'all';
+    if (bar) bar.hidden = !showTabs && !showFilter;
+    if (tabsEl) {
+      tabsEl.hidden = !showTabs;
+      if (showTabs) {
+        const tabs = [
+          { id: 'all', label: 'All', count: integrations.length + allSkills.length },
+          { id: 'connections', label: 'Connections', count: integrations.length },
+          { id: 'skills', label: 'Skills', count: allSkills.length },
+        ];
+        tabsEl.innerHTML = tabs.map(t =>
+          `<button type="button" role="tab" class="work-tools-tab" data-tools-tab="${t.id}" aria-selected="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
+        ).join('');
+        tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
+          btn.onclick = () => {
+            workToolsTab = btn.dataset.toolsTab || 'all';
+            renderWorkToolsDialog();
+          };
+        });
+      }
+    }
+    if (filterEl) {
+      filterEl.hidden = !showFilter;
+      if (filterEl.value !== workToolsQuery) filterEl.value = workToolsQuery;
+    }
+
+    const q = workToolsQuery.trim().toLowerCase();
+    const matchesQ = (...fields) => !q || fields.some(f => String(f || '').toLowerCase().includes(q));
+    const filteredIntegrations = integrations
+      .map((ig, idx) => ({ ig, idx }))
+      .filter(({ ig }) => (workToolsTab === 'all' || workToolsTab === 'connections') &&
+        matchesQ(ig.label, ig.name, ig.description, ...(Array.isArray(ig.subcommands) ? ig.subcommands : [])));
+    const filteredSkills = allSkills
+      .map((sk, idx) => ({ sk, idx }))
+      .filter(({ sk }) => {
+        if (workToolsTab === 'connections') return false;
+        // On "All", keep standalone skills (and show linked skills on the "Skills" tab or when filtering)
+        // so single-integration setups like Markfile don't look duplicated.
+        if (workToolsTab === 'all' && !q && sk.integration) return false;
+        return matchesQ(sk.name, sk.description, sk.integration);
+      });
+
+    if (!filteredIntegrations.length && !filteredSkills.length) {
+      body.innerHTML = `<div class="work-tools-empty">No matching tools or skills${q ? ` for “${esc(workToolsQuery.trim())}”` : ''}.</div>`;
+      return;
+    }
+
     const hasTask = !!state.task;
     let html = '';
-    if (integrations.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Integrations</span><span>${integrations.length}</span></div>`;
-      html += integrations.map((ig, idx) => {
+    if (filteredIntegrations.length) {
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connections</span><span>${filteredIntegrations.length}</span></div>`;
+      html += filteredIntegrations.map(({ ig, idx }) => {
         const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
         const needsAuth = !!ig.auth_supported && !ig.connected;
         const pending = needsAuth && !!ig.auth_pending_url;
         let dotClass = ig.ready ? 'ready' : 'warn';
-        let statusClass = ig.ready ? '' : ' warn';
-        let statusText = ig.ready ? 'Ready' : ('Unavailable' + (ig.status_note ? ' · ' + ig.status_note : ''));
+        let pillClass = ig.ready ? 'ready' : 'warn';
+        let pillText = ig.ready ? 'Ready' : 'Unavailable';
+        let accountLine = '';
         if (ig.ready && ig.auth_supported) {
           if (ig.connected) {
             dotClass = 'ready';
-            statusClass = '';
-            statusText = 'Connected as ' + (ig.account || 'your account');
+            pillClass = 'ready';
+            pillText = 'Connected';
+            accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}">Disconnect</button></div>`;
           } else if (pending) {
             dotClass = 'pending';
-            statusClass = ' warn';
-            statusText = 'Waiting for browser approval…';
+            pillClass = 'warn';
+            pillText = 'Waiting…';
           } else {
             dotClass = 'warn';
-            statusClass = ' warn';
-            statusText = 'Not connected · Sign in with your own account';
+            pillClass = 'warn';
+            pillText = 'Sign in needed';
           }
+        } else if (!ig.ready && ig.status_note) {
+          accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.status_note)}</span></div>`;
         }
+        const monogram = (ig.label || ig.name || '?').trim().slice(0, 1).toUpperCase();
         const pendingBox = pending
           ? `<div class="work-auth-box">` +
               `<div class="work-auth-row">` +
@@ -164,45 +231,50 @@
           if (!pending) {
             actionsHtml = `<div class="work-tool-actions"><button type="button" class="opt-btn primary" data-tool-connect="${esc(ig.name)}">Connect ${esc(ig.label || ig.name)}</button></div>`;
           }
-        } else {
+        } else if (ig.ready) {
           actionsHtml = `<div class="work-tool-actions">` +
             (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="ig:${idx}">Ask in chat</button>` : '') +
             `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
-            (ig.auth_supported && ig.connected ? `<button type="button" class="opt-btn work-btn-disconnect" data-tool-disconnect="${esc(ig.name)}">Disconnect</button>` : '') +
           `</div>`;
         }
-        const shownSubs = subs.slice(0, 8);
-        const moreSubs = subs.length > shownSubs.length ? `<span class="work-chip">+${subs.length - shownSubs.length} more</span>` : '';
+        const capsHtml = (!needsAuth && subs.length)
+          ? `<details class="work-tool-caps"><summary>Allowed actions (${subs.length})</summary>` +
+              `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
+            `</details>`
+          : '';
         return `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
-            `<span class="work-dot ${dotClass}" aria-hidden="true"></span>` +
-            `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
-            `<span class="work-type-pill">${esc(workTypeLabel(ig.type))}</span>` +
+            `<span class="work-tool-icon" aria-hidden="true">${esc(monogram)}</span>` +
+            `<div class="work-tool-head-meta">` +
+              `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
+              accountLine +
+            `</div>` +
+            `<span class="work-status-pill ${pillClass}"><span class="work-dot ${dotClass}" aria-hidden="true"></span>${esc(pillText)}</span>` +
           `</div>` +
-          `<div class="work-tool-status${statusClass}">${esc(statusText)}</div>` +
           (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
           pendingBox +
-          (!needsAuth && shownSubs.length ? `<div class="work-tool-chips">${shownSubs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}${moreSubs}</div>` : '') +
+          capsHtml +
           actionsHtml +
         `</div>`;
       }).join('');
       html += `</div>`;
     }
-    if (standaloneSkills.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${standaloneSkills.length}</span></div>`;
-      html += standaloneSkills.map((sk, idx) =>
-        `<div class="work-tool-card">` +
+    if (filteredSkills.length) {
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${filteredSkills.length}</span></div>`;
+      html += filteredSkills.map(({ sk, idx }) => {
+        const linked = sk.integration ? (integrationLabelByName.get(String(sk.integration).toLowerCase()) || sk.integration) : '';
+        return `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
-            `<span class="work-dot skill" aria-hidden="true">✦</span>` +
-            `<span class="work-tool-name">${esc(sk.name)}</span>` +
-            `<span class="work-type-pill">Skill</span>` +
+            `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
+            `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
+            `<span class="work-type-pill">${esc(linked || 'Guide')}</span>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
           `<div class="work-tool-actions">` +
-            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Ask in chat</button>` : '') +
+            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Use in chat</button>` : '') +
             `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
-          `</div></div>`
-      ).join('');
+          `</div></div>`;
+      }).join('');
       html += `</div>`;
     }
     body.innerHTML = html;
@@ -211,7 +283,7 @@
       const [kind, rawIdx] = String(key || '').split(':');
       const idx = Number(rawIdx);
       if (kind === 'ig') return { kind: 'integration', item: integrations[idx] };
-      if (kind === 'sk') return { kind: 'skill', item: standaloneSkills[idx] };
+      if (kind === 'sk') return { kind: 'skill', item: allSkills[idx] };
       return null;
     };
     body.querySelectorAll('[data-tool-ask]').forEach(btn => {
@@ -284,9 +356,16 @@
   function openWorkToolsDialog() {
     const dlg = $('workToolsDialog');
     if (!dlg || !isWorkMode()) return;
+    workToolsTab = 'all';
+    workToolsQuery = '';
     renderWorkToolsDialog();
     dlg.showModal();
   }
+
+  $('workToolsFilter')?.addEventListener('input', ev => {
+    workToolsQuery = ev.target.value || '';
+    renderWorkToolsDialog();
+  });
 
   $('btnHeaderTools')?.addEventListener('click', openWorkToolsDialog);
   $('btnDrawerTools')?.addEventListener('click', openWorkToolsDialog);

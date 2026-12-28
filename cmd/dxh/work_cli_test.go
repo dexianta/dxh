@@ -603,7 +603,8 @@ async function signIn(browser, email) {
     await alice.page.locator('#workToolsBody a.work-auth-link').waitFor({ timeout: 10000 });
     // Simulate Alice approving in her browser tab -> open dialog auto-flips to Connected!
     await fetch(process.env.MF_APPROVE_URL);
-    await alice.page.locator('#workToolsBody .work-tool-status', { hasText: 'Connected as alice@causalfoundry.ai' }).waitFor({ timeout: 10000 });
+    await alice.page.locator('#workToolsBody .work-status-pill', { hasText: 'Connected' }).waitFor({ timeout: 10000 });
+    await alice.page.locator('#workToolsBody .work-tool-acct', { hasText: 'alice@causalfoundry.ai' }).waitFor({ timeout: 10000 });
 
     const bob = await signIn(browser, 'bob@causalfoundry.ai');
     await bob.page.click('#btnDrawer');
@@ -614,7 +615,7 @@ async function signIn(browser, email) {
     await bob.page.click('#btnDrawerTools');
     await bob.page.waitForSelector('#workToolsDialog[open]');
     await bob.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
-    assert.strictEqual(await bob.page.locator('#workToolsBody .work-tool-status', { hasText: 'alice@causalfoundry.ai' }).count(), 0, 'Bob must never see Alice Markfile account');
+    assert.strictEqual(await bob.page.locator('#workToolsBody', { hasText: 'alice@causalfoundry.ai' }).count(), 0, 'Bob must never see Alice Markfile account');
 
     // Alice disconnects -> flips back to Connect Markfile cleanly!
     await alice.page.locator('#workToolsBody button[data-tool-disconnect="markfile"]').click();
