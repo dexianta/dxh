@@ -381,6 +381,9 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 		case node.kind == hqNodeTopic && !hasTopics && spare > 0:
 			sections[i], hasTopics = "TOPICS", true
 			spare--
+		case node.kind == hqNodeOtherTopics && !hasTopics:
+			// "▸/▾ Other topics (N)" already heads the topics group; don't insert a duplicate TOPICS heading below it.
+			hasTopics = true
 		case (node.kind == hqNodeAgent && node.topic == nil || node.kind == hqNodeNative) && !hasAgents && spare > 0:
 			sections[i], hasAgents = agentHeading, true
 			spare--

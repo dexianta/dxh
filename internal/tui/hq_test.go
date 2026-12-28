@@ -1285,3 +1285,31 @@ func TestChatEscDismissesFloatingBoxAndHoverBeforeLeavingChat(t *testing.T) {
 		t.Fatalf("second Esc with nothing open should return to Catalog, got mode=%v", m.mode)
 	}
 }
+
+func TestOtherTopicsAlwaysRenderAboveSubAgents(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	// Add an open topic linked only to an unrelated task (so it lands in Other topics while SUB-AGENTS has 4 workers).
+	addHQTestTopic(t, m, f.cwd, "bird-art", "Pixel Art Drinking Bird", core.HQTopicBlocked, f.regularID)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
+
+	collapsed := stripANSI(m.View())
+	idxOther := strings.Index(collapsed, "▸ Other topics (1)")
+	idxAgents := strings.Index(collapsed, "SUB-AGENTS (4)")
+	if idxOther < 0 || idxAgents < 0 || idxOther > idxAgents {
+		t.Fatalf("Other topics must render ABOVE SUB-AGENTS (other=%d agents=%d):\n%s", idxOther, idxAgents, collapsed)
+	}
+
+	// Expanding Other topics keeps topics above SUB-AGENTS without inserting a duplicate TOPICS header below Other topics.
+	m.hqOtherTopicsExpanded = true
+	expanded := stripANSI(m.View())
+	idxOtherExp := strings.Index(expanded, "▾ Other topics (1)")
+	idxBird := strings.Index(expanded, "Pixel Art Drinking Bird")
+	idxAgentsExp := strings.Index(expanded, "SUB-AGENTS (4)")
+	if idxOtherExp < 0 || idxBird < 0 || idxAgentsExp < 0 || !(idxOtherExp < idxBird && idxBird < idxAgentsExp) {
+		t.Fatalf("expanded Other topics must stay above SUB-AGENTS (other=%d bird=%d agents=%d):\n%s", idxOtherExp, idxBird, idxAgentsExp, expanded)
+	}
+	if strings.Contains(expanded, "TOPICS\n") {
+		t.Fatalf("expanded Other topics should not emit a redundant TOPICS heading underneath it:\n%s", expanded)
+	}
+}

@@ -728,8 +728,9 @@
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const html = (cards ? '<h2 class="hq-kicker">Topics</h2>' + cards : '') +
+      otherTopics +
       (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
-      (!cards && !general ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '') + otherTopics;
+      (!cards && !general && !otherTopics ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '');
     if (html !== hqSignature) {
       const focus = document.activeElement?.dataset;
       const otherOpen = !!$('hqList').querySelector('.hq-other[open]');

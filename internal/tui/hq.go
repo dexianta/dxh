@@ -294,13 +294,6 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 			nodes[len(nodes)-1].lastChild = true
 		}
 	}
-	for i := 1; i < len(p.items); i++ {
-		addAgent(&p.items[i], nil)
-	}
-	for i := range p.native {
-		sub := &p.native[i]
-		nodes = append(nodes, hqSideNode{kind: hqNodeNative, key: nativeDockKey(*sub), native: sub})
-	}
 	if len(p.otherTopics) > 0 {
 		nodes = append(nodes, hqSideNode{kind: hqNodeOtherTopics, key: "other-topics", otherCount: len(p.otherTopics)})
 		if m.hqOtherTopicsExpanded {
@@ -309,6 +302,13 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 				nodes = append(nodes, hqSideNode{kind: hqNodeTopic, key: "topic:" + topic.Slug, topic: topic})
 			}
 		}
+	}
+	for i := 1; i < len(p.items); i++ {
+		addAgent(&p.items[i], nil)
+	}
+	for i := range p.native {
+		sub := &p.native[i]
+		nodes = append(nodes, hqSideNode{kind: hqNodeNative, key: nativeDockKey(*sub), native: sub})
 	}
 	return append(nodes, hqSideNode{kind: hqNodeHistory, key: "history", doneTopics: p.doneTopics})
 }

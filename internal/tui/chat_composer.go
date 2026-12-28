@@ -56,33 +56,12 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			att, text, err := readClipboardImageOrText()
 			return clipboardPasteMsg{taskID: tid, peerSeq: seq, att: att, text: text, err: err}
 		}
-	case "alt+i", "ˆ":
-		if msg.String() == "ˆ" && len(m.inputRunes) > 0 {
+	case "alt+o", "ø", "alt+i", "ˆ":
+		if (msg.String() == "ø" || msg.String() == "ˆ") && len(m.inputRunes) > 0 {
 			return false, nil
 		}
 		if len(m.attachments) > 0 {
-			m.clampAttachPreviewIdx()
-			m.attachPreview.open = !m.attachPreview.open
-			return true, nil
-		}
-	case "alt+o", "ø":
-		if msg.String() == "ø" && len(m.inputRunes) > 0 {
-			return false, nil
-		}
-		if len(m.attachments) > 0 {
-			return true, m.openPreviewedAttachmentCmd()
-		}
-	case "alt+[":
-		if len(m.attachments) > 1 {
-			m.attachPreview.idx = (m.attachPreview.idx - 1 + len(m.attachments)) % len(m.attachments)
-			m.attachPreview.open = true
-			return true, nil
-		}
-	case "alt+]":
-		if len(m.attachments) > 1 {
-			m.attachPreview.idx = (m.attachPreview.idx + 1) % len(m.attachments)
-			m.attachPreview.open = true
-			return true, nil
+			return true, m.openAttachmentCmd(len(m.attachments) - 1)
 		}
 	}
 	return false, nil
@@ -195,13 +174,11 @@ func (m *Model) scrollChatTimeline(delta int) tea.Cmd {
 }
 
 func (m *Model) addChatAttachments(atts []core.Attachment) {
-	prev := len(m.attachments)
 	if m.onRemoteHost() {
 		m.addRemoteAttachments(atts)
 	} else {
 		m.attachments = append(m.attachments, atts...)
 	}
-	m.onAttachmentsAdded(prev)
 }
 
 func (m *Model) insertChatPaste(text string) {

@@ -11,8 +11,6 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 
 	"github.com/dexianta/dxh/internal/core"
 )
@@ -40,36 +38,16 @@ func writeSamplePNG(t *testing.T, dir, name string, w, h int, topCol, botCol col
 	return p
 }
 
-func TestRenderHalfBlockImageColorAndAscii(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 200, 100))
-	for y := 0; y < 100; y++ {
-		for x := 0; x < 200; x++ {
-			if y < 50 {
-				img.SetRGBA(x, y, color.RGBA{R: 240, G: 30, B: 40, A: 255})
-			} else {
-				img.SetRGBA(x, y, color.RGBA{R: 20, G: 200, B: 60, A: 255})
-			}
-		}
+func TestAttachmentChipsClickOpensNativePreviewWithoutInlineBox(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	origOpen := openLink
+	var opened []string
+	openLink = func(u string) (string, error) {
+		opened = append(opened, u)
+		return filepath.Base(u), nil
 	}
+	t.Cleanup(func() { openLink = origOpen })
 
-	colorLines := renderHalfBlockImage(img, 30, 8, true)
-	if len(colorLines) < 3 || len(colorLines) > 8 {
-		t.Fatalf("unexpected color row count: %d", len(colorLines))
-	}
-	if !strings.Contains(colorLines[0], "▀") || !strings.Contains(colorLines[0], "\x1b[38;2;") {
-		t.Fatalf("expected truecolor half-block escapes, got %q", colorLines[0])
-	}
-
-	asciiLines := renderHalfBlockImage(img, 30, 8, false)
-	if len(asciiLines) != len(colorLines) {
-		t.Fatalf("ascii rows %d != color rows %d", len(asciiLines), len(colorLines))
-	}
-	if strings.Contains(asciiLines[0], "\x1b[") {
-		t.Fatalf("ascii fallback must not emit ANSI escapes: %q", asciiLines[0])
-	}
-}
-
-func TestAttachmentPreviewAutoOpensTogglesSwitchesAndClears(t *testing.T) {
 	f := newHQTestFixture(t)
 	m := f.m
 	m.activeTaskID = f.rootID
@@ -82,87 +60,67 @@ func TestAttachmentPreviewAutoOpensTogglesSwitchesAndClears(t *testing.T) {
 	img2 := writeSamplePNG(t, dir, "dark-tui.png", 240, 120,
 		color.RGBA{R: 18, G: 22, B: 30, A: 255}, color.RGBA{R: 50, G: 140, B: 240, A: 255})
 
-	// Paste first image -> auto-opens inline preview card while keeping composer editable.
+	// Paste first image -> renders compact clickable chip above composer, NO inline half-block card below composer.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(img1), Paste: true})
-	if len(m.attachments) != 1 || !m.attachPreviewOpen() {
-		t.Fatalf("expected 1 attachment with auto-open preview, atts=%d open=%v", len(m.attachments), m.attachPreview.open)
+	if len(m.attachments) != 1 {
+		t.Fatalf("expected 1 attachment, got %d", len(m.attachments))
 	}
 	view := m.View()
-	assertLayoutFits(t, "attach preview 120x34", view, 120, 34)
+	assertLayoutFits(t, "attach chip 120x34", view, 120, 34)
 	plain := stripANSI(view)
-	if !strings.Contains(plain, "microset-pipelines.png") || !strings.Contains(plain, "320×160") || !strings.Contains(plain, "1/1") {
-		t.Fatalf("expected filename, dimensions, and 1/1 in preview card:\n%s", plain)
+	if !strings.Contains(plain, "📎 microset-pipelines.png (320×160") {
+		t.Fatalf("expected filename and dimensions in attachment bar:\n%s", plain)
 	}
-	if m.attachPreview.lineY < 0 || m.attachPreview.boxTopY < 0 {
-		t.Fatalf("expected valid hitboxes: lineY=%d boxTopY=%d", m.attachPreview.lineY, m.attachPreview.boxTopY)
+	if strings.Contains(plain, "▀") || strings.Contains(plain, "[Hide]") || m.belowCardShown != "" {
+		t.Fatalf("must not render inline half-block card below composer (belowCardShown=%q):\n%s", m.belowCardShown, plain)
 	}
-
-	// Typing still goes straight into the composer while preview is visible.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("check this")})
-	if string(m.inputRunes) != "check this" {
-		t.Fatalf("composer lost keystrokes while preview open: %q", string(m.inputRunes))
+	if m.attachPreview.lineY < 0 || len(m.attachPreview.chips) != 1 {
+		t.Fatalf("expected valid chip hitbox, lineY=%d chips=%+v", m.attachPreview.lineY, m.attachPreview.chips)
 	}
 
-	// Paste second image -> jumps preview to 2/2; Alt+[ switches back to 1/2.
+	// Clicking the paperclip chip pops up the native full-res preview via openLink.
+	chip := m.attachPreview.chips[0]
+	wantFirst := "file://" + m.attachments[0].Path
+	m.Update(tea.MouseMsg{X: chip.x0 + 1, Y: m.attachPreview.lineY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if len(opened) != 1 || opened[0] != wantFirst {
+		t.Fatalf("clicking chip should open %q natively, opened=%v", wantFirst, opened)
+	}
+
+	// Paste a second image -> both chips appear side-by-side and each opens its own file.
 	m.addChatAttachments([]core.Attachment{{Path: img2, Name: "dark-tui.png", MimeType: "image/png", Size: 1200}})
-	if m.attachPreview.idx != 1 {
-		t.Fatalf("expected newly added image selected (idx=1), got %d", m.attachPreview.idx)
+	_ = m.View()
+	if len(m.attachPreview.chips) != 2 {
+		t.Fatalf("expected 2 clickable chips, got %+v", m.attachPreview.chips)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("["), Alt: true})
-	if m.attachPreview.idx != 0 {
-		t.Fatalf("Alt+[ should switch to image 0, got %d", m.attachPreview.idx)
+	c2 := m.attachPreview.chips[1]
+	m.Update(tea.MouseMsg{X: c2.x0 + 1, Y: m.attachPreview.lineY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if len(opened) != 2 || !strings.HasSuffix(opened[1], "dark-tui.png") {
+		t.Fatalf("clicking second chip should open dark-tui.png natively, opened=%v", opened)
 	}
 
-	// Click [✕] in preview header removes only the previewed image (leaves dark-tui.png).
-	m.View()
-	m.Update(tea.MouseMsg{X: m.attachPreview.remX, Y: m.attachPreview.headY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	// Alt+O also pops up the latest image preview.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o"), Alt: true})
+	if len(opened) != 3 || !strings.HasSuffix(opened[2], "dark-tui.png") {
+		t.Fatalf("Alt+O should open latest image natively, opened=%v", opened)
+	}
+
+	// Clicking [×] on the first chip removes ONLY microset-pipelines.png.
+	_ = m.View()
+	c1 := m.attachPreview.chips[0]
+	m.Update(tea.MouseMsg{X: c1.remX0, Y: m.attachPreview.lineY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if len(m.attachments) != 1 || m.attachments[0].Name != "dark-tui.png" {
-		t.Fatalf("expected [✕] to remove only first image, remaining=%+v", m.attachments)
+		t.Fatalf("clicking [×] on chip 1 should remove only first image, remaining=%+v", m.attachments)
 	}
 
-	// Esc dismisses preview card without leaving Chat.
-	m.View()
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.mode != modeChat || m.attachPreviewOpen() {
-		t.Fatalf("Esc should hide preview card and stay in modeChat, mode=%v open=%v", m.mode, m.attachPreview.open)
-	}
-
-	// Alt+I toggles preview back open; clicking attachment line hides it again.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i"), Alt: true})
-	if !m.attachPreviewOpen() {
-		t.Fatal("Alt+I should re-open preview card")
-	}
-	m.View()
-	m.Update(tea.MouseMsg{X: 5, Y: m.attachPreview.lineY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if m.attachPreviewOpen() {
-		t.Fatal("clicking attachment line should collapse preview card")
-	}
-
-	// Layout fits on narrow 76x24 and short 80x16 terminals too.
-	m.attachPreview.open = true
+	// Layout fits cleanly across narrow/short/wide sizes.
 	for _, sz := range [][2]int{{76, 24}, {80, 16}, {140, 36}} {
 		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
-		assertLayoutFits(t, "attach preview responsive", m.View(), sz[0], sz[1])
+		assertLayoutFits(t, "attach chip responsive", m.View(), sz[0], sz[1])
 	}
 
-	// Ctrl+X clears remaining attachment and closes preview.
+	// Ctrl+X clears remaining attachment.
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
-	if len(m.attachments) != 0 || m.attachPreviewOpen() {
-		t.Fatalf("Ctrl+X should clear attachments and preview: atts=%d open=%v", len(m.attachments), m.attachPreview.open)
-	}
-}
-
-func TestAttachmentPreviewHandlesUnsupportedAndNoColor(t *testing.T) {
-	prev := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.Ascii)
-	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
-
-	bad := filepath.Join(t.TempDir(), "photo.webp")
-	if err := os.WriteFile(bad, []byte("not-a-png"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, msg := decodeAndRenderImagePreview(bad, 30, 8, false)
-	if !strings.Contains(msg, "Alt+O") {
-		t.Fatalf("expected graceful Alt+O fallback for unsupported format, got %q", msg)
+	if len(m.attachments) != 0 {
+		t.Fatalf("Ctrl+X should clear attachments, got %d", len(m.attachments))
 	}
 }

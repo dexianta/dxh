@@ -1307,6 +1307,25 @@ func openSavedImage(filename string, done func(error) tea.Msg) tea.Cmd {
 	}
 }
 
+// openSSHImageCmd streams a local image via `kitten icat` when connected over SSH,
+// returning nil when not over SSH (or when kitten isn't installed) so callers fall back
+// to the native desktop viewer without deleting the file.
+func openSSHImageCmd(path, label string) tea.Cmd {
+	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
+		return nil
+	}
+	icat, err := exec.LookPath("kitten")
+	if err != nil {
+		return nil
+	}
+	return tea.ExecProcess(exec.Command(icat, "icat", "--transfer-mode=stream", "--stdin=no", "--hold", path), func(err error) tea.Msg {
+		if err != nil {
+			return linkOpenedMsg{label: label, err: err}
+		}
+		return nil
+	})
+}
+
 func plainMarkdownWidth(s string) int {
 	runs := parseInlineMarkdown(s, mdStylePlain)
 	total := 0

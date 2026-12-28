@@ -236,9 +236,6 @@ func (m *Model) tipCardAllowed(snap manager.TaskSnapshot) bool {
 	if st := m.activeShell(); st != nil && st.Visible {
 		return false
 	}
-	if m.attachPreviewOpen() {
-		return false
-	}
 	if m.dockEndY >= m.dockTopY {
 		return false
 	}

@@ -114,7 +114,7 @@ func chatKeymap() []keySection {
 			{Keys: "Ctrl+G", Desc: "Run composer (or queued msg) in a side sub-agent without distracting this thread"},
 			{Keys: "Ctrl+X", Desc: "Clear images · cancel last queued message"},
 			{Keys: "Ctrl+V", Desc: "Paste an image or text"},
-			{Keys: "Alt+I  Alt+O", Desc: "Toggle pasted image preview · open image full-res"},
+			{Keys: "Alt+O  click 📎", Desc: "Pop up pasted image preview in system viewer"},
 			{Keys: "F6", Desc: "Browse session images"},
 			{Keys: "Ctrl+S", Desc: "Save the composer as a note"},
 			{Keys: "/  !  @", Desc: "Commands · run a shell command · mention file/session"},
