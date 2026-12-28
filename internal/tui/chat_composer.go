@@ -63,6 +63,13 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 		if len(m.attachments) > 0 {
 			return true, m.openAttachmentCmd(len(m.attachments) - 1)
 		}
+	case "alt+m", "µ":
+		if msg.String() == "µ" && len(m.inputRunes) > 0 {
+			m.resetPromptHistory()
+			m.insertInputRune('µ')
+			return true, nil
+		}
+		return true, m.startVoice(false)
 	}
 	return false, nil
 }

@@ -23,6 +23,7 @@ func (m *Model) setActiveTask(nextID string) {
 	if m.activeTaskID == nextID {
 		return
 	}
+	m.closeVoice()
 	if m.sessionComposers == nil {
 		m.sessionComposers = make(map[string]composerBuf)
 	}

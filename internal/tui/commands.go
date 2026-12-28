@@ -212,6 +212,21 @@ var slashCommands = []slashCommand{
 	},
 	spinnerSlashCommand("spinner"),
 	spinnerSlashCommand("icon"),
+	{
+		Name:    "voice",
+		Args:    "[send]",
+		Desc:    "Dictate into the composer using local Whisper (Alt+M)",
+		Details: "Records from your default mic (ffmpeg + whisper-cli + ~/.dxh/models/whisper.bin). Enter stops & inserts text; Alt+S (or /voice send) sends immediately; Esc cancels.",
+		Options: []slashArgOption{
+			{Value: "send", Desc: "Dictate and send immediately when you stop"},
+		},
+	},
+	{
+		Name:            "mic",
+		Args:            "[send]",
+		Desc:            "Alias for /voice (dictate into the composer)",
+		HiddenWhenEmpty: true,
+	},
 	{Name: "diff", Desc: "Inspect git working-tree changes & file diffs inline", Details: "Browse modified & untracked files in this repo and view unified diffs inline."},
 	{
 		Name: "clear", Args: "[--fresh]", Desc: "Hide completed work in this window",

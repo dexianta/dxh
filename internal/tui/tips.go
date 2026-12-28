@@ -47,6 +47,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "Alt+↑↓", Body: "switch sessions fast from chat (or Alt+1..9)"},
 	{Trigger: "Ctrl+Y", Body: "toggle auto-approve vs. ask permission mode"},
 	{Trigger: "Ctrl+V", Body: "paste a screenshot or drop an image into the prompt"},
+	{Trigger: "Alt+M", Body: "dictate into the composer with local Whisper (or /voice)"},
 	{Trigger: "@name", Body: "relay a message directly to another running session"},
 	{Trigger: "Ctrl+\\", Body: "toggle the top-right floating sessions panel"},
 	{Trigger: "/tips off", Body: "hide these tip cards (remembered)", IsCmd: true},

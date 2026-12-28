@@ -1462,6 +1462,7 @@ func (m *Model) resetHostCaches() {
 // computer's local backend, restores local drafts, and returns a tea.Cmd to refresh local
 // discovery/models/usage.
 func (m *Model) detachRemoteHost(toast string, toCatalog bool) tea.Cmd {
+	m.closeVoice()
 	m.cancelPendingHostSwitch(false)
 	if !m.onRemoteHost() {
 		if toast != "" {

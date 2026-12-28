@@ -291,7 +291,10 @@ type Model struct {
 	tipTopY          int  // top Y row of floating tip card
 	tipEndY          int  // bottom Y row (inclusive); < tipTopY when hidden
 	chatComposerTopY int  // Y row of composerTopRule from latest renderChatMainPane
-	chatProseEndY    int  // bottom Y row of visibleProse from latest renderChatMainPane
+	voice            *voiceSession
+	voiceSeq         uint64
+	voiceHooks       *voiceDriver // test hook; nil uses real voice.StartRecorder / voice.TranscribePCM
+	chatProseEndY    int          // bottom Y row of visibleProse from latest renderChatMainPane
 	hideStickyPrompt bool // user omitted sticky question header via [✕] or /sticky off
 	stickyPromptY    int  // screen Y row of sticky question header (-1 when hidden)
 	// Where the visible replies' copy icons are on screen.
@@ -1089,6 +1092,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case remoteRelayMovedMsg:
 		return m, m.handleRemoteRelayMoved(msg)
+
+	case voiceTickMsg:
+		return m, m.handleVoiceTick(msg)
+
+	case voiceStoppedMsg:
+		return m, m.handleVoiceStopped(msg)
+
+	case voiceTranscribedMsg:
+		return m.handleVoiceTranscribed(msg)
 
 	case topicsRefreshDoneMsg:
 		if msg.hostSeq != m.hostSwitchSeq {
@@ -2278,6 +2290,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.maybeTrimTimelineWindow()
 				return m, nil
 			}
+			// Click on the active voice bar (Stop / Send / Retry / Cancel).
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.voice != nil && m.voice.barY >= 0 && msg.Y == m.voice.barY {
+				if handled, cmd := m.handleVoiceBarClick(chatX); handled {
+					return m, cmd
+				}
+			}
 			// Click on the ▸ 📎 attachment line opens native full-res image preview (or [×] removes one).
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && len(m.attachments) > 0 && m.attachPreview.lineY >= 0 && msg.Y == m.attachPreview.lineY {
 				if handled, cmd := m.handleAttachmentLineClick(chatX); handled {
@@ -3277,6 +3295,7 @@ func newestUpdatedAt(entries []catalogEntry) time.Time {
 }
 
 func (m *Model) openCatalog() tea.Cmd {
+	m.closeVoice()
 	m.mode = modeCatalog
 	m.catalogHostPicker = false
 	m.catalogAsking = false
@@ -4211,6 +4230,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	if handled, cmd := m.handleVoiceKey(key); handled {
+		return m, cmd
+	}
+
 	if m.hqSideFocused {
 		return m.updateSidebarFocus(msg)
 	}
@@ -4917,6 +4940,11 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 	}
 
 	switch name {
+	case "voice", "mic":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		autoSend := arg == "send" || arg == "--send"
+		return m, m.startVoice(autoSend)
+
 	case "local", "back":
 		if m.cancelPendingHostSwitch(true) {
 			return m, nil
@@ -7782,6 +7810,17 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	composerLines := m.renderComposer(snap, paneWidth)
+	if m.voice != nil {
+		m.voice.barY = -1
+		vBar := m.renderVoiceBar(paneWidth, spin)
+		if vBar != "" {
+			if len(m.inputRunes) == 0 {
+				composerLines = []string{vBar}
+			} else {
+				composerLines = append(composerLines, vBar)
+			}
+		}
+	}
 	maxQueuedRows := min(6, max(1, m.height/4))
 	queuedLines := renderQueuedLines(snap, paneWidth, maxQueuedRows)
 	var attachLine string
@@ -8075,6 +8114,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.chatComposerTopY = len(out)
 	out = append(out, composerTopRule)
 	out = append(out, composerLines...)
+	if m.voice != nil && len(composerLines) > 0 {
+		m.voice.barY = len(out) - 1
+	}
 	out = append(out, composerBottomRule)
 	m.dockTopY, m.dockEndY = 0, -1
 	m.dockRowHits = nil
@@ -8152,6 +8194,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shiftBox(&m.peerCardTopY, &m.peerCardEndY)
 		shiftBox(&m.shellBoxTopY, &m.shellBoxEndY)
 		shiftY(&m.attachPreview.lineY)
+		if m.voice != nil {
+			shiftY(&m.voice.barY)
+		}
 		if m.dockEndY >= m.dockTopY {
 			m.dockTopY -= trim
 			m.dockEndY -= trim
@@ -9228,7 +9273,7 @@ func wrapComposerLines(runes []rune, textWidth int) []composerLineSpan {
 }
 
 func (m *Model) renderComposer(snap manager.TaskSnapshot, width int) []string {
-	composerCursor := m.mode == modeChat && !m.shellHasKeys()
+	composerCursor := m.mode == modeChat && !m.shellHasKeys() && m.voice == nil
 	isShellBang := len(m.attachments) == 0 && len(m.inputRunes) > 0 && m.inputRunes[0] == '!'
 	caret := stylePromptCaret.Render("> ")
 	caretCols := 3 // " " + "> "
