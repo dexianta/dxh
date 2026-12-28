@@ -229,10 +229,11 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 	project := snapshotProject(p.items[0].snap)
 	p.cron = m.projectCronJobs(project)
 	now := m.currentNow()
+	const maxRecentDoneTopics = 2
+	var openTopics, recentDone []hqTopicItem
 	for _, topic := range m.mgr.ListHQTopics(project) {
 		if topic.Status == core.HQTopicDone {
 			p.doneTopics++
-			continue
 		}
 		var agents []*hqSessionItem
 		relevant := false
@@ -242,17 +243,52 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 				agents = append(agents, it)
 			}
 		}
+		if topic.Status == core.HQTopicDone && !relevant {
+			continue
+		}
 		sort.SliceStable(agents, func(i, j int) bool {
 			return hqSessionNewer(agents[i].snap, agents[j].snap)
 		})
 		item := buildHQTopicItem(topic, agents)
 		item.elapsed = hqCompactAge(topic.UpdatedAt, now)
-		if relevant {
-			p.topics = append(p.topics, item)
-		} else {
+		switch {
+		case topic.Status == core.HQTopicDone:
+			recentDone = append(recentDone, item)
+		case relevant:
+			openTopics = append(openTopics, item)
+		default:
 			p.otherTopics = append(p.otherTopics, item)
 		}
 	}
+	topicRank := func(t hqTopicItem) int {
+		if t.Status == core.HQTopicParked {
+			return 1
+		}
+		return 0
+	}
+	topicNewer := func(a, b hqTopicItem) bool {
+		if ra, rb := topicRank(a), topicRank(b); ra != rb {
+			return ra < rb
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		if a.ownedCount != b.ownedCount {
+			return a.ownedCount > b.ownedCount
+		}
+		return a.Slug < b.Slug
+	}
+	sort.SliceStable(openTopics, func(i, j int) bool { return topicNewer(openTopics[i], openTopics[j]) })
+	sort.SliceStable(recentDone, func(i, j int) bool { return topicNewer(recentDone[i], recentDone[j]) })
+	sort.SliceStable(p.otherTopics, func(i, j int) bool { return topicNewer(p.otherTopics[i], p.otherTopics[j]) })
+	doneLimit := maxRecentDoneTopics
+	if len(openTopics) >= 3 {
+		doneLimit = 1
+	}
+	if len(recentDone) > doneLimit {
+		recentDone = recentDone[:doneLimit]
+	}
+	p.topics = append(openTopics, recentDone...)
 	return p
 }
 

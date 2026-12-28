@@ -2779,7 +2779,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v113';
+const PWA_VERSION = 'v114';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -10759,14 +10759,31 @@ function startRemote(gateway, distributed) {
     const main = id !== task?.id ? hqSession(id) : null;
     const owned = id ? state.sessions.filter(s => s.task_id !== id && s.hq_root === id) : [];
     const members = new Set([id, ...owned.map(s => s.task_id)]);
-    const topics = [], other = [];
-    for (const topic of hqTopicsRoot === id ? state.hqTopics : []) {
-      if (topic.task_ids?.some(taskID => members.has(taskID))) topics.push(topic);
-      else if (topic.status !== 'done') other.push(topic);
-    }
     const agents = owned.filter(s => s.task_id === task?.id || hqAgentNeedsAttention(s) ||
       !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id)))
       .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
+    const visibleAgentIDs = new Set(agents.map(s => s.task_id));
+    const topicAgentCount = t => (t.task_ids || []).filter(tid => visibleAgentIDs.has(tid)).length;
+    const topicRank = t => t.status === 'parked' ? 1 : 0;
+    const compareTopics = (a, b) => topicRank(a) - topicRank(b) ||
+      tsMs(b.updated_at) - tsMs(a.updated_at) ||
+      topicAgentCount(b) - topicAgentCount(a) ||
+      String(a.slug || '').localeCompare(String(b.slug || ''));
+    const allThreadTopics = [], openTopics = [], doneTopics = [], other = [];
+    for (const topic of hqTopicsRoot === id ? state.hqTopics : []) {
+      if (topic.task_ids?.some(taskID => members.has(taskID))) {
+        allThreadTopics.push(topic);
+        if (topic.status === 'done') doneTopics.push(topic);
+        else openTopics.push(topic);
+      } else if (topic.status !== 'done') {
+        other.push(topic);
+      }
+    }
+    openTopics.sort(compareTopics);
+    doneTopics.sort(compareTopics);
+    other.sort(compareTopics);
+    const doneLimit = openTopics.length >= 3 ? 1 : 2;
+    const topics = [...openTopics, ...doneTopics.slice(0, doneLimit)];
     const cutoff = hidden?.get(task?.id);
     const native = (task?.subagents || []).filter(s => s.origin === 'native' &&
       (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
@@ -10796,7 +10813,7 @@ function startRemote(gateway, distributed) {
     $('hqRestore').hidden = !!main || hqHistoryOpen || !hidden?.size;
     $('hqNotesTab').textContent = `Notes (${notes})`;
     if (hqTab === 'cron') renderCron();
-    renderHQMeta(topics, agents, native);
+    renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';

@@ -668,7 +668,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (2)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "Verified docs", "SUB-AGENTS (1)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -1311,5 +1311,50 @@ func TestOtherTopicsAlwaysRenderAboveSubAgents(t *testing.T) {
 	}
 	if strings.Contains(expanded, "TOPICS\n") {
 		t.Fatalf("expanded Other topics should not emit a redundant TOPICS heading underneath it:\n%s", expanded)
+	}
+}
+
+func TestTopicsShowActiveAndRecentDoneByTimeDesc(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	// Insert 3 done topics + 2 active topics in this thread with deterministic chronological timestamps.
+	addHQTestTopic(t, m, f.cwd, "done-oldest", "Oldest Done Topic", core.HQTopicDone, f.rootID)
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "done-second", "Second Recent Done", core.HQTopicDone, f.idleID)
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "done-newest", "Newest Recent Done", core.HQTopicDone, f.rootID)
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "active-older", "Older Active Topic", core.HQTopicActive, f.rootID)
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "active-newest", "Newest Active Topic", core.HQTopicActive, f.blockedID)
+
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	plain := stripANSI(m.View())
+
+	// Active topics come first ordered by time desc, followed by at most 2 recent done topics ordered by time desc.
+	idxActNew := strings.Index(plain, "Newest Active Topic")
+	idxActOld := strings.Index(plain, "Older Active Topic")
+	idxDoneNew := strings.Index(plain, "Newest Recent Done")
+	idxDoneSec := strings.Index(plain, "Second Recent Done")
+	if idxActNew < 0 || idxActOld < 0 || idxDoneNew < 0 || idxDoneSec < 0 {
+		t.Fatalf("expected active and 2 recent done topics in view:\n%s", plain)
+	}
+	if !(idxActNew < idxActOld && idxActOld < idxDoneNew && idxDoneNew < idxDoneSec) {
+		t.Fatalf("topics must be ordered active (newest first) then 1-2 recent done (newest first): actNew=%d actOld=%d doneNew=%d doneSec=%d\n%s",
+			idxActNew, idxActOld, idxDoneNew, idxDoneSec, plain)
+	}
+	if strings.Contains(plain, "Oldest Done Topic") {
+		t.Fatalf("3rd older done topic should stay in / history, not inline:\n%s", plain)
+	}
+	if !strings.Contains(plain, "✓ 3 done · / history") {
+		t.Fatalf("footer should report total done count (3):\n%s", plain)
+	}
+
+	// Adding a 3rd active topic trims inline recent done topics to 1.
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "active-third", "Third Active Topic", core.HQTopicActive, f.runningID)
+	plain3 := stripANSI(m.View())
+	if !strings.Contains(plain3, "Newest Recent Done") || strings.Contains(plain3, "Second Recent Done") {
+		t.Fatalf("with 3+ active topics, only 1 recent done topic should appear inline:\n%s", plain3)
 	}
 }
