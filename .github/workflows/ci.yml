@@ -12,6 +12,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -51,13 +52,42 @@ jobs:
         run: |
           pkgs=$(go list ./... | grep -v '/internal/pixel$')
           go test -race -short -count=1 $pkgs
-      - name: Test TUI through the server wire form (race)
-        run: DXH_TEST_BACKEND=codec go test -race -short -count=1 ./internal/tui/
-      - name: Test TUI through a server socket (race)
-        run: DXH_TEST_BACKEND=socket go test -race -short -count=1 ./internal/tui/
+
+  test-tui:
+    name: Test TUI (${{ matrix.backend }}, race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [codec, socket]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-race-tui-${{ matrix.backend }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gobuild-race-tui-${{ matrix.backend }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            gobuild-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            gobuild-race-${{ runner.os }}-
+      - name: Test TUI through ${{ matrix.backend }} (race)
+        run: DXH_TEST_BACKEND=${{ matrix.backend }} go test -race -short -count=1 ./internal/tui/
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

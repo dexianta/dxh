@@ -153,6 +153,12 @@ func (f *fakeAdapter) Close() error {
 	return nil
 }
 
+func setTestDuration(t *testing.T, v *atomic.Int64, d time.Duration) {
+	t.Helper()
+	orig := v.Swap(int64(d))
+	t.Cleanup(func() { v.Store(orig) })
+}
+
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -1186,9 +1192,7 @@ func TestSendQueuedNowDispatchesWhenNoLiveAdapter(t *testing.T) {
 }
 
 func TestSendQueuedNowForceRestartsHungAdapter(t *testing.T) {
-	origEscalate := forceEscalateAfter
-	forceEscalateAfter = 20 * time.Millisecond
-	defer func() { forceEscalateAfter = origEscalate }()
+	setTestDuration(t, &forceEscalateAfterNs, 20*time.Millisecond)
 
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -1350,9 +1354,7 @@ func TestSendQueuedNowRecoversWhenCancelReturnsError(t *testing.T) {
 }
 
 func TestCancelTurnClearsStaleExternalActiveAndEscalatesHungAdapter(t *testing.T) {
-	origEscalate := forceEscalateAfter
-	forceEscalateAfter = 20 * time.Millisecond
-	defer func() { forceEscalateAfter = origEscalate }()
+	setTestDuration(t, &forceEscalateAfterNs, 20*time.Millisecond)
 
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -1412,9 +1414,7 @@ func TestCancelTurnClearsStaleExternalActiveAndEscalatesHungAdapter(t *testing.T
 }
 
 func TestDeadAdapterTransparentReconnectAllHarnesses(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Millisecond
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Millisecond)
 
 	for _, harness := range []core.Harness{core.HarnessAgy, core.HarnessClaude, core.HarnessCodex} {
 		t.Run(string(harness), func(t *testing.T) {
@@ -1510,9 +1510,7 @@ func TestDeadAdapterTransparentReconnectAllHarnesses(t *testing.T) {
 }
 
 func TestTransientResumeAndStartRetryPreservesSession(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Millisecond
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Millisecond)
 
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -1597,9 +1595,7 @@ func TestTransientResumeAndStartRetryPreservesSession(t *testing.T) {
 }
 
 func TestQueuedPromptTransparentReconnectAfterTurnDone(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Millisecond
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Millisecond)
 
 	for _, harness := range []core.Harness{core.HarnessAgy, core.HarnessClaude} {
 		t.Run(string(harness), func(t *testing.T) {
@@ -1684,14 +1680,8 @@ func TestQueuedPromptTransparentReconnectAfterTurnDone(t *testing.T) {
 }
 
 func TestWatchdogAutoEscalatesHungInterruptCancelAndStrandedIdleQueue(t *testing.T) {
-	origAuto := autoEscalateAfter
-	origBackoff := retryBackoff
-	autoEscalateAfter = 20 * time.Millisecond
-	retryBackoff = 5 * time.Millisecond
-	defer func() {
-		autoEscalateAfter = origAuto
-		retryBackoff = origBackoff
-	}()
+	setTestDuration(t, &autoEscalateAfterNs, 20*time.Millisecond)
+	setTestDuration(t, &retryBackoffNs, 5*time.Millisecond)
 
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -1961,9 +1951,7 @@ func TestManagerRecoversTimerAcrossRestartAndLiveIdleWakeup(t *testing.T) {
 }
 
 func TestTransientResumeErrorPreservesNativeIDAndOnlyMissingFallsBack(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Millisecond
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Millisecond)
 
 	st, err := store.Open(":memory:")
 	if err != nil {

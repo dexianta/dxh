@@ -2837,16 +2837,26 @@ func harnessQueuesMidTurn(h core.Harness) bool {
 	return h == core.HarnessAgy || h == core.HarnessClaude
 }
 
-// forceEscalateAfter is the minimum wait before a second SendQueuedNow / CancelTurn
+// forceEscalateAfterNs is the minimum wait before a second SendQueuedNow / CancelTurn
 // escalates from a polite RPC cancel to force-closing a hung adapter subprocess.
-var forceEscalateAfter = 1500 * time.Millisecond
+var forceEscalateAfterNs atomic.Int64
 
-// autoEscalateAfter is how long the background watchdog waits after an explicit interrupt
+// autoEscalateAfterNs is how long the background watchdog waits after an explicit interrupt
 // or cancel before automatically force-closing a hung subprocess and unsticking the queue/task.
-var autoEscalateAfter = 8 * time.Second
+var autoEscalateAfterNs atomic.Int64
 
-// retryBackoff is the short pause before retrying a transient adapter start/resume/reconnect.
-var retryBackoff = 250 * time.Millisecond
+// retryBackoffNs is the short pause before retrying a transient adapter start/resume/reconnect.
+var retryBackoffNs atomic.Int64
+
+func init() {
+	forceEscalateAfterNs.Store(int64(1500 * time.Millisecond))
+	autoEscalateAfterNs.Store(int64(8 * time.Second))
+	retryBackoffNs.Store(int64(250 * time.Millisecond))
+}
+
+func getForceEscalateAfter() time.Duration { return time.Duration(forceEscalateAfterNs.Load()) }
+func getAutoEscalateAfter() time.Duration  { return time.Duration(autoEscalateAfterNs.Load()) }
+func getRetryBackoff() time.Duration       { return time.Duration(retryBackoffNs.Load()) }
 
 var errRunSuperseded = errors.New("task run superseded")
 
@@ -3073,7 +3083,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 
 		// Escalate to force-restart if the user triggers SendQueuedNow again after
 		// a polite cancel failed to finish promptly (e.g. hung RPC / tool).
-		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && time.Since(mt.interruptRequestedAt) >= forceEscalateAfter {
+		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && time.Since(mt.interruptRequestedAt) >= getForceEscalateAfter() {
 			qp, _ := mt.popQueued()
 			m.detachForRedispatchLocked(mt)
 			mt.dispatchingQueued = false
@@ -3649,7 +3659,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		var lastErr error
 		for attempt := 0; attempt < 2; attempt++ {
 			if attempt > 0 {
-				if err := sleepWithContext(ctx, retryBackoff); err != nil {
+				if err := sleepWithContext(ctx, getRetryBackoff()); err != nil {
 					return nil, "", lastErr
 				}
 			}
@@ -3688,7 +3698,7 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 		var lastResumeErr error
 		for attempt := 0; attempt < 2; attempt++ {
 			if attempt > 0 {
-				if sErr := sleepWithContext(ctx, retryBackoff); sErr != nil {
+				if sErr := sleepWithContext(ctx, getRetryBackoff()); sErr != nil {
 					break
 				}
 			}
@@ -3972,7 +3982,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 
 	reconnStartCtx, reconnStartCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer reconnStartCancel()
-	if sErr := sleepWithContext(reconnStartCtx, retryBackoff); sErr != nil {
+	if sErr := sleepWithContext(reconnStartCtx, getRetryBackoff()); sErr != nil {
 		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
 	}
@@ -5488,7 +5498,7 @@ func (m *Manager) CancelTurn(taskID string) error {
 		return nil
 	}
 
-	if mt.task.State == core.StateRunning && !mt.cancelRequestedAt.IsZero() && time.Since(mt.cancelRequestedAt) >= forceEscalateAfter {
+	if mt.task.State == core.StateRunning && !mt.cancelRequestedAt.IsZero() && time.Since(mt.cancelRequestedAt) >= getForceEscalateAfter() {
 		if len(mt.queuedPrompts) > 0 {
 			mt.queuePaused = true // a force-stop must not be followed by the next queued prompt
 		}
@@ -6373,6 +6383,11 @@ func (m *Manager) reconcileQueuesOnce() {
 	now := time.Now()
 
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return
+	}
+	autoEscalate := getAutoEscalateAfter()
 	for taskID, mt := range m.tasks {
 		// 1. Prevent a missing StateRunning from suppressing future Idle transitions forever.
 		if mt.dispatchingQueued && !mt.dispatchingQueuedAt.IsZero() && now.Sub(mt.dispatchingQueuedAt) >= 15*time.Second {
@@ -6381,7 +6396,7 @@ func (m *Manager) reconcileQueuesOnce() {
 		}
 
 		// 2. Auto-escalate hung queue interrupt (user pressed Enter to send queued, subprocess ignored Cancel).
-		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && now.Sub(mt.interruptRequestedAt) >= autoEscalateAfter {
+		if mt.interruptingForQueue && !mt.interruptRequestedAt.IsZero() && now.Sub(mt.interruptRequestedAt) >= autoEscalate {
 			if mt.liveAdapter != nil && mt.queueReady() {
 				oldAd := mt.liveAdapter
 				qp, _ := mt.popQueued()
@@ -6399,7 +6414,7 @@ func (m *Manager) reconcileQueuesOnce() {
 		}
 
 		// 3. Auto-escalate hung explicit CancelTurn (Ctrl+C / /cancel) after autoEscalateAfter.
-		if !mt.cancelRequestedAt.IsZero() && mt.task.State == core.StateRunning && mt.liveAdapter != nil && !mt.interruptingForQueue && now.Sub(mt.cancelRequestedAt) >= autoEscalateAfter {
+		if !mt.cancelRequestedAt.IsZero() && mt.task.State == core.StateRunning && mt.liveAdapter != nil && !mt.interruptingForQueue && now.Sub(mt.cancelRequestedAt) >= autoEscalate {
 			if len(mt.queuedPrompts) > 0 {
 				mt.queuePaused = true // the user stopped this turn; don't auto-start the next prompt
 			}

@@ -1359,23 +1359,23 @@ for raw in sys.stdin:
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Drain until TurnDone, then verify no trailing StateRunning arrives and activeTurnID is empty.
+	// Wait for TurnDone, then drain briefly to verify no trailing StateRunning arrives and activeTurnID is empty.
 	sawDone := false
 	lastState := core.TaskState("")
-	deadline := time.After(400 * time.Millisecond)
+	doneTimer := time.NewTimer(3 * time.Second)
+	defer doneTimer.Stop()
+	var settle <-chan time.Time
 	for {
 		select {
 		case ev := <-c2.Events():
 			if ev.Type == core.EventTurnDone {
 				sawDone = true
+				settle = time.After(150 * time.Millisecond)
 			}
 			if ev.Type == core.EventStateChanged {
 				lastState = ev.State
 			}
-		case <-deadline:
-			if !sawDone {
-				t.Fatal("expected EventTurnDone")
-			}
+		case <-settle:
 			if lastState == core.StateRunning {
 				t.Fatalf("fast-completed turn left adapter stuck in StateRunning")
 			}
@@ -1384,6 +1384,11 @@ for raw in sys.stdin:
 			c2.mu.Unlock()
 			if tid != "" {
 				t.Fatalf("expected activeTurnID cleared after fast complete, got %q", tid)
+			}
+			return
+		case <-doneTimer.C:
+			if !sawDone {
+				t.Fatal("expected EventTurnDone")
 			}
 			return
 		}

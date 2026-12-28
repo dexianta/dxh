@@ -35,8 +35,9 @@ func newHQManager(t *testing.T) (*manager.Manager, *store.Store) {
 
 type ledgerAdapter struct {
 	id     string
+	mu     sync.Mutex
+	closed bool
 	events chan core.Event
-	once   sync.Once
 	audit  chan<- *ledgerAdapter
 }
 
@@ -50,8 +51,23 @@ func (a *ledgerAdapter) Resume(context.Context, string, adapter.StartOptions) er
 func (a *ledgerAdapter) Start(context.Context, adapter.StartOptions) (string, error) {
 	return a.id, nil
 }
+func (a *ledgerAdapter) emit(evs ...core.Event) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return
+	}
+	for _, ev := range evs {
+		a.events <- ev
+	}
+}
 func (a *ledgerAdapter) Close() error {
-	a.once.Do(func() { close(a.events) })
+	a.mu.Lock()
+	if !a.closed {
+		a.closed = true
+		close(a.events)
+	}
+	a.mu.Unlock()
 	return nil
 }
 func (a *ledgerAdapter) Prompt(_ context.Context, text string) error {
@@ -62,10 +78,12 @@ func (a *ledgerAdapter) Prompt(_ context.Context, text string) error {
 	switch core.StripTopicsPromptPrefix(text) {
 	case "keep running":
 	case "needs input":
-		a.events <- core.Event{Type: core.EventInputRequest, InputReq: &core.InputRequest{ID: "q", Kind: core.InputKindQuestion, Title: "Which region?"}}
+		a.emit(core.Event{Type: core.EventInputRequest, InputReq: &core.InputRequest{ID: "q", Kind: core.InputKindQuestion, Title: "Which region?"}})
 	default:
-		a.events <- core.Event{Type: core.EventTextDelta, Text: "Completed: " + text}
-		a.events <- core.Event{Type: core.EventTurnDone}
+		a.emit(
+			core.Event{Type: core.EventTextDelta, Text: "Completed: " + text},
+			core.Event{Type: core.EventTurnDone},
+		)
 	}
 	return nil
 }

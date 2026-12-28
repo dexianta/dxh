@@ -57,26 +57,32 @@ func (a *fakeHostAgent) Prompt(ctx context.Context, text string) error {
 }
 func (a *fakeHostAgent) PromptMultimodal(_ context.Context, text string, atts []core.Attachment) error {
 	a.mu.Lock()
-	a.seen = append(a.seen, recordedPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
 	hold := a.hold
 	reply := a.reply
+	var ch chan struct{}
+	if hold {
+		ch = make(chan struct{})
+		a.turnEnd = ch
+	}
 	a.mu.Unlock()
 	if !hold {
 		if reply != "" {
 			a.events <- core.Event{Type: core.EventTextDelta, Text: reply, Timestamp: time.Now()}
 		}
 		a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+		a.mu.Lock()
+		a.seen = append(a.seen, recordedPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
+		a.mu.Unlock()
 		return nil
 	}
-	a.mu.Lock()
-	ch := make(chan struct{})
-	a.turnEnd = ch
-	a.mu.Unlock()
 	a.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()}
 	go func() {
 		<-ch
 		a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
 	}()
+	a.mu.Lock()
+	a.seen = append(a.seen, recordedPrompt{text: text, atts: append([]core.Attachment(nil), atts...)})
+	a.mu.Unlock()
 	return nil
 }
 func (a *fakeHostAgent) Cancel(context.Context) error {
@@ -90,7 +96,10 @@ func (a *fakeHostAgent) Respond(_ context.Context, dec core.InputDecision) error
 	return nil
 }
 func (a *fakeHostAgent) Events() <-chan core.Event { return a.events }
-func (a *fakeHostAgent) Close() error              { return nil }
+func (a *fakeHostAgent) Close() error {
+	a.finishTurn()
+	return nil
+}
 
 func (a *fakeHostAgent) finishTurn() {
 	a.mu.Lock()

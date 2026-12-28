@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dexianta/dxh/internal/backend"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/peer"
 )
@@ -79,17 +80,27 @@ func TestPeerReloadReachesEveryWindowOnce(t *testing.T) {
 	if _, ok := a.TakeReloadRequest(); ok {
 		t.Fatal("the reload waits a moment, so the peer gets its answer first")
 	}
-	time.Sleep(400 * time.Millisecond)
+	var reqA backend.ReloadRequest
+	var gotA bool
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if reqA, gotA = a.TakeReloadRequest(); gotA {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !gotA || reqA.Version != "0.3.1" || reqA.ExecPath != "/bin/dxh" {
+		t.Fatalf("window A: %+v %v", reqA, gotA)
+	}
+	if _, ok := a.TakeReloadRequest(); ok {
+		t.Fatal("window A took the reload twice")
+	}
 	late := l.Connect()
 	defer late.Close()
-	for i, c := range []*Conn{a, b} {
-		req, ok := c.TakeReloadRequest()
-		if !ok || req.Version != "0.3.1" || req.ExecPath != "/bin/dxh" {
-			t.Fatalf("window %c: %+v %v", 'A'+i, req, ok)
-		}
-		if _, ok := c.TakeReloadRequest(); ok {
-			t.Fatalf("window %c took the reload twice", 'A'+i)
-		}
+	if reqB, ok := b.TakeReloadRequest(); !ok || reqB.Version != "0.3.1" || reqB.ExecPath != "/bin/dxh" {
+		t.Fatalf("window B: %+v %v", reqB, ok)
+	}
+	if _, ok := b.TakeReloadRequest(); ok {
+		t.Fatal("window B took the reload twice")
 	}
 	if _, ok := late.TakeReloadRequest(); ok {
 		t.Fatal("a window opened after the update must not reload for it")

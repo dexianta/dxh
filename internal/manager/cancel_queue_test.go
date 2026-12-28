@@ -97,9 +97,7 @@ func TestUserCancelPausesQueueAndIsNotAFailure(t *testing.T) {
 }
 
 func TestForceStopPausesQueue(t *testing.T) {
-	orig := forceEscalateAfter
-	forceEscalateAfter = 20 * time.Millisecond
-	defer func() { forceEscalateAfter = orig }()
+	setTestDuration(t, &forceEscalateAfterNs, 20*time.Millisecond)
 
 	r := newCancelRig(t, true) // the harness ignores the interrupt
 	_ = r.mgr.SendPrompt(r.taskID, "follow-up")

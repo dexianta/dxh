@@ -65,12 +65,28 @@ func permHarness(t *testing.T, req *core.InputRequest) (*Model, func() []core.In
 	m.setActiveTask(task.ID)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	decisions := func() []core.InputDecision {
-		time.Sleep(50 * time.Millisecond) // Respond runs in a goroutine
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]core.InputDecision(nil), got...)
 	}
 	return m, decisions
+}
+
+func settledDecisions(decisions func() []core.InputDecision) []core.InputDecision {
+	time.Sleep(50 * time.Millisecond) // Respond runs in a goroutine
+	return decisions()
+}
+
+func waitDecisions(t *testing.T, decisions func() []core.InputDecision, want int) []core.InputDecision {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snap := decisions()
+		if len(snap) >= want || time.Now().After(deadline) {
+			return snap
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func key(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
@@ -80,14 +96,14 @@ func TestPermissionAlwaysNeedsSecondPressAndUppercaseTypes(t *testing.T) {
 
 	// "Actually…" starts with an uppercase A: it must type, not approve.
 	m.Update(key('A'))
-	if got := decisions(); len(got) != 0 || string(m.inputRunes) != "A" {
+	if got := settledDecisions(decisions); len(got) != 0 || string(m.inputRunes) != "A" {
 		t.Fatalf("uppercase A must go to the composer, decisions=%v input=%q", got, string(m.inputRunes))
 	}
 	m.inputRunes, m.inputPos = nil, 0
 
 	// One "a" only arms "always".
 	m.Update(key('a'))
-	if got := decisions(); len(got) != 0 {
+	if got := settledDecisions(decisions); len(got) != 0 {
 		t.Fatalf("a single 'a' must not answer, got %v", got)
 	}
 	if !strings.Contains(stripANSI(m.renderPendingInputBox(&core.InputRequest{ID: "r1", Kind: core.InputKindPermission, Title: "Allow Bash"}, 100)), "press a again") {
@@ -98,7 +114,7 @@ func TestPermissionAlwaysNeedsSecondPressAndUppercaseTypes(t *testing.T) {
 	m.inputRunes, m.inputPos = nil, 0
 	m.Update(key('a'))
 	m.Update(key('a'))
-	got := decisions()
+	got := waitDecisions(t, decisions, 1)
 	if len(got) != 1 || got[0].Action != "allow_always" || got[0].RequestID != "r1" {
 		t.Fatalf("expected one allow_always after 'a a', got %v", got)
 	}
@@ -122,14 +138,14 @@ func TestQuestionDigitSelectsAndEnterSends(t *testing.T) {
 			{ID: "dev", Label: "dev"}, {ID: "staging", Label: "staging"}, {ID: "prod", Label: "prod"}}}}}
 	m, decisions := permHarness(t, q)
 	m.Update(key('2'))
-	if got := decisions(); len(got) != 0 {
+	if got := settledDecisions(decisions); len(got) != 0 {
 		t.Fatalf("a digit must only select, got %v", got)
 	}
 	if m.qOptionIdx != 1 {
 		t.Fatalf("expected option 2 selected, idx=%d", m.qOptionIdx)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	got := decisions()
+	got := waitDecisions(t, decisions, 1)
 	if len(got) != 1 || got[0].OptionID != "staging" {
 		t.Fatalf("expected Enter to send 'staging', got %v", got)
 	}

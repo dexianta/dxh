@@ -56,31 +56,47 @@ func (a *mockAdapter) Resume(ctx context.Context, sessionID string, opts adapter
 	return nil
 }
 
+func (a *mockAdapter) emit(evs ...core.Event) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return
+	}
+	for _, ev := range evs {
+		a.events <- ev
+	}
+}
+
 func (a *mockAdapter) Prompt(ctx context.Context, text string) error {
 	a.mu.Lock()
 	a.prompts = append(a.prompts, text)
 	a.mu.Unlock()
 
-	a.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()}
 	if strings.Contains(text, "need-approval") {
-		a.events <- core.Event{
-			Type: core.EventInputRequest,
-			InputReq: &core.InputRequest{
-				ID:      "perm-1",
-				Kind:    core.InputKindPermission,
-				Title:   "Run shell command",
-				Details: "git push origin main",
-				Options: []core.InputOption{
-					{ID: "allow_once", Label: "Allow once", Kind: "allow_once"},
-					{ID: "deny", Label: "Deny", Kind: "deny"},
+		a.emit(
+			core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()},
+			core.Event{
+				Type: core.EventInputRequest,
+				InputReq: &core.InputRequest{
+					ID:      "perm-1",
+					Kind:    core.InputKindPermission,
+					Title:   "Run shell command",
+					Details: "git push origin main",
+					Options: []core.InputOption{
+						{ID: "allow_once", Label: "Allow once", Kind: "allow_once"},
+						{ID: "deny", Label: "Deny", Kind: "deny"},
+					},
 				},
+				Timestamp: time.Now(),
 			},
-			Timestamp: time.Now(),
-		}
+		)
 		return nil
 	}
-	a.events <- core.Event{Type: core.EventTextDelta, Text: "Remote echo: " + core.StripTopicsPromptPrefix(text), Timestamp: time.Now()}
-	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	a.emit(
+		core.Event{Type: core.EventStateChanged, State: core.StateRunning, Timestamp: time.Now()},
+		core.Event{Type: core.EventTextDelta, Text: "Remote echo: " + core.StripTopicsPromptPrefix(text), Timestamp: time.Now()},
+		core.Event{Type: core.EventTurnDone, Timestamp: time.Now()},
+	)
 	return nil
 }
 
@@ -88,8 +104,10 @@ func (a *mockAdapter) Respond(ctx context.Context, d core.InputDecision) error {
 	a.mu.Lock()
 	a.decisions = append(a.decisions, d)
 	a.mu.Unlock()
-	a.events <- core.Event{Type: core.EventTextDelta, Text: "Approved and finished.", Timestamp: time.Now()}
-	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	a.emit(
+		core.Event{Type: core.EventTextDelta, Text: "Approved and finished.", Timestamp: time.Now()},
+		core.Event{Type: core.EventTurnDone, Timestamp: time.Now()},
+	)
 	return nil
 }
 
@@ -97,7 +115,7 @@ func (a *mockAdapter) Cancel(ctx context.Context) error {
 	a.mu.Lock()
 	a.cancelled++
 	a.mu.Unlock()
-	a.events <- core.Event{Type: core.EventTurnDone, Timestamp: time.Now()}
+	a.emit(core.Event{Type: core.EventTurnDone, Timestamp: time.Now()})
 	return nil
 }
 

@@ -15,9 +15,7 @@ import (
 // ErrSessionNotFound is definitive (e.g. Claude's transcript check): fall back to a fresh
 // thread at once instead of sleeping and asking for the same missing session again.
 func TestDefinitiveMissingSessionSkipsResumeRetry(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Second // a retry would blow the deadline below
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Second) // a retry would blow the deadline below
 
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -75,9 +73,7 @@ func (r *resumeCountingAdapter) Resume(ctx context.Context, sid string, opts ada
 // ErrSessionLocked (e.g. thread held by Codex Desktop) must skip the manager's second retry,
 // preserve nativeID (never starting a fresh thread), and surface the clean error directly.
 func TestLockedSessionSkipsResumeRetryAndPreservesNativeID(t *testing.T) {
-	origBackoff := retryBackoff
-	retryBackoff = 5 * time.Second // a retry would blow the deadline below
-	defer func() { retryBackoff = origBackoff }()
+	setTestDuration(t, &retryBackoffNs, 5*time.Second) // a retry would blow the deadline below
 
 	st, err := store.Open(":memory:")
 	if err != nil {
