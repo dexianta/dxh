@@ -89,6 +89,7 @@ var paramNames = map[string][]string{
 	"DeleteHQTopic":                  {"projectRoot", "slug"},
 	"LinkTaskToHQTopic":              {"projectRoot", "slug", "taskID"},
 	"AddHQEntry":                     {"entry"},
+	"RefreshHQTopics":                {"projectRoot"},
 	"ReparentTask":                   {"taskID", "newParentTaskID"},
 	"ClearHQFresh":                   {"rootID", "previous"},
 	"CronCreate":                     {"input"},
@@ -677,6 +678,12 @@ func (c *Client) LinkTaskToHQTopic(projectRoot string, slug string, taskID strin
 func (c *Client) AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error) {
 	var r0 core.HQTopicEntry
 	err := c.call(context.Background(), "AddHQEntry", []any{entry}, &r0)
+	return r0, err
+}
+
+func (c *Client) RefreshHQTopics(projectRoot string) (int, error) {
+	var r0 int
+	err := c.call(context.Background(), "RefreshHQTopics", []any{projectRoot}, &r0)
 	return r0, err
 }
 

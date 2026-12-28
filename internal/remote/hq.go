@@ -132,6 +132,41 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 		}
 		out = a.hqThreadResult(root)
 		out.Message = "Topic linked to this thread"
+	case "topic_auto":
+		sub := strings.ToLower(strings.TrimSpace(msg.Text))
+		if sub == "" {
+			sub = "status"
+		}
+		switch sub {
+		case "status":
+			state := "on"
+			if !a.mgr.TopicMonitorEnabled() {
+				state = "off"
+			}
+			out = a.hqThreadResult(root)
+			out.Message = fmt.Sprintf("Background Topic Monitor: %s (%s)", state, a.mgr.TopicMonitorProvider())
+		case "on", "off":
+			if err := a.mgr.SaveSetting(manager.TopicsAutoMonitorSetting, sub); err != nil {
+				return out, err
+			}
+			out = a.hqThreadResult(root)
+			out.Message = "Background Topic Monitor turned " + sub
+		case "now", "run", "refresh":
+			n, err := a.mgr.RefreshHQTopics(projectRoot)
+			if err != nil {
+				return out, err
+			}
+			out = a.hqThreadResult(root)
+			if n == 0 {
+				out.Message = "Topics up to date"
+			} else if n == 1 {
+				out.Message = "Updated 1 project topic"
+			} else {
+				out.Message = fmt.Sprintf("Updated %d project topics", n)
+			}
+		default:
+			return out, fmt.Errorf("use /topics auto on, off, or now")
+		}
 	case "clear":
 		snap, ok := a.mgr.Snapshot(root)
 		if !ok {

@@ -1611,14 +1611,21 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		a.sendToClient(clientID, reply)
 
 	case "hq":
-		reply, err := a.hqAction(msg)
-		reply.Type, reply.ReqID, reply.Action = "hq_result", msg.ReqID, msg.Action
-		if err != nil {
-			reply.Error = remoteHQErrorCopy.Replace(err.Error())
-		} else {
-			reply.OK = true
+		handleHQ := func() {
+			reply, err := a.hqAction(msg)
+			reply.Type, reply.ReqID, reply.Action = "hq_result", msg.ReqID, msg.Action
+			if err != nil {
+				reply.Error = remoteHQErrorCopy.Replace(err.Error())
+			} else {
+				reply.OK = true
+			}
+			a.sendToClient(clientID, reply)
 		}
-		a.sendToClient(clientID, reply)
+		if msg.Action == "topic_auto" {
+			go handleHQ()
+		} else {
+			handleHQ()
+		}
 		// Selection is a separate select_task from the requesting window.
 	case "select_task":
 		tid := strings.TrimSpace(msg.TaskID)

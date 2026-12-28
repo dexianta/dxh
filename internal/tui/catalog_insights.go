@@ -208,7 +208,7 @@ func (m *Model) runCatalogAssistant(s *catalogAssistantState, ask bool, question
 		}
 		var raw string
 		if conn.Name != "" {
-			raw, msg.err = conn.synthesize(ctx, prompt)
+			raw, msg.err = conn.Synthesize(ctx, prompt)
 		} else {
 			raw, msg.backend, msg.err = runPrivateHarness(ctx, runner, harness, prompt, true)
 		}

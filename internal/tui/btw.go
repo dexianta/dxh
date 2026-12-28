@@ -186,7 +186,7 @@ func (m *Model) startBtwCmd(snap manager.TaskSnapshot, question string) tea.Cmd 
 		err := connErr
 		if err == nil {
 			if conn.Name != "" {
-				ans, err = conn.synthesize(ctx, prompt)
+				ans, err = conn.Synthesize(ctx, prompt)
 			} else if harness != "" {
 				ans, _, err = runPrivateHarness(ctx, runner, harness, prompt, false)
 			} else {
@@ -372,7 +372,7 @@ func (m *Model) startSessionBriefCmd(snap manager.TaskSnapshot, focus string) te
 		err := connErr
 		if err == nil {
 			if conn.Name != "" {
-				ans, err = conn.synthesize(ctx, prompt)
+				ans, err = conn.Synthesize(ctx, prompt)
 			} else if harness != "" {
 				ans, _, err = runPrivateHarness(ctx, runner, harness, prompt, true)
 			} else {

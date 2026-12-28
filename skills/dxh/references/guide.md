@@ -35,7 +35,7 @@ DXH_VERSION=v0.6.21 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 
 ## 2. Project Topics, Thread Clearing & Sub-Agents
 
-- **Universal Topics (`dxh topics` / `/topics`)**: Any top-level chat can link to shared project Topics stored in `~/.dxh/dxh.db` (scoped by git/project root, shared across worktrees) with SQLite FTS5 search (`dxh topics search <query>` or `/topics history <query>`).
+- **Universal Topics & Automatic Background Monitor (`dxh topics` / `/topics`)**: The `dxh` server watches completed turns and sub-agent spawns in the background (debounced and fingerprinted so unchanged projects make zero LLM calls) and summarizes substantial work into `~/.dxh/dxh.db` (scoped by git/project root, shared across worktrees) using your configured fast LLM provider (`catalog_assistant_connection`, e.g. DeepSeek, or private zero-history `claude haiku`/`codex`/`agy` fallback). Topics sync live into Chat's floating **Topics & Agents** box, the PWA, FTS5 search (`/topics history`), and `/peer`. Control anytime via `/topics auto on|off|now` or `dxh topics auto [status|on|off|run]`.
 - **DXH & Native Sub-Agents**: The **Topics & Agents** tab shows both DXH child sessions (`Enter` opens their chat; `/agents` or **Main** returns to the parent) and native harness sub-agents (`Enter` opens the dock inspector), deduplicated without repeating rows below the composer.
 - **Reversible Clear & Fresh Rollover**:
   - `/clear` hides completed turns in the current window and saves a reversible snapshot (`/restore` brings them back).
@@ -101,7 +101,7 @@ Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
 ## 10. Queued Prompts, Mid-Turn Steering & Auto-Recovery
 
 - On sequential-turn harnesses (`agy` and `claude`; `codex` steers natively via `turn/steer`), typing and pressing `Enter` mid-turn queues follow-ups visibly above the composer.
-- Press `Enter` on an **empty composer** (or `Alt+S`) to send the queued prompt now (non-destructive `SteerPrompt` when supported so running sub-agents stay alive; pressing again after 1.5s force-restarts a hung subprocess; watchdog auto-escalates after 8s).
+- While a turn is running, a quiet **`Ctrl+C cancel`** hint stays pinned on the composer bottom rule (alongside `Enter queue` when typing) so interrupting is always visible. Press `Ctrl+C` (or `Enter` on an empty composer with a queued prompt) a second time after 1.5s to force-restart a hung subprocess; the watchdog auto-escalates after 8s.
 - `Backspace` on an empty composer pulls the last queued prompt back to edit; `Ctrl+X` cancels queued prompts one by one.
 - **Note on mid-turn steering in `agy`:** Steering injects your message into the active turn without cancelling the current build, so the model may finish its remaining tool steps before writing a visible reply. Use `/btw <question>` for instant answers during long builds.
 - **Transparent dead-pipe reconnect**: If a warm idle subprocess pipe dies between turns, `dxh` resumes the same native session ID and retries automatically.

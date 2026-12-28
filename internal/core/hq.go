@@ -98,7 +98,11 @@ const (
 const legacyTopicsPromptStart = "<ADDITIONAL_METADATA>\n" +
 	"DXH provides optional project Topics. For substantial ongoing work, reuse or create a topic with `dxh topics set <slug> --summary \"...\" --next \"...\"`. Record meaningful decisions or milestones with `dxh topics log <slug> \"...\"`. Skip routine questions and small tasks.\n"
 
-const topicsPromptStart = legacyTopicsPromptStart +
+const legacyTopicsPromptWithCronStart = legacyTopicsPromptStart +
+	"For recurring or scheduled work that should persist across sessions and reloads, use `dxh cron add` (or the `dxh_cron_*` MCP tools) rather than any in-session timer.\n"
+
+const topicsPromptStart = "<ADDITIONAL_METADATA>\n" +
+	"DXH monitors and summarizes project Topics automatically in the background (use `dxh topics search <query>` to look up older project context).\n" +
 	"For recurring or scheduled work that should persist across sessions and reloads, use `dxh cron add` (or the `dxh_cron_*` MCP tools) rather than any in-session timer.\n"
 
 const topicsPromptEnd = "</ADDITIONAL_METADATA>\n\n"
@@ -147,7 +151,7 @@ func StripTopicsPromptPrefix(text string) string {
 }
 
 func stripOneDXHPromptPrefix(text string) string {
-	for _, start := range []string{topicsPromptStart, legacyTopicsPromptStart} {
+	for _, start := range []string{topicsPromptStart, legacyTopicsPromptWithCronStart, legacyTopicsPromptStart} {
 		rest, ok := strings.CutPrefix(text, start)
 		if !ok {
 			continue

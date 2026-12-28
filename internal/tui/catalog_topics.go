@@ -199,7 +199,7 @@ func (m *Model) startTopicsRun(full, byUser bool) tea.Cmd {
 		}
 		var raw string
 		if conn.Name != "" {
-			raw, msg.err = conn.synthesize(ctx, prompt)
+			raw, msg.err = conn.Synthesize(ctx, prompt)
 		} else {
 			raw, msg.backend, msg.err = runPrivateHarness(ctx, runner, harness, prompt, true)
 		}

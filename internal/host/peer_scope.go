@@ -1968,6 +1968,18 @@ func (b *peerScopedBackend) AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEnt
 	return b.conn.AddHQEntry(entry)
 }
 
+func (b *peerScopedBackend) RefreshHQTopics(projectRoot string) (int, error) {
+	p, err := b.currentPeer()
+	if err != nil {
+		return 0, err
+	}
+	root, ok := b.peerProjectRoot(context.Background(), p, projectRoot)
+	if !ok {
+		return 0, errors.New("project folder is outside accessible folders")
+	}
+	return b.conn.RefreshHQTopics(root)
+}
+
 func (b *peerScopedBackend) ReparentTask(taskID, newParentTaskID string) error {
 	if _, _, err := b.checkMutateTask(taskID); err != nil {
 		return err

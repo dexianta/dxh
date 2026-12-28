@@ -267,3 +267,22 @@ func (c *Client) HQLog(ctx context.Context, entry core.HQTopicEntry) (core.HQTop
 	err := c.postJSON(ctx, "/hq/log", entry, &out)
 	return out, err
 }
+
+type HQTopicsAutoRequest struct {
+	ProjectRoot string `json:"project_root,omitempty"`
+	Action      string `json:"action,omitempty"`
+}
+
+type HQTopicsAutoResponse struct {
+	ProjectRoot string `json:"project_root"`
+	Enabled     bool   `json:"enabled"`
+	Provider    string `json:"provider"`
+	Updated     int    `json:"updated,omitempty"`
+	Message     string `json:"message"`
+}
+
+func (c *Client) HQTopicsAuto(ctx context.Context, project, action string) (HQTopicsAutoResponse, error) {
+	var out HQTopicsAutoResponse
+	err := c.postJSON(ctx, "/hq/topics/auto", HQTopicsAutoRequest{ProjectRoot: project, Action: action}, &out)
+	return out, err
+}

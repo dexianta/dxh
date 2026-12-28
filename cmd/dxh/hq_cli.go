@@ -22,6 +22,7 @@ const topicsUsage = `Usage:
   dxh topics search <query> [--limit N]
   dxh topics log <slug> "<summary>" [--kind milestone|decision|note|handoff] [--details "..."]
   dxh topics index
+  dxh topics auto [status|on|off|run]
 
 All commands accept --cwd <dir> and --json. Use - as the log slug for a general entry.`
 
@@ -64,7 +65,7 @@ func runBridgeTopics(client *bridge.Client, args []string, out io.Writer) error 
 	var limit int
 	var entry core.HQTopicEntry
 	switch command {
-	case "index", "show":
+	case "index", "show", "auto":
 	case "list", "set":
 		fs.StringVar(&status, "status", "", "Topic status")
 		if command == "set" {
@@ -110,7 +111,11 @@ func runBridgeTopics(client *bridge.Client, args []string, out io.Writer) error 
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	timeout := 10 * time.Second
+	if command == "auto" {
+		timeout = 70 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	switch command {
@@ -130,6 +135,21 @@ func runBridgeTopics(client *bridge.Client, args []string, out io.Writer) error 
 		} else {
 			fmt.Fprintln(out, result.Index)
 		}
+	case "auto":
+		action := "status"
+		if len(pos) == 1 {
+			action = pos[0]
+		} else if len(pos) > 1 {
+			return fmt.Errorf("usage: dxh topics auto [status|on|off|run] [--cwd <dir>] [--json]")
+		}
+		result, err := client.HQTopicsAuto(ctx, dir, action)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writePrettyJSON(out, result)
+		}
+		fmt.Fprintln(out, result.Message)
 	case "list":
 		if len(pos) != 0 {
 			return fmt.Errorf("usage: dxh topics list [--status <status>] [--cwd <dir>] [--json]")

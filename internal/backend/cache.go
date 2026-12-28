@@ -433,7 +433,7 @@ func (rc *readCache) noteCommand(method string, args []any) {
 	}
 	switch method {
 	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry",
-		"ReparentTask", "SpawnSession":
+		"RefreshHQTopics", "ReparentTask", "SpawnSession":
 		rc.epochHQTopics++
 		rc.gen[domHQTopics]++
 		for key, entry := range rc.entries {
@@ -444,7 +444,7 @@ func (rc *readCache) noteCommand(method string, args []any) {
 		}
 	}
 	switch method {
-	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry":
+	case "UpsertHQTopic", "DeleteHQTopic", "LinkTaskToHQTopic", "AddHQEntry", "RefreshHQTopics":
 	case "CronCreate", "CronUpdate", "CronSetEnabled", "CronDelete", "CronRunNow":
 		// The window reads the jobs again as soon as the command returns. A session a run
 		// started arrives through its own updates.

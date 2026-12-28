@@ -90,6 +90,7 @@ func (h *Host) StartOwnerWork() {
 	h.Mgr.RecoverInFlightWork()
 	h.Mgr.StartSubagentGC()
 	h.Mgr.StartCron()
+	h.Mgr.StartTopicMonitor()
 }
 
 // ConnectRemote opens a connection for a window in another process, attached over the server's

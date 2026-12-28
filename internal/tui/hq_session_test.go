@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,7 +77,7 @@ func TestChatFirstPromptUsesBackendTopicsNudge(t *testing.T) {
 		}
 	}
 	if p := send(task.ID, "Plan the release"); strings.Count(p, "<PROJECT_TOPICS>") != 1 ||
-		!strings.Contains(p, "dxh topics set") || !strings.Contains(p, "Deployment") || core.StripTopicsPromptPrefix(p) != "Plan the release" {
+		!strings.Contains(p, "dxh topics search") || !strings.Contains(p, "Deployment") || core.StripTopicsPromptPrefix(p) != "Plan the release" {
 		t.Fatalf("unexpected first prompt: %q", p)
 	}
 	if p := send(task.ID, "Continue"); p != "Continue" {
@@ -312,5 +313,93 @@ func TestHQClearFreshReportsBackendError(t *testing.T) {
 	m.executeSlashCommand(snap, "topics", "clear --fresh")
 	if m.activeTaskID != f.rootID || !strings.Contains(m.toast, "finish the current turn") {
 		t.Fatalf("unexpected active task or error: %s %q", m.activeTaskID, m.toast)
+	}
+}
+
+func TestChatWorkingShowsCtrlCCancelHint(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.activeTaskID = f.rootID
+	m.mode = modeChat
+
+	// Idle: should not show the cancel-run hint on the composer divider.
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if idleView := stripANSI(m.View()); strings.Contains(idleView, "Ctrl+C cancel") {
+		t.Fatalf("idle chat should not show Ctrl+C cancel hint:\n%s", idleView)
+	}
+
+	// Start a running turn.
+	if err := f.mgr.SendPrompt(f.rootID, "RUN_ME"); err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskSnapshot(t, f.mgr, f.rootID, "running", func(s manager.TaskSnapshot) bool {
+		return s.Task.State == core.StateRunning
+	})
+
+	// Empty composer while running: Ctrl+C cancel must be visible at narrow and wide widths.
+	for _, sz := range [][2]int{{76, 24}, {100, 32}, {140, 36}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		view := m.View()
+		assertLayoutFits(t, "working chat cancel hint", view, sz[0], sz[1])
+		if plain := stripANSI(view); !strings.Contains(plain, "Ctrl+C cancel") {
+			t.Fatalf("%dx%d: expected Ctrl+C cancel hint while running:\n%s", sz[0], sz[1], plain)
+		}
+	}
+
+	// Typing a follow-up while running: shows queue hint + Ctrl+C cancel together.
+	m.inputRunes = []rune("follow up idea")
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	if plain := stripANSI(m.View()); !strings.Contains(plain, "Enter queue") || !strings.Contains(plain, "Ctrl+C cancel") {
+		t.Fatalf("expected queue + Ctrl+C cancel hint while typing mid-turn:\n%s", plain)
+	}
+}
+
+func TestTopicsAutoSlashCommand(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	m.activeTaskID = f.rootID
+	m.mode = modeChat
+
+	snap, _ := m.mgr.SnapshotMeta(f.rootID)
+	m.executeSlashCommand(snap, "topics", "auto off")
+	if got := m.mgr.Setting(manager.TopicsAutoMonitorSetting); got != "off" {
+		t.Fatalf("expected topics_auto_monitor=off, got %q", got)
+	}
+	m.executeSlashCommand(snap, "topics", "auto on")
+	if got := m.mgr.Setting(manager.TopicsAutoMonitorSetting); got != "on" {
+		t.Fatalf("expected topics_auto_monitor=on, got %q", got)
+	}
+
+	// Run two quick turns so the root session passes the substantial threshold, then trigger /topics auto now.
+	f.mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return &stubAdapter{h: h, events: make(chan core.Event, 8), onSend: func(st *stubAdapter, _ string) {
+			st.events <- core.Event{Type: core.EventTextDelta, Text: "Done"}
+			st.events <- core.Event{Type: core.EventTurnDone}
+		}}, nil
+	})
+	for _, p := range []string{"step 1", "step 2"} {
+		if err := f.mgr.SendPrompt(f.rootID, p); err != nil {
+			t.Fatal(err)
+		}
+		waitForTaskSnapshot(t, f.mgr, f.rootID, "turn idle", func(s manager.TaskSnapshot) bool {
+			return s.Task.State == core.StateIdle
+		})
+	}
+	f.mgr.SetTopicMonitorRunner(func(_ context.Context, _ core.Harness, _ string) (string, string, error) {
+		return `{"topics":[{"slug":"auto-monitored","title":"Auto Monitored Work","status":"active","summary":"Summarized automatically in background.","next_step":"Review results","task_ids":["` + f.rootID + `"]}]}`, "FakeLLM", nil
+	})
+
+	snap, _ = m.mgr.SnapshotMeta(f.rootID)
+	_, cmd := m.executeSlashCommand(snap, "topics", "auto now")
+	if cmd == nil {
+		t.Fatal("expected async refresh cmd from /topics auto now")
+	}
+	m.Update(cmd())
+	if !strings.Contains(m.toast, "Updated 1 project topic") {
+		t.Fatalf("unexpected toast after /topics auto now: %q", m.toast)
+	}
+	if _, _, ok := m.mgr.GetHQTopic(f.cwd, "auto-monitored"); !ok {
+		t.Fatal("expected auto-monitored topic created by /topics auto now")
 	}
 }

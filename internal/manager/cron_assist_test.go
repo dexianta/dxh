@@ -78,7 +78,7 @@ func TestCronAssistWirePrompt(t *testing.T) {
 	if !strings.HasPrefix(wire2, "<ADDITIONAL_METADATA>\nDXH /cron assistant:") {
 		t.Fatalf("turn 2 wire prompt should start with Cron Assist metadata: %q", wire2[:min(len(wire2), 100)])
 	}
-	if strings.Contains(wire2, "DXH provides optional project Topics") {
+	if strings.Contains(wire2, "DXH monitors and summarizes project Topics") {
 		t.Fatalf("turn 2 should not re-inject first-turn Topics instructions")
 	}
 	if got := core.StripTopicsPromptPrefix(wire2); got != line2 {

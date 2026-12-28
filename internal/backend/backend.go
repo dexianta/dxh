@@ -122,6 +122,7 @@ type Commands interface {
 	DeleteHQTopic(projectRoot, slug string) error
 	LinkTaskToHQTopic(projectRoot, slug, taskID string) error
 	AddHQEntry(entry core.HQTopicEntry) (core.HQTopicEntry, error)
+	RefreshHQTopics(projectRoot string) (int, error)
 	ReparentTask(taskID, newParentTaskID string) error
 	// ClearHQFresh replaces any top-level thread. The RPC name is kept for compatibility.
 	ClearHQFresh(rootID string, previous map[string]time.Time) (string, error)

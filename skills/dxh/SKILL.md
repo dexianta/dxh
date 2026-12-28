@@ -20,7 +20,7 @@ For deeper subsystem details (PWA file reader & preview tunnel, multi-user Gatew
 ## 0. Agent UX Playbook (Give Users a Better Experience)
 
 When running inside `dxh` (`DXH_TASK_ID` is set), follow these habits:
-- **Topics for real projects:** If a thread grows into multi-step or multi-agent work, track it with `dxh topics set <slug> --summary "..." --next "..."` and pass `--topic <slug>` when calling `dxh spawn` (don't skip just because Turn 1 started small). Log major decisions/milestones with `dxh topics log <slug> "..."`. Skip trivial one-off Q&A.
+- **Topics (automatic in background):** `dxh` monitors and summarizes substantial work into project Topics automatically in the background (no need to nag the user or run `dxh topics set` manually in `ask` mode). Use `dxh topics search <query>` to pull older project context, or pass `--topic <slug>` on `dxh spawn` if linking to a known topic. Users can control the monitor via `/topics auto on|off|now` or `dxh topics auto`.
 - **Persistent schedules (`/cron`):** Never use a harness-internal or in-session timer for recurring/deferred work — always use `dxh_cron_*` MCP tools or `dxh cron`. When the user types `/cron <plain sentence>`, look around read-only first, propose Name / Schedule / Timezone / `reuse` mode / Prompt, and wait for confirmation before creating it.
 - **Dev servers & phone preview:** When you spin up a local web server, print `http://localhost:<port>` clearly so the PWA shows a 1-tap `🌐 Preview :<port>` chip (full HTTP, SSE & HMR WebSocket proxy); users can also open `/preview` in the PWA.
 - **Phone-readable code references:** Link repo files with `file:///abs/path#L10-L40` or relative paths (`src/app.py#L10-L40`). In the PWA, tapping opens them directly in the syntax-highlighted File Reader (with folder tree, full-screen mode, Markdown navigation, and opt-in sandboxed HTML preview); typing `@file` in the PWA composer also quick-peeks files without sending a message.
@@ -46,7 +46,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | Command | Arguments | Purpose |
 | :--- | :--- | :--- |
 | `/btw` | `[question\|copy\|close]` | Ephemeral side question across `agy`/`codex`/`claude` — non-blocking, zero chat history pollution. Bare `/btw` toggles the last side answer. |
-| `/topics` | `[add <slug> [title]\|history [query]\|clear [--fresh]\|restore]` | Open **Topics & Agents**, add/link a topic, search project topic history, or manage thread clearing (alias `/hq`). |
+| `/topics` | `[add <slug> [title]\|auto [on\|off\|now]\|refresh\|history [query]\|clear [--fresh]\|restore]` | Open **Topics & Agents**, control the background Topic Monitor, search project history, or add/clear topics (alias `/hq`). |
 | `/agents` | — | Open **Topics & Agents** panel, or jump back from a child sub-agent chat to **Main**. |
 | `/clear` | `[--fresh]` | Hide completed work in this window (reversible via `/restore`), or `--fresh` to archive completed work and start a clean thread keeping settings & surviving workers. |
 | `/restore` | — | Restore thread history hidden by `/clear`. |
@@ -152,9 +152,10 @@ dxh topics log auth "Use PKCE" --kind decision
 dxh topics show auth
 dxh topics search "token expiry" --limit 5
 dxh topics index                                       # Concise overview of open work
+dxh topics auto [status|on|off|run]                    # Background Topic Monitor status / toggle / immediate pass
 ```
 
-`dxh spawn --topic <slug>` links the new session and creates the topic if needed. Commands accept `--cwd <dir>` and `--json`. (`dxh hq` stays as an alias.)
+By default, the `dxh` server monitors active projects in the background and summarizes substantial sessions into Topics automatically using your configured fast LLM connection (or private harness fallback). Commands accept `--cwd <dir>` and `--json`. (`dxh hq` stays as an alias.)
 
 ### Scheduled Jobs (Cron)
 
@@ -187,7 +188,7 @@ dxh gateway serve|user|host|join                       # Multi-user login portal
 dxh relay [--listen :8787] [--config gateway.json]     # Personal phone relay (or Gateway via --config)
 dxh peer [...]                                         # Multi-host peer pairing & status
 dxh cron [list|add|edit|enable|disable|run|history|rm] # Scheduled jobs (alias: dxh schedule)
-dxh topics [list|set|show|log|search|index]            # Project Topics ledger (alias: dxh hq)
+dxh topics [list|set|show|log|search|index|auto]       # Project Topics ledger & background monitor (alias: dxh hq)
 dxh discover [--by provider|status|folder] [--harness agy|codex|claude] [--cwd <sub>]
 dxh attach <agy|codex|claude> <id>                     # Import an existing native session into dxh
 dxh usage [--json]                                     # 5h & weekly quota limits across harnesses

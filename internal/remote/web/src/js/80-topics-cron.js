@@ -42,11 +42,12 @@
     }
     const request = {req, root: hqRoot, task};
     hqRequests.set(action, request);
+    const timeoutMs = action === 'topic_auto' ? 65000 : 12000;
     setTimeout(() => {
       if (hqRequests.get(action) !== request) return;
       hqRequests.delete(action);
       hqError(action, 'Host did not respond. Try again.');
-    }, 12000);
+    }, timeoutMs);
   }
 
   function selectHQ(id) {
@@ -90,10 +91,10 @@
       showToast(msg.message || 'View cleared · Saved in history');
     } else if (msg.task_id !== hqRoot) {
       return;
-    } else if (msg.action === 'topic_status' || msg.action === 'topic_add') {
+    } else if (msg.action === 'topic_status' || msg.action === 'topic_add' || msg.action === 'topic_auto') {
       receiveHQState(msg);
       renderHQ();
-      if (msg.action === 'topic_add') showToast(msg.message);
+      if (msg.action === 'topic_add' || msg.action === 'topic_auto') showToast(msg.message);
     } else if (msg.action === 'history' && hqHistoryOpen) {
       renderHQHistory(msg);
     }
@@ -110,12 +111,19 @@
     } else if (action === 'add' && rest.length) {
       const [topic_slug, ...title] = rest;
       hqRequest('topic_add', {topic_slug, title: title.join(' ')});
+    } else if (action === 'auto') {
+      const sub = (rest[0] || 'status').toLowerCase();
+      if (sub === 'now' || sub === 'run' || sub === 'refresh') showToast('Summarizing project topics…');
+      hqRequest('topic_auto', {text: sub});
+    } else if (action === 'refresh') {
+      showToast('Summarizing project topics…');
+      hqRequest('topic_auto', {text: 'now'});
     } else if (action === 'clear' && (!rest.length || rest.join(' ') === '--fresh')) {
       changeHQView(rest.length ? 'clear_fresh' : 'clear');
     } else if (action === 'restore' && !rest.length) {
       changeHQView('restore');
     } else {
-      showToast('Use /topics, /topics add <slug> [title], /topics history [query], /clear [--fresh], or /restore');
+      showToast('Use /topics, /topics add <slug> [title], /topics auto [on|off|now], /topics history [query], /clear [--fresh], or /restore');
     }
   }
 

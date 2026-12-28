@@ -119,11 +119,21 @@ func (m *Model) threadViewCommand(snap manager.TaskSnapshot, action, arg string)
 	return cmd
 }
 
+type topicsRefreshDoneMsg struct {
+	hostSeq int
+	updated int
+	err     error
+}
+
 func (m *Model) topicsCommand(snap manager.TaskSnapshot, args string) tea.Cmd {
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
 		m.selectHQTab(hqTabTopics)
 		return nil
+	}
+	project := snap.ProjectRoot
+	if project == "" {
+		project = hq.ProjectRoot(snap.Task.Cwd)
 	}
 	action, arg := fields[0], strings.Join(fields[1:], " ")
 	switch action {
@@ -135,10 +145,6 @@ func (m *Model) topicsCommand(snap manager.TaskSnapshot, args string) tea.Cmd {
 			return nil
 		}
 		active := core.HQTopicActive
-		project := snap.ProjectRoot
-		if project == "" {
-			project = hq.ProjectRoot(snap.Task.Cwd)
-		}
 		patch := core.HQTopicPatch{ProjectRoot: project, Slug: fields[1], Status: &active, LinkTaskIDs: []string{snap.Task.ID}}
 		if len(fields) > 2 {
 			title := strings.Join(fields[2:], " ")
@@ -151,12 +157,47 @@ func (m *Model) topicsCommand(snap manager.TaskSnapshot, args string) tea.Cmd {
 		}
 		m.selectHQTab(hqTabTopics)
 		m.hqSelectionKey = "topic:" + topic.Slug
+	case "refresh":
+		return m.startTopicsRefreshCmd(project)
+	case "auto":
+		sub := "status"
+		if len(fields) >= 2 {
+			sub = strings.ToLower(fields[1])
+		}
+		switch sub {
+		case "status":
+			state := "on"
+			if strings.EqualFold(strings.TrimSpace(m.mgr.Setting(manager.TopicsAutoMonitorSetting)), "off") {
+				state = "off"
+			}
+			m.setToast("Background Topic Monitor: " + state + " · /topics auto on|off|now")
+		case "on", "off":
+			if err := m.mgr.SaveSetting(manager.TopicsAutoMonitorSetting, sub); err != nil {
+				m.setErrorToast(err.Error())
+				return nil
+			}
+			m.setToast("Background Topic Monitor turned " + sub)
+		case "now", "run", "refresh":
+			return m.startTopicsRefreshCmd(project)
+		default:
+			m.setToast("Usage · /topics auto [on|off|now]")
+		}
 	case "clear", "restore":
 		return m.threadViewCommand(snap, action, arg)
 	default:
-		m.setToast("Usage · /topics [history [query] | add <slug> [title]]")
+		m.setToast("Usage · /topics [history [query] | add <slug> [title] | auto [on|off|now]]")
 	}
 	return nil
+}
+
+func (m *Model) startTopicsRefreshCmd(project string) tea.Cmd {
+	m.setToast("◈ Summarizing project topics in background…")
+	mgr := m.mgr
+	seq := m.hostSwitchSeq
+	return func() tea.Msg {
+		n, err := mgr.RefreshHQTopics(project)
+		return topicsRefreshDoneMsg{hostSeq: seq, updated: n, err: err}
+	}
 }
 
 func (m *Model) openHQHistory(root, query string) {

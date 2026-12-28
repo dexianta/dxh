@@ -490,6 +490,23 @@ type Manager struct {
 	cronDone     chan struct{} // closed when the scheduler has stopped; nil if it never started (under cronMu)
 	cronClosed   bool          // under cronMu
 	cronStarting atomic.Int32  // runs being started
+
+	// Background Topic Monitor (topic_monitor.go).
+	topicMonDisabled    atomic.Bool
+	topicMonMu          sync.Mutex
+	topicMonDirty       map[string]time.Time
+	topicMonLastRun     map[string]time.Time
+	topicMonFailures    map[string]int
+	topicMonInFlight    map[string]bool
+	topicMonStartupAt   time.Time
+	topicMonWakeCh      chan struct{}
+	topicMonDone        chan struct{}
+	topicMonClosed      bool
+	topicMonCancel      context.CancelFunc
+	topicMonRunner      TopicMonitorRunner
+	topicMonDebounce    time.Duration
+	topicMonCooldown    time.Duration
+	topicMonStartupWait time.Duration
 }
 
 func DefaultStatusPath() string {
@@ -547,9 +564,13 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		persistDone:    make(chan struct{}),
 		subagentGCKick: make(chan struct{}, 1),
 		cronWakeCh:     make(chan struct{}, 1),
+		topicMonWakeCh: make(chan struct{}, 1),
 	}
 	savedGCHours, _ := st.GetSetting(subagentGCSettingKey)
 	m.subagentGCHours.Store(int32(parseSubagentGCHours(savedGCHours)))
+	if savedTopicMon, _ := st.GetSetting(TopicsAutoMonitorSetting); strings.EqualFold(strings.TrimSpace(savedTopicMon), "off") {
+		m.topicMonDisabled.Store(true)
+	}
 	m.persistCond = sync.NewCond(&m.persistMu)
 	go m.persistLoop()
 	if err := m.loadFromStore(); err != nil {
@@ -711,6 +732,13 @@ func (m *Manager) SaveSetting(key, value string) error {
 	}
 	if err := m.store.SetSetting(key, value); err != nil {
 		return err
+	}
+	if key == TopicsAutoMonitorSetting {
+		off := strings.EqualFold(strings.TrimSpace(value), "off")
+		wasOff := m.topicMonDisabled.Swap(off)
+		if wasOff && !off {
+			m.scheduleTopicMonitorStartupSweep()
+		}
 	}
 	m.notify("", UpdateSettings)
 	return nil
@@ -1600,6 +1628,9 @@ func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness
 	m.notify(task.ID, "tasks")
 	if topicSlug != "" {
 		m.notify("", UpdateHQTopics)
+	}
+	if parentTaskID != "" {
+		m.noteTopicActivity(cwd)
 	}
 	return task, nil
 }
@@ -4810,6 +4841,9 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			m.notify(taskID, "state")
 		}
 		m.notify(taskID, "event")
+		if ev.Type == core.EventTurnDone && taskToSave != nil {
+			m.noteTopicActivity(taskToSave.Cwd)
+		}
 	}
 
 	persistTextChunk(takeTextChunk())
@@ -6200,6 +6234,7 @@ func (m *Manager) Close() {
 		}
 	})
 	m.stopCron() // before mu: a run it is starting needs it
+	m.stopTopicMonitor()
 	m.mu.Lock()
 	m.shuttingDown = true // no new pumps from here on (see startOrResumeAdapter)
 	var adapters []adapter.Adapter

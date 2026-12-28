@@ -1087,6 +1087,21 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remoteRelayMovedMsg:
 		return m, m.handleRemoteRelayMoved(msg)
 
+	case topicsRefreshDoneMsg:
+		if msg.hostSeq != m.hostSwitchSeq {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.setErrorToast("Topic summary failed: " + msg.err.Error())
+		} else if msg.updated == 0 {
+			m.setToast("Topics up to date (no substantial sessions to summarize yet)")
+		} else if msg.updated == 1 {
+			m.setToast("◈ Updated 1 project topic")
+		} else {
+			m.setToast(fmt.Sprintf("◈ Updated %d project topics", msg.updated))
+		}
+		return m, nil
+
 	case tea.FocusMsg:
 		m.focused = true
 		m.cursorBlinkTick = 0
@@ -7982,10 +7997,24 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	composerTopRule := m.renderBottomDivider(paneWidth)
 	plainDivider := styleDivider.Render(strings.Repeat("─", paneWidth))
 	composerBottomRule := plainDivider
-	if snap.Task.State == core.StateRunning && len(m.inputRunes) > 0 && m.inputRunes[0] != '/' && m.inputRunes[0] != '!' && paneWidth >= 46 {
-		hint := " " + styleKeyHint.Render("Enter") + styleDim.Render(" queue · ") + styleKeyHint.Render("Ctrl+G") + styleDim.Render(" side /sub ")
-		hintW := lipgloss.Width(hint)
-		if hintW+4 < paneWidth {
+	if snap.Task.State == core.StateRunning {
+		var hint string
+		if len(m.inputRunes) > 0 && m.inputRunes[0] != '/' && m.inputRunes[0] != '!' {
+			fullHint := " " + styleKeyHint.Render("Enter") + styleDim.Render(" queue · ") + styleKeyHint.Render("Ctrl+G") + styleDim.Render(" side /sub · ") + styleKeyHint.Render("Ctrl+C") + styleDim.Render(" cancel ")
+			shortHint := " " + styleKeyHint.Render("Enter") + styleDim.Render(" queue · ") + styleKeyHint.Render("Ctrl+C") + styleDim.Render(" cancel ")
+			if lipgloss.Width(fullHint)+4 < paneWidth {
+				hint = fullHint
+			} else if lipgloss.Width(shortHint)+4 < paneWidth {
+				hint = shortHint
+			}
+		} else {
+			cancelHint := " " + styleKeyHint.Render("Ctrl+C") + styleDim.Render(" cancel ")
+			if lipgloss.Width(cancelHint)+4 < paneWidth {
+				hint = cancelHint
+			}
+		}
+		if hint != "" {
+			hintW := lipgloss.Width(hint)
 			composerBottomRule = styleDivider.Render("──") + hint + styleDivider.Render(strings.Repeat("─", paneWidth-2-hintW))
 		}
 	}
@@ -9362,10 +9391,6 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 		if isWorking && !snap.RunningSince.IsZero() && width >= 62 && timelineLeftGutter(width) == 0 {
 			elapsedStr = styleRunBadge.Render(formatElapsed(snap.RunningSince, time.Now()))
 		}
-		cancelStr := ""
-		if snap.Task.State == core.StateRunning && width >= 112 {
-			cancelStr = styleDim.Render("Ctrl+C cancel")
-		}
 		usageStr := ""
 		if width >= 96 {
 			usageStr = m.formatFooterUsagePill(snap.Task.ActiveHarness)
@@ -9407,13 +9432,10 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 			}
 		}
 
-		buildRight := func(withCancel, withUsage, withCtx, withGitFull, withGitCompact, withElapsed, withPermBadge, withModel, withEffort bool) string {
+		buildRight := func(withUsage, withCtx, withGitFull, withGitCompact, withElapsed, withPermBadge, withModel, withEffort bool) string {
 			var parts []string
 			if withElapsed && elapsedStr != "" {
 				parts = append(parts, elapsedStr)
-			}
-			if withCancel && cancelStr != "" {
-				parts = append(parts, cancelStr)
 			}
 			if withUsage && usageStr != "" {
 				parts = append(parts, usageStr)
@@ -9442,21 +9464,20 @@ func (m *Model) renderChatFooter(snap manager.TaskSnapshot, width int, spin stri
 
 		maxRightW := max(20, (width*52)/100)
 		candidates := []struct {
-			cancel, usage, ctx, gitFull, gitCompact, elapsed, permBadge, model, effort bool
+			usage, ctx, gitFull, gitCompact, elapsed, permBadge, model, effort bool
 		}{
-			{true, true, true, true, false, true, true, width >= 62, width >= 72},
-			{false, true, true, true, false, true, true, width >= 62, width >= 72},
-			{false, false, true, true, false, true, true, width >= 62, width >= 72},
-			{false, false, true, false, true, true, true, width >= 62, width >= 72},
-			{false, false, true, false, true, true, false, width >= 62, width >= 72},
-			{false, false, true, false, false, true, false, width >= 62, width >= 72},
-			{false, false, false, false, false, true, false, width >= 62, width >= 72},
-			{false, false, false, false, false, true, false, width >= 62, false},
-			{false, false, false, false, false, false, false, width >= 62, false},
-			{false, false, false, false, false, false, false, false, false},
+			{true, true, true, false, true, true, width >= 62, width >= 72},
+			{false, true, true, false, true, true, width >= 62, width >= 72},
+			{false, true, false, true, true, true, width >= 62, width >= 72},
+			{false, true, false, true, true, false, width >= 62, width >= 72},
+			{false, true, false, false, true, false, width >= 62, width >= 72},
+			{false, false, false, false, true, false, width >= 62, width >= 72},
+			{false, false, false, false, true, false, width >= 62, false},
+			{false, false, false, false, false, false, width >= 62, false},
+			{false, false, false, false, false, false, false, false},
 		}
 		for _, c := range candidates {
-			r := buildRight(c.cancel, c.usage, c.ctx, c.gitFull, c.gitCompact, c.elapsed, c.permBadge, c.model, c.effort)
+			r := buildRight(c.usage, c.ctx, c.gitFull, c.gitCompact, c.elapsed, c.permBadge, c.model, c.effort)
 			right = r
 			if lipgloss.Width(r) <= maxRightW {
 				break

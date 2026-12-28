@@ -10,6 +10,7 @@ import (
 
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/hq"
+	"github.com/dexianta/dxh/internal/manager"
 )
 
 func hqError(w http.ResponseWriter, status int, message string) {
@@ -165,6 +166,60 @@ func (s *Server) handleHQLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entry)
+}
+
+func (s *Server) handleHQTopicsAuto(w http.ResponseWriter, r *http.Request) {
+	var req HQTopicsAutoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		hqError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	project, _, ok := s.hqProject(w, r, req.ProjectRoot)
+	if !ok {
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "status"
+	}
+	resp := HQTopicsAutoResponse{
+		ProjectRoot: project,
+		Enabled:     s.mgr.TopicMonitorEnabled(),
+		Provider:    s.mgr.TopicMonitorProvider(),
+	}
+	switch action {
+	case "status":
+		state := "on"
+		if !resp.Enabled {
+			state = "off"
+		}
+		resp.Message = "Background topic monitor is " + state + " (" + resp.Provider + ")"
+	case "on", "off":
+		if err := s.mgr.SaveSetting(manager.TopicsAutoMonitorSetting, action); err != nil {
+			hqError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp.Enabled = action == "on"
+		resp.Message = "Background topic monitor turned " + action + " (" + resp.Provider + ")"
+	case "run", "now", "refresh":
+		n, err := s.mgr.RefreshHQTopics(project)
+		if err != nil {
+			hqError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		resp.Updated = n
+		if n == 0 {
+			resp.Message = "No substantial sessions to summarize yet"
+		} else if n == 1 {
+			resp.Message = "Updated 1 topic (" + resp.Provider + ")"
+		} else {
+			resp.Message = "Updated " + strconv.Itoa(n) + " topics (" + resp.Provider + ")"
+		}
+	default:
+		hqError(w, http.StatusBadRequest, "invalid topics auto action; use status, on, off, or run")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func hqMCPTools() []map[string]any {

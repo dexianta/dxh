@@ -392,12 +392,14 @@ func slashDropdownStateIn(input string, cmds []slashCommand) (bool, string, []sl
 
 func topicsSlashCommand(name string) slashCommand {
 	return slashCommand{
-		Name: name, HiddenWhenEmpty: name == "hq", Args: "[history [query] | add <slug> [title]]",
+		Name: name, HiddenWhenEmpty: name == "hq", Args: "[history [query] | add <slug> [title] | auto [on|off|now]]",
 		Desc:    "Open Topics & Agents",
-		Details: "Search Topics & History or add an active topic linked to this session.",
+		Details: "Search Topics & History, add a topic, or control the background Topic Monitor.",
 		Options: []slashArgOption{
 			{Value: "history", Desc: "Search topics and historical work"},
 			{Value: "add", Desc: "Add or update a topic linked to this session"},
+			{Value: "auto", Desc: "Background Topic Monitor: auto [on|off|now]"},
+			{Value: "refresh", Desc: "Summarize this project's topics in the background now"},
 			{Value: "clear", Desc: "Hide completed work in this window"},
 			{Value: "clear --fresh", Desc: "Archive finished work and start an empty thread"},
 			{Value: "restore", Desc: "Show hidden work again"},

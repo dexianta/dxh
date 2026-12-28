@@ -62,7 +62,7 @@ func TestAddedConnectionKeepsItsKeyInTheDatabase(t *testing.T) {
 	if err != nil || conn.Name != "Local" {
 		t.Fatalf("the new connection should be selected: %+v %v", conn, err)
 	}
-	if _, err := conn.synthesize(context.Background(), "hi"); err != nil || (*seen)[0] != "Bearer sk-secret-123" {
+	if _, err := conn.Synthesize(context.Background(), "hi"); err != nil || (*seen)[0] != "Bearer sk-secret-123" {
 		t.Fatalf("the saved key should be sent: %v %v", *seen, err)
 	}
 
@@ -98,7 +98,7 @@ func TestConnectionKeyPrefersTheEnvironmentThenTheDatabase(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = conn.synthesize(context.Background(), "hi")
+		_, err = conn.Synthesize(context.Background(), "hi")
 		return err
 	}
 	t.Setenv("DXH_ENV_FIRST_KEY", "")

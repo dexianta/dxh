@@ -130,7 +130,7 @@ func TestCatalogConnectionSurfacesHTTPErrorMessage(t *testing.T) {
 		BaseURL: srv.URL,
 		Model:   "test-model",
 	}
-	_, err := conn.synthesize(context.Background(), "hello")
+	_, err := conn.Synthesize(context.Background(), "hello")
 	if err == nil {
 		t.Fatalf("expected error on HTTP 507")
 	}

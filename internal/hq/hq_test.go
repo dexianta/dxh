@@ -389,7 +389,7 @@ func TestBuildHQIndexAndPatchFormatting(t *testing.T) {
 		t.Fatal(index)
 	}
 	prefix := BuildPromptPrefix(m, root)
-	if !strings.HasPrefix(prefix, "<ADDITIONAL_METADATA>\nDXH provides optional project Topics.") ||
+	if !strings.HasPrefix(prefix, "<ADDITIONAL_METADATA>\nDXH monitors and summarizes project Topics automatically") ||
 		!strings.Contains(prefix, "<PROJECT_TOPICS>\n") || !strings.HasSuffix(prefix, "</PROJECT_TOPICS>\n</ADDITIONAL_METADATA>\n\n") {
 		t.Fatal(prefix)
 	}

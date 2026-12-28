@@ -138,6 +138,7 @@ func NewHandler(mgr *manager.Manager) http.Handler {
 	mux.HandleFunc("GET /hq/topic", s.handleHQTopic)
 	mux.HandleFunc("GET /hq/search", s.handleHQSearch)
 	mux.HandleFunc("POST /hq/log", s.handleHQLog)
+	mux.HandleFunc("POST /hq/topics/auto", s.handleHQTopicsAuto)
 	mux.HandleFunc("GET /cron/jobs", s.handleCronList)
 	mux.HandleFunc("POST /cron/jobs", s.handleCronCreate)
 	mux.HandleFunc("GET /cron/runs", s.handleCronRuns)
