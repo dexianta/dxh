@@ -68,7 +68,7 @@ func TestGatewayCLI(t *testing.T) {
 	}
 	email := "user@example.org"
 	cmd := run("host", "token", email, "--name", "Work Mac", "--ttl", "1h", "--db", path)
-	if !strings.Contains(cmd, "dxh gateway join "+publicURL+" --token dxgj_") {
+	if !strings.Contains(cmd, "dxh server join "+publicURL+" --token dxgj_") {
 		t.Fatal("missing join command")
 	}
 	raw := regexp.MustCompile("dxgj_[A-Za-z0-9_-]+").FindString(cmd)
@@ -261,7 +261,7 @@ func TestRelayGatewayMode(t *testing.T) {
 			want = "https://override.example.org"
 		}
 		var out bytes.Buffer
-		if err := runRelay(args, &out); err == nil || !strings.Contains(out.String(), "DXH gateway "+want+" listening on "+addr) {
+		if err := runRelay(args, &out); err == nil || !strings.Contains(out.String(), "DXH server "+want+" listening on "+addr) {
 			t.Fatalf("relay %v: %s %v", args, &out, err)
 		}
 		st, err := gateway.OpenStore(db)

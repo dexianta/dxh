@@ -24,20 +24,29 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-const gatewayUsage = `dxh gateway serve [--config FILE] [--check] [--public-url URL] [--preview-domain DOMAIN] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--trust-proxy] [--dev-mail-log]
-dxh gateway user add EMAIL [--name NAME] [--admin] [--invite]
-dxh gateway user list [--json]
-dxh gateway user disable|enable|revoke|rm EMAIL
-dxh gateway host token EMAIL [--name LABEL] [--ttl 24h] [--public-url URL]
-dxh gateway host list [EMAIL] [--json]
-dxh gateway host revoke HOST_ID
-dxh gateway join URL --token TOKEN [--name NAME] [--allow-insecure]
+const gatewayUsage = `dxh server serve [--config FILE] [--check] [--public-url URL] [--preview-domain DOMAIN] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--workspace-file FILE] [--trust-proxy] [--dev-mail-log]
+dxh server user add EMAIL [--name NAME] [--admin] [--invite]
+dxh server user list [--json]
+dxh server user disable|enable|revoke|rm EMAIL
+dxh server host token EMAIL [--name LABEL] [--ttl 24h] [--public-url URL]
+dxh server host token --shared [--name LABEL] [--ttl 24h] [--public-url URL]
+dxh server host list [EMAIL] [--json]
+dxh server host revoke HOST_ID
+dxh server join URL --token TOKEN [--name NAME] [--allow-insecure]
 
-Use --db PATH for the gateway database, or the user's dxh database with join.
-Set DXH_GATEWAY_CONFIG or --config for JSON settings. Supply secrets via environment only.
-Configure DXH_GATEWAY_PUBLIC_URL, RESEND_API_KEY and RESEND_FROM and/or GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.`
+Use --db PATH for the server database, or the user's dxh database with join.
+Set DXH_SERVER_CONFIG (or DXH_GATEWAY_CONFIG) / --config for JSON settings. Supply secrets via environment only.
+Configure GOOGLE_CLIENT_ID (optional GOOGLE_CLIENT_SECRET) and/or RESEND_API_KEY and RESEND_FROM.`
 
-func gatewayEnv(key string) string { return strings.TrimSpace(os.Getenv("DXH_GATEWAY_" + key)) }
+func gatewayEnv(key string) string {
+	if v := strings.TrimSpace(os.Getenv("DXH_GATEWAY_" + key)); v != "" {
+		return v
+	}
+	if key == "CONFIG" || key == "WORKSPACE_FILE" {
+		return strings.TrimSpace(os.Getenv("DXH_SERVER_" + key))
+	}
+	return ""
+}
 func gatewayBool(key string) bool {
 	switch strings.ToLower(gatewayEnv(key)) {
 	case "1", "true", "yes", "on":
@@ -120,6 +129,7 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 			return errors.New("invalid DXH_GATEWAY_SESSION_TTL")
 		}
 	}
+	workspaceFile := gatewayEnv("WORKSPACE_FILE")
 	fs.Visit(func(f *flag.Flag) {
 		v := f.Value.String()
 		switch f.Name {
@@ -137,6 +147,8 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 			cfg.AllowedDomains = strings.Split(v, ",")
 		case "allowed-origins":
 			cfg.AllowedOrigins = gatewayOrigins(v)
+		case "workspace-file":
+			workspaceFile = v
 		case "trust-proxy":
 			cfg.TrustProxyHeaders = v == "true"
 		case "dev-mail-log":
@@ -146,17 +158,24 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	var legacyAuth map[string]string
+	if strings.TrimSpace(workspaceFile) != "" {
+		legacyAuth, err = loadWorkspaceAuth(strings.TrimSpace(workspaceFile))
+		if err != nil {
+			return err
+		}
+	}
 	if check {
-		fmt.Fprintln(out, "Gateway configuration OK")
+		fmt.Fprintln(out, "DXH server configuration OK")
 		fmt.Fprintf(out, "public_url=%s listen=%s db=%s\n", cfg.PublicURL, cfg.Listen, cfg.DBPath)
 		fmt.Fprintf(out, "preview_domain=%s\n", cfg.PreviewDomain)
 		fmt.Fprintf(out, "registration=%s allow_domains=%s allowed_origins=%s\n", cfg.RegistrationMode,
 			strings.Join(cfg.AllowedDomains, ","), cmp.Or(strings.Join(cfg.AllowedOrigins, ","), "none"))
-		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t\n",
-			cfg.TrustProxyHeaders, cfg.SessionTTL, cfg.DevMailLog, cfg.ResendAPIKey != "" || cfg.DevMailLog, cfg.GoogleClientID != "")
+		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t workspaces=%d\n",
+			cfg.TrustProxyHeaders, cfg.SessionTTL, cfg.DevMailLog, cfg.ResendAPIKey != "" || cfg.DevMailLog, cfg.GoogleClientID != "", len(legacyAuth))
 		return nil
 	}
-	return serveGateway(cfg, out)
+	return serveGatewayWithLegacy(cfg, legacyAuth, out)
 }
 
 func runGateway(args []string, out io.Writer) error {
@@ -184,6 +203,7 @@ func runGateway(args []string, out io.Writer) error {
 		fs.String("registration", "open", "open, domain or invite")
 		fs.String("allow-domains", "", "comma-separated email domains")
 		fs.String("allowed-origins", "", "comma-separated PWA origins, or none")
+		fs.String("workspace-file", "", "optional legacy personal workspace file to keep active alongside account login")
 		fs.Bool("trust-proxy", false, "trust X-Forwarded-For from a sanitizing reverse proxy")
 		fs.Bool("dev-mail-log", false, "log login credentials locally when Resend is unset (development only)")
 		if err := fs.Parse(args); err != nil {
@@ -199,10 +219,10 @@ func runGateway(args []string, out io.Writer) error {
 	fs.SetOutput(out)
 	fs.StringVar(&cfg.DBPath, "db", cfg.DBPath, "gateway SQLite database")
 	var name string
-	var admin, invite, asJSON bool
+	var admin, invite, shared, asJSON bool
 	var ttl time.Duration
 	if op == "host token" || op == "user add" {
-		fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "public gateway origin")
+		fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "public server origin")
 		fs.StringVar(&name, "name", "", "display name")
 	}
 	minArgs, maxArgs := 1, 1
@@ -212,6 +232,8 @@ func runGateway(args []string, out io.Writer) error {
 		fs.BoolVar(&invite, "invite", false, "email an invitation")
 	case "host token":
 		fs.DurationVar(&ttl, "ttl", 24*time.Hour, "one-time enrollment token lifetime")
+		fs.BoolVar(&shared, "shared", false, "mint a shared multi-user token for a `dxh work` host")
+		minArgs = 0
 	case "user list", "host list":
 		minArgs = 0
 		if op == "user list" {
@@ -274,13 +296,27 @@ func runGateway(args []string, out io.Writer) error {
 				return err
 			}
 		} else {
-			base = `"$DXH_GATEWAY_PUBLIC_URL"`
+			base = `"$DXH_SERVER_PUBLIC_URL"`
+		}
+		if shared {
+			if fs.NArg() != 0 {
+				return errors.New("usage: dxh server host token --shared [--name LABEL] [--ttl 24h]")
+			}
+			raw, err := db.EnrollSharedToken(name, ttl)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Run once on the dxh work host within %s:\ndxh work join %s --token %s\n", ttl, base, raw)
+			break
+		}
+		if fs.NArg() != 1 {
+			return errors.New(gatewayUsage)
 		}
 		raw, err := db.EnrollToken(arg, name, ttl)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Run once as the OS user within %s:\ndxh gateway join %s --token %s\n", ttl, base, raw)
+		fmt.Fprintf(out, "Run once as the OS user within %s:\ndxh server join %s --token %s\n", ttl, base, raw)
 	case "host list":
 		hosts, err := db.Hosts(arg)
 		if err != nil {
@@ -316,17 +352,63 @@ func gatewayHTTPServer(h http.Handler, listen string) *http.Server {
 }
 
 func serveGateway(cfg gateway.Config, out io.Writer) error {
+	return serveGatewayWithLegacy(cfg, nil, out)
+}
+
+func unifiedServerHandler(gw *gateway.Server, legacy *remote.Server) http.Handler {
+	if legacy == nil {
+		return gw.Handler()
+	}
+	gwH := gw.Handler()
+	legH := legacy.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/ws/host" || p == "/api/host/check":
+			auth := r.Header.Get("Authorization")
+			if strings.HasPrefix(auth, "Bearer dxgh_") || strings.HasPrefix(auth, "Bearer dxgs_") {
+				gwH.ServeHTTP(w, r)
+				return
+			}
+			legH.ServeHTTP(w, r)
+			return
+		case strings.HasPrefix(p, "/r/") || p == "/ws/client" ||
+			p == "/api/workspace" || p == "/api/devices" || p == "/api/hosts/status" ||
+			strings.HasPrefix(p, "/ws/peer-"):
+			legH.ServeHTTP(w, r)
+			return
+		default:
+			gwH.ServeHTTP(w, r)
+		}
+	})
+}
+
+func serveGatewayWithLegacy(cfg gateway.Config, legacyAuth map[string]string, out io.Writer) error {
 	s, err := gateway.NewServer(cfg)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	srv := gatewayHTTPServer(s, cfg.Listen)
+	var legacy *remote.Server
+	if len(legacyAuth) > 0 {
+		legacy = remote.NewServer(remote.ServerConfig{
+			PublicURL:         cfg.PublicURL,
+			PreviewDomain:     cfg.PreviewDomain,
+			WorkspaceAuth:     legacyAuth,
+			TrustProxyHeaders: cfg.TrustProxyHeaders,
+		})
+		defer legacy.Close()
+	}
+	srv := gatewayHTTPServer(unifiedServerHandler(s, legacy), cfg.Listen)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	done := make(chan error, 1)
-	fmt.Fprintf(out, "DXH gateway %s listening on %s\n", cfg.PublicURL, cfg.Listen)
+	if len(legacyAuth) > 0 {
+		fmt.Fprintf(out, "DXH server %s listening on %s (accounts + %d legacy workspace(s))\n", cfg.PublicURL, cfg.Listen, len(legacyAuth))
+	} else {
+		fmt.Fprintf(out, "DXH server %s listening on %s\n", cfg.PublicURL, cfg.Listen)
+	}
 	go func() { done <- srv.ListenAndServe() }()
 	for {
 		select {

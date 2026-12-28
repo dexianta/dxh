@@ -576,6 +576,7 @@ async function signIn(browser, email) {
   await page.waitForFunction(() =>
     document.documentElement.dataset.gateway === 'workspace' &&
     document.documentElement.dataset.workMode === '1',
+    null,
     { timeout: 15000 }
   );
   assert.strictEqual(await page.locator('#hqTab').textContent(), 'Topics');
@@ -633,4 +634,276 @@ async function signIn(browser, email) {
 		t.Fatalf("multi-user auth browser test failed: %v\n%s", err, string(out))
 	}
 	t.Log(string(out))
+}
+
+func TestWorkOverDXHServerIsolation(t *testing.T) {
+	dir := t.TempDir()
+	logBuf := &syncBuf{}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvURL := "http://" + ln.Addr().String()
+	authDB := filepath.Join(dir, "server.db")
+
+	// 1. Start central `dxh server` (with optional legacy workspace coexistence!).
+	wsKey, wsLine, err := remote.NewWorkspaceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsFile := filepath.Join(dir, "workspaces")
+	if err := os.WriteFile(wsFile, []byte(wsLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyAuth, err := loadWorkspaceAuth(wsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gw, err := gateway.NewServer(gateway.Config{
+		Listen:           "127.0.0.1:0",
+		PublicURL:        srvURL,
+		DBPath:           authDB,
+		RegistrationMode: "domain",
+		AllowedDomains:   []string{"causalfoundry.ai"},
+		DevMailLog:       true,
+		LogWriter:        logBuf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	legacy := remote.NewServer(remote.ServerConfig{
+		PublicURL:     srvURL,
+		WorkspaceAuth: legacyAuth,
+	})
+	defer legacy.Close()
+
+	ts := httptest.NewUnstartedServer(unifiedServerHandler(gw, legacy))
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+
+	// Verify legacy workspace host-check coexists cleanly on the exact same server!
+	{
+		_ = wsKey
+		hostTok := strings.Fields(wsLine)[0]
+		req, _ := http.NewRequest("GET", srvURL+"/api/host/check", nil)
+		req.Header.Set("Authorization", "Bearer "+hostTok)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("legacy workspace /api/host/check status=%d, want 200", res.StatusCode)
+		}
+	}
+
+	// 2. Mint a shared multi-user enrollment token via `dxh server host token --shared`.
+	var tokOut bytes.Buffer
+	if err := runGateway([]string{"host", "token", "--shared", "--name", "CF Work", "--db", authDB, "--public-url", srvURL}, &tokOut); err != nil {
+		t.Fatalf("host token --shared: %v", err)
+	}
+	joinToken := regexp.MustCompile(`dxgw_[A-Za-z0-9_-]+`).FindString(tokOut.String())
+	if joinToken == "" {
+		t.Fatalf("expected dxgw_ token in output:\n%s", tokOut.String())
+	}
+
+	// 3. Enroll `dxh work` via `dxh work join` -> saves dxgs_ credential.
+	workDir := filepath.Join(dir, "work-data")
+	var joinOut bytes.Buffer
+	if err := runWorkCLI([]string{"join", srvURL, "--token", joinToken, "--name", "CF Work", "--data-dir", workDir}, &joinOut); err != nil {
+		t.Fatalf("work join: %v", err)
+	}
+
+	// 4. Boot `dxh work` connected outbound to `dxh server` via StartWorkRelay.
+	wCfg := work.Config{
+		Title:           "CF Work",
+		DataDir:         workDir,
+		ServerURL:       srvURL,
+		DefaultProjects: []string{"General"},
+		LLM:             work.LLMConfig{BaseURL: "http://127.0.0.1:18080/v1", Model: "company-llm"},
+	}
+	wCfg.ApplyDefaults()
+	if err := wCfg.Validate(); err != nil {
+		t.Fatalf("work Validate: %v", err)
+	}
+	if !strings.HasPrefix(wCfg.ServerToken, "dxgs_") {
+		t.Fatalf("expected dxgs_ ServerToken loaded from disk, got %q", wCfg.ServerToken)
+	}
+	pool := newWorkUserPool(wCfg, work.NewRegistry(wCfg), logBuf)
+	defer pool.Close()
+
+	relayCli, err := remote.StartWorkRelay(remote.WorkRelayConfig{
+		ServerURL: srvURL,
+		HostToken: wCfg.ServerToken,
+		HostName:  wCfg.Title,
+		AgentForUser: func(userID string) (*remote.Agent, error) {
+			rt, err := pool.GetOrStart(userID)
+			if err != nil {
+				return nil, err
+			}
+			return rt.agent, nil
+		},
+		LogWriter: logBuf,
+	})
+	if err != nil {
+		t.Fatalf("StartWorkRelay: %v", err)
+	}
+	defer relayCli.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !relayCli.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !relayCli.Status().Connected {
+		t.Fatalf("work relay failed to connect: %+v", relayCli.Status())
+	}
+	hostID := relayCli.Status().TunnelID
+
+	// Helper to sign in a user via OTP cookie and open WS to CF Work on `dxh server`.
+	signInAndDial := func(email string) (*websocket.Conn, string) {
+		jar, _ := cookiejar.New(nil)
+		cli := &http.Client{Jar: jar}
+		post := func(path, body string) {
+			req, _ := http.NewRequest("POST", srvURL+path, strings.NewReader(body))
+			req.Header.Set("Origin", srvURL)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := cli.Do(req)
+			if err != nil || res.StatusCode != 200 {
+				t.Fatalf("POST %s (%s): err=%v res=%v", path, email, err, res)
+			}
+			res.Body.Close()
+		}
+		post("/api/gateway/auth/email/start", `{"email":"`+email+`"}`)
+		otp := waitForOTP(t, logBuf, email)
+		post("/api/gateway/auth/email/verify", `{"email":"`+email+`","code":"`+otp+`"}`)
+
+		reqH, _ := http.NewRequest("GET", srvURL+"/api/gateway/hosts", nil)
+		reqH.Header.Set("Origin", srvURL)
+		resH, err := cli.Do(reqH)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hosts []gateway.Host
+		if err := json.NewDecoder(resH.Body).Decode(&hosts); err != nil {
+			t.Fatal(err)
+		}
+		resH.Body.Close()
+		if len(hosts) != 1 || hosts[0].ID != hostID || !hosts[0].Online || !hosts[0].Shared {
+			t.Fatalf("unexpected hosts for %s: %+v", email, hosts)
+		}
+
+		wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/ws/gateway/client?host=" + hostID
+		hdr := http.Header{"Origin": {srvURL}}
+		for _, c := range jar.Cookies(reqH.URL) {
+			hdr.Add("Cookie", c.Name+"="+c.Value)
+		}
+		ws, _, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatalf("dial ws (%s): %v", email, err)
+		}
+		authed := readWSFrame(t, t.Context(), ws)
+		if authed.Type != "authed" || !authed.HostOnline {
+			t.Fatalf("unexpected authed (%s): %+v", email, authed)
+		}
+		syncF := readWSFrame(t, t.Context(), ws)
+		if syncF.Type != "state_sync" || syncF.WorkMode == nil || !syncF.WorkMode.Enabled {
+			t.Fatalf("unexpected state_sync (%s): %+v", email, syncF)
+		}
+		return ws, syncF.WorkMode.ProjectsRoot
+	}
+
+	aliceWS, aliceRoot := signInAndDial("alice@causalfoundry.ai")
+	defer aliceWS.CloseNow()
+	bobWS, bobRoot := signInAndDial("bob@causalfoundry.ai")
+	defer bobWS.CloseNow()
+
+	if aliceRoot == bobRoot {
+		t.Fatalf("ISOLATION FAILURE: Alice and Bob share ProjectsRoot (%s)", aliceRoot)
+	}
+
+	// Alice creates a private project and secret file.
+	mkAlice, _ := json.Marshal(map[string]any{"type": "create_project", "req_id": "req-a1", "name": "Alice Board"})
+	if err := aliceWS.Write(t.Context(), websocket.MessageText, mkAlice); err != nil {
+		t.Fatal(err)
+	}
+	var aliceCreated bool
+	for i := 0; i < 6 && !aliceCreated; i++ {
+		f := readWSFrame(t, t.Context(), aliceWS)
+		if f.Type == "action_result" && f.ReqID == "req-a1" && f.OK {
+			aliceCreated = true
+		}
+	}
+	if !aliceCreated {
+		t.Fatal("Alice create_project did not succeed over shared work relay")
+	}
+	aliceSecret := filepath.Join(aliceRoot, "Alice-Board", "secret.txt")
+	if err := os.WriteFile(aliceSecret, []byte("ALICE_ONLY_RELAY_DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob tries to read Alice's secret file -> MUST be denied!
+	steal, _ := json.Marshal(map[string]any{"type": "read_file", "req_id": "req-b-steal", "path": aliceSecret})
+	if err := bobWS.Write(t.Context(), websocket.MessageText, steal); err != nil {
+		t.Fatal(err)
+	}
+	var bobDenied bool
+	for i := 0; i < 6 && !bobDenied; i++ {
+		f := readWSFrame(t, t.Context(), bobWS)
+		if f.Type == "file_content" && f.ReqID == "req-b-steal" {
+			if f.OK || f.Error == "" || (f.File != nil && strings.Contains(f.File.Content, "ALICE_ONLY_RELAY_DATA")) {
+				t.Fatalf("ISOLATION FAILURE: Bob read Alice file over shared relay: %+v", f)
+			}
+			bobDenied = true
+		}
+	}
+	if !bobDenied {
+		t.Fatal("expected file_content denial for Bob")
+	}
+
+	// Revoke Alice -> ONLY Alice's WS receives `revoked`, while Bob's WS stays completely alive!
+	st, err := gateway.OpenStore(authDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := st.Users()
+	st.Close()
+	var aliceUID string
+	for _, u := range users {
+		if u.Email == "alice@causalfoundry.ai" {
+			aliceUID = u.ID
+		}
+	}
+	if err := gw.RevokeUser(aliceUID); err != nil {
+		t.Fatal(err)
+	}
+	var aliceRevoked bool
+	for i := 0; i < 6 && !aliceRevoked; i++ {
+		f := readWSFrame(t, t.Context(), aliceWS)
+		if f.Type == "revoked" {
+			aliceRevoked = true
+		}
+	}
+	if !aliceRevoked {
+		t.Fatal("expected Alice to receive revoked frame on RevokeUser")
+	}
+
+	// Bob is unaffected and can still create his own project!
+	mkBob, _ := json.Marshal(map[string]any{"type": "create_project", "req_id": "req-b-ok", "name": "Bob Ops"})
+	if err := bobWS.Write(t.Context(), websocket.MessageText, mkBob); err != nil {
+		t.Fatal(err)
+	}
+	var bobOK bool
+	for i := 0; i < 6 && !bobOK; i++ {
+		f := readWSFrame(t, t.Context(), bobWS)
+		if f.Type == "action_result" && f.ReqID == "req-b-ok" && f.OK {
+			bobOK = true
+		}
+	}
+	if !bobOK {
+		t.Fatal("Bob's live connection on shared work host should stay working after revoking Alice")
+	}
 }

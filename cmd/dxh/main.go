@@ -161,7 +161,7 @@ func main() {
 		args := os.Args[2:]
 		route, warn := routeServer(args, os.Getenv)
 		if os.Args[1] == "_server" {
-			if route == routeRelay {
+			if route == routeRelay || route == routeAccountServer {
 				route = routeSession
 			}
 			warn = ""
@@ -173,6 +173,15 @@ func main() {
 		case routeControl:
 			if err := runServerControl(args[0], args[1:], os.Stdout, os.Stderr); err != nil {
 				fmt.Fprintf(os.Stderr, "dxh: %v\n", err)
+				os.Exit(1)
+			}
+		case routeAccountServer:
+			serverArgs := args
+			if len(serverArgs) > 0 && strings.HasPrefix(serverArgs[0], "-") {
+				serverArgs = append([]string{"serve"}, serverArgs...)
+			}
+			if err := runGateway(serverArgs, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 				os.Exit(1)
 			}
 		case routeRelay:

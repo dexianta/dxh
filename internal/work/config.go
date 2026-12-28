@@ -32,7 +32,7 @@ const (
 var (
 	integrationNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 	envVarNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	userIDDirRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+	userIDDirRe       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
@@ -48,12 +48,15 @@ type Config struct {
 	SkillsDirs      []string            `json:"skills_dirs,omitempty"`
 	Integrations    []IntegrationConfig `json:"integrations,omitempty"`
 	DefaultProjects []string            `json:"default_projects,omitempty"`
+	ServerURL       string              `json:"server_url,omitempty"`
+	ServerTokenEnv  string              `json:"server_token_env,omitempty"`
 	GatewayURL      string              `json:"gateway_url,omitempty"`
 	GatewayTokenEnv string              `json:"gateway_token_env,omitempty"`
 	AllowInsecure   bool                `json:"allow_insecure,omitempty"`
 
 	// Runtime-resolved secrets (never serialized into config JSON).
 	APIKey       string `json:"-"`
+	ServerToken  string `json:"-"`
 	GatewayToken string `json:"-"`
 	ConfigDir    string `json:"-"`
 }
@@ -204,8 +207,26 @@ func (c *Config) ApplyDefaults() {
 	if c.APIKey == "" && c.LLM.APIKeyEnv != "" {
 		c.APIKey = strings.TrimSpace(os.Getenv(c.LLM.APIKeyEnv))
 	}
+	c.ServerURL = strings.TrimRight(strings.TrimSpace(c.ServerURL), "/")
+	c.ServerTokenEnv = strings.TrimSpace(c.ServerTokenEnv)
+	c.GatewayURL = strings.TrimRight(strings.TrimSpace(c.GatewayURL), "/")
+	c.GatewayTokenEnv = strings.TrimSpace(c.GatewayTokenEnv)
+	if c.ServerURL == "" && c.GatewayURL != "" {
+		c.ServerURL = c.GatewayURL
+	}
+	if c.ServerToken == "" && c.ServerTokenEnv != "" {
+		c.ServerToken = strings.TrimSpace(os.Getenv(c.ServerTokenEnv))
+	}
 	if c.GatewayToken == "" && c.GatewayTokenEnv != "" {
 		c.GatewayToken = strings.TrimSpace(os.Getenv(c.GatewayTokenEnv))
+	}
+	if c.ServerToken == "" && c.GatewayToken != "" {
+		c.ServerToken = c.GatewayToken
+	}
+	if c.ServerToken == "" && c.ServerURL != "" {
+		if raw, err := os.ReadFile(c.ServerTokenPath()); err == nil {
+			c.ServerToken = strings.TrimSpace(string(raw))
+		}
 	}
 	if c.Auth != nil {
 		a := c.Auth
@@ -335,12 +356,15 @@ func (c Config) Validate() error {
 	if c.LLM.MaxSteps < 1 || c.LLM.MaxSteps > 100 {
 		return fmt.Errorf("llm.max_steps must be between 1 and 100, got %d", c.LLM.MaxSteps)
 	}
+	if c.ServerTokenEnv != "" && !envVarNameRe.MatchString(c.ServerTokenEnv) {
+		return fmt.Errorf("server_token_env must be a valid environment variable name, got %q", c.ServerTokenEnv)
+	}
 	if c.GatewayTokenEnv != "" && !envVarNameRe.MatchString(c.GatewayTokenEnv) {
 		return fmt.Errorf("gateway_token_env must be a valid environment variable name, got %q", c.GatewayTokenEnv)
 	}
 	if c.Auth != nil {
-		if strings.TrimSpace(c.GatewayURL) != "" {
-			return errors.New("auth cannot be combined with gateway_url; use auth for single-process login")
+		if strings.TrimSpace(c.ServerURL) != "" {
+			return errors.New("auth cannot be combined with server_url; connect to `dxh server` via server_url instead")
 		}
 		if c.Auth.PublicURL == "" {
 			return errors.New("auth.public_url is required")
@@ -486,17 +510,24 @@ func (c Config) AuthDBPath() string {
 	return filepath.Join(c.DataDir, "auth.db")
 }
 
+// ServerTokenPath returns <DataDir>/server_token where `dxh work join` stores the dxgs_... secret.
+func (c Config) ServerTokenPath() string {
+	return filepath.Join(c.DataDir, "server_token")
+}
+
 // UsersRoot returns <DataDir>/users where isolated per-user workspaces live.
 func (c Config) UsersRoot() string {
 	return filepath.Join(c.DataDir, "users")
 }
 
-// UserDataDir validates userID and ensures a non-symlink directory <DataDir>/users/<userID>.
+// UserDataDir validates userID and ensures a non-symlink directory <DataDir>/users/u_<userID>.
+// Prefixing with "u_" prevents base64url IDs starting with "-" from ever looking like flags.
 func (c Config) UserDataDir(userID string) (string, error) {
 	id := strings.TrimSpace(userID)
 	if !userIDDirRe.MatchString(id) {
 		return "", fmt.Errorf("invalid user ID %q", userID)
 	}
+	dirName := "u_" + id
 	absUsers, err := filepath.Abs(c.UsersRoot())
 	if err != nil {
 		return "", err
@@ -513,27 +544,27 @@ func (c Config) UserDataDir(userID string) (string, error) {
 		return "", fmt.Errorf("open users root: %w", err)
 	}
 	defer root.Close()
-	if st, err := root.Lstat(id); err == nil {
+	if st, err := root.Lstat(dirName); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("user workspace %q cannot be a symlink", id)
+			return "", fmt.Errorf("user workspace %q cannot be a symlink", dirName)
 		}
 		if !st.IsDir() {
-			return "", fmt.Errorf("user workspace %q is not a directory", id)
+			return "", fmt.Errorf("user workspace %q is not a directory", dirName)
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
-		if err := root.Mkdir(id, 0o700); err != nil {
+		if err := root.Mkdir(dirName, 0o700); err != nil {
 			return "", fmt.Errorf("create user workspace: %w", err)
 		}
 	} else {
 		return "", fmt.Errorf("stat user workspace: %w", err)
 	}
-	dir := filepath.Join(realUsers, id)
+	dir := filepath.Join(realUsers, dirName)
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve user workspace: %w", err)
 	}
 	rel, err := filepath.Rel(realUsers, realDir)
-	if err != nil || rel != id || !filepath.IsLocal(rel) {
+	if err != nil || rel != dirName || !filepath.IsLocal(rel) {
 		return "", errors.New("user workspace escapes users root")
 	}
 	return realDir, nil
@@ -548,6 +579,8 @@ func (c Config) ForUser(userID string) (Config, error) {
 	uc := c
 	uc.DataDir = dir
 	uc.Auth = nil
+	uc.ServerURL = ""
+	uc.ServerToken = ""
 	uc.GatewayURL = ""
 	uc.GatewayToken = ""
 	return uc, nil

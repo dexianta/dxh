@@ -69,6 +69,8 @@ type HostEnvelope struct {
 	DXHVersion       string           `json:"dxh_version,omitempty"`
 	ShareURL         string           `json:"share_url,omitempty"`
 	ClientID         string           `json:"client_id,omitempty"`
+	UserID           string           `json:"user_id,omitempty"`
+	UserEmail        string           `json:"user_email,omitempty"`
 	ClientCount      int              `json:"client_count,omitempty"`
 	SessionCount     int              `json:"session_count,omitempty"`
 	RunningCount     int              `json:"running_count,omitempty"`

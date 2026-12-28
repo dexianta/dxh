@@ -636,6 +636,18 @@ cat "$cfg"
 		t.Fatalf("Validate: %v", err)
 	}
 
+	// Base64url user IDs can legitimately start with "-" or "_"; path traversal must still fail.
+	for _, good := range []string{"-leadingDash_1", "_leadingUnderscore-2"} {
+		if _, err := baseCfg.ForUser(good); err != nil {
+			t.Fatalf("ForUser(%q) unexpectedly failed: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../escape", "a/b", ".hidden"} {
+		if _, err := baseCfg.ForUser(bad); err == nil {
+			t.Fatalf("ForUser(%q) should have failed", bad)
+		}
+	}
+
 	aliceCfg, err := baseCfg.ForUser("alice-uid")
 	if err != nil {
 		t.Fatal(err)

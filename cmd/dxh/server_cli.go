@@ -109,31 +109,10 @@ func runRelay(args []string, out io.Writer) error {
 	}
 	var auth map[string]string
 	if *workspaces != "" {
-		data, err := os.ReadFile(*workspaces)
+		var err error
+		auth, err = loadWorkspaceAuth(*workspaces)
 		if err != nil {
 			return err
-		}
-		auth = map[string]string{}
-		seen := map[string]bool{}
-		for i, line := range strings.Split(string(data), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) == 0 {
-				continue
-			}
-			if len(fields) != 2 {
-				return fmt.Errorf("invalid workspace entry on line %d", i+1)
-			}
-			for _, v := range fields {
-				raw, e := base64.RawURLEncoding.Strict().DecodeString(v)
-				if e != nil || len(raw) != 32 || seen[v] {
-					return fmt.Errorf("invalid or duplicate workspace credential on line %d", i+1)
-				}
-				seen[v] = true
-			}
-			auth[fields[0]] = fields[1]
-		}
-		if len(auth) == 0 {
-			return fmt.Errorf("empty workspace file, use --new-workspace first")
 		}
 	}
 	resolvedToken := strings.TrimSpace(*hostToken)
@@ -220,6 +199,36 @@ func runRelay(args []string, out io.Writer) error {
 		defer cancel()
 		return httpSrv.Shutdown(ctx)
 	}
+}
+
+func loadWorkspaceAuth(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	auth := map[string]string{}
+	seen := map[string]bool{}
+	for i, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("invalid workspace entry on line %d", i+1)
+		}
+		for _, v := range fields {
+			raw, e := base64.RawURLEncoding.Strict().DecodeString(v)
+			if e != nil || len(raw) != 32 || seen[v] {
+				return nil, fmt.Errorf("invalid or duplicate workspace credential on line %d", i+1)
+			}
+			seen[v] = true
+		}
+		auth[fields[0]] = fields[1]
+	}
+	if len(auth) == 0 {
+		return nil, fmt.Errorf("empty workspace file, use --new-workspace first")
+	}
+	return auth, nil
 }
 
 // printServerBanner prints the startup summary, including a loud warning when the relay is

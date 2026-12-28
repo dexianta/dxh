@@ -44,11 +44,13 @@ func (c *liveDirectClient) disconnect(reason string) {
 type liveHost struct {
 	*socket
 	id, uid, name string
+	shared        bool
 	clients       map[string]*liveClient
 }
 type liveClient struct {
 	*socket
 	revokeCh chan string
+	uid      string
 	sid      string
 	expires  int64
 }
@@ -173,14 +175,22 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(data, &reg) != nil || reg.Type != "register" || reg.Protocol != remote.ProtocolVersion {
 		return
 	}
-	h := &liveHost{socket: p, id: host.ID, uid: host.UserID, name: host.Name, clients: make(map[string]*liveClient)}
+	h := &liveHost{socket: p, id: host.ID, uid: host.UserID, name: host.Name, shared: host.Shared, clients: make(map[string]*liveClient)}
 	harnesses := []byte("[]")
 	if len(reg.Harnesses) > 0 {
 		harnesses, _ = json.Marshal(reg.Harnesses)
 	}
 	s.mu.Lock()
-	res, err := s.store.db.Exec(`UPDATE gateway_hosts SET dxh_version=?,harnesses_json=?,last_seen_at=?
+	var (
+		res interface{ RowsAffected() (int64, error) }
+	)
+	if h.shared {
+		res, err = s.store.db.Exec(`UPDATE gateway_shared_hosts SET dxh_version=?,harnesses_json=?,last_seen_at=?
+ WHERE id=? AND revoked_at IS NULL`, reg.DXHVersion, string(harnesses), now(), h.id)
+	} else {
+		res, err = s.store.db.Exec(`UPDATE gateway_hosts SET dxh_version=?,harnesses_json=?,last_seen_at=?
  WHERE id=? AND revoked_at IS NULL AND user_id IN (SELECT id FROM gateway_users WHERE status='active')`, reg.DXHVersion, string(harnesses), now(), h.id)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return
@@ -201,7 +211,11 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.dropHost(h, ""); s.mu.Unlock() }()
 	go p.writeLoop(nil, func() {
-		_, _ = s.store.db.Exec("UPDATE gateway_hosts SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now(), h.id)
+		if h.shared {
+			_, _ = s.store.db.Exec("UPDATE gateway_shared_hosts SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now(), h.id)
+		} else {
+			_, _ = s.store.db.Exec("UPDATE gateway_hosts SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now(), h.id)
+		}
 	})
 	for {
 		_, b, err := p.conn.Read(p.ctx)
@@ -223,6 +237,20 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch env.Type {
 		case "relay":
+			if h.shared {
+				// Shared multi-user hosts must address one exact client_id (never broadcast across users).
+				if env.ClientID == "" || len(env.Payload) == 0 {
+					break
+				}
+				if c := h.clients[env.ClientID]; c != nil {
+					if c.expires <= now() {
+						h.detach(env.ClientID, "Session expired")
+					} else {
+						c.send(env.Payload)
+					}
+				}
+				break
+			}
 			for id, c := range h.clients {
 				if c.expires <= now() {
 					h.detach(id, "Session expired")
@@ -235,7 +263,7 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		case "revoke_client":
 			h.detach(env.ClientID, "Access revoked by host")
 		case "preview_register":
-			if s.previews != nil {
+			if s.previews != nil && !h.shared {
 				id := env.PreviewID
 				_ = s.previews.Register(h.id, id, func(streamID, secret string) error {
 					if h.ctx.Err() != nil {
@@ -263,7 +291,11 @@ func (s *Server) owned(id, uid string) bool {
 		return s.store.db.QueryRow("SELECT 1 FROM gateway_users WHERE id=? AND status='active'", uid).Scan(&n) == nil
 	}
 	var n int
-	return s.store.db.QueryRow("SELECT 1 FROM gateway_hosts WHERE id=? AND user_id=? AND revoked_at IS NULL", id, uid).Scan(&n) == nil
+	if s.store.db.QueryRow("SELECT 1 FROM gateway_hosts WHERE id=? AND user_id=? AND revoked_at IS NULL", id, uid).Scan(&n) == nil {
+		return true
+	}
+	return s.store.db.QueryRow(`SELECT 1 FROM gateway_shared_hosts h JOIN gateway_users u ON u.id=?
+ WHERE h.id=? AND h.revoked_at IS NULL AND u.status='active'`, uid, id).Scan(&n) == nil
 }
 
 func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +337,20 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	h := s.online[id]
-	available := h != nil && h.uid == a.User.ID && len(h.clients) < 32
+	available := false
+	if h != nil {
+		if h.shared {
+			userConns := 0
+			for _, cl := range h.clients {
+				if cl.uid == a.User.ID {
+					userConns++
+				}
+			}
+			available = len(h.clients) < 512 && userConns < 32
+		} else {
+			available = h.uid == a.User.ID && len(h.clients) < 32
+		}
+	}
 	s.mu.Unlock()
 	if !available {
 		reject(w, 503)
@@ -424,21 +469,35 @@ func (p *socket) rejectClient(env remote.ClientEnvelope, status websocket.Status
 // Cross-origin clients first establish ownership on the upgraded socket.
 func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost) {
 	cid := token()
-	c := &liveClient{socket: p, sid: a.ID, expires: a.expires, revokeCh: make(chan string, 1)}
+	c := &liveClient{socket: p, uid: a.User.ID, sid: a.ID, expires: a.expires, revokeCh: make(chan string, 1)}
 	s.mu.Lock()
 	h := s.online[id]
 	if expected != nil && h != expected {
 		s.mu.Unlock()
 		return
 	}
-	if h == nil || len(h.clients) >= 32 {
+	atCapacity := h == nil
+	if h != nil {
+		if h.shared {
+			userConns := 0
+			for _, cl := range h.clients {
+				if cl.uid == a.User.ID {
+					userConns++
+				}
+			}
+			atCapacity = len(h.clients) >= 512 || userConns >= 32
+		} else {
+			atCapacity = len(h.clients) >= 32
+		}
+	}
+	if atCapacity {
 		s.mu.Unlock()
 		if expected == nil {
 			p.rejectClient(remote.ClientEnvelope{Type: "error", Error: "host offline"}, websocket.StatusTryAgainLater)
 		}
 		return
 	}
-	if h.uid != a.User.ID || !s.validHost(h) || !s.validClient(h, c) {
+	if (!h.shared && h.uid != a.User.ID) || !s.validHost(h) || !s.validClient(h, c) {
 		s.mu.Unlock()
 		if expected == nil {
 			p.rejectClient(remote.ClientEnvelope{Type: "revoked", Reason: "Access revoked"}, websocket.StatusPolicyViolation)
@@ -448,7 +507,12 @@ func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost
 	h.clients[cid] = c
 	// Queue authorization before client_joined can trigger a state_sync.
 	c.envelope(remote.ClientEnvelope{Type: "authed", TunnelID: h.id, HostOnline: true, Online: true, HostName: h.name})
-	h.envelope(remote.HostEnvelope{Type: "client_joined", ClientID: cid, ClientCount: len(h.clients), E2E: false})
+	joined := remote.HostEnvelope{Type: "client_joined", ClientID: cid, ClientCount: len(h.clients), E2E: false}
+	if h.shared {
+		joined.UserID = a.User.ID
+		joined.UserEmail = a.User.Email
+	}
+	h.envelope(joined)
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); h.detach(cid, ""); s.mu.Unlock() }()
 	go p.writeLoop(c.revokeCh, nil)
@@ -517,7 +581,13 @@ func (s *Server) RevokeUser(uid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, h := range s.online {
-		if h.uid == uid {
+		if h.shared {
+			for id, c := range h.clients {
+				if c.uid == uid {
+					h.detach(id, "User access revoked")
+				}
+			}
+		} else if h.uid == uid {
 			s.dropHost(h, "User access revoked")
 		}
 	}
@@ -562,13 +632,21 @@ func (s *Server) RevokeSession(sid string) error {
 
 func (s *Server) validHost(h *liveHost) bool {
 	var n int
+	if h.shared {
+		return s.store.db.QueryRow(`SELECT 1 FROM gateway_shared_hosts WHERE id=? AND revoked_at IS NULL`, h.id).Scan(&n) == nil
+	}
 	return s.store.db.QueryRow(`SELECT 1 FROM gateway_hosts h JOIN gateway_users u ON h.user_id=u.id
  WHERE h.id=? AND h.user_id=? AND h.revoked_at IS NULL AND u.status='active'`, h.id, h.uid).Scan(&n) == nil
 }
 
 func (s *Server) validClient(h *liveHost, c *liveClient) bool {
+	uid := c.uid
+	if uid == "" {
+		uid = h.uid
+	}
 	var n int
-	return s.store.db.QueryRow("SELECT 1 FROM gateway_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", c.sid, h.uid, now()).Scan(&n) == nil
+	return s.store.db.QueryRow(`SELECT 1 FROM gateway_sessions s JOIN gateway_users u ON u.id=s.user_id
+ WHERE s.id=? AND s.user_id=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'`, c.sid, uid, now()).Scan(&n) == nil
 }
 
 func (s *Server) validDirectClient(uid, sid string) bool {

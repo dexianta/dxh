@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -31,20 +32,19 @@ import (
 	"github.com/dexianta/dxh/internal/work"
 )
 
-const workUsage = `dxh work — company/admin agent server (built-in LLM loop, jailed projects, integrations & skills)
+const workUsage = `dxh work — company/admin agent host (built-in LLM loop, isolated per-user workspaces, integrations & skills)
 
 Usage:
-  dxh work serve [--config FILE] [--check] [--listen :8788] [--data-dir DIR] [--title NAME]
-                 [--llm-url URL] [--llm-model MODEL] [--llm-key-env ENV]
-                 [--gateway-url URL] [--gateway-token-env ENV] [--allow-insecure]
+  dxh work serve [--config FILE] [--check] [--server-url URL] [--server-token-env ENV]
+                 [--listen :8788] [--data-dir DIR] [--title NAME]
+                 [--llm-url URL] [--llm-model MODEL] [--llm-key-env ENV] [--allow-insecure]
+  dxh work join  URL --token TOKEN [--name NAME] [--config FILE] [--data-dir DIR] [--allow-insecure]
   dxh work check [--config FILE] [same overrides as serve]
   dxh work init  [--out work.json] [--force]
-  dxh work user  list|add|disable|enable|revoke|rm ... [--config FILE] [--db PATH]
 
 Environment overrides:
-  DXH_WORK_CONFIG, DXH_WORK_LISTEN, DXH_WORK_DATA_DIR, DXH_WORK_TITLE,
-  DXH_WORK_LLM_URL, DXH_WORK_LLM_MODEL, DXH_WORK_LLM_API_KEY,
-  DXH_WORK_GATEWAY_URL, DXH_WORK_GATEWAY_TOKEN
+  DXH_WORK_CONFIG, DXH_WORK_SERVER_URL, DXH_WORK_SERVER_TOKEN, DXH_WORK_LISTEN,
+  DXH_WORK_DATA_DIR, DXH_WORK_TITLE, DXH_WORK_LLM_URL, DXH_WORK_LLM_MODEL, DXH_WORK_LLM_API_KEY
 `
 
 func workEnv(key string) string { return strings.TrimSpace(os.Getenv("DXH_WORK_" + key)) }
@@ -52,7 +52,7 @@ func workEnv(key string) string { return strings.TrimSpace(os.Getenv("DXH_WORK_"
 func runWorkCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		fmt.Fprint(out, workUsage)
-		return errors.New("subcommand required (serve, check, init, or user)")
+		return errors.New("subcommand required (serve, join, check, or init)")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -60,6 +60,8 @@ func runWorkCLI(args []string, out io.Writer) error {
 		return nil
 	case "init":
 		return runWorkInit(args[1:], out)
+	case "join":
+		return runWorkJoin(args[1:], out)
 	case "check":
 		return runWorkServeOrCheck(args[1:], true, out)
 	case "serve":
@@ -67,8 +69,86 @@ func runWorkCLI(args []string, out io.Writer) error {
 	case "user":
 		return runWorkUserCLI(args[1:], out)
 	default:
-		return fmt.Errorf("unknown work subcommand %q (expected serve, check, init, or user)", args[0])
+		return fmt.Errorf("unknown work subcommand %q (expected serve, join, check, or init)", args[0])
 	}
+}
+
+func runWorkJoin(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("work join", flag.ContinueOnError)
+	fs.SetOutput(out)
+	cfgPath := fs.String("config", workEnv("CONFIG"), "path to work.json config file")
+	dataDir := fs.String("data-dir", "", "work data directory (stores server_token)")
+	token := fs.String("token", "", "one-time shared enrollment token (dxgw_...) from `dxh server host token --shared`")
+	name := fs.String("name", "", "display name for this work host")
+	allowInsecure := fs.Bool("allow-insecure", false, "allow plain http:// server URL on non-loopback hosts")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(*token) == "" {
+		return errors.New("usage: dxh work join URL --token TOKEN [--name NAME] [--config FILE]")
+	}
+	serverURL := strings.TrimRight(strings.TrimSpace(fs.Arg(0)), "/")
+	if err := remote.CheckGatewayURL(serverURL, *allowInsecure); err != nil {
+		return err
+	}
+	var cfg work.Config
+	if p := strings.TrimSpace(*cfgPath); p != "" {
+		var err error
+		cfg, err = work.LoadConfigFile(core.ExpandHome(p))
+		if err != nil {
+			return err
+		}
+	}
+	if d := strings.TrimSpace(*dataDir); d != "" {
+		cfg.DataDir = core.ExpandHome(d)
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = core.ExpandHome(workEnv("DATA_DIR"))
+	}
+	cfg.ApplyDefaults()
+
+	hostName := strings.TrimSpace(*name)
+	if hostName == "" {
+		hostName = cfg.Title
+	}
+	body, _ := json.Marshal(map[string]string{
+		"token":       strings.TrimSpace(*token),
+		"host_name":   hostName,
+		"dxh_version": core.Version,
+	})
+	req, err := http.NewRequest(http.MethodPost, serverURL+"/api/gateway/hosts/join", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 15 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", serverURL, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("enrollment rejected by %s (HTTP %d)", serverURL, res.StatusCode)
+	}
+	var enr gateway.Enrollment
+	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&enr); err != nil || !strings.HasPrefix(enr.HostSecret, "dxgs_") {
+		return errors.New("unexpected enrollment response (expected shared dxgs_ host secret; mint token with `dxh server host token --shared`)")
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("create work data dir: %w", err)
+	}
+	tokPath := cfg.ServerTokenPath()
+	tmpPath := tokPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(enr.HostSecret+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, tokPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	fmt.Fprintf(out, "Enrolled shared work host %q (%s) with %s\n", enr.HostName, enr.HostID, serverURL)
+	fmt.Fprintf(out, "Saved host credential to %s (mode 0600)\n", tokPath)
+	return nil
 }
 
 func runWorkInit(args []string, out io.Writer) error {
@@ -118,9 +198,11 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	llmURL := fs.String("llm-url", "", "OpenAI-compatible LLM base URL")
 	llmModel := fs.String("llm-model", "", "default LLM model ID")
 	llmKeyEnv := fs.String("llm-key-env", "", "environment variable holding the LLM API key")
-	gwURL := fs.String("gateway-url", "", "optional dxh gateway URL to register with")
-	gwTokenEnv := fs.String("gateway-token-env", "", "environment variable holding the gateway host token")
-	allowInsecure := fs.Bool("allow-insecure", false, "allow plain http:// gateway URL on non-loopback hosts")
+	srvURL := fs.String("server-url", "", "dxh server URL to connect outbound to (shared multi-user mode)")
+	srvTokenEnv := fs.String("server-token-env", "", "environment variable holding the shared dxgs_ host token")
+	gwURL := fs.String("gateway-url", "", "deprecated alias for --server-url")
+	gwTokenEnv := fs.String("gateway-token-env", "", "deprecated alias for --server-token-env")
+	allowInsecure := fs.Bool("allow-insecure", false, "allow plain http:// server URL on non-loopback hosts")
 	if err := fs.Parse(args); err != nil {
 		return work.Config{}, false, err
 	}
@@ -146,9 +228,9 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	if v := workEnv("LLM_API_KEY"); v != "" {
 		cfg.APIKey = v
 	}
-	cfg.GatewayURL = cmp.Or(workEnv("GATEWAY_URL"), cfg.GatewayURL)
-	if v := workEnv("GATEWAY_TOKEN"); v != "" {
-		cfg.GatewayToken = v
+	cfg.ServerURL = cmp.Or(workEnv("SERVER_URL"), workEnv("GATEWAY_URL"), cfg.ServerURL, cfg.GatewayURL)
+	if v := cmp.Or(workEnv("SERVER_TOKEN"), workEnv("GATEWAY_TOKEN")); v != "" {
+		cfg.ServerToken = v
 	}
 	if cfg.Auth != nil {
 		cfg.Auth.GoogleClientID = cmp.Or(workEnv("GOOGLE_CLIENT_ID"), strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")), cfg.Auth.GoogleClientID)
@@ -177,9 +259,17 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 		case "llm-key-env":
 			cfg.LLM.APIKeyEnv = *llmKeyEnv
 			cfg.APIKey = ""
+		case "server-url":
+			cfg.ServerURL = *srvURL
+		case "server-token-env":
+			cfg.ServerTokenEnv = *srvTokenEnv
+			cfg.ServerToken = ""
 		case "gateway-url":
+			cfg.ServerURL = *gwURL
 			cfg.GatewayURL = *gwURL
 		case "gateway-token-env":
+			cfg.ServerTokenEnv = *gwTokenEnv
+			cfg.ServerToken = ""
 			cfg.GatewayTokenEnv = *gwTokenEnv
 			cfg.GatewayToken = ""
 		case "allow-insecure":
@@ -213,6 +303,13 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 			return nil
 		}
 		return serveWorkAuth(cfg, reg, out)
+	}
+	if cfg.ServerURL != "" && strings.HasPrefix(cfg.ServerToken, "dxgs_") {
+		if checkOnly {
+			printWorkCheck(cfg, reg, out)
+			return nil
+		}
+		return serveWorkConnected(cfg, reg, out)
 	}
 	if checkOnly {
 		printWorkCheck(cfg, reg, out)
@@ -400,26 +497,32 @@ func (p *workUserPool) WarmCronUsers(authDBPath string) int {
 		return 0
 	}
 	activeUsers := map[string]bool{}
-	if authStore, err := gateway.OpenStore(authDBPath); err == nil {
-		if users, err := authStore.Users(); err == nil {
-			for _, u := range users {
-				if u.Status == "active" {
-					activeUsers[u.ID] = true
+	if authDBPath != "" {
+		if authStore, err := gateway.OpenStore(authDBPath); err == nil {
+			if users, err := authStore.Users(); err == nil {
+				for _, u := range users {
+					if u.Status == "active" {
+						activeUsers[u.ID] = true
+					}
 				}
 			}
+			_ = authStore.Close()
 		}
-		_ = authStore.Close()
 	}
 	warmed := 0
 	for _, e := range entries {
 		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		uid := e.Name()
+		dirName := e.Name()
+		uid, ok := strings.CutPrefix(dirName, "u_")
+		if !ok || uid == "" {
+			continue
+		}
 		if len(activeUsers) > 0 && !activeUsers[uid] {
 			continue
 		}
-		dbPath := filepath.Join(p.baseCfg.UsersRoot(), uid, "work.db")
+		dbPath := filepath.Join(p.baseCfg.UsersRoot(), dirName, "work.db")
 		if _, err := os.Stat(dbPath); err != nil {
 			continue
 		}
@@ -450,6 +553,60 @@ func (p *workUserPool) Close() {
 	for _, rt := range rts {
 		rt.Close()
 	}
+}
+
+func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) error {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("create work data dir: %w", err)
+	}
+	pool := newWorkUserPool(cfg, reg, out)
+	defer pool.Close()
+
+	warmed := pool.WarmCronUsers("")
+	relayClient, err := remote.StartWorkRelay(remote.WorkRelayConfig{
+		ServerURL:     cfg.ServerURL,
+		HostToken:     cfg.ServerToken,
+		HostName:      cfg.Title,
+		AllowInsecure: cfg.AllowInsecure,
+		AgentForUser: func(userID string) (*remote.Agent, error) {
+			rt, err := pool.GetOrStart(userID)
+			if err != nil {
+				return nil, err
+			}
+			return rt.agent, nil
+		},
+		LogWriter: out,
+	})
+	if err != nil {
+		return fmt.Errorf("connect to dxh server: %w", err)
+	}
+	defer relayClient.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !relayClient.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	st := relayClient.Status()
+	fmt.Fprintf(out, "%s is running (connected to dxh server)\n", cfg.Title)
+	fmt.Fprintf(out, "  DXH Server:    %s", cfg.ServerURL)
+	if st.Connected {
+		fmt.Fprintf(out, " (connected · %s)\n", st.TunnelID)
+	} else {
+		fmt.Fprintf(out, " (connecting…)\n")
+	}
+	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
+	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
+	if warmed > 0 {
+		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", warmed)
+	}
+	fmt.Fprintln(out)
+	printWorkIntegrationsAndSkills(reg, out)
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+	fmt.Fprintln(out, "\nShutting down DXH Work…")
+	return nil
 }
 
 func serveWorkAuth(cfg work.Config, reg *work.Registry, out io.Writer) error {
@@ -731,9 +888,14 @@ func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 		}
 		fmt.Fprintln(out)
 		fmt.Fprintf(out, "  Providers:     %s\n", workAuthProvidersSummary(cfg.Auth))
-	} else if cfg.GatewayURL != "" {
-		fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
-		fmt.Fprintf(out, "  Mode:          Gateway (%s)\n", cfg.GatewayURL)
+	} else if cfg.ServerURL != "" {
+		if strings.HasPrefix(cfg.ServerToken, "dxgs_") {
+			fmt.Fprintf(out, "  Users root:    %s (isolated per user)\n", cfg.UsersRoot())
+			fmt.Fprintf(out, "  Mode:          Connected to dxh server (%s · shared multi-user)\n", cfg.ServerURL)
+		} else {
+			fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
+			fmt.Fprintf(out, "  Mode:          Connected to dxh server (%s)\n", cfg.ServerURL)
+		}
 	} else {
 		fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
 		fmt.Fprintf(out, "  Mode:          Local HTTP (%s)\n", cfg.Listen)

@@ -50,6 +50,15 @@ CREATE TABLE IF NOT EXISTS gateway_sessions (
  created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS gateway_user_sessions ON gateway_sessions(user_id);
+CREATE TABLE IF NOT EXISTS gateway_shared_hosts (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL UNIQUE,
+ dxh_version TEXT NOT NULL DEFAULT '', harnesses_json TEXT NOT NULL DEFAULT '[]',
+ last_seen_at INTEGER, revoked_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gateway_shared_enroll_tokens (
+ id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL,
+ host_name TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL
+);
 `
 
 type Store struct{ db *sql.DB }
@@ -123,6 +132,7 @@ type Host struct {
 	UserID    string          `json:"-"`
 	Email     string          `json:"user_email,omitempty"`
 	Name      string          `json:"name"`
+	Shared    bool            `json:"shared,omitempty"`
 	Online    bool            `json:"online"`
 	Version   string          `json:"dxh_version"`
 	Harnesses json.RawMessage `json:"harnesses"`
@@ -245,7 +255,57 @@ type Enrollment struct {
 	HostID     string `json:"host_id"`
 	HostSecret string `json:"host_secret"`
 	HostName   string `json:"host_name"`
-	UserEmail  string `json:"user_email"`
+	UserEmail  string `json:"user_email,omitempty"`
+	Shared     bool   `json:"shared,omitempty"`
+}
+
+// EnrollSharedToken mints a one-time token (dxgw_...) for enrolling a shared multi-user host
+// (such as `dxh work`) accessible to every active authenticated user on this server.
+func (s *Store) EnrollSharedToken(name string, ttl time.Duration) (string, error) {
+	if ttl < time.Second {
+		return "", errors.New("invalid token TTL")
+	}
+	raw := "dxgw_" + token()
+	_, err := s.db.Exec(`INSERT INTO gateway_shared_enroll_tokens(id,token_hash,host_name,expires_at,created_at)
+ VALUES(?,?,?,?,?)`, token(), hash(raw), strings.TrimSpace(name), time.Now().Add(ttl).Unix(), now())
+	if err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+func (s *Store) joinShared(raw, name, version string) (Enrollment, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Enrollment{}, err
+	}
+	defer tx.Rollback()
+	var label string
+	var result Enrollment
+	err = tx.QueryRow(`UPDATE gateway_shared_enroll_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?
+ RETURNING host_name`, now(), hash(raw), now()).Scan(&label)
+	if err != nil {
+		return Enrollment{}, err
+	}
+	result.HostID = "wk_" + hex.EncodeToString(randomBytes(6))
+	result.HostSecret = "dxgs_" + token()
+	result.Shared = true
+	result.HostName = label
+	if label == "" {
+		result.HostName = strings.TrimSpace(name)
+	}
+	if result.HostName == "" {
+		result.HostName = result.HostID
+	}
+	_, err = tx.Exec("INSERT INTO gateway_shared_hosts(id,name,secret_hash,dxh_version,created_at) VALUES(?,?,?,?,?)",
+		result.HostID, result.HostName, hash(result.HostSecret), version, now())
+	if err != nil {
+		return Enrollment{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Enrollment{}, err
+	}
+	return result, nil
 }
 
 func (s *Store) join(raw, name, version string) (Enrollment, error) {
@@ -321,11 +381,49 @@ func (s *Store) hosts(uid, email string) ([]Host, error) {
 		}
 		hosts = append(hosts, h)
 	}
-	return hosts, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if email == "" {
+		sq := `SELECT id,name,dxh_version,harnesses_json,coalesce(last_seen_at,0),coalesce(revoked_at,0) FROM gateway_shared_hosts`
+		if uid != "" {
+			sq += " WHERE revoked_at IS NULL"
+		}
+		sq += " ORDER BY name,id"
+		srows, err := s.db.Query(sq)
+		if err != nil {
+			return nil, err
+		}
+		defer srows.Close()
+		for srows.Next() {
+			var h Host
+			var data string
+			if err = srows.Scan(&h.ID, &h.Name, &h.Version, &data, &h.LastSeen, &h.RevokedAt); err != nil {
+				return nil, err
+			}
+			h.Shared = true
+			h.Harnesses = json.RawMessage(data)
+			if uid == "" {
+				h.Email = "(shared)"
+			}
+			hosts = append(hosts, h)
+		}
+		if err = srows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return hosts, nil
 }
 
 func (s *Store) RevokeHost(id string) error {
 	res, err := s.db.Exec("UPDATE gateway_hosts SET revoked_at=? WHERE id=? AND revoked_at IS NULL", now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	res, err = s.db.Exec("UPDATE gateway_shared_hosts SET revoked_at=? WHERE id=? AND revoked_at IS NULL", now(), id)
 	if err != nil {
 		return err
 	}

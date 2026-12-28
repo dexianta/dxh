@@ -12,9 +12,10 @@ import (
 type serverRoute int
 
 const (
-	routeSession serverRoute = iota // the session server, in the foreground
-	routeControl                    // status, stop or restart of the running one
-	routeRelay                      // the phone relay, through the deprecated alias
+	routeSession       serverRoute = iota // the session server, in the foreground
+	routeControl                          // status, stop or restart of the running one
+	routeRelay                            // the phone relay, through the deprecated alias
+	routeAccountServer                    // unified dxh server (PWA + auth + relay for dxh & dxh work)
 )
 
 // relayFlags are `dxh relay`'s flags (runRelay); TestServerRoute checks the list against it.
@@ -43,11 +44,17 @@ func routeServer(args []string, getenv func(string) string) (serverRoute, string
 	if len(args) > 0 && slices.Contains([]string{"status", "stop", "restart"}, args[0]) {
 		return routeControl, ""
 	}
+	if len(args) > 0 && slices.Contains([]string{"serve", "user", "host", "join"}, args[0]) {
+		return routeAccountServer, ""
+	}
 	relay := false
 	for _, a := range args {
 		name, ok := flagName(a)
 		if !ok {
 			continue
+		}
+		if name == "config" {
+			return routeAccountServer, ""
 		}
 		if slices.Contains(sessionFlags, name) {
 			return routeSession, ""

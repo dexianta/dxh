@@ -228,11 +228,17 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if !strings.HasPrefix(in.Token, "dxgj_") {
+	var result Enrollment
+	var err error
+	switch {
+	case strings.HasPrefix(in.Token, "dxgj_"):
+		result, err = s.store.join(in.Token, in.Name, in.Version)
+	case strings.HasPrefix(in.Token, "dxgw_"):
+		result, err = s.store.joinShared(in.Token, in.Name, in.Version)
+	default:
 		reject(w, 401)
 		return
 	}
-	result, err := s.store.join(in.Token, in.Name, in.Version)
 	if err != nil {
 		reject(w, 401)
 		return
@@ -277,7 +283,15 @@ func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) hostAuth(r *http.Request) (Host, error) {
 	var h Host
 	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || !strings.HasPrefix(secret, "dxgh_") {
+	if !ok {
+		return h, errDenied
+	}
+	if strings.HasPrefix(secret, "dxgs_") {
+		h.Shared = true
+		err := s.store.db.QueryRow(`SELECT id,name FROM gateway_shared_hosts WHERE secret_hash=? AND revoked_at IS NULL`, hash(secret)).Scan(&h.ID, &h.Name)
+		return h, err
+	}
+	if !strings.HasPrefix(secret, "dxgh_") {
 		return h, errDenied
 	}
 	err := s.store.db.QueryRow(`SELECT h.id,h.user_id,h.name FROM gateway_hosts h JOIN gateway_users u ON h.user_id=u.id

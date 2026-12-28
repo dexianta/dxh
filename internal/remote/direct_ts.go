@@ -794,6 +794,132 @@ func (a *Agent) ServeDirectConn(parentCtx context.Context, conn *websocket.Conn,
 	<-writerDone
 }
 
+// AttachVirtualClient attaches a multiplexed remote client (for example from WorkRelayClient
+// routing one user's browser session over a shared `dxh work` -> `dxh server` WebSocket) directly
+// into this Agent's send/receive pipeline, returning false if the agent is stopping or at capacity.
+func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) bool) bool {
+	if strings.TrimSpace(clientID) == "" || sendFn == nil {
+		return false
+	}
+	virtID := "ts:" + clientID
+	cctx, ccancel := context.WithCancel(a.ctx)
+
+	dc := &directClient{
+		id:       virtID,
+		sendQ:    newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes),
+		revokeCh: make(chan []byte, 1),
+		cancel:   ccancel,
+	}
+
+	a.mu.RLock()
+	sel := a.defaultTaskID
+	a.mu.RUnlock()
+
+	a.connMu.Lock()
+	if a.stopping || len(a.directClients) >= maxClientsPerTunnel {
+		a.connMu.Unlock()
+		ccancel()
+		dc.sendQ.Close()
+		return false
+	}
+	if prev := a.directClients[virtID]; prev != nil {
+		delete(a.directClients, virtID)
+		a.forgetClientLocked(virtID)
+		a.directClientCount.Add(-1)
+		prev.cancel()
+		prev.sendQ.Close()
+	}
+	now := time.Now()
+	a.directClients[virtID] = dc
+	a.clientTasks[virtID] = sel
+	a.devices[virtID] = ConnectedDevice{
+		ClientID:    virtID,
+		Route:       "relay",
+		ConnectedAt: now,
+		LastSeenAt:  now,
+	}
+	directCount := a.directClientCount.Add(1)
+	a.wg.Add(1)
+	a.connMu.Unlock()
+
+	a.updateClientCount(int(directCount), false, 0)
+
+	go func() {
+		defer a.wg.Done()
+		defer dc.sendQ.Close()
+		defer func() {
+			a.connMu.Lock()
+			if a.directClients[virtID] == dc {
+				delete(a.directClients, virtID)
+				a.forgetClientLocked(virtID)
+				rem := a.directClientCount.Add(-1)
+				a.connMu.Unlock()
+				a.updateClientCount(int(rem), false, 0)
+				return
+			}
+			a.connMu.Unlock()
+		}()
+		for {
+			select {
+			case revPayload := <-dc.revokeCh:
+				if len(revPayload) > 0 {
+					_ = sendFn(revPayload)
+				}
+				return
+			default:
+			}
+			if payload, ok := dc.sendQ.Pop(); ok {
+				if !sendFn(payload) {
+					return
+				}
+				continue
+			}
+			select {
+			case revPayload := <-dc.revokeCh:
+				if len(revPayload) > 0 {
+					_ = sendFn(revPayload)
+				}
+				return
+			case <-cctx.Done():
+				return
+			case <-dc.sendQ.Notify():
+			}
+		}
+	}()
+
+	a.sendFullState(virtID, sel)
+	return true
+}
+
+// HandleVirtualFrame dispatches one client JSON frame belonging to an attached virtual client.
+func (a *Agent) HandleVirtualFrame(clientID string, raw json.RawMessage) {
+	if strings.TrimSpace(clientID) == "" || len(raw) == 0 {
+		return
+	}
+	a.handleClientFrame("ts:"+clientID, raw, true)
+}
+
+// DetachVirtualClient tears down an attached virtual client cleanly.
+func (a *Agent) DetachVirtualClient(clientID string) {
+	if strings.TrimSpace(clientID) == "" {
+		return
+	}
+	virtID := "ts:" + clientID
+	a.connMu.Lock()
+	dc, existed := a.directClients[virtID]
+	if existed {
+		delete(a.directClients, virtID)
+		a.forgetClientLocked(virtID)
+	}
+	a.connMu.Unlock()
+	if existed {
+		dc.cancel()
+		dc.sendQ.Close()
+		rem := a.directClientCount.Add(-1)
+		a.updateClientCount(int(rem), false, 0)
+	}
+}
+
 // closeAllDirectClientsLocked drains all active direct clients under connMu (caller holds connMu),
 // returning them so the caller can deliver revoke frames outside the lock.
 func (a *Agent) drainDirectClientsLocked() []*directClient {
