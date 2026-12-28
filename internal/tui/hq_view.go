@@ -266,9 +266,9 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 			if m.hqSideCursor < len(nodes) {
 				switch nodes[m.hqSideCursor].kind {
 				case hqNodeTopic:
-					hint = "↵ open · d done · / · ←→"
+					hint = "↵ open · / · ←→"
 					if width >= 38 {
-						hint = "↵ open · d done · / hist · ←→"
+						hint = "↵ open · / hist · ←→"
 					}
 				case hqNodeOtherTopics:
 					hint = "↵ toggle · / history · ←→"

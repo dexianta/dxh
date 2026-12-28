@@ -418,8 +418,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .hq-topic-card { padding: 2px 8px 8px; }
 .hq-topic-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .hq-topic-head strong { min-width: 0; font-size: 14px; }
-#hq-work .hq-topic-status { flex: none; min-height: 38px; padding: 0 4px; font-size: 12px; }
-.hq-topic-status:hover { text-decoration: underline; }
+#hq-work .hq-topic-status { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; font-size: 12px; }
 .hq-other { margin-top: 8px; padding: 4px 0; border-top: 1px solid var(--border); }
 .hq-other > summary { cursor: pointer; padding: 9px 10px; font-size: 13px; color: var(--muted); }
 .hq-native .hq-meta-pill { margin-left: 5px; }

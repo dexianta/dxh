@@ -3,10 +3,10 @@
   const hqDialog = $('hqDialog');
   const hqHidden = new Map();
   const hqStatuses = {
-    blocked: ['▲', 'Blocked', 'wait', 'done'],
-    active: ['●', 'Active', 'live', 'done'],
-    parked: ['◐', 'Paused', 'idle', 'done'],
-    done: ['✓', 'Done', 'idle', 'active'],
+    blocked: ['▲', 'Blocked', 'wait'],
+    active: ['●', 'Active', 'live'],
+    parked: ['◐', 'Paused', 'idle'],
+    done: ['✓', 'Done', 'idle'],
   };
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
   let hqTopicsRoot = '', hqExplicit = false;
@@ -577,7 +577,7 @@
   }
 
   function hqTopicCard(topic, agents) {
-    const [glyph, status, style, next] = hqStatuses[topic.status] || hqStatuses.active;
+    const [glyph, status, style] = hqStatuses[topic.status] || hqStatuses.active;
     const waiting = agents.filter(s => isYourTurnSession(s) || s.state === 'error');
     const working = agents.filter(isWorkingSession);
     const unread = agents.filter(s => s.unread).length;
@@ -597,10 +597,9 @@
       agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
-    return `<section class="hq-topic"><div class="hq-topic-card">
+    return `<section class="hq-topic" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
-        <button type="button" class="hq-topic-status hq-${style}" data-topic="${esc(topic.slug)}" data-next-status="${next}"
-          aria-keyshortcuts="D" aria-label="${esc(topic.title || topic.slug)} · ${status}. Set ${next}" title="Set ${next} (D)">${glyph} ${status}</button></div>
+        <span class="hq-topic-status hq-${style}">${glyph} ${status}</span></div>
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
@@ -787,20 +786,7 @@
     showHQHistory(false);
   };
   $('hqPanel').onclick = ev => {
-    const status = ev.target.closest('[data-topic]');
-    if (status) {
-      hqRequest('topic_status', {topic_slug: status.dataset.topic, topic_status: status.dataset.nextStatus});
-      return;
-    }
     const row = ev.target.closest('[data-hq]');
     if (row) selectHQ(row.dataset.hq);
   };
-  $('hq-work').addEventListener('keydown', ev => {
-    if (ev.key.toLowerCase() !== 'd' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
-    const status = ev.target.closest('.hq-topic')?.querySelector('[data-topic]');
-    if (status) {
-      ev.preventDefault();
-      status.click();
-    }
-  });
 

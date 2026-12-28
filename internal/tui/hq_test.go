@@ -668,7 +668,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (2)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · d done · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (2)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -694,15 +694,12 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	if m.hqSelectionKey != "topic:release" {
 		t.Fatalf("focus selected %q instead of the first topic", m.hqSelectionKey)
 	}
+	// Topics are informational (agent-managed); s/d must not manually mutate topic status.
+	pressKey(m, "s")
 	pressKey(m, "d")
 	_ = m.View()
-	if topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release"); !ok || topic.Status != core.HQTopicDone || !strings.Contains(m.toast, "done") {
-		t.Fatalf("d did not mark topic done: %+v, %q, %q", topic, m.hqSelectionKey, m.toast)
-	}
-	pressKey(m, "u")
-	_ = m.View()
-	if topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release"); !ok || topic.Status != core.HQTopicBlocked || m.hqSelectionKey != "topic:release" {
-		t.Fatalf("u did not undo marking topic done: %+v, sel=%q, toast=%q", topic, m.hqSelectionKey, m.toast)
+	if topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release"); !ok || topic.Status != core.HQTopicBlocked {
+		t.Fatalf("topics are informational and should ignore manual status keys: %+v", topic)
 	}
 	// Legacy parked topic renders as "paused" in the detail card rather than colliding with Parked notes.
 	m.hqSelectionKey = "topic:empty"

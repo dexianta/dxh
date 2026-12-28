@@ -392,7 +392,7 @@ func TestTopicMonitorOrganizesCrossCheckoutSubagentsUnderTopics(t *testing.T) {
 		}
 	}
 	prompt, _ := gotPrompt.Load().(string)
-	if !strings.Contains(prompt, child1.ID) || !strings.Contains(prompt, child2.ID) || !strings.Contains(prompt, "Organize sub-agents under topics") {
-		t.Fatalf("prompt missing sub-agent IDs or grouping guidance:\n%s", prompt)
+	if !strings.Contains(prompt, child1.ID) || !strings.Contains(prompt, child2.ID) || !strings.Contains(prompt, "Organize sub-agents under topics") || !strings.Contains(prompt, "users do not toggle it manually") {
+		t.Fatalf("prompt missing sub-agent IDs or lifecycle guidance:\n%s", prompt)
 	}
 }

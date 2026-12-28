@@ -104,7 +104,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 			}
 			d.title, d.badge = "◈ "+label, stateIcon(hqTopicSpinState(it.state), nil)
 		}
-		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · d done · / history"
+		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · / history"
 		d.add(it.Title, styleBold)
 		d.add(it.Summary, styleText)
 		if it.NextStep != "" {

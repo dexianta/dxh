@@ -640,7 +640,7 @@ func computeProjectTopicFingerprint(sessions []topicSessionDigest) string {
 	ordered := append([]topicSessionDigest(nil), sessions...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].TaskID < ordered[j].TaskID })
 	h := sha256.New()
-	_, _ = h.Write([]byte("v2\n"))
+	_, _ = h.Write([]byte("v3\n"))
 	for _, s := range ordered {
 		fmt.Fprintf(h, "T:%s|%s|%s|%d|%s|%s\n", s.TaskID, s.Name, s.State, s.TurnCount, s.LastUser, s.LastAssistant)
 		for _, st := range s.Steps {
@@ -771,7 +771,11 @@ func buildTopicMonitorPrompt(d projectTopicDigest) string {
 	b.WriteString("- Use only real task_ids listed below; keep summary <= 140 chars and next_step <= 110 chars.\n")
 	b.WriteString("- Organize sub-agents under topics: whenever a sub-agent belongs to a topic, include BOTH the sub-agent's task_id and its parent session's task_id in task_ids so sub-agents nest under their topic.\n")
 	b.WriteString("- When visible sub-agents form their own workstream, create or reuse a topic for them and link their task_ids (plus the parent task_id) instead of leaving them ungrouped.\n")
-	b.WriteString("- Status must be one of: active, blocked, done.\n")
+	b.WriteString("- Status is owned automatically by you from the user/agent conversation (users do not toggle it manually) and must be one of: active, blocked, done.\n")
+	b.WriteString("  * \"done\": the requested feature, fix, investigation, or release is finished/shipped/resolved, or the conversation wrapped it up and moved on. Do NOT keep shipped/completed work \"active\" by inventing optional follow-up next_steps; set next_step to \"\" when done.\n")
+	b.WriteString("  * \"blocked\": explicitly waiting on user approval, an unanswered question to the user, or a blocking failure.\n")
+	b.WriteString("  * \"active\": work currently underway, with running sub-agents or an explicit user-requested next step still pending.\n")
+	b.WriteString("- Review Existing Topics too: if an existing open topic is clearly completed or shipped, include it with status=\"done\" so the active list stays focused on live work.\n")
 	b.WriteString("- Include \"log\" ONLY when a concrete new milestone or decision happened that is not already reflected.\n\n")
 	b.WriteString("JSON schema:\n")
 	b.WriteString(`{"topics":[{"slug":"kebab-slug","title":"Short Title (3-6 words)","status":"active|blocked|done","summary":"1-line current state","next_step":"1-line next action or empty","task_ids":["t_..."],"decisions":["optional"],"open_questions":["optional"],"log":{"kind":"milestone|decision|note","summary":"optional 1-line entry"}}]}` + "\n")
@@ -934,11 +938,11 @@ func (m *Manager) applyTopicMonitorResult(d projectTopicDigest, res topicMonitor
 		}
 
 		status, ok := core.ParseHQTopicStatus(item.Status)
-		if !ok {
+		if !ok || status == core.HQTopicParked {
 			status = core.HQTopicActive
 		}
-		// Respect manually closed/parked topics unless a linked session had newer activity after UpdatedAt.
-		if hasExisting && (existing.Status == core.HQTopicDone || existing.Status == core.HQTopicParked) {
+		// Keep done topics closed unless a linked session had newer activity after UpdatedAt.
+		if hasExisting && existing.Status == core.HQTopicDone {
 			if status != existing.Status && !newestTaskAct.After(existing.UpdatedAt) {
 				status = existing.Status
 			}
@@ -947,6 +951,9 @@ func (m *Manager) applyTopicMonitorResult(d projectTopicDigest, res topicMonitor
 		title := core.OneLine(item.Title, 75)
 		summary := core.OneLine(item.Summary, 160)
 		nextStep := core.OneLine(item.NextStep, 120)
+		if status == core.HQTopicDone {
+			nextStep = ""
+		}
 
 		patch := core.HQTopicPatch{
 			ProjectRoot: d.projectRoot,
@@ -968,7 +975,10 @@ func (m *Manager) applyTopicMonitorResult(d projectTopicDigest, res topicMonitor
 				patch.AddDecisions = append(patch.AddDecisions, clean)
 			}
 		}
-		if len(item.OpenQuestions) > 0 {
+		if status == core.HQTopicDone {
+			patch.SetQuestions = nil
+			patch.ReplaceQuestions = true
+		} else if len(item.OpenQuestions) > 0 {
 			var qs []string
 			for _, q := range item.OpenQuestions {
 				if clean := core.OneLine(q, 160); clean != "" {

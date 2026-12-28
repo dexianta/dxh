@@ -170,7 +170,6 @@ func chatKeymap() []keySection {
 			{Keys: "Enter o Space", Desc: "Open the selected row"},
 			{Keys: "0 c 1–9", Desc: "Return to Main or open a numbered sub-agent"},
 			{Keys: "b", Desc: "Select the next blocked topic or sub-agent"},
-			{Keys: "d u", Desc: "Mark the selected topic done · u undoes"},
 			{Keys: "/ H", Desc: "Search topics and history (prefilled for the selected topic)"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Cycle sessions or open a numbered sub-agent"},
 			{Keys: "/topics", Desc: "Open Topics & Agents · add <slug> [title] links a topic"},

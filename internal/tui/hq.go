@@ -58,13 +58,6 @@ const (
 	hqTopicUnread  hqTopicState = "unread"
 )
 
-type hqTopicUndo struct {
-	projectRoot string
-	slug        string
-	title       string
-	prevStatus  core.HQTopicStatus
-}
-
 type hqTopicItem struct {
 	core.HQTopic
 	state      hqTopicState
@@ -780,12 +773,6 @@ func (m *Model) updateSidebarFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.selectHQNode(nodes, len(nodes)-1)
 	case "enter", "o", " ":
 		return m, m.openHQSideNode(rootID, node)
-	case "d":
-		if node.kind == hqNodeTopic {
-			m.markHQTopicDone(node.topic.HQTopic)
-		}
-	case "u":
-		m.undoLastHQTopicDone()
 	case "/", "H":
 		query := ""
 		if node.kind == hqNodeTopic {
@@ -835,41 +822,4 @@ func (m *Model) openHQSideNode(rootID string, node hqSideNode) tea.Cmd {
 		m.openHQHistory(rootID, "")
 	}
 	return nil
-}
-
-func (m *Model) markHQTopicDone(topic core.HQTopic) {
-	done := core.HQTopicDone
-	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: topic.ProjectRoot, Slug: topic.Slug, Status: &done}); err != nil {
-		m.setErrorToast(hqErrorMessage(err))
-		return
-	}
-	prev := topic.Status
-	if prev == "" || prev == core.HQTopicDone {
-		prev = core.HQTopicActive
-	}
-	m.hqLastDoneTopic = hqTopicUndo{
-		projectRoot: topic.ProjectRoot,
-		slug:        topic.Slug,
-		title:       hqOneLine(topic.Title),
-		prevStatus:  prev,
-	}
-	m.setToast(fmt.Sprintf("✓ %s · done (u undo · / history to reopen)", m.hqLastDoneTopic.title))
-}
-
-func (m *Model) undoLastHQTopicDone() {
-	u := m.hqLastDoneTopic
-	if u.slug == "" || u.projectRoot == "" {
-		return
-	}
-	status := u.prevStatus
-	if status == "" || status == core.HQTopicDone {
-		status = core.HQTopicActive
-	}
-	if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: u.projectRoot, Slug: u.slug, Status: &status}); err != nil {
-		m.setErrorToast(hqErrorMessage(err))
-		return
-	}
-	m.hqLastDoneTopic = hqTopicUndo{}
-	m.hqSelectionKey = "topic:" + u.slug
-	m.setToast(fmt.Sprintf("↩ %s · %s", u.title, status))
 }

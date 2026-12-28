@@ -258,7 +258,6 @@ type Model struct {
 	hqCleared                       map[string]time.Time
 	hqSearch                        hqSearch
 	hqSelectionKey                  string
-	hqLastDoneTopic                 hqTopicUndo
 	hqShowTabs                      bool
 	hqOtherTopicsExpanded           bool
 	hqSideFocused                   bool // true when keyboard focus is on the floating box

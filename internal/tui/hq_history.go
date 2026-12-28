@@ -292,20 +292,6 @@ func (m *Model) updateHQHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.hits) {
 			return m, m.openHQHistoryMatch(h.hits[h.cursor])
 		}
-	case "ctrl+d":
-		if h.cursor < len(h.hits) && h.hits[h.cursor].topic != nil {
-			t := h.hits[h.cursor].topic
-			next := core.HQTopicDone
-			if t.Status == core.HQTopicDone {
-				next = core.HQTopicActive
-			}
-			if _, err := m.mgr.UpsertHQTopic(core.HQTopicPatch{ProjectRoot: t.ProjectRoot, Slug: t.Slug, Status: &next}); err != nil {
-				m.setErrorToast(hqErrorMessage(err))
-			} else {
-				m.setToast(fmt.Sprintf("%s · %s", hqOneLine(t.Title), next))
-				m.refreshHQHistory()
-			}
-		}
 	default:
 		before := string(h.query)
 		h.query = editLineBuf(h.query, msg)
@@ -471,13 +457,6 @@ func (m *Model) viewHQHistory() string {
 		lines = append(lines, "")
 	}
 	hint := "  ↑↓ select · Enter open session · PgUp/PgDn details · Esc back"
-	if h.cursor < len(h.hits) && h.hits[h.cursor].topic != nil {
-		if h.hits[h.cursor].topic.Status == core.HQTopicDone {
-			hint = "  ↑↓ select · Enter open · Ctrl+D reopen · PgUp/PgDn details · Esc back"
-		} else {
-			hint = "  ↑↓ select · Enter open · Ctrl+D done · PgUp/PgDn details · Esc back"
-		}
-	}
 	if m.toast != "" {
 		hint = "  " + m.toast
 	}
