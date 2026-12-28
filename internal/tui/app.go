@@ -258,6 +258,7 @@ type Model struct {
 	hqCleared                       map[string]time.Time
 	hqSearch                        hqSearch
 	hqSelectionKey                  string
+	hqLastDoneTopic                 hqTopicUndo
 	hqShowTabs                      bool
 	hqOtherTopicsExpanded           bool
 	hqSideFocused                   bool // true when keyboard focus is on the floating box
@@ -4460,6 +4461,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if key == "esc" {
 		if m.cancelPendingHostSwitch(true) {
+			return m, nil
+		}
+		if m.hqHoverKey != "" {
+			m.clearHover()
 			return m, nil
 		}
 		// Esc puts away the card you can see first.

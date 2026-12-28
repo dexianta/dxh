@@ -258,7 +258,7 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 	bodyY := y + 1 + len(body)
 	listBudget := budget - len(body)
 	if m.hqSideTab == hqTabTopics {
-		rows, hits := m.renderHQListBody(nodes, side.agentCount(), innerW, listBudget, bodyY, spin)
+		rows, hits := m.renderHQListBody(nodes, innerW, listBudget, bodyY, spin)
 		body = append(body, rows...)
 		m.hqSideRows = append(m.hqSideRows, hits...)
 		if m.hqSideFocused {
@@ -266,9 +266,9 @@ func (m *Model) renderHQFloatingBox(nodes []hqSideNode, cronRows []cronRow, side
 			if m.hqSideCursor < len(nodes) {
 				switch nodes[m.hqSideCursor].kind {
 				case hqNodeTopic:
-					hint = "↵ open · s status · / · ←→"
+					hint = "↵ open · d done · / · ←→"
 					if width >= 38 {
-						hint = "↵ open · s status · / hist · ←→"
+						hint = "↵ open · d done · / hist · ←→"
 					}
 				case hqNodeOtherTopics:
 					hint = "↵ toggle · / history · ←→"
@@ -334,7 +334,7 @@ func hqTabLabels(notes, jobs, width int) [hqTabCount]string {
 	return ladder[len(ladder)-1]
 }
 
-func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top int, spin string) ([]string, []hqHitRow) {
+func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spin string) ([]string, []hqHitRow) {
 	if budget < 1 {
 		return nil, nil
 	}
@@ -367,7 +367,13 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top i
 		spare--
 	}
 
-	agentHeading := fmt.Sprintf("SUB-AGENTS (%d)", count)
+	ungrouped := 0
+	for _, node := range entries {
+		if (node.kind == hqNodeAgent && node.topic == nil) || node.kind == hqNodeNative {
+			ungrouped++
+		}
+	}
+	agentHeading := fmt.Sprintf("SUB-AGENTS (%d)", ungrouped)
 	sections := make(map[int]string)
 	var hasTopics, hasAgents bool
 	for i, node := range window {
@@ -379,10 +385,6 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top i
 			sections[i], hasAgents = agentHeading, true
 			spare--
 		}
-	}
-	showAgentCount := count > 0 && !hasAgents && spare > 0
-	if showAgentCount {
-		spare--
 	}
 	detailLines := make(map[string]int)
 	for _, capLines := range []int{1, 2} {
@@ -408,9 +410,6 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, count, width, budget, top i
 			lines = append(lines, " "+styleSectionHead.Render(head))
 		}
 		addRow(node)
-	}
-	if showAgentCount {
-		lines = append(lines, " "+styleSectionHead.Render(agentHeading))
 	}
 	if showHistory {
 		addRow(history)

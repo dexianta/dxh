@@ -97,7 +97,7 @@ func catalogFolderBinds() []keyBinding {
 func chatKeymap() []keySection {
 	return []keySection{
 		{"NAVIGATE", []keyBinding{
-			{Keys: "Esc ←", Desc: "Back from a sub-agent to Main, then to Catalog (← on empty input)"},
+			{Keys: "Esc ←", Desc: "Close open panel/card; then back from sub-agent to Main, or to Catalog"},
 			{Keys: "Ctrl+P", Desc: "Catalog"},
 			{Keys: "→", Desc: "Focus the floating box: Topics & Agents, Notes, Cron (empty input)"},
 			{Keys: "Ctrl+\\", Desc: "Show or hide the floating box"},
@@ -145,7 +145,7 @@ func chatKeymap() []keySection {
 			{Keys: "?", Desc: "This help (empty input) · /log for messages"},
 		}},
 		{"RIGHT PANEL", []keyBinding{
-			{Keys: "→ / ←", Desc: "Enter floating box, step between tabs, and ← back to the composer"},
+			{Keys: "→ / ← Esc", Desc: "Enter floating box, step tabs; ← or Esc back to composer"},
 			{Keys: "Ctrl+P", Desc: "Open Catalog from chat or the panel"},
 			{Keys: "Ctrl+\\ q", Desc: "Toggle the panel · q hides it when focused"},
 			{Keys: "Tab ⇧Tab", Desc: "Cycle between Topics & Agents, Notes and Cron"},
@@ -170,7 +170,7 @@ func chatKeymap() []keySection {
 			{Keys: "Enter o Space", Desc: "Open the selected row"},
 			{Keys: "0 c 1–9", Desc: "Return to Main or open a numbered sub-agent"},
 			{Keys: "b", Desc: "Select the next blocked topic or sub-agent"},
-			{Keys: "s", Desc: "Cycle the selected topic status"},
+			{Keys: "d u", Desc: "Mark the selected topic done · u undoes"},
 			{Keys: "/ H", Desc: "Search topics and history (prefilled for the selected topic)"},
 			{Keys: "Alt+↑/↓ Alt+1..9", Desc: "Cycle sessions or open a numbered sub-agent"},
 			{Keys: "/topics", Desc: "Open Topics & Agents · add <slug> [title] links a topic"},

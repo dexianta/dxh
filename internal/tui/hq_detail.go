@@ -98,9 +98,13 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		if it.state == hqTopicWorking {
 			d.title, d.badge = "◈ working", renderSpinner(spin, it.Slug)
 		} else {
-			d.title, d.badge = "◈ "+string(it.state), stateIcon(hqTopicSpinState(it.state), nil)
+			label := string(it.state)
+			if it.state == hqTopicState(core.HQTopicParked) {
+				label = "paused"
+			}
+			d.title, d.badge = "◈ "+label, stateIcon(hqTopicSpinState(it.state), nil)
 		}
-		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · s status · / history"
+		d.hint = pluralize(it.EntryCount, "entry", "entries") + " · d done · / history"
 		d.add(it.Title, styleBold)
 		d.add(it.Summary, styleText)
 		if it.NextStep != "" {

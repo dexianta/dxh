@@ -78,7 +78,7 @@ func (m *Manager) StartTopicMonitor() {
 		m.topicMonFailures = make(map[string]int)
 	}
 	if m.topicMonInFlight == nil {
-		m.topicMonInFlight = make(map[string]bool)
+		m.topicMonInFlight = make(map[string]chan struct{})
 	}
 	m.topicMonDone = make(chan struct{})
 	m.topicMonStartupAt = time.Now().Add(m.topicMonitorStartupWaitLocked())
@@ -130,6 +130,34 @@ func topicMonitorBackoff(failures int) time.Duration {
 		return 5 * time.Minute
 	default:
 		return 15 * time.Minute
+	}
+}
+
+// noteTaskTopicActivity marks taskID's project — and, for child sub-agents working in a
+// separate worktree or sibling checkout, its thread root's project — as dirty.
+func (m *Manager) noteTaskTopicActivity(taskID, cwd string) {
+	m.noteTopicActivity(cwd)
+	if taskID == "" {
+		return
+	}
+	var rootCwd string
+	m.mu.RLock()
+	if mt, ok := m.tasks[taskID]; ok && mt.task.ParentTaskID != "" {
+		cur := mt
+		seen := map[string]bool{taskID: true}
+		for cur.task.ParentTaskID != "" && !seen[cur.task.ParentTaskID] {
+			next := m.tasks[cur.task.ParentTaskID]
+			if next == nil {
+				break
+			}
+			seen[cur.task.ParentTaskID] = true
+			cur = next
+		}
+		rootCwd = cur.task.Cwd
+	}
+	m.mu.RUnlock()
+	if rootCwd != "" && rootCwd != cwd {
+		m.noteTopicActivity(rootCwd)
 	}
 }
 
@@ -263,7 +291,7 @@ func (m *Manager) nextTopicMonitorWork(now time.Time) (dueProject string, nextWa
 	var earliestProject string
 	var earliestAt time.Time
 	for root, at := range m.topicMonDirty {
-		if m.topicMonInFlight[root] {
+		if m.topicMonInFlight[root] != nil {
 			continue
 		}
 		if !now.Before(at) {
@@ -374,6 +402,7 @@ type topicChildDigest struct {
 	State         core.TaskState
 	LastUser      string
 	LastAssistant string
+	LinkedTopic   string
 	UpdatedAt     time.Time
 }
 
@@ -420,7 +449,7 @@ func (m *Manager) buildProjectTopicDigest(projectRoot string) (projectTopicDiges
 			continue
 		}
 
-		children := childrenByParent[mt.task.ID]
+		children := collectTopicDescendantsLocked(mt.task.ID, childrenByParent)
 		turns := countTopicUserTurns(mt.timeline)
 		tools := 0
 		for _, it := range mt.timeline {
@@ -456,6 +485,10 @@ func (m *Manager) buildProjectTopicDigest(projectRoot string) (projectTopicDiges
 			if chAt.After(actAt) {
 				actAt = chAt
 			}
+			// Child workers may run in a worktree or sibling checkout; still valid links for this thread's project.
+			if prev, ok := validTasks[ch.task.ID]; !ok || chAt.After(prev) {
+				validTasks[ch.task.ID] = chAt
+			}
 			subs = append(subs, topicChildDigest{
 				TaskID:        ch.task.ID,
 				Name:          ch.task.Name,
@@ -463,6 +496,7 @@ func (m *Manager) buildProjectTopicDigest(projectRoot string) (projectTopicDiges
 				State:         ch.task.State,
 				LastUser:      cu,
 				LastAssistant: ca,
+				LinkedTopic:   linkedTopic[ch.task.ID],
 				UpdatedAt:     chAt,
 			})
 		}
@@ -519,6 +553,30 @@ func (m *Manager) buildProjectTopicDigest(projectRoot string) (projectTopicDiges
 		preferred:   preferred,
 		fingerprint: fp,
 	}, true
+}
+
+func collectTopicDescendantsLocked(rootID string, byParent map[string][]*managedTask) []*managedTask {
+	var out []*managedTask
+	seen := map[string]bool{rootID: true}
+	queue := []*managedTask{}
+	for _, ch := range byParent[rootID] {
+		if !seen[ch.task.ID] {
+			seen[ch.task.ID] = true
+			queue = append(queue, ch)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		out = append(out, cur)
+		for _, ch := range byParent[cur.task.ID] {
+			if !seen[ch.task.ID] {
+				seen[ch.task.ID] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	return out
 }
 
 func countTopicUserTurns(timeline []TimelineItem) int {
@@ -582,13 +640,14 @@ func computeProjectTopicFingerprint(sessions []topicSessionDigest) string {
 	ordered := append([]topicSessionDigest(nil), sessions...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].TaskID < ordered[j].TaskID })
 	h := sha256.New()
+	_, _ = h.Write([]byte("v2\n"))
 	for _, s := range ordered {
 		fmt.Fprintf(h, "T:%s|%s|%s|%d|%s|%s\n", s.TaskID, s.Name, s.State, s.TurnCount, s.LastUser, s.LastAssistant)
 		for _, st := range s.Steps {
 			fmt.Fprintf(h, "S:%s:%s\n", st.Title, st.Status)
 		}
 		for _, sub := range s.Subagents {
-			fmt.Fprintf(h, "C:%s|%s|%s|%s|%s\n", sub.TaskID, sub.Name, sub.State, sub.LastUser, sub.LastAssistant)
+			fmt.Fprintf(h, "C:%s|%s|%s|%s|%s|%s\n", sub.TaskID, sub.Name, sub.State, sub.LinkedTopic, sub.LastUser, sub.LastAssistant)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:24]
@@ -637,21 +696,36 @@ func (m *Manager) saveTopicMonitorFingerprint(projectRoot, fp string) {
 }
 
 func (m *Manager) summarizeProjectTopics(ctx context.Context, projectRoot string, force bool) (int, error) {
-	m.topicMonMu.Lock()
-	if m.topicMonInFlight == nil {
-		m.topicMonInFlight = make(map[string]bool)
-	}
-	if m.topicMonInFlight[projectRoot] {
+	var runner TopicMonitorRunner
+	var done chan struct{}
+	for {
+		m.topicMonMu.Lock()
+		if m.topicMonInFlight == nil {
+			m.topicMonInFlight = make(map[string]chan struct{})
+		}
+		if wait := m.topicMonInFlight[projectRoot]; wait != nil {
+			m.topicMonMu.Unlock()
+			if !force {
+				return 0, nil
+			}
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		done = make(chan struct{})
+		m.topicMonInFlight[projectRoot] = done
+		runner = m.topicMonRunner
 		m.topicMonMu.Unlock()
-		return 0, nil
+		break
 	}
-	m.topicMonInFlight[projectRoot] = true
-	runner := m.topicMonRunner
-	m.topicMonMu.Unlock()
 	defer func() {
 		m.topicMonMu.Lock()
 		delete(m.topicMonInFlight, projectRoot)
 		m.topicMonMu.Unlock()
+		close(done)
 	}()
 
 	digest, ok := m.buildProjectTopicDigest(projectRoot)
@@ -695,10 +769,12 @@ func buildTopicMonitorPrompt(d projectTopicDigest) string {
 	b.WriteString("- Reuse existing topic slugs whenever work clearly belongs to an existing topic.\n")
 	b.WriteString("- Skip trivial Q&A or unrelated small chatter; return {\"topics\": []} if nothing is substantial.\n")
 	b.WriteString("- Use only real task_ids listed below; keep summary <= 140 chars and next_step <= 110 chars.\n")
-	b.WriteString("- Status must be one of: active, blocked, parked, done.\n")
+	b.WriteString("- Organize sub-agents under topics: whenever a sub-agent belongs to a topic, include BOTH the sub-agent's task_id and its parent session's task_id in task_ids so sub-agents nest under their topic.\n")
+	b.WriteString("- When visible sub-agents form their own workstream, create or reuse a topic for them and link their task_ids (plus the parent task_id) instead of leaving them ungrouped.\n")
+	b.WriteString("- Status must be one of: active, blocked, done.\n")
 	b.WriteString("- Include \"log\" ONLY when a concrete new milestone or decision happened that is not already reflected.\n\n")
 	b.WriteString("JSON schema:\n")
-	b.WriteString(`{"topics":[{"slug":"kebab-slug","title":"Short Title (3-6 words)","status":"active|blocked|parked|done","summary":"1-line current state","next_step":"1-line next action or empty","task_ids":["t_..."],"decisions":["optional"],"open_questions":["optional"],"log":{"kind":"milestone|decision|note","summary":"optional 1-line entry"}}]}` + "\n")
+	b.WriteString(`{"topics":[{"slug":"kebab-slug","title":"Short Title (3-6 words)","status":"active|blocked|done","summary":"1-line current state","next_step":"1-line next action or empty","task_ids":["t_..."],"decisions":["optional"],"open_questions":["optional"],"log":{"kind":"milestone|decision|note","summary":"optional 1-line entry"}}]}` + "\n")
 
 	if len(d.existing) > 0 {
 		b.WriteString("\nExisting Topics:\n")
@@ -753,10 +829,17 @@ func buildTopicMonitorPrompt(d projectTopicDigest) string {
 			}
 		}
 		for _, sub := range s.Subagents {
-			fmt.Fprintf(&b, "  Sub-agent %s (%s, %s, state=%s)", sub.TaskID, core.OneLine(sub.Name, 50), sub.Harness, sub.State)
-			if sub.LastAssistant != "" {
+			fmt.Fprintf(&b, "  Sub-agent %s (%s, %s, state=%s", sub.TaskID, core.OneLine(sub.Name, 50), sub.Harness, sub.State)
+			if sub.LinkedTopic != "" {
+				fmt.Fprintf(&b, ", linked_topic=%s", sub.LinkedTopic)
+			}
+			b.WriteByte(')')
+			switch {
+			case sub.LastUser != "" && sub.LastAssistant != "":
+				fmt.Fprintf(&b, ": Ask=%q | Result=%q", core.OneLine(sub.LastUser, 110), core.OneLine(sub.LastAssistant, 160))
+			case sub.LastAssistant != "":
 				fmt.Fprintf(&b, ": %s", core.OneLine(sub.LastAssistant, 180))
-			} else if sub.LastUser != "" {
+			case sub.LastUser != "":
 				fmt.Fprintf(&b, ": %s", core.OneLine(sub.LastUser, 140))
 			}
 			b.WriteByte('\n')

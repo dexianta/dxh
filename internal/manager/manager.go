@@ -497,7 +497,7 @@ type Manager struct {
 	topicMonDirty       map[string]time.Time
 	topicMonLastRun     map[string]time.Time
 	topicMonFailures    map[string]int
-	topicMonInFlight    map[string]bool
+	topicMonInFlight    map[string]chan struct{}
 	topicMonStartupAt   time.Time
 	topicMonWakeCh      chan struct{}
 	topicMonDone        chan struct{}
@@ -1551,10 +1551,7 @@ func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness
 	if permissionMode == "" {
 		permissionMode = core.PermAuto
 	}
-	var topic core.HQTopic
-	if topicSlug != "" {
-		topic = newHQTopic(HQProjectRoot(cwd), topicSlug)
-	}
+	var topicRootCwd string
 	m.mu.Lock()
 	// Hold the session lock until the worker and its parent link are visible together.
 	// A thread rollover can archive a parent only after its last worker has been moved.
@@ -1575,6 +1572,25 @@ func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness
 				SourceCwd:    parent.task.Cwd,
 			}
 		}
+		root := parent
+		seen := map[string]bool{taskID: true, parentTaskID: true}
+		for root.task.ParentTaskID != "" && !seen[root.task.ParentTaskID] {
+			next := m.tasks[root.task.ParentTaskID]
+			if next == nil {
+				break
+			}
+			seen[root.task.ParentTaskID] = true
+			root = next
+		}
+		topicRootCwd = root.task.Cwd
+	}
+	var topic core.HQTopic
+	if topicSlug != "" {
+		topicDir := cwd
+		if topicRootCwd != "" {
+			topicDir = topicRootCwd
+		}
+		topic = newHQTopic(HQProjectRoot(topicDir), topicSlug)
 	}
 	task := core.Task{
 		ID:             taskID,
@@ -1631,6 +1647,9 @@ func (m *Manager) createTaskInternalWithTopic(parentTaskID, name string, harness
 	}
 	if parentTaskID != "" {
 		m.noteTopicActivity(cwd)
+		if topicRootCwd != "" && topicRootCwd != cwd {
+			m.noteTopicActivity(topicRootCwd)
+		}
 	}
 	return task, nil
 }
@@ -4842,7 +4861,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 		}
 		m.notify(taskID, "event")
 		if ev.Type == core.EventTurnDone && taskToSave != nil {
-			m.noteTopicActivity(taskToSave.Cwd)
+			m.noteTaskTopicActivity(taskToSave.ID, taskToSave.Cwd)
 		}
 	}
 

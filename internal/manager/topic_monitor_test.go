@@ -311,3 +311,88 @@ func TestTopicMonitorCancelsInFlightCallOnClose(t *testing.T) {
 		t.Fatal("Manager.Close hung waiting for topic monitor")
 	}
 }
+
+func TestTopicMonitorOrganizesCrossCheckoutSubagentsUnderTopics(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
+		return newFakeAdapter(h, func(f *fakeAdapter, text string) {
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateRunning}
+			f.events <- core.Event{Type: core.EventTextDelta, Text: "Built: " + core.StripTopicsPromptPrefix(text)}
+			f.events <- core.Event{Type: core.EventTurnDone}
+			f.events <- core.Event{Type: core.EventStateChanged, State: core.StateIdle}
+		}, nil), nil
+	})
+
+	parentProj := t.TempDir()
+	siblingCheckout := t.TempDir()
+	parent, err := mgr.CreateTask("work", core.HarnessAgy, parentProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child1, err := mgr.createTaskInternal(parent.ID, "preview-core", core.HarnessCodex, siblingCheckout, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child2, err := mgr.createTaskInternal(parent.ID, "preview-pwa", core.HarnessCodex, siblingCheckout, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPrompt atomic.Value
+	mgr.SetTopicMonitorTimings(25*time.Millisecond, 25*time.Millisecond, time.Hour)
+	mgr.SetTopicMonitorRunner(func(_ context.Context, _ core.Harness, prompt string) (string, string, error) {
+		gotPrompt.Store(prompt)
+		payload := map[string]any{
+			"topics": []map[string]any{
+				{
+					"slug":     "preview-tunnel",
+					"title":    "Localhost Preview Tunnel",
+					"status":   "active",
+					"summary":  "Core proxy and PWA preview sheet implemented.",
+					"task_ids": []string{parent.ID, child1.ID, child2.ID},
+				},
+			},
+		}
+		b, _ := json.Marshal(payload)
+		return string(b), "FakeLLM", nil
+	})
+	mgr.StartTopicMonitor()
+
+	// Completing a turn in the sibling checkout must dirty the parent's project too.
+	if err := mgr.SendPrompt(child1.ID, "implement localhost preview proxy"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		topic, _, ok := mgr.GetHQTopic(HQProjectRoot(parentProj), "preview-tunnel")
+		return ok && len(topic.TaskIDs) == 3
+	})
+
+	topic, _, ok := mgr.GetHQTopic(HQProjectRoot(parentProj), "preview-tunnel")
+	if !ok {
+		t.Fatal("expected preview-tunnel topic in parent project")
+	}
+	have := map[string]bool{}
+	for _, id := range topic.TaskIDs {
+		have[id] = true
+	}
+	for _, want := range []string{parent.ID, child1.ID, child2.ID} {
+		if !have[want] {
+			t.Fatalf("topic missing linked task %s: got %v", want, topic.TaskIDs)
+		}
+	}
+	prompt, _ := gotPrompt.Load().(string)
+	if !strings.Contains(prompt, child1.ID) || !strings.Contains(prompt, child2.ID) || !strings.Contains(prompt, "Organize sub-agents under topics") {
+		t.Fatalf("prompt missing sub-agent IDs or grouping guidance:\n%s", prompt)
+	}
+}

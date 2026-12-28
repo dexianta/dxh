@@ -3,9 +3,9 @@
   const hqDialog = $('hqDialog');
   const hqHidden = new Map();
   const hqStatuses = {
-    blocked: ['▲', 'Blocked', 'wait', 'active'],
-    active: ['●', 'Active', 'live', 'parked'],
-    parked: ['◐', 'Parked', 'idle', 'done'],
+    blocked: ['▲', 'Blocked', 'wait', 'done'],
+    active: ['●', 'Active', 'live', 'done'],
+    parked: ['◐', 'Paused', 'idle', 'done'],
     done: ['✓', 'Done', 'idle', 'active'],
   };
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
@@ -600,7 +600,7 @@
     return `<section class="hq-topic"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
         <button type="button" class="hq-topic-status hq-${style}" data-topic="${esc(topic.slug)}" data-next-status="${next}"
-          aria-keyshortcuts="S" aria-label="${esc(topic.title || topic.slug)} · ${status}. Set ${next}" title="Set ${next} (S)">${glyph} ${status}</button></div>
+          aria-keyshortcuts="D" aria-label="${esc(topic.title || topic.slug)} · ${status}. Set ${next}" title="Set ${next} (D)">${glyph} ${status}</button></div>
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
@@ -796,7 +796,7 @@
     if (row) selectHQ(row.dataset.hq);
   };
   $('hq-work').addEventListener('keydown', ev => {
-    if (ev.key.toLowerCase() !== 's' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.key.toLowerCase() !== 'd' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     const status = ev.target.closest('.hq-topic')?.querySelector('[data-topic]');
     if (status) {
       ev.preventDefault();

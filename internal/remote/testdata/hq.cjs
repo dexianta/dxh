@@ -156,7 +156,7 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v110');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v111');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -186,8 +186,8 @@ const { [engine]: playwright } = require('playwright');
 
     await phone.click('#hqAgents');
     await checkAgents(phone);
-    await release(phone).locator('[data-topic]').press('s');
-    await release(phone).getByRole('button', {name: 'Release readiness · Parked. Set done'}).waitFor();
+    await release(phone).locator('[data-topic]').press('d');
+    await release(phone).getByRole('button', {name: 'Release readiness · Done. Set active'}).waitFor();
     await shot(phone, 'phone');
     await showTab(phone, '#hqDialog[open]', 'Notes');
     assert.deepEqual(await phone.locator('#notesList .note-card-title').allTextContents(), ['Release note']);
@@ -235,7 +235,7 @@ const { [engine]: playwright } = require('playwright');
     await desktop.getByRole('heading', {name: 'Topics & history'}).waitFor();
     const hit = desktop.locator('#hqResults section', {hasText: 'Smoke tests passed across the staging environment'});
     await hit.waitFor();
-    for (const text of ['Release readiness', 'Parked', 'Run staging checks', 'Use the staging environment', 'docs/release.md']) {
+    for (const text of ['Release readiness', 'Done', 'Run staging checks', 'Use the staging environment', 'docs/release.md']) {
       assert((await hit.innerText()).includes(text), text + ' missing from the topic history');
     }
     await shot(desktop, 'desktop-history');

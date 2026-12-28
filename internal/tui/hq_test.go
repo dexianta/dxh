@@ -377,8 +377,12 @@ func TestHQMouseInteraction(t *testing.T) {
 		t.Fatalf("focused Main link should open a detail card:\n%s", view)
 	}
 	pressKey(m, "esc")
+	if m.hqSideFocused || m.activeTaskID != f.runningID {
+		t.Fatalf("first Esc from focused box should blur back to composer in the same session, got focused=%v active=%s", m.hqSideFocused, m.activeTaskID)
+	}
+	pressKey(m, "esc")
 	if m.activeTaskID != f.rootID || m.hqSideFocused {
-		t.Fatal("Esc from the focused box should return to Main")
+		t.Fatal("second Esc with nothing open should return to Main")
 	}
 }
 
@@ -484,7 +488,7 @@ func TestHQSelectionVisibleInShortBox(t *testing.T) {
 		for _, node := range nodes[1:] {
 			m.hqSelectionKey = node.key
 			m.syncHQCursor(nodes)
-			lines, hits := m.renderHQListBody(nodes, 24, 40, budget, 0, "*")
+			lines, hits := m.renderHQListBody(nodes, 40, budget, 0, "*")
 			visible := map[string]bool{}
 			for _, hit := range hits {
 				if hit.yEnd >= len(lines) {
@@ -664,7 +668,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (4)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · s status · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "SUB-AGENTS (2)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · d done · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -690,13 +694,20 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	if m.hqSelectionKey != "topic:release" {
 		t.Fatalf("focus selected %q instead of the first topic", m.hqSelectionKey)
 	}
-	for _, status := range []core.HQTopicStatus{core.HQTopicActive, core.HQTopicParked, core.HQTopicDone} {
-		pressKey(m, "s")
-		_ = m.View()
-		topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release")
-		if !ok || topic.Status != status || !strings.Contains(m.toast, string(status)) {
-			t.Fatalf("status cycle to %s failed: %+v, %q, %q", status, topic, m.hqSelectionKey, m.toast)
-		}
+	pressKey(m, "d")
+	_ = m.View()
+	if topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release"); !ok || topic.Status != core.HQTopicDone || !strings.Contains(m.toast, "done") {
+		t.Fatalf("d did not mark topic done: %+v, %q, %q", topic, m.hqSelectionKey, m.toast)
+	}
+	pressKey(m, "u")
+	_ = m.View()
+	if topic, _, ok := m.mgr.GetHQTopic(f.cwd, "release"); !ok || topic.Status != core.HQTopicBlocked || m.hqSelectionKey != "topic:release" {
+		t.Fatalf("u did not undo marking topic done: %+v, sel=%q, toast=%q", topic, m.hqSelectionKey, m.toast)
+	}
+	// Legacy parked topic renders as "paused" in the detail card rather than colliding with Parked notes.
+	m.hqSelectionKey = "topic:empty"
+	if view := stripANSI(m.View()); !strings.Contains(view, "◈ paused") || strings.Contains(view, "◈ parked") {
+		t.Fatalf("legacy parked topic should render as paused in detail card:\n%s", view)
 	}
 	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicActive, f.blockedID, f.runningID)
 	m.hqSelectionKey = "topic:release"
@@ -1225,5 +1236,55 @@ func TestFloatingBoxArrowTabNavigation(t *testing.T) {
 	pressKey(m, "left")
 	if m.hqSideFocused {
 		t.Fatalf("left from leftmost tab should return focus to the composer")
+	}
+}
+
+func TestChatEscDismissesFloatingBoxAndHoverBeforeLeavingChat(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicActive, f.blockedID, f.runningID, f.idleID, f.errorID)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
+
+	// When every sub-agent belongs to a topic, no empty SUB-AGENTS heading should appear.
+	if plain := stripANSI(m.View()); strings.Contains(plain, "SUB-AGENTS (") {
+		t.Fatalf("all-nested sub-agents should not show an empty SUB-AGENTS heading:\n%s", plain)
+	}
+
+	// Focusing the floating box (on Notes, Cron, or Topics & Agents' HISTORY card) and pressing Esc must blur to the composer without exiting Chat.
+	for _, tab := range []hqSideTab{hqTabNotes, hqTabCron, hqTabTopics} {
+		m.selectHQTab(tab)
+		if tab == hqTabTopics {
+			pressKey(m, "G") // select / history row -> opens ◆ HISTORY detail card
+		}
+		_ = m.View()
+		pressKey(m, "esc")
+		if m.mode != modeChat || m.hqSideFocused {
+			t.Fatalf("tab %v: Esc should blur floating box and stay in Chat, got mode=%v focused=%v", tab, m.mode, m.hqSideFocused)
+		}
+	}
+
+	// Hovering a row in the floating box opens a detail card while composer stays focused; Esc must dismiss it first.
+	_ = m.View()
+	var histHit *hqHitRow
+	for i := range m.hqSideRows {
+		if m.hqSideRows[i].key == "history" {
+			histHit = &m.hqSideRows[i]
+			break
+		}
+	}
+	if histHit == nil {
+		t.Fatalf("expected history hitbox in %+v", m.hqSideRows)
+	}
+	m.Update(tea.MouseMsg{X: m.hqSideX + 2, Y: histHit.yStart, Action: tea.MouseActionMotion})
+	if m.hqHoverKey != "history" || m.hqSideFocused {
+		t.Fatalf("expected hover on history without focus, got hover=%q focused=%v", m.hqHoverKey, m.hqSideFocused)
+	}
+	pressKey(m, "esc")
+	if m.mode != modeChat || m.hqHoverKey != "" {
+		t.Fatalf("first Esc with hover card open should clear hover and stay in Chat, got mode=%v hover=%q", m.mode, m.hqHoverKey)
+	}
+	pressKey(m, "esc")
+	if m.mode != modeCatalog {
+		t.Fatalf("second Esc with nothing open should return to Catalog, got mode=%v", m.mode)
 	}
 }

@@ -222,13 +222,25 @@ func TestTopicsAutoHideAddAndExpandOtherTopics(t *testing.T) {
 		t.Fatalf("Enter should expand Other topics:\n%s", view)
 	}
 	pressKey(m, "down")
-	pressKey(m, "s")
-	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicParked {
-		t.Fatalf("s did not update the expanded topic: %+v", updated)
+	pressKey(m, "d")
+	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicDone {
+		t.Fatalf("d did not mark the expanded topic done: %+v", updated)
+	}
+	pressKey(m, "u")
+	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicActive {
+		t.Fatalf("u did not restore the topic: %+v", updated)
 	}
 	pressKey(m, "/")
 	if m.mode != modeHQHistory || string(m.hqSearch.query) != "unrelated-release" || len(m.hqSearch.hits) == 0 {
 		t.Fatalf("/ did not run topic history search: %+v", m.hqSearch)
+	}
+	pressKey(m, "ctrl+d")
+	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicDone {
+		t.Fatalf("Ctrl+D in history did not mark topic done: %+v", updated)
+	}
+	pressKey(m, "ctrl+d")
+	if updated, _, _ := m.mgr.GetHQTopic(f.cwd, "unrelated-release"); updated.Status != core.HQTopicActive {
+		t.Fatalf("second Ctrl+D in history did not reopen topic: %+v", updated)
 	}
 	pressKey(m, "esc")
 	for _, command := range []string{"/hq", "/agents"} {
