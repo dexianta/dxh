@@ -13,158 +13,124 @@ curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 Optional version pin or custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.1.14 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh -s -- --version v0.6.21 --dir /usr/local/bin
 # or via environment variables:
-DXH_VERSION=v0.1.14 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
+DXH_VERSION=v0.6.21 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh
 ```
 
-## 1. Chat Timeline, Turn Brackets & Footer Status
+## 1. Chat Timeline, Floating Panel & Unified Spinners
 
-- **Full-Turn Left Bracket Rail**: Each user turn is visually grouped by a left-margin rail so you can scan multi-turn exchanges at a glance:
-  - `╭─ You · <relative> (<HH:MM>)` opens the turn and highlights your question on a subtle dim background block (`colorPillBg`, themed per palette) inside the rail.
-  - `│` runs uniformly down the left margin connecting your prompt, thoughts, grouped tool bursts (`● Explored` / `● Edited`), step checklists, system/error notes, and the assistant reply.
-  - **Active vs. Completed**: The rail stays accented blue (`╭─` → `│` → `╰· ✦ <harness> is working…`) while the turn is running or waiting on your input, then settles to a calm gray (`╭─` → `│` → `╰─`) once finished.
-- **Chat Footer**: Displays the session name, shortened working directory, git `(branch@shortHash*)` (7-char commit SHA with `*` when dirty, or `(HEAD@shortHash*)` when detached), active harness, elapsed timer, permission mode, explicit model/effort, and context usage meter.
-- **Background Tasks & Subagents**: Active subagents, background terminals, timers, and crons across `agy`, `claude`, and `codex` appear directly below the composer and in Catalog/Peek, and automatically protect running work from accidental `/update` reloads.
-- **Smooth Scrolling**: Timeline and Markdown rendering use a two-tier render cache so mouse-wheel and `PgUp`/`PgDn` scrolling stay instant even on long sessions; leaked SGR mouse escape fragments are automatically guarded from entering the composer.
+- **Full-Turn Left Bracket Rail**: Each user turn is grouped by a left-margin rail (`╭─ You · <relative> (<HH:MM>)` → `│` thoughts, grouped tool bursts `● Explored`/`● Edited`, steps, reply → `╰─` when done, accented blue while active).
+- **Chat Footer**: Shows session name, shortened working directory, git `(branch@shortHash*)`, active harness, elapsed timer, permission mode, explicit model/effort, and context usage meter.
+- **Auto-Hidden Floating Panel (`Topics & Agents | Notes | Cron`)**:
+  - Automatically appears on the top-right when the current thread has relevant topics, sub-agents (both DXH workers and native sub-agents), folder notes, or project cron jobs — plain chats stay full-width.
+  - **Spatial navigation:** From an empty composer, `←` goes to Catalog and `→` enters the panel and steps rightward across tabs (`Composer → Topics & Agents → Notes → Cron`; `←` steps back left; `Tab` also cycles tabs; `Ctrl+\` or `/sidebar` toggles visibility).
+  - Below 140 columns, collapses to a compact top-divider badge until focused.
+  - Focusing a long note or parked brief opens a clean left-side review card with full untruncated text.
+- **Unified Icon & Spinner Gallery (`/spinner` / `/icon`)**:
+  - 8 built-in packs (`braille`, `pixel`, `pulse`, `equalizer`, `orbit`, `dna`, `spark`, etc.) plus runtime JSON packs in `~/.dxh/spinners/*.json` (`/spinner reload`).
+  - Unifies working spinners *and* status icons (`unread`, `idle`, `needs-you`, `error`, `done`, `paused`) at a fixed 2-column width across Chat, floating panel, Catalog, Cron, and top bar so titles never shift.
+- **Wide-screen gutter & sticky question**: At 150+ columns, a left margin gutter shows per-turn marginalia (`#N · HH:MM`, edited files, test/build/commit/error badges, context %, duration). Scrolling long replies pins the turn's question at the top (`/sticky`).
+- **Help & messages**: `?` opens the scrollable screen-specific keymap sheet. Failure toasts are red with `✗` for 8s; `/log` (or `L` in Catalog) lists recent toasts newest-first. `/tips off|on` toggles the `✦ Tip` card.
 
-- **Floating sessions box**: At 140+ columns the top-right box (sessions, then Parked & Notes) sits beside the conversation and never covers a pending permission/question box. Below 140 columns it collapses to a one-line badge in the top divider (`≡ dxh (3) ▲1 ✦1 ●1 ❖2 · →`); press `→` on an empty composer or click the badge to expand it while focused. `Ctrl+\` (or `/sidebar`) hides it entirely.
-- **Tip card**: The `✦ Tip` card under the box rotates hints. It is hidden while you're needed (permission prompt, question, `/btw` or shell card, background-task dock, inline panel). `/tips off` hides it for good (stored in settings); `/tips on` brings it back.
-- **Wide-screen gutter & sticky question**: At 150+ columns, a left margin gutter shows per-turn marginalia (`#N · HH:MM`, edited filenames, test/build/commit/error badges, context %, duration). While scrolling through long replies, the turn's question pins to the top of the viewport — click it to jump back, click `[✕]` to dismiss, or toggle with `/sticky`.
-- **Mobile / iPad PWA**: Installable Home Screen app with in-app `📷 Scan QR` camera pairing (`/scan`, bundled offline `jsQR` + photo fallback), GFM tables, tap-to-copy file links, sticky question header, `/` command palette + `?` help sheet, Notes & Parked sheet, queued `Send now`, and 1-tap `↻ Reload App` (`/reload`).
-- **Help & messages**: `?` (empty composer in Chat, anywhere in Catalog) opens the keys for the current screen as a scrollable sheet (`↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`; `Esc` closes). The Catalog footer hints come from the same keymap table. Toasts that report failures are red with `✗` and stay 8s; `/log` (or `L` in Catalog, or `Tab` inside the help sheet) lists the recent ones, newest first.
+## 2. Project Topics, Thread Clearing & Sub-Agents
 
-## 2. Ephemeral `/btw` Side Questions
+- **Universal Topics (`dxh topics` / `/topics`)**: Any top-level chat can link to shared project Topics stored in `~/.dxh/dxh.db` (scoped by git/project root, shared across worktrees) with SQLite FTS5 search (`dxh topics search <query>` or `/topics history <query>`).
+- **DXH & Native Sub-Agents**: The **Topics & Agents** tab shows both DXH child sessions (`Enter` opens their chat; `/agents` or **Main** returns to the parent) and native harness sub-agents (`Enter` opens the dock inspector), deduplicated without repeating rows below the composer.
+- **Reversible Clear & Fresh Rollover**:
+  - `/clear` hides completed turns in the current window and saves a reversible snapshot (`/restore` brings them back).
+  - `/clear --fresh` archives completed workers and the old thread into history, starts a clean thread preserving session name/settings, and carries surviving live workers and pending replies forward seamlessly.
 
-`/btw <question>` lets you ask a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting the main conversation or interrupting an in-flight turn:
+## 3. Scheduled Work (`/cron` / `dxh cron`)
 
-- **Non-blocking**: Works even while the main agent is actively running (`StateRunning`) or waiting for input (`StateNeedsInput`). It never queues behind or cancels the live turn.
-- **Session-aware**: Automatically passes a bounded snapshot of the current session (folder, harness, state, and recent messages/tool summaries) into the side prompt.
-- **Zero history pollution**:
-  - `agy`: runs `agy --output-format json --disable-slash-commands --effort low --print <prompt>` and immediately cleans up the temporary conversation via `agy conversations clean -y <id>`.
-  - `claude`: runs `claude -p --no-session-persistence --output-format text --tools "" --effort low`.
-  - `codex`: runs `codex exec --ephemeral --skip-git-repo-check -s read-only -o <tmpfile>`.
-- **Drawer controls**:
-  - `/btw` (no args): toggle visibility of the last side answer for the current session.
-  - `/btw copy`: copy the `/btw` answer to the OS clipboard.
-  - `/btw close` or `Esc`: dismiss the purple `◈ /btw` card without leaving Chat view.
-  - `Ctrl+↑`/`Ctrl+↓` or mouse wheel over the `/btw` card: scroll long answers.
+- **Agent-Assisted `/cron <sentence>`**: Typing `/cron check CI every weekday at 9am Madrid time` (without `add`) asks the active agent to inspect the repo/sessions read-only first and present a proposed job (Name, Schedule + human cadence, Timezone, `reuse` vs. `fresh`, Topic, full Prompt) for confirmation before creating it via `dxh_cron_add` / `dxh cron add`.
+- **Direct Form Fast-Path (`/cron add [sentence]`)**: Parses natural-language schedules and timezones (e.g. `Barcelona time` → `Europe/Madrid`) directly into the TUI or PWA cron editor for instant review & save.
+- **Cron Tab Shortcuts (TUI)**: `Enter`/`o` open last run's session · `r` run now · `Space` pause/enable · `a`/`+` add · `e` edit · `d` then `d`/`y` delete.
+- **Server Persistence**: The `dxh` server stays running while any cron job is enabled (`dxh server stop` / `restart` still returns immediately when no run is in flight). Missed times during sleep/shutdown are recorded as `missed` in history (not retroactively fired); DST clock changes run fixed-hour jobs once.
+- **Default `reuse` Mode**: Reuses one session across runs so context carries forward (switch to `fresh` for stateless runs). Changing harness, cwd, model, effort, or permission automatically starts a fresh session on the next run.
 
-## 3. Folder Tabs, Pinning, and Type-to-Filter
+## 4. Mobile / Tablet PWA (File Reader, Preview Tunnel, Return Stack & Gateway)
+
+The same distributed PWA (hosted on GitHub Pages or served by a `dxh` relay/gateway) supports both **personal relay hosts** and **multi-user Gateway accounts**:
+
+- **Repo File Reader**: Tap the folder pill in the chat header, any file link in chat (`file:///...#L10-L40` or relative links), or type `@file` in the composer (pick a file to insert `@path` OR tap quick-peek to read it without sending a message).
+  - Expandable folder tree (collapsible left rail on tablet/desktop, slide-over drawer on phone) + instant fuzzy file filter.
+  - Zero-dependency syntax highlighting (Python docstrings vs. comments vs. code, Go, JS/TS, JSON, HTML/CSS, Bash) with `#L` line-range highlight, auto-scroll, and soft-wrap toggle.
+  - Full-screen reading mode (`⤢`), clickable relative Markdown links with Back history, and opt-in sandboxed **`Run scripts`** preview (default OFF, isolated opaque-origin `sandbox="allow-scripts"`) for interactive `viz/*.html`.
+- **Authenticated Localhost Web UI Preview Tunnel**:
+  - When an agent prints `http://localhost:<port>` or `127.0.0.1:<port>`, the PWA renders an auto-detected `🌐 Preview :<port>` chip; `/preview` (and the `⋮ → Preview localhost` menu item) also lists listening ports and active tunnels.
+  - Proxies full HTTP, SSE, and WebSocket HMR traffic to loopback only, over direct Tailscale TLS (ephemeral TLS port + per-preview `_dxh_pv_<id>` host-only `HttpOnly` cookie), local LAN, or `dxh relay` / `dxh gateway --preview-domain`. Closing a preview or revoking a Gateway host immediately terminates active WebSockets.
+- **Floating Top-Right Widgets & Return Stack**:
+  - **Topics & Agents** and **Needs you** float cleanly over the top-right corner of the chat timeline without eating a full header row.
+  - Tapping **Needs you** pushes your current session (and host, if switching across paired hosts) onto a LIFO **Return Stack** (up to 20 deep) and shows a frosted **`← <session>`** pill (with depth badge when nested and `✕` to clear) so you can triage multiple blocked agents and pop straight back to where you were.
+- **Offline Camera QR Pairing & Reload**: In-app `📷 Scan QR` (`/scan`), GFM tables, sticky question header, `/` command palette, Notes & Parked, Cron tab, and `⋮ → Reload app` to pull new PWA versions.
+
+## 5. Multi-User Gateway (`dxh gateway` & `dxh relay --config`)
+
+- **Shared Portal + Per-User OS Isolation**: Deploy one `dxh gateway serve` (or run `dxh relay --config gateway.json`) for a team. Users sign in via **Google OAuth (PKCE)**, **email OTP**, or prefetch-safe **magic links** — either from the gateway's own domain or dynamically inside the standard GitHub Pages PWA (multi-account switcher alongside personal hosts, with full document reset on sign-out/host switch).
+- **Decoupled Registration & Host Enrollment**: Users can sign in before a machine is ready (seeing a clean waiting screen that polls automatically); admins enroll an OS user's `dxh` host at any time via `dxh gateway host token <email>` and `dxh gateway join <token>` on the target machine.
+- **Security**: Per-user host isolation, hashed credentials in `gateway.db`, CORS + first-frame WebSocket Bearer auth for cross-origin PWA, personal share links / Peer Hub disabled in gateway mode, and live WebSocket disconnection on user/host revocation.
+
+## 6. Ephemeral `/btw` Side Questions
+
+`/btw <question>` asks a quick side question about your current session across **`agy`**, **`codex`**, and **`claude`** without polluting main chat history or interrupting a running turn:
+
+- **Non-blocking & session-aware**: Passes a bounded snapshot of folder, harness, state, and recent turns; works even while a long build is running.
+- **Zero history pollution**: Runs ephemeral one-shot invocations (`agy --print` + cleanup, `claude -p --no-session-persistence`, `codex exec --ephemeral -s read-only`).
+- **Controls**: bare `/btw` toggles the last card · `/btw copy` copies to clipboard · `/btw close` or `Esc` dismisses · `Ctrl+↑`/`Ctrl+↓` or wheel scrolls.
+
+## 7. Multi-Host Unified TUI (`/peer` & Hosts Screen)
+
+- When paired with remote machines (`dxh peer`), **Hosts** acts as the top-level screen (`Esc` / `M` from Catalog) showing all hosts and their live status.
+- Opening a remote host (or running `/peer view <host>`) attaches directly to that host's `/api/peer/window` stream with full chat parity: streaming, Topics & Agents, Notes, Cron, permissions/questions, queue controls, image upload, and `/fork @peer`. Return anytime with `/local`.
+
+## 8. Folder Tabs, Pinning, and Type-to-Filter
 
 The Catalog inbox (`g` cycles inbox / folder / provider grouping) puts attention first:
+- **`NEEDS YOU`**: sessions blocked on you (`✗` unseen failure > approval > question).
+- **`UNREAD`**: turns finished since you last looked (unseen count expires after 2h).
+- **`WORKING`**, then **`RECENT`**. Pinned sessions (`*`) rank first inside their group without counting as "needs you".
+- **Top Folder Bar**: Pinned folders (`Shift+P`, `*`, or right-click) stay fixed leftmost in pinned order. Archive/restore folders with `H` or `-` into `⊘ Archived` (blocked sessions still surface in **All**). Focus the bar (`←`, `t`, or `↑` at top) and type to live-filter folders.
 
-- **`▲ NEEDS YOU`**: only sessions blocked on you. Glyph priority is `✗` failed turn you haven't seen > `▲` approval / input request > `?` the last reply asks you something. A failed turn leaves NEEDS YOU once seen (`Space` or opening it) and keeps its `✗` in RECENT.
-- **`● UNREAD`**: turns that finished since you last looked (unseen sessions only count for 2h).
-- **`WORKING`**, then **`RECENT`**. Pinned sessions (`★`, toggled with `*`) rank first inside their group but are never "needs you"; a pinned row whose glyph shows something louder keeps a small `★` before its title.
-- Folder tabs show `▲N` (blocked) and `●N` (unread) badges.
-
-In the Session Catalog, project folders appear along the top bar:
-
-- **Stable Pinned Order**: Pinned folders (`★`) always stay leftmost in the exact order you pinned them (stored in SQLite `session_meta` as `folder:<cwd>`), so background activity in other projects never shifts your pinned tabs. Unpinned folders follow sorted deterministically by latest activity → session count → path.
-- **Pin / Unpin**: Press `Shift+P` from anywhere in Catalog, press `*` while focused on the folder bar, or right-click any folder tab.
-- **Archive / Restore a folder**: Press `-` while focused on the folder bar (archives the selected tab), or `H` / `-` in the session list (archives the selected session's folder). The folder's tab leaves the top bar and its sessions leave **All**, moving into a quiet `⊘ Archived` tab placed after Notes (grouped by folder, no badges). Sessions waiting on your input (`▲`) from an archived folder still show in **All**. In the `⊘ Archived` tab, press `H` on a session to restore its folder (pin state is kept). Stored in `session_meta` as `folder:<cwd>` with `archived_at`.
-- **Type-to-Filter**: Focus the folder bar (`←`, `t`, or `↑` at the top of the list) and start typing any characters. Matches rank by **label prefix → label substring → path substring → fuzzy subsequence** (e.g., `as` → `api-server`, `dx` → `dxh`). Use `←`/`→` to cycle within matches, `Enter`/`↓` to jump into sessions, and `Esc` to clear the filter.
-
-## 4. Permissions, Sandbox & Side-Effect Guard
+## 9. Permissions, Sandbox & Side-Effect Guard
 
 Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
+- **Auto mode (`auto`)**: Auto-approves routine read/coding tools while pausing with a **`Side-effect guard`** prompt before risky external actions (sending emails, deleting records, force-pushing, etc.).
+- **Ask mode (`ask`)**: Prompts `[y] Allow once / [a a] Allow always / [n] Deny` before every tool call.
 
-- **Auto mode (`auto`)**: Automatically approves routine read/coding tool calls while still pausing with a **`Side-effect guard`** confirmation prompt before risky external actions (sending emails, deleting records, submitting forms, force-pushing, etc.).
-- **Ask mode (`ask`)**: Prompts `[y] Allow once / [a] Allow always / [n] Deny` before every tool call.
-- Per-provider permission/sandbox defaults can be tuned in `/permission`.
+## 10. Queued Prompts, Mid-Turn Steering & Auto-Recovery
 
-## 5. Saved Notes
+- On sequential-turn harnesses (`agy` and `claude`; `codex` steers natively via `turn/steer`), typing and pressing `Enter` mid-turn queues follow-ups visibly above the composer.
+- Press `Enter` on an **empty composer** (or `Alt+S`) to send the queued prompt now (non-destructive `SteerPrompt` when supported so running sub-agents stay alive; pressing again after 1.5s force-restarts a hung subprocess; watchdog auto-escalates after 8s).
+- `Backspace` on an empty composer pulls the last queued prompt back to edit; `Ctrl+X` cancels queued prompts one by one.
+- **Note on mid-turn steering in `agy`:** Steering injects your message into the active turn without cancelling the current build, so the model may finish its remaining tool steps before writing a visible reply. Use `/btw <question>` for instant answers during long builds.
+- **Transparent dead-pipe reconnect**: If a warm idle subprocess pipe dies between turns, `dxh` resumes the same native session ID and retries automatically.
 
-- Press `Ctrl+S` to save the composer text as a new note, or write `/note <text>`. Notes are linked to the active folder and can be used in other sessions.
-- Open `/note` or focus the floating panel with `→` from an empty composer and use `Tab` to reach Parked & Notes.
-- Press `v` to preview a note, `e` to edit it, or `Enter` to insert it into the composer. The original note stays saved. Use `Alt+Enter` for a new line in the editor and `Enter` to save.
-- Existing saved drafts move into Notes when you open dxh.
+## 11. Native CLI Escape Hatch (`Ctrl+O` / `/native`), `/park`, `/note`, Links & Copy
 
-## 6. Queued Prompts, Mid-Turn Control & Auto-Recovery
+- **`Ctrl+O` / `/native`**: Detaches the live adapter, drops into native `agy`/`codex`/`claude` CLI, and resyncs transcript history on exit.
+- **`/park <topic>` & `/note <text>`**: Summarize threads into Markdown briefs (`dxh parked`, `Alt+P`) or save folder-linked notes (`Ctrl+S` in composer).
+- **Links, Images & Copy**: OSC 8 clickable links (hand pointer on hover via OSC 22); `Ctrl+V` pastes clipboard screenshots; click `⧉` on any reply or use `/copy [code|N]` and `/find <query>`.
 
-When an agent is mid-turn on sequential-turn harnesses (`agy` over ACP v1 and `claude` over stream-json; `codex` steers natively via `turn/steer`):
+## 12. Self-Updating, Server Lifecycle & Skill Installation
 
-- Typing and pressing `Enter` queues your follow-up cleanly (shown as a numbered list above the composer so every queued message is visible) and flushes it automatically as soon as the current turn completes.
-- Press `Enter` on an **empty composer** (or `Alt+S`) to interrupt the current turn and send the queued message immediately. If the subprocess ignores cancel, pressing `Enter` again after 1.5s force-restarts the subprocess and dispatches the queued message on a fresh resumed session (a background watchdog also auto-escalates after 8s and auto-drains any stranded idle queue).
-- Press `Backspace` on an empty composer to pull the last queued message back into the composer for editing.
-- Press `Ctrl+X` to cancel queued messages one at a time (most recent first, after clearing any attached images).
-- **Transparent dead-pipe reconnect**: Across `agy`, `claude`, and `codex`, if a warm idle subprocess pipe dies between turns, `dxh` closes it, resumes the same native session ID, and retries delivery automatically.
-
-## 7. Native CLI Escape Hatch (`Ctrl+O` / `/native`)
-
-Press `Ctrl+O` (or run `/native`) from Chat or Catalog to temporarily detach `dxh`'s adapter and drop straight into the native `agy`, `codex`, or `claude` interactive CLI for the exact same session:
-
-- `dxh` cleanly cancels/detaches the live adapter before handing over the terminal.
-- When you exit the native CLI, `dxh` automatically restores terminal mouse tracking (`EnableMouseAllMotion`) and syncs any new turns from the native transcript store back into `dxh`.
-
-## 8. Parked Briefs (`/park`) & Quick Notes (`/note`)
-
-- **`/park <topic>`**: When idle, asks the agent to summarize the current thread into a self-contained Markdown brief (stored in `~/.dxh/dxh.db` and browsable via `dxh parked` or the `❖ Notes & Parked` tab / `Alt+P`). When busy or empty, creates a quick parked item immediately without interrupting.
-- **`/note <text>`**: Instantly saves a folder-linked note (visible in the top-right floating panel's Parked & Notes section and in Catalog).
-- **Left-Side Review Card**: Focusing a long note or parked brief in the top-right floating panel automatically opens a clean left-side floating review card showing the full untruncated content; short single-line items stay compact.
-- **Picking up**: Selecting a parked item lets you inject its brief into your active chat or delegate it to a new agent session.
-
-## 9. Links, Images, and Copy/Find
-
-- **Clickable links**: Markdown links (`[file.go](file:///...)`, `https://...`, image paths) emit OSC 8 hyperlinks. Hovering highlights the link and switches the terminal pointer to a hand cursor (OSC 22 with tmux DCS passthrough when `$TMUX` is set); single-clicking opens the target.
-- **Images**: Press `Ctrl+V` to paste a screenshot from clipboard (macOS `pngpaste`/`osascript`, Linux `wl-paste`/`xclip`) or drag-and-drop an image file path into the composer.
-- **Copy & Find**: click `⧉` on any reply's header to copy that reply as written (no wrap breaks); `/copy` copies the last assistant reply, `/copy code` copies the last fenced code block, `/copy 2` copies code block `#2`; `/find <query>` highlights and jumps between matches in the conversation.
-
-## 10. Cross-Harness Delegation Patterns
-
-1. **Synchronous second opinion**:
-   ```bash
-   dxh spawn codex "Review uncommitted git diff for bugs, races, and missing tests." --name diff-review --wait
-   ```
-2. **Parallel fan-out, then collect**:
-   ```bash
-   dxh spawn codex "Write unit tests for pkg/a" --name tests-a
-   dxh spawn claude "Write unit tests for pkg/b" --name tests-b
-   dxh sessions
-   dxh read tests-a --limit 10
-   dxh read tests-b --limit 10
-   ```
-3. **Follow up on a peer session**:
-   ```bash
-   dxh send tests-a "Also cover empty input edge cases."
-   ```
-
-**Bridge safety rules.** The bridge identifies the calling session from the per-session `DXH_TASK_TOKEN` env var (sent as a header by `dxh` and `dxh mcp`) and, on macOS/Linux, from the socket peer's process tree. A request that matches no session is treated as **the user** (the socket is `0600`, so only your own OS user can connect). When a session is the caller:
-- A child spawned by an `ask`-mode session starts in `ask` mode (with or without `--parent`); the user can switch it any time. Native permission settings are the provider's, as for any session.
-- The `from` label is the caller's real session name.
-- An unknown or ambiguous `--parent` / session name is an error listing candidate IDs instead of a guess.
-
-## 11. Self-Updating & In-Place Reload (`/update` & `/reload`)
-
-- **Windows and the server**: since 0.3.0 the dxh server owns sessions and harness processes, and windows attach to it. Quitting, reloading or losing a window never touches running turns.
-- **Automatic updates**. While a dxh window is open, it checks GitHub Releases about once an hour. It installs new versions and reopens the current chat once the window has no unsent input, running inline shell or `/btw` question, and the phone link is off. Running turns don't hold it back: they carry on on the server, which moves to the new version once they're done.
-- **Inside a window**: Run `/update` to check GitHub Releases (`dexianta/dxh`), verify SHA-256 checksums, atomically replace the binary, refresh non-symlink skill copies, and reload the window in-place (`syscall.Exec`), reopening your active chat session with a confirmation toast.
-- **Subcommands**: `/update check` checks without installing; `/update v0.2.0` pins a tag; `/update force` forces reinstall & immediate reload; `/reload` (or `/update reload`) restarts the window in-place.
-- **The server follows the binary**: after `/update`, `dxh update` or `dxh update --rollback`, the server restarts into the new binary at its first moment with no work in flight; a window running a newer dxh asks an older server to do the same. Turns are never cut off for it. A binary replaced at the same version (a local build) needs `dxh server restart`. Replacing the binary from another terminal shows the pending reload indicator.
-- **Work interrupted by a crash or a stop**: the server keeps a journal in its database of what each harness it runs is doing (a running turn, background agents/shells). If the server dies without shutting down (a crash, a kill), the next server finds the work still in the journal and picks it back up by itself. `dxh server stop --now` only records it: the session then shows a `⏸ … stopped …` timeline note and appears under NEEDS YOU with `⏸ Work stopped by restart · /reload`; run `/reload` to pick it back up. Sessions only waiting on you (a question or approval, no background work) are never woken. Picking work back up means dxh sends each affected agent a resume prompt (Claude gets each stopped agent's ID so it can continue it via `SendMessage`, plus the background commands to re-run). The record clears itself if the agent restarts the work on its own, and when the session is killed.
-
-## 12. Installing / Updating the `dxh` Skill
-
-The skill is bundled directly inside the `dxh` binary:
-
-```bash
-dxh skill install                  # Install to ~/.agents/skills/dxh, ~/.claude/skills/dxh, ~/.codex/skills/dxh
-dxh skill install --target claude  # Install for a single harness target
-dxh skill path                     # Show installation status across harness skill dirs
-dxh skill show                     # Print bundled SKILL.md
-```
+- **Windows & Server**: The `dxh` server owns sessions, cron jobs, and harness processes; closing/reloading windows never kills running turns.
+- **In-Place `/update` & `/reload`**: Verifies SHA-256 checksums from GitHub Releases, replaces the binary atomically, refreshes non-symlink skill copies, and re-execs the window. The server follows to the new binary once idle; interrupted work from a crash or `--now` restart is journaled and automatically resumed.
+- **Installing/Refreshing the Skill**:
+  ```bash
+  dxh skill install                  # Install to ~/.agents, ~/.claude, ~/.codex (keeps symlinks)
+  dxh skill install --force          # Replace symlinks with fresh bundled copies
+  dxh skill path                     # Inspect install/symlink status across harnesses
+  dxh skill show                     # Print bundled SKILL.md
+  ```
 
 ## 13. Troubleshooting
 
-- **`<harness> isn't installed on this machine`**: dxh couldn't find that CLI (`agy`, `codex` or `claude`), so nothing was sent and nothing is retried. Use `/fork <harness> --shared` to continue in a new session on one that is installed (New Session marks missing ones "not installed"), or install it and send again.
-- **`<harness> can't use the model X on this account`**: the harness refused the session's model (e.g. a ChatGPT-plan Codex account). dxh dropped the model so the harness picks one this account can use, and sent your message again once. Choose a specific model with `/model`. When a harness hasn't confirmed its model list, the first model choice reads "chosen by <harness> for this account" and nothing is forced.
-- **`cannot reach the dxh bridge`**: No dxh server is running, so `~/.dxh/bridge.sock` isn't listening. Open a `dxh` window to start one (it stays up while a window is open, and for 10 idle minutes after).
-- **Several windows**: every `dxh` (and `dxh .`) window attaches to the same server, so they share live sessions, settings and running turns. A window opened inside a dxh session is just another window.
-- **`an older dxh (pid N) has ~/.dxh/dxh.db open itself`**: a dxh from before 0.3.0 still runs with the database open in its own process. Quit it, or type `/reload` in it to switch it to the new dxh, then run `dxh` again. Older `dxh .` databases (`~/.dxh/scoped/`) are brought over into the main one when the server starts, after a backup in `~/.dxh/backups/`.
-- **Server problems**: `dxh server status` shows the server's pid, version, windows and what keeps it up; its log is `~/.dxh/server.log`.
-- **`unknown DXH_TASK_TOKEN`** / **`caller identity mismatch`**: The token in the environment belongs to a killed session, a previous dxh run, or a different session than the one whose process is calling.
-- **`operation not permitted` on `~/.dxh/bridge.sock`**: The harness shell sandbox blocks Unix sockets outside the workspace. Re-run outside the sandbox or register `dxh mcp` as an MCP server.
-- **Link hover pointer cursor doesn't change inside tmux**: Ensure `set -g allow-passthrough on` is enabled in `~/.tmux.conf` (and your terminal supports OSC 22, e.g. iTerm2, Ghostty, Kitty, WezTerm).
-- **Hung turn or stuck interrupt**: Press `Ctrl+C` (or `Enter` on a queued message) a second time after 1.5s to force-restart the hung subprocess cleanly; the background watchdog also auto-escalates unresponsive cancels/interrupts after 8s.
-- **Silent or dropped turn**: If a harness exits mid-turn or finishes with zero output, `dxh` inserts a clear system note in the timeline (`Agent finished with no response (…)` or `Agent process exited before finishing the turn.`) — send your prompt again or run `/history` to resync.
+- **`<harness> isn't installed on this machine`**: Use `/fork <harness> --shared` to continue on an installed harness, or install the CLI.
+- **`<harness> can't use the model X on this account`**: `dxh` automatically clears the rejected model and retries once; pick a supported model with `/model`.
+- **`cannot reach the dxh bridge`**: No `dxh` server is running (`~/.dxh/bridge.sock`). Open a `dxh` window or run `dxh server status`; check `~/.dxh/server.log`.
+- **`unknown DXH_TASK_TOKEN` / `caller identity mismatch`**: Token belongs to a killed session, a previous server run, or a different process.
+- **`operation not permitted` on `~/.dxh/bridge.sock`**: Sandbox blocks Unix sockets outside the workspace — run outside the sandbox or use `dxh mcp`.
+- **Stale skill in one harness**: Run `dxh skill path` — if a harness directory is symlinked to an older repo checkout, `git pull` that checkout or run `dxh skill install --target <harness> --force`.
+- **Link hover cursor inside tmux**: Enable `set -g allow-passthrough on` in `~/.tmux.conf`.
+- **Hung turn or silent exit**: Press `Ctrl+C` (or `Enter` on queued prompt) a second time after 1.5s to force-restart; `/history` (`Ctrl+R`) resyncs from native transcripts.
