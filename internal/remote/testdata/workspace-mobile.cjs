@@ -262,6 +262,28 @@ async function check(browser) {
     const ids = await el('.sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
     assert.deepEqual(ids.slice(2, 5), ['b', 'c', 'z']);
   }
+  // Exercise 2-deep "Needs you" return stack (start -> Deploy -> backup -> Deploy -> start).
+  const startTitle = await el('#sessTitle').textContent();
+  await tap('#btnCloseDrawer');
+  await el('#attnPill').waitFor();
+  await tap('#attnPill');
+  await el('#sessTitle').getByText('Deploy').waitFor();
+  await el('#attnBackGo .attn-back-label').getByText(startTitle).waitFor();
+  assert.equal(await el('#attnBackGo .attn-back-depth').count(), 0);
+  await el('#attnPill').waitFor();
+  await tap('#attnPill');
+  await el('#sessTitle').getByText('backup').waitFor();
+  await el('#attnBackGo .attn-back-label').getByText('Deploy').waitFor();
+  await el('#attnBackGo .attn-back-depth').getByText('2').waitFor();
+  const backBox = await el('#attnBackPill').boundingBox();
+  assert.ok(backBox && backBox.x >= 0 && backBox.x + backBox.width <= 391, 'return pill fits viewport');
+  await tap('#attnBackGo');
+  await el('#sessTitle').getByText('Deploy').waitFor();
+  await el('#attnBackGo .attn-back-label').getByText(startTitle).waitFor();
+  await tap('#attnBackGo');
+  await el('#sessTitle').getByText(startTitle).waitFor();
+  await el('#attnBackPill').waitFor({state: 'hidden'});
+  await tap('#btnDrawer');
   updateSessions(hosts[0].sessions);
   await el('.sess-name').getByText('Zulu').waitFor({state: 'detached'});
   await tap('#btnBrowseCatalogHosts');

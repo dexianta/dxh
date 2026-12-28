@@ -110,12 +110,87 @@
     if (stillOpen()) showToast(machineName(h) + ' is unavailable');
   }
 
+  function activeMachineName() {
+    const h = availableHosts().find(host => host.tunnelId === tunnelId);
+    return h ? machineName(h) : (state.hostName || '');
+  }
+
+  function sameStackTarget(a, b) {
+    return !!a && !!b && a.taskId === b.taskId && (a.machine || '') === (b.machine || '');
+  }
+
+  function pushAttnReturn(fromTask) {
+    if (!fromTask?.id) return;
+    const entry = {
+      taskId: fromTask.id,
+      name: fromTask.name || fromTask.id,
+      machine: tunnelId || '',
+      machineName: activeMachineName(),
+    };
+    const top = attnBackStack[attnBackStack.length - 1];
+    if (sameStackTarget(top, entry)) return;
+    attnBackStack.push(entry);
+    if (attnBackStack.length > 20) attnBackStack.shift();
+  }
+
+  function jumpToNeedsYou(target) {
+    if (!target) return;
+    const targetMachine = target.machine || tunnelId || '';
+    const sameAsCurrent = state.task?.id && target.task_id === state.task.id && targetMachine === (tunnelId || '');
+    if (state.task?.id && !sameAsCurrent) pushAttnReturn(state.task);
+    openSessionEntry(target);
+  }
+
+  function popAttnBack() {
+    const current = state.task?.id ? { taskId: state.task.id, machine: tunnelId || '' } : null;
+    while (attnBackStack.length > 0) {
+      const entry = attnBackStack.pop();
+      if (sameStackTarget(entry, current)) continue;
+      if (entry.machine && entry.machine !== tunnelId) {
+        const host = availableHosts().find(h => h.tunnelId === entry.machine);
+        if (!host) continue;
+        const offline = getHostEffectiveStatus(host).status !== 'online';
+        openSessionEntry({
+          task_id: entry.taskId,
+          name: entry.name,
+          machine: entry.machine,
+          machineName: machineName(host) || entry.machineName,
+          hostOffline: offline,
+        });
+        renderHeader();
+        return;
+      }
+      const live = state.sessions.find(s => s.task_id === entry.taskId);
+      if (live) {
+        openSessionEntry(live);
+        renderHeader();
+        return;
+      }
+      // During reconnect state.sessions can be empty; still try selecting the task directly.
+      if (!state.connected || !state.hostOnline || state.sessions.length === 0) {
+        openSessionEntry({ task_id: entry.taskId, name: entry.name });
+        renderHeader();
+        return;
+      }
+    }
+    renderHeader();
+    showToast('Previous session is no longer available');
+  }
+
+  if (elAttnBackGo) elAttnBackGo.onclick = () => popAttnBack();
+  if (elAttnBackClear) {
+    elAttnBackClear.onclick = () => {
+      attnBackStack.length = 0;
+      renderHeader();
+    };
+  }
+
   // The pill hangs below the search bar and the pinned question, whichever are there. Called where
   // those change: watching their size instead makes Safari report a layout loop.
   let pillFrame = 0;
   function placeAttnPill() {
     const corner = $('chatFloatCorner');
-    if (pillFrame || !corner || (elAttnPill.hidden && $('hqStrip').hidden)) return;
+    if (pillFrame || !corner || (elAttnPill.hidden && (!elAttnBackPill || elAttnBackPill.hidden) && $('hqStrip').hidden)) return;
     pillFrame = requestAnimationFrame(() => {
       pillFrame = 0;
       const bottom = Math.max(...[$('chatFindBar'), elStickyQ].map(el => el?.offsetHeight ? el.offsetTop + el.offsetHeight : 0));
@@ -126,7 +201,8 @@
   function renderHeader() {
     const t = state.task;
     const topbar = document.querySelector('.topbar');
-    const waitingSessions = workspaceSessions().filter(isYourTurnSession).sort(compareSessionRecency);
+    const allSessions = workspaceSessions();
+    const waitingSessions = allSessions.filter(isYourTurnSession).sort(compareSessionRecency);
     const attnCount = waitingSessions.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
@@ -135,6 +211,28 @@
     } else {
       badge.style.display = 'none';
     }
+    // Auto-pop stack top if the user manually navigated back to that session.
+    const currentRef = t?.id ? { taskId: t.id, machine: tunnelId || '' } : null;
+    while (attnBackStack.length > 0 && sameStackTarget(attnBackStack[attnBackStack.length - 1], currentRef)) {
+      attnBackStack.pop();
+    }
+    const backTop = state.connected && state.hostOnline && attnBackStack.length > 0
+      ? attnBackStack[attnBackStack.length - 1]
+      : null;
+    if (backTop && elAttnBackGo) {
+      const live = allSessions.find(s => s.task_id === backTop.taskId && (!backTop.machine || !s.machine || s.machine === backTop.machine));
+      if (live?.name) backTop.name = live.name;
+      const crossHost = backTop.machine && backTop.machine !== tunnelId;
+      const prefix = crossHost && backTop.machineName ? backTop.machineName + ' · ' : '';
+      const depth = attnBackStack.length;
+      const titleText = prefix + (backTop.name || 'Back');
+      const depthBadge = depth > 1 ? `<span class="attn-back-depth">${depth}</span>` : '';
+      const html = `<span aria-hidden="true">←</span><span class="attn-back-label">${esc(titleText)}</span>${depthBadge}`;
+      if (elAttnBackGo.innerHTML !== html) elAttnBackGo.innerHTML = html;
+      const aria = `Return to ${titleText}` + (depth > 1 ? ` (${depth} in return stack)` : '');
+      if (elAttnBackGo.getAttribute('aria-label') !== aria) elAttnBackGo.setAttribute('aria-label', aria);
+    }
+
     const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
     const first = state.connected && state.hostOnline ? otherWaiting[0] : null;
     if (first) {
@@ -143,14 +241,17 @@
       if (!elAttnPill.firstChild) elAttnPill.innerHTML = statusIcon('needs_input') + '<span>Needs you</span>';
       const label = `Needs you: open ${machine}${first.name}` + (more ? `, ${more} more waiting` : '');
       if (elAttnPill.getAttribute('aria-label') !== label) elAttnPill.setAttribute('aria-label', label);
-      elAttnPill.onclick = () => openSessionEntry(first);
+      elAttnPill.onclick = () => jumpToNeedsYou(first);
     }
-    if (elAttnPill.hidden === !!first) {
+    const attnChanged = elAttnPill.hidden === !!first;
+    const backChanged = !!elAttnBackPill && elAttnBackPill.hidden === !!backTop;
+    if (attnChanged || backChanged) {
       // The room above the first message comes and goes with it: keep what is being read in place.
       const atBottom = isTimelineAtBottom();
       const top = elTimeline.scrollTop;
       const height = elTimeline.scrollHeight;
       elAttnPill.hidden = !first;
+      if (elAttnBackPill) elAttnBackPill.hidden = !backTop;
       placeAttnPill();
       if (atBottom) elTimeline.scrollTop = elTimeline.scrollHeight;
       else if (top > 0) elTimeline.scrollTop = top + elTimeline.scrollHeight - height;

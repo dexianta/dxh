@@ -156,7 +156,7 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v108');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v109');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -167,6 +167,23 @@ const { [engine]: playwright } = require('playwright');
     await closeDrawer(phone);
 
     await phone.fill('#promptInput', 'draft in Main');
+    // Tap "Needs you" to jump from Project chat -> Build, then return via the stack pill.
+    await phone.locator('#attnPill', {hasText: 'Needs you'}).click();
+    await title(phone, 'Build');
+    await phone.locator('#attnBackGo', {hasText: 'Project chat'}).waitFor();
+    await phone.click('#attnBackGo');
+    await title(phone, 'Project chat');
+    await hidden(phone.locator('#attnBackPill'));
+    assert.equal(await phone.inputValue('#promptInput'), 'draft in Main');
+    // Jump again and test clearing the return stack with ✕.
+    await phone.locator('#attnPill', {hasText: 'Needs you'}).click();
+    await title(phone, 'Build');
+    await phone.locator('#attnBackGo', {hasText: 'Project chat'}).waitFor();
+    await phone.click('#attnBackClear');
+    await hidden(phone.locator('#attnBackPill'));
+    await phone.click('#hqBack');
+    await title(phone, 'Project chat');
+
     await phone.click('#hqAgents');
     await checkAgents(phone);
     await release(phone).locator('[data-topic]').press('s');
