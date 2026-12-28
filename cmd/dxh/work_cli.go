@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -459,9 +460,10 @@ type workUserPool struct {
 	reg     *work.Registry
 	logOut  io.Writer
 
-	mu     sync.Mutex
-	closed bool
-	users  map[string]*workRuntime
+	mu            sync.Mutex
+	closed        bool
+	users         map[string]*workRuntime
+	lastActiveSig string
 }
 
 func newWorkUserPool(cfg work.Config, reg *work.Registry, out io.Writer) *workUserPool {
@@ -537,19 +539,29 @@ func (p *workUserPool) WarmCronUsers(authDBPath string) int {
 
 // SyncActiveUsers reconciles running per-user runtimes against the server's authoritative active
 // user list: immediately stops any disabled/removed user's runtime (including cron jobs) and
-// warms only active users who have enabled scheduled jobs.
+// warms only active users who have enabled scheduled jobs. No-ops in O(1) when membership is unchanged.
 func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 	allowed := make(map[string]bool, len(activeUIDs))
+	sorted := make([]string, 0, len(activeUIDs))
 	for _, id := range activeUIDs {
 		id = strings.TrimSpace(id)
-		if id != "" {
+		if id != "" && !allowed[id] {
 			allowed[id] = true
+			sorted = append(sorted, id)
 		}
 	}
+	slices.Sort(sorted)
+	sig := strings.Join(sorted, ",")
 
 	// 1. Immediately shut down any running user runtime that is no longer active.
 	var toClose []*workRuntime
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0
+	}
+	unchanged := sig != "" && sig == p.lastActiveSig
+	p.lastActiveSig = sig
 	for uid, rt := range p.users {
 		if !allowed[uid] {
 			toClose = append(toClose, rt)
@@ -561,7 +573,7 @@ func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 		rt.Close()
 	}
 
-	if len(allowed) == 0 {
+	if unchanged || len(allowed) == 0 {
 		return 0
 	}
 
@@ -642,9 +654,11 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 			return rt.agent, nil
 		},
 		OnActiveUsers: func(activeUIDs []string) {
-			if n := pool.SyncActiveUsers(activeUIDs); n > 0 {
-				warmed.Add(int32(n))
-			}
+			go func(ids []string) {
+				if n := pool.SyncActiveUsers(ids); n > 0 {
+					warmed.Add(int32(n))
+				}
+			}(append([]string(nil), activeUIDs...))
 		},
 		LogWriter: out,
 	})

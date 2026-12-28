@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,12 +19,13 @@ import (
 // All membership changes and routing decisions are serialized. No network I/O
 // occurs under mu. A superseded host cannot address its replacement's clients.
 type hub struct {
-	mu          sync.Mutex
-	online      map[string]*liveHost
-	direct      map[string]*liveDirectClient
-	closing     bool
-	pendingAuth chan struct{}
-	dataVersion int
+	mu            sync.Mutex
+	online        map[string]*liveHost
+	direct        map[string]*liveDirectClient
+	closing       bool
+	pendingAuth   chan struct{}
+	dataVersion   int
+	lastActiveSig string
 }
 type liveDirectClient struct {
 	uid      string
@@ -51,16 +53,21 @@ type liveHost struct {
 }
 type liveClient struct {
 	*socket
-	revokeCh chan string
-	uid      string
-	sid      string
-	expires  int64
+	revokeCh       chan string
+	uid            string
+	sid            string
+	expires        int64
+	hostInFlight   atomic.Int32
+}
+type outItem struct {
+	data   []byte
+	onSent func()
 }
 type socket struct {
 	conn     *websocket.Conn
 	ctx      context.Context
 	cancel   context.CancelFunc
-	out      chan []byte
+	out      chan outItem
 	maxBytes int64
 	queued   atomic.Int64
 }
@@ -77,13 +84,20 @@ func (s *Server) acceptWithQueue(w http.ResponseWriter, r *http.Request, limit i
 	}
 	conn.SetReadLimit(limit)
 	ctx, cancel := context.WithCancel(s.ctx)
-	return &socket{conn: conn, ctx: ctx, cancel: cancel, out: make(chan []byte, queueFrames), maxBytes: maxBytes}
+	return &socket{conn: conn, ctx: ctx, cancel: cancel, out: make(chan outItem, queueFrames), maxBytes: maxBytes}
 }
 
 func (p *socket) close() { p.cancel(); p.conn.CloseNow() }
 
 func (p *socket) send(data []byte) {
+	p.sendWithHook(data, nil)
+}
+
+func (p *socket) sendWithHook(data []byte, onSent func()) {
 	if p.ctx.Err() != nil {
+		if onSent != nil {
+			onSent()
+		}
 		return
 	}
 	capBytes := p.maxBytes
@@ -92,14 +106,36 @@ func (p *socket) send(data []byte) {
 	}
 	if p.queued.Add(int64(len(data))) <= capBytes {
 		select {
-		case p.out <- data:
+		case p.out <- outItem{data: data, onSent: onSent}:
 			return
 		default:
 		}
 	}
 	p.queued.Add(-int64(len(data)))
+	if onSent != nil {
+		onSent()
+	}
 	// Drop the slow socket, never silently discard an ordered command.
 	p.cancel()
+}
+
+func (p *socket) trySendWithHook(data []byte, onSent func()) bool {
+	if p.ctx.Err() != nil {
+		return false
+	}
+	capBytes := p.maxBytes
+	if capBytes <= 0 {
+		capBytes = 16 << 20
+	}
+	if p.queued.Add(int64(len(data))) <= capBytes {
+		select {
+		case p.out <- outItem{data: data, onSent: onSent}:
+			return true
+		default:
+		}
+	}
+	p.queued.Add(-int64(len(data)))
+	return false
 }
 func (p *socket) envelope(env any) {
 	b, err := json.Marshal(env)
@@ -135,11 +171,14 @@ func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 			return
 		case <-p.ctx.Done():
 			return
-		case b := <-p.out:
-			p.queued.Add(-int64(len(b)))
+		case item := <-p.out:
+			p.queued.Add(-int64(len(item.data)))
 			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
-			err := p.conn.Write(ctx, websocket.MessageText, b)
+			err := p.conn.Write(ctx, websocket.MessageText, item.data)
 			cancel()
+			if item.onSent != nil {
+				item.onSent()
+			}
 			if err != nil {
 				return
 			}
@@ -240,6 +279,7 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	registered := remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id}
 	if h.shared {
 		registered.ActiveUsers = activeUIDs
+		s.lastActiveSig = strings.Join(activeUIDs, ",")
 	}
 	if s.previews != nil && !h.shared {
 		registered.PreviewDomain, registered.ShareURL = s.cfg.PreviewDomain, s.cfg.PublicURL
@@ -569,6 +609,16 @@ func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost
 		if h.clients[cid] == c {
 			if c.expires <= now() {
 				h.detach(cid, "Session expired")
+			} else if h.shared {
+				// Fair per-client budget on shared hosts: drop only this abusive/slow client
+				// instead of overflowing and disconnecting the shared host for everyone else.
+				if c.hostInFlight.Add(1) > 64 {
+					c.hostInFlight.Add(-1)
+					h.detach(cid, "")
+				} else if !h.trySendWithHook(frame, func() { c.hostInFlight.Add(-1) }) {
+					c.hostInFlight.Add(-1)
+					h.detach(cid, "")
+				}
 			} else {
 				h.send(frame)
 			}
@@ -630,7 +680,7 @@ func (s *Server) activeUserIDsLocked() ([]string, error) {
 	return ids, rows.Err()
 }
 
-func (s *Server) broadcastActiveUsersLocked() {
+func (s *Server) broadcastActiveUsersLocked(force bool) {
 	hasShared := false
 	for _, h := range s.online {
 		if h.shared {
@@ -645,6 +695,11 @@ func (s *Server) broadcastActiveUsersLocked() {
 	if err != nil {
 		return
 	}
+	sig := strings.Join(uids, ",")
+	if !force && sig == s.lastActiveSig {
+		return
+	}
+	s.lastActiveSig = sig
 	msg := remote.HostEnvelope{Type: "active_users", ActiveUsers: uids}
 	for _, h := range s.online {
 		if h.shared {
@@ -674,7 +729,7 @@ func (s *Server) RevokeUser(uid string) error {
 			dc.disconnect("User access revoked")
 		}
 	}
-	s.broadcastActiveUsersLocked()
+	s.broadcastActiveUsersLocked(true)
 	return err
 }
 
@@ -768,5 +823,5 @@ func (s *Server) syncChanges(force bool) {
 			dc.disconnect("Session expired or revoked")
 		}
 	}
-	s.broadcastActiveUsersLocked()
+	s.broadcastActiveUsersLocked(false)
 }

@@ -25,10 +25,13 @@ type WorkRelayConfig struct {
 	// AgentForUser resolves (lazily creating if needed) the isolated per-user Agent for userID.
 	AgentForUser func(userID string) (*Agent, error)
 	// OnActiveUsers is invoked whenever `dxh server` sends the authoritative list of active user IDs
-	// (on registration and whenever accounts are enabled/disabled/removed), enabling fail-closed
-	// cron startup and immediate shutdown of revoked/disabled user runtimes.
+	// (on registration and whenever accounts are enabled/disabled/removed), or with nil when this
+	// host is revoked (HTTP 401) or its authorization lease expires during a disconnect.
 	OnActiveUsers func(activeUserIDs []string)
-	LogWriter     io.Writer
+	// AuthLeaseGrace bounds how long background per-user runtimes/crons may stay alive while
+	// disconnected from `dxh server` before suspending (defaults to 60s; host revocation suspends immediately).
+	AuthLeaseGrace time.Duration
+	LogWriter      io.Writer
 }
 
 // WorkRelayStatus summarizes the live connection between `dxh work` and `dxh server`.
@@ -68,6 +71,9 @@ func StartWorkRelay(cfg WorkRelayConfig) (*WorkRelayClient, error) {
 	cfg.HostName = strings.TrimSpace(cfg.HostName)
 	if cfg.HostName == "" {
 		cfg.HostName = "DXH Work"
+	}
+	if cfg.AuthLeaseGrace <= 0 {
+		cfg.AuthLeaseGrace = 60 * time.Second
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -109,16 +115,34 @@ func (c *WorkRelayClient) connectLoop() {
 	defer c.wg.Done()
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
+	var disconnectedSince time.Time
+	leaseSuspended := false
 	for {
 		if c.ctx.Err() != nil {
 			return
 		}
-		connected, err := c.runOnce()
+		connected, revoked, err := c.runOnce()
 		if c.ctx.Err() != nil {
 			return
 		}
 		if connected {
 			backoff = time.Second
+			disconnectedSince = time.Now()
+			leaseSuspended = false
+		} else if disconnectedSince.IsZero() {
+			disconnectedSince = time.Now()
+		}
+		if revoked {
+			// Host credential was explicitly rejected (401/403): suspend all background runtimes immediately.
+			if c.cfg.OnActiveUsers != nil && !leaseSuspended {
+				c.cfg.OnActiveUsers(nil)
+				leaseSuspended = true
+			}
+		} else if !leaseSuspended && time.Since(disconnectedSince) >= c.cfg.AuthLeaseGrace {
+			if c.cfg.OnActiveUsers != nil {
+				c.cfg.OnActiveUsers(nil)
+				leaseSuspended = true
+			}
 		}
 		errMsg := ""
 		if err != nil {
@@ -128,27 +152,41 @@ func (c *WorkRelayClient) connectLoop() {
 			}
 		}
 		c.setStatus(false, "", errMsg)
-		timer := time.NewTimer(backoff)
+		wait := backoff
+		if !leaseSuspended && c.cfg.OnActiveUsers != nil {
+			rem := c.cfg.AuthLeaseGrace - time.Since(disconnectedSince)
+			if rem > 0 && rem < wait {
+				wait = rem
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-c.ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
+		if !leaseSuspended && time.Since(disconnectedSince) >= c.cfg.AuthLeaseGrace && c.cfg.OnActiveUsers != nil {
+			c.cfg.OnActiveUsers(nil)
+			leaseSuspended = true
+		}
 		backoff = min(backoff*2, maxBackoff)
 	}
 }
 
-func (c *WorkRelayClient) runOnce() (bool, error) {
+func (c *WorkRelayClient) runOnce() (connected bool, revoked bool, err error) {
 	wsURL := strings.Replace(c.cfg.ServerURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1) + "/ws/host"
 	dialCtx, dialCancel := context.WithTimeout(c.ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.cfg.HostToken}},
 	})
 	dialCancel()
 	if err != nil {
-		return false, err
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return false, true, fmt.Errorf("host authorization rejected (HTTP %d)", resp.StatusCode)
+		}
+		return false, false, err
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(MaxHostFrameBytes)
@@ -179,7 +217,7 @@ func (c *WorkRelayClient) runOnce() (bool, error) {
 	}
 	regCancel()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if c.cfg.OnActiveUsers != nil {
 		c.cfg.OnActiveUsers(initialActive)
@@ -236,7 +274,7 @@ func (c *WorkRelayClient) runOnce() (bool, error) {
 	for {
 		_, data, err := conn.Read(connCtx)
 		if err != nil {
-			return true, err
+			return true, false, err
 		}
 		var env HostEnvelope
 		if json.Unmarshal(data, &env) != nil {

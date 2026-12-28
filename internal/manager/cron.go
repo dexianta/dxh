@@ -599,7 +599,11 @@ func (m *Manager) applyCronSession(job *core.CronJob, was core.CronJob, in core.
 		mt, ok := m.tasks[job.ReuseTaskID]
 		matchesHarness := ok && mt.task.ActiveHarness == job.Harness
 		matchesCwd := ok && (job.Cwd == "" || filepath.Clean(mt.task.Cwd) == filepath.Clean(job.Cwd))
-		matchesPerm := ok && (job.Permission == "" || mt.task.PermissionMode == job.Permission)
+		var taskPerm core.PermissionMode
+		if ok {
+			taskPerm = mt.task.PermissionMode
+		}
+		matchesPerm := ok && (job.Permission == "" || taskPerm == job.Permission)
 		m.mu.RUnlock()
 		if !ok {
 			return fmt.Errorf("session %q not found", job.ReuseTaskID)
@@ -611,7 +615,7 @@ func (m *Manager) applyCronSession(job *core.CronJob, was core.CronJob, in core.
 			return fmt.Errorf("session %q belongs to a different project", job.ReuseTaskID)
 		}
 		if !matchesPerm {
-			return fmt.Errorf("session %q has permission mode %s, want %s", job.ReuseTaskID, mt.task.PermissionMode, job.Permission)
+			return fmt.Errorf("session %q has permission mode %s, want %s", job.ReuseTaskID, taskPerm, job.Permission)
 		}
 		return nil
 	}

@@ -500,19 +500,20 @@ func TestMultiWordCLISubcommands(t *testing.T) {
 		confirm bool
 		wantErr bool
 	}{
-		{[]string{"ls", "/docs"}, false, false},
-		{[]string{"sheet", "read", "/budget.sheet"}, false, false},
-		{[]string{"sheet", "tabs", "/budget.sheet"}, false, false},
-		{[]string{"sheet", "set", "/budget.sheet", "A1", "10"}, true, false},
+		{[]string{"ls", "docs"}, false, false},
+		{[]string{"sheet", "read", "doc-budget-1"}, false, false},
+		{[]string{"sheet", "tabs", "doc-budget-1"}, false, false},
+		{[]string{"sheet", "set", "doc-budget-1", "A1", "10"}, true, false},
 		// Longest prefix wins: "base row get" (3 tokens) overrides "base row" (2 tokens).
 		{[]string{"base", "row", "get", "b1", "r1"}, false, false},
 		{[]string{"base", "row", "delete", "b1", "r1"}, true, false},
 		{[]string{"base", "row", "add", "b1"}, true, false},
-		// Unmatched or flag-smuggled prefixes must be rejected.
-		{[]string{"sheet", "create", "/x.sheet"}, false, true},
-		{[]string{"--raw", "sheet", "read", "/budget.sheet"}, false, true},
+		// Unmatched, flag-smuggled, or absolute host paths outside workspace must be rejected.
+		{[]string{"sheet", "create", "x.sheet"}, false, true},
+		{[]string{"sheet", "read", "/etc/passwd"}, false, true},
+		{[]string{"--raw", "sheet", "read", "doc-budget-1"}, false, true},
 		{[]string{"sheet", "--flag", "read"}, false, true},
-		{[]string{"delete", "/x.md"}, false, true},
+		{[]string{"delete", "doc-x"}, false, true},
 	}
 	for _, tc := range cases {
 		_, conf, _, err := reg.CLIConfirmationCheck("markfile", tc.args)
@@ -763,6 +764,38 @@ cat "$cfg"
 	}
 	if _, _, matched, err := argReg.CLIConfirmationCheck("markfile", []string{"api", "GET", "/api/v1/folders"}); err != nil || matched != "api GET" {
 		t.Errorf("expected api GET /api/v1/folders allowed, got matched=%q err=%v", matched, err)
+	}
+	// Symlink inside projectDir pointing outside workspace must be rejected by RunCLI.
+	if _, err := argUser.EnsureProjects(); err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(argUser.ProjectsRoot(), "General")
+	outsideFile := filepath.Join(dir, "outside-secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(projDir, "escape.txt")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := argReg.RunCLI(t.Context(), "markfile", []string{"read", "escape.txt"}, projDir); err == nil {
+		t.Fatal("expected symlink escape argument in projectDir to be rejected")
+	}
+
+	// Legacy unbound plaintext server_token must fail ResolveServerToken.
+	plainDir := filepath.Join(dir, "plain-tok")
+	if err := os.MkdirAll(plainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainDir, "server_token"), []byte("dxgs_unbound_secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plainCfg := baseCfg
+	plainCfg.DataDir = plainDir
+	plainCfg.ServerURL = "https://dxh.example.com"
+	plainCfg.ServerToken = ""
+	if err := plainCfg.ResolveServerToken(); err == nil {
+		t.Fatal("expected ResolveServerToken to reject legacy unbound plaintext server_token")
 	}
 
 	// Secret env_passthrough must fail Validate when per_user_config is enabled.

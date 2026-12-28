@@ -771,9 +771,10 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	defer pool.Close()
 
 	relayCli, err := remote.StartWorkRelay(remote.WorkRelayConfig{
-		ServerURL: srvURL,
-		HostToken: wCfg.ServerToken,
-		HostName:  wCfg.Title,
+		ServerURL:      srvURL,
+		HostToken:      wCfg.ServerToken,
+		HostName:       wCfg.Title,
+		AuthLeaseGrace: 200 * time.Millisecond,
 		AgentForUser: func(userID string) (*remote.Agent, error) {
 			rt, err := pool.GetOrStart(userID)
 			if err != nil {
@@ -970,5 +971,26 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	pool.mu.Unlock()
 	if stillRunning {
 		t.Fatal("expected disabled user's background workRuntime to be shut down immediately after gw.Sync()")
+	}
+
+	// Revoking the shared host itself -> WorkRelayClient hits 401 and immediately suspends ALL remaining user runtimes!
+	if err := gw.RevokeHost(hostID); err != nil {
+		t.Fatalf("RevokeHost: %v", err)
+	}
+	revokeDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(revokeDeadline) {
+		pool.mu.Lock()
+		rem := len(pool.users)
+		pool.mu.Unlock()
+		if rem == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	pool.mu.Lock()
+	remUsers := len(pool.users)
+	pool.mu.Unlock()
+	if remUsers != 0 {
+		t.Fatalf("expected all user runtimes to suspend after host revocation, still running: %d", remUsers)
 	}
 }

@@ -153,6 +153,7 @@ func runRelay(args []string, out io.Writer) error {
 		EnablePeerHub:     *peerHub && !*isolateHosts,
 		IsolateHosts:      *isolateHosts,
 		TrustProxyHeaders: *trustProxy,
+		ServePWA:          true,
 	})
 	defer srv.Close()
 
@@ -237,7 +238,7 @@ func printServerBanner(out io.Writer, listenAddr, displayURL, token string, peer
 	fmt.Fprintf(out, "❯ DXH remote relay server v%s\n", strings.TrimPrefix(core.Version, "v"))
 	fmt.Fprintf(out, "  Listening : %s\n", listenAddr)
 	fmt.Fprintf(out, "  Public URL: %s\n", displayURL)
-	fmt.Fprintf(out, "  Mobile app: https://dexianta.github.io/dxh/\n")
+	fmt.Fprintf(out, "  Mobile app: %s\n", displayURL)
 	insecureArg := ""
 	if remote.CheckRelayURL(displayURL, false) != nil {
 		insecureArg = " insecure"

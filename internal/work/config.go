@@ -726,23 +726,22 @@ func (c *Config) ResolveServerToken() error {
 	if text == "" {
 		return nil
 	}
-	if strings.HasPrefix(text, "{") {
-		var saved SavedServerCredential
-		if err := json.Unmarshal([]byte(text), &saved); err != nil {
-			return fmt.Errorf("parse server_token: %w", err)
-		}
-		wantOrig, err := canonicalServerOrigin(c.ServerURL)
-		if err != nil {
-			return err
-		}
-		savedOrig, err := canonicalServerOrigin(saved.ServerURL)
-		if err != nil || savedOrig != wantOrig {
-			return fmt.Errorf("server_token is bound to %q, not configured server_url %q (re-run `dxh work join`)", saved.ServerURL, c.ServerURL)
-		}
-		c.ServerToken = strings.TrimSpace(saved.HostSecret)
-		return nil
+	if !strings.HasPrefix(text, "{") {
+		return fmt.Errorf("server_token is missing origin binding (re-run `dxh work join %s --token <dxgw_...>`)", c.ServerURL)
 	}
-	c.ServerToken = text
+	var saved SavedServerCredential
+	if err := json.Unmarshal([]byte(text), &saved); err != nil {
+		return fmt.Errorf("parse server_token: %w", err)
+	}
+	wantOrig, err := canonicalServerOrigin(c.ServerURL)
+	if err != nil {
+		return err
+	}
+	savedOrig, err := canonicalServerOrigin(saved.ServerURL)
+	if err != nil || savedOrig != wantOrig {
+		return fmt.Errorf("server_token is bound to %q, not configured server_url %q (re-run `dxh work join`)", saved.ServerURL, c.ServerURL)
+	}
+	c.ServerToken = strings.TrimSpace(saved.HostSecret)
 	return nil
 }
 

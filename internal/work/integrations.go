@@ -226,19 +226,21 @@ func (r *Registry) CLIConfirmationCheck(name string, args []string) (Integration
 		allowed := append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
 		return IntegrationConfig{}, false, "", fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
 	}
-	if ig.PerUserConfig {
-		if err := validatePerUserCLIArgs(matched, args, r.cfg.ProjectsRoot()); err != nil {
-			return IntegrationConfig{}, false, "", err
-		}
+	if err := validateCLIArgs(matched, args, r.cfg.ProjectsRoot(), ""); err != nil {
+		return IntegrationConfig{}, false, "", err
 	}
 	return ig, needConfirm, matched, nil
 }
 
-// validatePerUserCLIArgs blocks config/server override flags and out-of-workspace path traversal
-// arguments on multi-user shared hosts where per-user CLIs share an OS account.
-func validatePerUserCLIArgs(matchedSub string, args []string, projectsRoot string) error {
+// validateCLIArgs blocks config/server override flags, parent directory traversal, and symlink
+// or absolute path escapes outside the user's project workspace.
+func validateCLIArgs(matchedSub string, args []string, allowedRoot, projectDir string) error {
 	isAPICall := strings.HasPrefix(matchedSub, "api ")
 	subTokens := len(strings.Fields(matchedSub))
+	baseDir := projectDir
+	if baseDir == "" {
+		baseDir = allowedRoot
+	}
 	for i := subTokens; i < len(args); i++ {
 		raw := strings.TrimSpace(args[i])
 		if raw == "" {
@@ -247,7 +249,7 @@ func validatePerUserCLIArgs(matchedSub string, args []string, projectsRoot strin
 		low := strings.ToLower(raw)
 		if low == "--config" || low == "-c" || low == "--server" ||
 			strings.HasPrefix(low, "--config=") || strings.HasPrefix(low, "--server=") {
-			return fmt.Errorf("flag %q is not allowed in multi-user CLI mode", raw)
+			return fmt.Errorf("flag %q is not allowed in work CLI mode", raw)
 		}
 		val := raw
 		if strings.HasPrefix(raw, "-") {
@@ -264,9 +266,18 @@ func validatePerUserCLIArgs(matchedSub string, args []string, projectsRoot strin
 			if isAPICall && i == subTokens && strings.HasPrefix(val, "/api/") {
 				continue
 			}
-			// Allow absolute paths only when strictly inside this user's own projects root.
-			if projectsRoot == "" || !pathWithinRoot(projectsRoot, val) {
+			if baseDir == "" || !resolvedPathWithinRoot(baseDir, val) {
 				return fmt.Errorf("path argument %q must stay inside your project workspace", raw)
+			}
+			continue
+		}
+		// Resolve relative paths (including symlinks inside projectDir) if they refer to an existing file/symlink.
+		if projectDir != "" {
+			cand := filepath.Join(projectDir, val)
+			if _, err := os.Lstat(cand); err == nil {
+				if !resolvedPathWithinRoot(projectDir, cand) {
+					return fmt.Errorf("path argument %q escapes your project workspace via symlink", raw)
+				}
 			}
 		}
 	}
@@ -285,7 +296,7 @@ func hasParentPathSegment(s string) bool {
 	return false
 }
 
-func pathWithinRoot(root, cand string) bool {
+func resolvedPathWithinRoot(root, cand string) bool {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return false
@@ -297,7 +308,16 @@ func pathWithinRoot(root, cand string) bool {
 	if !filepath.IsAbs(cleanCand) {
 		return false
 	}
-	rel, err := filepath.Rel(absRoot, cleanCand)
+	// Resolve symlinks on the target (or its parent directory if the file doesn't exist yet).
+	realCand, err := filepath.EvalSymlinks(cleanCand)
+	if err != nil {
+		parent, perr := filepath.EvalSymlinks(filepath.Dir(cleanCand))
+		if perr != nil {
+			return false
+		}
+		realCand = filepath.Join(parent, filepath.Base(cleanCand))
+	}
+	rel, err := filepath.Rel(absRoot, realCand)
 	return err == nil && rel != "" && filepath.IsLocal(rel)
 }
 
@@ -363,9 +383,14 @@ func firstSubcommand(args []string) string {
 // RunCLI executes an allowlisted CLI integration directly via exec.CommandContext (never a shell),
 // locked to projectDir with a minimal isolated environment + explicit env_passthrough keys.
 func (r *Registry) RunCLI(ctx context.Context, name string, args []string, projectDir string) (string, error) {
-	ig, _, _, err := r.CLIConfirmationCheck(name, args)
+	ig, _, matched, err := r.CLIConfirmationCheck(name, args)
 	if err != nil {
 		return "", err
+	}
+	if projectDir != "" {
+		if err := validateCLIArgs(matched, args, r.cfg.ProjectsRoot(), projectDir); err != nil {
+			return "", err
+		}
 	}
 	if ig.DeviceAuth != nil {
 		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
@@ -743,10 +768,14 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 						// Guard against concurrent DisconnectIntegration invalidating this generation.
 						r.mu.Lock()
 						stillCurrent := r.gen[ig.Name] == gen
+						var saveErr error
 						if stillCurrent {
-							_ = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
+							saveErr = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
 						}
 						r.mu.Unlock()
+						if saveErr != nil {
+							fmt.Fprintf(os.Stderr, "dxh work: failed to save %s credentials: %v\n", ig.Name, saveErr)
+						}
 						return
 					}
 				}
@@ -777,6 +806,7 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 	}
 	r.mu.Lock()
 	r.gen[ig.Name]++
+	gen := r.gen[ig.Name]
 	if prev := r.pending[ig.Name]; prev != nil {
 		prev.cancel()
 		delete(r.pending, ig.Name)
@@ -797,7 +827,11 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 		}
 	}
 	r.mu.Lock()
-	rmErr := r.removeUserDeviceConfig(ig)
+	// Recheck generation so a concurrent reconnect that completed during logout is never deleted.
+	var rmErr error
+	if r.gen[ig.Name] == gen {
+		rmErr = r.removeUserDeviceConfig(ig)
+	}
 	r.mu.Unlock()
 	if rmErr != nil {
 		return rmErr
