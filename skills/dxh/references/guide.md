@@ -110,7 +110,7 @@ Use `/permission` (or `Ctrl+Y` for quick `auto`/`ask` toggle):
 
 - **`Ctrl+O` / `/native`**: Detaches the live adapter, drops into native `agy`/`codex`/`claude` CLI, and resyncs transcript history on exit.
 - **`/park <topic>` & `/note <text>`**: Summarize threads into Markdown briefs (`dxh parked`, `Alt+P`) or save folder-linked notes (`Ctrl+S` in composer).
-- **Links, Images & Copy**: OSC 8 clickable links (hand pointer on hover via OSC 22); `Ctrl+V` pastes clipboard screenshots; click `⧉` on any reply or use `/copy [code|N]` and `/find <query>`.
+- **Links, Images & Copy**: OSC 8 clickable links (hand pointer on hover via OSC 22); `Ctrl+V` pastes clipboard screenshots and auto-shows an inline true-color half-block preview card right below the composer (`Alt+I` or click attachment line toggles, `Alt+O` or click opens full-res in Preview, `Alt+[/]` switches multiple images, `[✕]` removes one, `Ctrl+X` clears all); click `⧉` on any reply or use `/copy [code|N]` and `/find <query>`.
 
 ## 12. Self-Updating, Server Lifecycle & Skill Installation
 

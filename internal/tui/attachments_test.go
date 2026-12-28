@@ -92,13 +92,13 @@ func TestComposerImagePasteChipsAndRemoval(t *testing.T) {
 		t.Fatalf("expected raw path NOT left in inputRunes, got %q", string(m.inputRunes))
 	}
 
-	// Verify rendered view shows "▸ 📎 1 image(s)" line ABOVE the composer divider, left-aligned, with no yellow toast.
+	// Verify rendered view shows "▸ 📎 login-bug.png" line ABOVE the composer divider, left-aligned, with no yellow toast.
 	view := m.View()
 	plain := stripANSI(view)
-	idxAtt := strings.Index(plain, "\n ▸ 📎 1 image(s)")
+	idxAtt := strings.Index(plain, "\n ▸ 📎 login-bug.png")
 	idxPrompt := strings.Index(plain, "\n > ")
 	if idxAtt < 0 || idxPrompt < 0 || idxAtt > idxPrompt {
-		t.Fatalf("expected left-aligned ' ▸ 📎 1 image(s)' line ABOVE '> ' prompt in view (att=%d prompt=%d):\n%s", idxAtt, idxPrompt, plain)
+		t.Fatalf("expected left-aligned ' ▸ 📎 login-bug.png' line ABOVE '> ' prompt in view (att=%d prompt=%d):\n%s", idxAtt, idxPrompt, plain)
 	}
 	if !strings.Contains(plain[idxAtt:idxPrompt], "────") {
 		t.Fatalf("expected composer divider line between attachment row and '> ' prompt:\n%s", plain[idxAtt:idxPrompt])

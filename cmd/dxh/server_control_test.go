@@ -509,3 +509,54 @@ func TestAStopWinsOverAPendingRestart(t *testing.T) {
 		t.Fatalf("left as %v", k)
 	}
 }
+
+// TestServerRestartCLIIsNonBlockingWhenBusy verifies `dxh server restart` (default) queues a
+// when-idle restart on a busy server without entering drain mode or blocking user prompts.
+func TestServerRestartCLIIsNonBlockingWhenBusy(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "dxrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	db := filepath.Join(dir, "dxh.db")
+
+	owner := &drainOwner{work: "microset (working)"}
+	sc := newServerControl(owner, nil, db, time.Minute, t.Logf)
+	sc.poll = 10 * time.Millisecond
+	t.Cleanup(func() { close(sc.quit) })
+
+	srv := backend.NewServer(backend.ServerOptions{
+		Open: func(backend.Hello) (backend.Backend, func(), error) {
+			return nil, func() {}, nil
+		},
+		Control: sc.handle,
+	})
+	ln, err := backend.ListenUnix(serverSocketPath(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Shutdown(backend.ByeStopped) })
+
+	var out strings.Builder
+	if err := runServerControl(backend.ControlRestart, []string{"--db", db}, &out, &out); err != nil {
+		t.Fatalf("runServerControl(restart): %v", err)
+	}
+	if !strings.Contains(out.String(), "Queued restart") || !strings.Contains(out.String(), "unblocked") {
+		t.Fatalf("unexpected restart output: %q", out.String())
+	}
+	if owner.Draining() != "" {
+		t.Fatalf("default dxh server restart must NOT drain or block prompts, draining=%q", owner.Draining())
+	}
+
+	// Once work finishes, the queued when-idle restart fires cleanly.
+	owner.setWork("")
+	select {
+	case k := <-sc.leave:
+		if k != leaveRestart {
+			t.Fatalf("left as %v, want leaveRestart", k)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued when-idle restart never fired after work finished")
+	}
+}

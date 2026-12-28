@@ -472,6 +472,7 @@ type Model struct {
 	inputRunes       []rune
 	inputPos         int
 	attachments      []core.Attachment
+	attachPreview    attachmentPreviewState
 	sessionComposers map[string]composerBuf // per-session in-progress composer isolation across session switches
 	histIdx          int                    // -1 = editing current draft; >=0 = index into active session's user prompts
 	histDraft        string
@@ -2271,6 +2272,35 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scrollHasNewContent = false
 				m.maybeTrimTimelineWindow()
 				return m, nil
+			}
+			// Click on the ▸ 📎 attachment line toggles the inline image preview card.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && len(m.attachments) > 0 && m.attachPreview.lineY >= 0 && msg.Y == m.attachPreview.lineY {
+				m.clampAttachPreviewIdx()
+				m.attachPreview.open = !m.attachPreview.open
+				return m, nil
+			}
+			// Click inside the attachment preview card header controls or image body.
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.attachPreviewOpen() && m.attachPreview.boxTopY >= 0 && msg.Y >= m.attachPreview.boxTopY && msg.Y <= m.attachPreview.boxEndY {
+				ap := m.attachPreview
+				if msg.Y == ap.headY {
+					switch {
+					case ap.prevEndX >= ap.prevX && chatX >= ap.prevX && chatX <= ap.prevEndX && len(m.attachments) > 1:
+						m.attachPreview.idx = (m.attachPreview.idx - 1 + len(m.attachments)) % len(m.attachments)
+						return m, nil
+					case ap.nextEndX >= ap.nextX && chatX >= ap.nextX && chatX <= ap.nextEndX && len(m.attachments) > 1:
+						m.attachPreview.idx = (m.attachPreview.idx + 1) % len(m.attachments)
+						return m, nil
+					case ap.remEndX >= ap.remX && chatX >= ap.remX && chatX <= ap.remEndX:
+						m.removePreviewedAttachment()
+						return m, nil
+					case ap.hideEndX >= ap.hideX && chatX >= ap.hideX && chatX <= ap.hideEndX:
+						m.attachPreview.open = false
+						return m, nil
+					case ap.openEndX >= ap.openX && chatX >= ap.openX && chatX <= ap.openEndX:
+						return m, m.openPreviewedAttachmentCmd()
+					}
+				}
+				return m, m.openPreviewedAttachmentCmd()
 			}
 			// A click on a reply's ⧉ copies the reply as written.
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && chatX >= 0 && chatX < m.chatPaneWidth() {
@@ -4434,6 +4464,9 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		// Esc puts away the card you can see first.
 		switch m.belowCardShown {
+		case "attach":
+			m.attachPreview.open = false
+			return m, nil
 		case "shell":
 			m.dismissShellCard()
 			return m, nil
@@ -4441,6 +4474,10 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if st := m.activeBtw(); st != nil {
 				st.Visible = false
 			}
+			return m, nil
+		}
+		if m.attachPreviewOpen() {
+			m.attachPreview.open = false
 			return m, nil
 		}
 		if m.peerCard != nil && m.peerCard.Visible {
@@ -4604,6 +4641,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.inputRunes = nil
 			m.inputPos = 0
 			m.attachments = nil
+			m.clearAttachPreview()
 			m.slashCursor = 0
 			m.slashHidden = false
 			m.scrollFromBottom = 0
@@ -4664,6 +4702,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+x":
 		if len(m.attachments) > 0 {
 			m.attachments = nil
+			m.clearAttachPreview()
 			m.setToast("Cleared attached images")
 		} else if len(snap.QueuedPrompts) > 0 {
 			if qTxt, qAtts, ok := m.takeLastQueued(snap, false); ok {
@@ -4690,6 +4729,7 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.mentionHidden = false
 		} else if len(m.inputRunes) == 0 && len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
+			m.clampAttachPreviewIdx()
 		} else if len(m.inputRunes) == 0 && len(snap.QueuedPrompts) > 0 {
 			if qTxt, qAtts, ok := m.takeLastQueued(snap, true); ok {
 				m.inputRunes = []rune(qTxt)
@@ -4723,6 +4763,7 @@ func (m *Model) sendPromptText(snap manager.TaskSnapshot, txt string, atts []cor
 	m.inputRunes = nil
 	m.inputPos = 0
 	m.attachments = nil
+	m.clearAttachPreview()
 	m.slashCursor = 0
 	m.slashHidden = false
 	m.scrollFromBottom = 0
@@ -7749,6 +7790,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 
 	m.shellBoxTopY = -1
 	m.shellBoxEndY = -1
+	m.resetAttachPreviewHitboxes()
+	if len(m.attachments) == 0 {
+		m.attachPreview.open = false
+		m.attachPreview.idx = 0
+	}
 
 	var reloadBoxLines []string
 	if m.reloadConfirmPending {
@@ -7787,6 +7833,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
+		} else if m.attachPreviewOpen() {
+			availBelow := m.height - aboveComposerRows - 4
+			maxAttachBody := max(4, min(12, availBelow-2))
+			if lines := m.renderAttachmentPreviewCard(paneWidth, maxAttachBody); len(lines) > 0 {
+				belowComposerLines = lines
+				belowCardKind = "attach"
+			}
 		} else if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible && (st.Focused || m.lastBelowCard != "btw" || !m.btwCardOpen()) {
 			availBelow := m.height - aboveComposerRows - 4
 			maxShellBody := max(2, min(m.shellBodyRows(), availBelow-1))
@@ -8040,6 +8093,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		out = append(out, queuedLines...)
 	}
 	if attachLine != "" {
+		m.attachPreview.lineY = len(out)
 		out = append(out, attachLine)
 	}
 	if backgroundStatus != "" {
@@ -8053,6 +8107,11 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	m.dockRowHits = nil
 	if len(belowComposerLines) > 0 {
 		switch belowCardKind {
+		case "attach":
+			m.attachPreview.boxTopY = len(out)
+			m.attachPreview.headY = len(out)
+			out = append(out, belowComposerLines...)
+			m.attachPreview.boxEndY = len(out) - 1
 		case "shell":
 			m.shellBoxTopY = len(out)
 			out = append(out, belowComposerLines...)
@@ -8124,6 +8183,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		shiftBox(&m.btwBoxTopY, &m.btwBoxEndY)
 		shiftBox(&m.peerCardTopY, &m.peerCardEndY)
 		shiftBox(&m.shellBoxTopY, &m.shellBoxEndY)
+		shiftY(&m.attachPreview.lineY)
+		shiftY(&m.attachPreview.headY)
+		shiftBox(&m.attachPreview.boxTopY, &m.attachPreview.boxEndY)
 		if m.dockEndY >= m.dockTopY {
 			m.dockTopY -= trim
 			m.dockEndY -= trim
@@ -9135,18 +9197,42 @@ func (m *Model) endCursor() string {
 }
 
 func (m *Model) renderAttachmentLine(width int) string {
+	m.clampAttachPreviewIdx()
 	var totalBytes int64
 	for _, att := range m.attachments {
 		totalBytes += att.Size
 	}
-	summary := fmt.Sprintf("▸ 📎 %d image(s)", len(m.attachments))
-	if sz := formatByteSize(totalBytes); sz != "" {
-		summary += fmt.Sprintf(" (%s)", sz)
+	var summary string
+	if len(m.attachments) == 1 {
+		att := m.attachments[0]
+		summary = fmt.Sprintf("▸ 📎 %s", attachmentLabel(att, 0))
+		var meta []string
+		if dims := m.attachmentDims(att.Path); dims != "" {
+			meta = append(meta, dims)
+		}
+		if sz := formatByteSize(att.Size); sz != "" {
+			meta = append(meta, sz)
+		}
+		if len(meta) > 0 {
+			summary += " (" + strings.Join(meta, " · ") + ")"
+		}
+	} else {
+		summary = fmt.Sprintf("▸ 📎 %d images", len(m.attachments))
+		if sz := formatByteSize(totalBytes); sz != "" {
+			summary += fmt.Sprintf(" (%s)", sz)
+		}
 	}
-	hint := styleDim.Render("  (Ctrl+X to clear)")
+	toggleVerb := "preview"
+	if m.attachPreviewOpen() {
+		toggleVerb = "hide"
+	}
+	hintFull := styleDim.Render(fmt.Sprintf("  ·  click/Alt+I %s · Alt+O open · Ctrl+X clear", toggleVerb))
+	hintShort := styleDim.Render(fmt.Sprintf("  ·  Alt+I %s · Ctrl+X clear", toggleVerb))
 	line := " " + styleMuted.Render(summary)
-	if lipgloss.Width(line)+lipgloss.Width(hint) <= width {
-		line += hint
+	if lipgloss.Width(line)+lipgloss.Width(hintFull) <= width {
+		line += hintFull
+	} else if lipgloss.Width(line)+lipgloss.Width(hintShort) <= width {
+		line += hintShort
 	}
 	if lipgloss.Width(line) > width {
 		line = " " + styleMuted.Render(truncateDisplay(summary, max(10, width-2)))

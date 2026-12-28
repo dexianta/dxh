@@ -277,13 +277,17 @@ var execServer = func(exe string, args []string) error {
 // command. A var for tests.
 var statusTimeout = 10 * time.Second
 
-// runServerControl is `dxh _server status|stop|restart`.
+// runServerControl is `dxh server status|stop|restart`.
 func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error {
-	dbFlag, now := "", false
+	dbFlag, now, drainFlag := "", false, false
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--now" && cmd != backend.ControlStatus:
 			now = true
+		case arg == "--when-idle" && cmd == backend.ControlRestart:
+			drainFlag = false
+		case arg == "--drain" && cmd == backend.ControlRestart:
+			drainFlag = true
 		case arg == "--db" || arg == "-db":
 			if i+1 >= len(args) {
 				return fmt.Errorf("flag %s requires a path", arg)
@@ -293,7 +297,7 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		case strings.HasPrefix(arg, "--db="):
 			dbFlag = strings.TrimPrefix(arg, "--db=")
 		default:
-			return fmt.Errorf("unknown argument %q (usage: dxh _server %s [--db path]%s)", arg, cmd, map[bool]string{true: "", false: " [--now]"}[cmd == backend.ControlStatus])
+			return fmt.Errorf("unknown argument %q (usage: dxh server %s [--db path]%s)", arg, cmd, map[bool]string{true: "", false: " [--now]"}[cmd == backend.ControlStatus])
 		}
 	}
 	dbPath, _, err := resolveDBPath(dbFlag)
@@ -316,17 +320,17 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		}
 		return err
 	}
-	ask := func(c string, n bool, progress func(backend.ControlEvent)) (backend.ControlEvent, error) {
-		limit := 24 * time.Hour // a graceful stop or restart waits for the work, however long
-		if c == backend.ControlStatus {
+	ask := func(req backend.ControlRequest, progress func(backend.ControlEvent)) (backend.ControlEvent, error) {
+		limit := 24 * time.Hour // a graceful stop or draining restart waits for the work, however long
+		if req.Command == backend.ControlStatus || req.WhenIdle {
 			limit = statusTimeout
 		}
 		qctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		return backend.Control(qctx, sock, backend.ControlRequest{Command: c, Now: n}, progress)
+		return backend.Control(qctx, sock, req, progress)
 	}
 
-	before, err := ask(backend.ControlStatus, false, nil)
+	before, err := ask(backend.ControlRequest{Command: backend.ControlStatus}, nil)
 	if err != nil {
 		return notRunning(err)
 	}
@@ -335,8 +339,12 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		return nil
 	}
 
+	// Default `dxh server restart` is non-blocking (WhenIdle) so active chats are never
+	// blocked by a drain banner. Pass `--now` to restart immediately (pausing & auto-resuming
+	// work in flight) or `--drain` to explicitly refuse new prompts while waiting.
+	whenIdle := cmd == backend.ControlRestart && !now && !drainFlag
 	verb := map[string]string{backend.ControlStop: "stop", backend.ControlRestart: "restart"}[cmd]
-	ev, err := ask(cmd, now, func(ev backend.ControlEvent) {
+	ev, err := ask(backend.ControlRequest{Command: cmd, Now: now, WhenIdle: whenIdle}, func(ev backend.ControlEvent) {
 		if ev.Waiting != "" {
 			fmt.Fprintf(stdout, "Waiting for %s to finish… (Ctrl-C calls off the %s; --now doesn't wait)\n", ev.Waiting, verb)
 		}
@@ -347,6 +355,18 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 			return nil
 		}
 		return notRunning(err)
+	}
+	if whenIdle {
+		work := ""
+		if ev.Status != nil && ev.Status.Work != "" {
+			work = ev.Status.Work
+		} else if before.Status != nil && before.Status.Work != "" {
+			work = before.Status.Work
+		}
+		if work != "" {
+			fmt.Fprintf(stdout, "Queued restart for the dxh server once %s finishes (new prompts stay unblocked; pass --now to restart immediately).\n", work)
+			return nil
+		}
 	}
 	pid := before.Status.PID
 	if ev.Status != nil {
@@ -367,7 +387,7 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		return nil
 	}
 	for {
-		after, err := ask(backend.ControlStatus, false, nil)
+		after, err := ask(backend.ControlRequest{Command: backend.ControlStatus}, nil)
 		if err == nil && after.Status.ServerID != before.Status.ServerID {
 			fmt.Fprintf(stdout, "Restarted the dxh server for %s (dxh %s, pid %d).\n", shortHomeDir(dbPath), after.Status.DxhVersion, after.Status.PID)
 			return nil

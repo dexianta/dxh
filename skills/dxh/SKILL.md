@@ -103,7 +103,7 @@ Type `/` at the start of the composer to filter and autocomplete:
   - **`→`** focuses the top-right floating panel and steps right across tabs (`Composer → Topics & Agents → Notes → Cron`; `Tab` also cycles tabs; `Esc` returns to composer; `q` hides).
   - **`Ctrl+\`** toggles the floating panel (auto-hidden on plain chats with no relevant topics/agents/notes/cron; collapses to a compact badge below 140 cols until focused).
   - **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Alt+A`** / **`Ctrl+]`** jump to next session needing attention.
-- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save note / open Notes · **`Ctrl+V`** paste screenshot · **`Ctrl+X`** clear attachments or cancel queued prompts (newest first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt & send queued prompt (press again after 1.5s to force-restart a hung turn).
+- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save note / open Notes · **`Ctrl+V`** paste screenshot (auto-opens inline half-block image preview card: **`Alt+I`** / click attachment line toggles, **`Alt+O`** / click opens full-res, **`Alt+[/]`** switches multiple images, **`Esc`** hides) · **`Ctrl+X`** clear attachments or cancel queued prompts (newest first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt & send queued prompt (press again after 1.5s to force-restart a hung turn).
 - **Drawers & Views**: **`Ctrl+O`** native CLI · **`Ctrl+Y`** toggle `auto`/`ask` · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload history · **`?`** keys · **`/log`** recent toasts/errors · **`/tips off`** hide tips · **`Alt+P`** Parked drawer · **`PgUp`/`PgDn`** or wheel scroll · **`Ctrl+↑`/`Ctrl+↓`** scroll `/btw` · **`Esc`** dismiss `/btw`.
 - **Question / Permission Drawer**: **`↑`/`↓`** select · **`Space`** toggle multi-select · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a a`/`n`** allow once / always (press `a` twice) / deny.
 
@@ -183,7 +183,7 @@ dxh cron rm morning-review
 ```bash
 dxh                                                    # Open a window (starts dxh server if needed)
 dxh .                                                  # Window scoped to this folder and its worktrees
-dxh server [status|stop|restart [--now]]               # Session server control
+dxh server [status|stop|restart [--now]]               # Session server control (restart is non-blocking by default)
 dxh gateway serve|user|host|join                       # Multi-user login portal & host enrollment
 dxh relay [--listen :8787] [--config gateway.json]     # Personal phone relay (or Gateway via --config)
 dxh peer [...]                                         # Multi-host peer pairing & status
