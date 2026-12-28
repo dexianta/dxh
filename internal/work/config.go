@@ -108,6 +108,8 @@ type IntegrationConfig struct {
 	AllowSubcommands   []string             `json:"allow_subcommands,omitempty"`
 	ConfirmSubcommands []string             `json:"confirm_subcommands,omitempty"`
 	EnvPassthrough     []string             `json:"env_passthrough,omitempty"`
+	PerUserConfig      bool                 `json:"per_user_config,omitempty"`
+	DeviceAuth         *DeviceAuthConfig    `json:"device_auth,omitempty"`
 	TimeoutSeconds     int                  `json:"timeout_seconds,omitempty"`
 	BaseURL            string               `json:"base_url,omitempty"`
 	AuthHeader         string               `json:"auth_header,omitempty"`
@@ -132,6 +134,17 @@ type HTTPParamConfig struct {
 	In          string `json:"in,omitempty"` // "query" | "path" | "body"
 	Required    bool   `json:"required,omitempty"`
 	Description string `json:"description,omitempty"`
+}
+
+// DeviceAuthConfig enables self-service browser device-code login for a per-user CLI
+// integration (e.g. Markfile), storing credentials strictly inside each user's config dir.
+type DeviceAuthConfig struct {
+	ServerURL     string `json:"server_url"`
+	StartPath     string `json:"start_path,omitempty"`
+	TokenPath     string `json:"token_path,omitempty"`
+	VerifyPath    string `json:"verify_path,omitempty"`
+	ConfigRelPath string `json:"config_rel_path,omitempty"`
+	LogoutCommand string `json:"logout_command,omitempty"`
 }
 
 // LoadConfigFile parses a strict JSON config file (rejecting unknown fields and inline secrets).
@@ -258,6 +271,28 @@ func (c *Config) ApplyDefaults() {
 		for j, sub := range ig.ConfirmSubcommands {
 			ig.ConfirmSubcommands[j] = strings.Join(strings.Fields(sub), " ")
 		}
+		if ig.DeviceAuth != nil {
+			ig.PerUserConfig = true
+			da := ig.DeviceAuth
+			da.ServerURL = strings.TrimRight(strings.TrimSpace(da.ServerURL), "/")
+			da.StartPath = strings.TrimSpace(da.StartPath)
+			if da.StartPath == "" {
+				da.StartPath = "/api/v1/auth/cli/start"
+			}
+			da.TokenPath = strings.TrimSpace(da.TokenPath)
+			if da.TokenPath == "" {
+				da.TokenPath = "/api/v1/auth/cli/token"
+			}
+			da.VerifyPath = strings.TrimSpace(da.VerifyPath)
+			if da.VerifyPath == "" {
+				da.VerifyPath = "/?cli={code}"
+			}
+			da.ConfigRelPath = filepath.ToSlash(filepath.Clean(strings.TrimSpace(da.ConfigRelPath)))
+			if da.ConfigRelPath == "" || da.ConfigRelPath == "." {
+				da.ConfigRelPath = ig.Name + "/config.json"
+			}
+			da.LogoutCommand = strings.Join(strings.Fields(da.LogoutCommand), " ")
+		}
 	}
 	if len(c.DefaultProjects) == 0 {
 		c.DefaultProjects = []string{"General"}
@@ -359,7 +394,35 @@ func (c Config) Validate() error {
 					return fmt.Errorf("integration %q: invalid env_passthrough name %q", ig.Name, envName)
 				}
 			}
+			if ig.DeviceAuth != nil {
+				da := ig.DeviceAuth
+				du, err := url.Parse(da.ServerURL)
+				if err != nil || du.Host == "" || !(du.Scheme == "https" || (du.Scheme == "http" && (strings.EqualFold(du.Hostname(), "localhost") || du.Hostname() == "127.0.0.1"))) {
+					return fmt.Errorf("integration %q: device_auth.server_url must be https:// (or loopback http://), got %q", ig.Name, da.ServerURL)
+				}
+				if !strings.HasPrefix(da.StartPath, "/") || !strings.HasPrefix(da.TokenPath, "/") || !strings.HasPrefix(da.VerifyPath, "/") {
+					return fmt.Errorf("integration %q: device_auth paths must start with /", ig.Name)
+				}
+				if !strings.Contains(da.VerifyPath, "{code}") {
+					return fmt.Errorf("integration %q: device_auth.verify_path must contain {code}", ig.Name)
+				}
+				cleanRel := filepath.Clean(filepath.FromSlash(da.ConfigRelPath))
+				if !filepath.IsLocal(cleanRel) || cleanRel == "." || strings.HasPrefix(cleanRel, ".") {
+					return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
+				}
+				for _, seg := range strings.Split(filepath.ToSlash(cleanRel), "/") {
+					if seg == "" || strings.HasPrefix(seg, ".") {
+						return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
+					}
+				}
+				if da.LogoutCommand != "" && !validSubcommandPattern(da.LogoutCommand) {
+					return fmt.Errorf("integration %q: invalid device_auth.logout_command %q", ig.Name, da.LogoutCommand)
+				}
+			}
 		case "http":
+			if ig.DeviceAuth != nil {
+				return fmt.Errorf("integration %q: device_auth is only supported for type=cli", ig.Name)
+			}
 			bu, err := url.Parse(ig.BaseURL)
 			if err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
 				return fmt.Errorf("integration %q: valid http(s) base_url is required", ig.Name)
@@ -406,6 +469,16 @@ func (c Config) ProjectsRoot() string {
 // DBPath returns <DataDir>/work.db.
 func (c Config) DBPath() string {
 	return filepath.Join(c.DataDir, "work.db")
+}
+
+// UserConfigDir returns <DataDir>/config (outside projects/) for per-user CLI XDG_CONFIG_HOME.
+func (c Config) UserConfigDir() string {
+	return filepath.Join(c.DataDir, "config")
+}
+
+// UserHomeDir returns <DataDir>/home (outside projects/) for per-user CLI HOME isolation.
+func (c Config) UserHomeDir() string {
+	return filepath.Join(c.DataDir, "home")
 }
 
 // AuthDBPath returns <DataDir>/auth.db for single-process multi-user authentication.

@@ -254,6 +254,65 @@
 }
 .work-dot.ready { background: var(--green); }
 .work-dot.warn { background: var(--amber); }
+.work-dot.pending {
+  background: var(--amber);
+  animation: workPulse 1.4s ease-in-out infinite;
+}
+@keyframes workPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-dot.pending { animation: none; }
+}
+.work-auth-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-auth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.work-auth-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-auth-code {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--bright);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.work-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.work-auth-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.work-auth-link:active { transform: scale(0.97); }
+.work-btn-disconnect {
+  margin-left: auto;
+  color: var(--muted);
+}
 .work-dot.skill {
   width: auto;
   height: auto;

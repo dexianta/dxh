@@ -1340,6 +1340,24 @@
             }
             break;
           }
+          if (bgAct.kind === 'work_connect_integration') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            if (!msg.ok) {
+              renderWorkToolsDialog();
+              showToast('Error: ' + (msg.error || 'Could not start sign-in'));
+            }
+            break;
+          }
+          if (bgAct.kind === 'work_disconnect_integration') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            if (!msg.ok) {
+              renderWorkToolsDialog();
+              showToast('Error: ' + (msg.error || 'Could not disconnect'));
+            } else {
+              showToast('Disconnected');
+            }
+            break;
+          }
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {

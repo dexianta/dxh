@@ -565,3 +565,164 @@ func TestMultiWordCLISubcommands(t *testing.T) {
 		t.Fatal("expected Validate to reject flag token in multi-word subcommand")
 	}
 }
+
+func TestPerUserDeviceAuthAndIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub requires POSIX /bin/sh")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubPath := filepath.Join(binDir, "fake-mf")
+	stubScript := `#!/bin/sh
+set -eu
+cfg="$XDG_CONFIG_HOME/markfile/config.json"
+if [ "${1:-}" = "logout" ]; then
+  rm -f "$cfg"
+  echo "logged out"
+  exit 0
+fi
+if [ ! -f "$cfg" ]; then
+  echo "not signed in" >&2
+  exit 1
+fi
+cat "$cfg"
+`
+	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var approved atomic.Bool
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/cli/start":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"device_code":"dev_123","user_code":"CF-9988","expires_in":120,"interval":1}`))
+		case "/api/v1/auth/cli/token":
+			if !approved.Load() {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"status":"pending"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"token":"mf_tok_alice_secret_999","user":{"email":"alice@causalfoundry.ai"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authSrv.Close()
+
+	baseCfg := Config{
+		DataDir: filepath.Join(dir, "work-root"),
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{{
+			Name:             "markfile",
+			Label:            "Markfile",
+			Type:             "cli",
+			Command:          stubPath,
+			AllowSubcommands: []string{"whoami"},
+			PerUserConfig:    true,
+			DeviceAuth: &DeviceAuthConfig{
+				ServerURL:     authSrv.URL,
+				ConfigRelPath: "markfile/config.json",
+				LogoutCommand: "logout",
+			},
+		}},
+	}
+	baseCfg.ApplyDefaults()
+	if err := baseCfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	aliceCfg, err := baseCfg.ForUser("alice-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aliceCfg.EnsureProjects(); err != nil {
+		t.Fatal(err)
+	}
+	bobCfg, err := baseCfg.ForUser("bob-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bobCfg.EnsureProjects(); err != nil {
+		t.Fatal(err)
+	}
+	regAlice := NewRegistry(aliceCfg)
+	defer regAlice.Close()
+	regBob := NewRegistry(bobCfg)
+	defer regBob.Close()
+
+	// Before connect: both users disconnected; RunCLI gives a friendly sign-in error.
+	if st := regAlice.Statuses()[0]; !st.AuthSupported || st.Connected {
+		t.Fatalf("expected Alice disconnected before auth, got %+v", st)
+	}
+	if _, err := regAlice.RunCLI(t.Context(), "markfile", []string{"whoami"}, ""); err == nil || !strings.Contains(err.Error(), "Connect") {
+		t.Fatalf("expected friendly connect error before auth, got %v", err)
+	}
+
+	// Start Alice's device login and approve it.
+	doneCh := make(chan struct{}, 2)
+	sess, err := regAlice.StartDeviceAuth(t.Context(), "markfile", func() {
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("StartDeviceAuth: %v", err)
+	}
+	if sess.UserCode != "CF-9988" || !strings.Contains(sess.VerifyURL, "cli=CF-9988") {
+		t.Fatalf("unexpected device auth session: %+v", sess)
+	}
+	if st := regAlice.Statuses()[0]; st.AuthPendingCode != "CF-9988" {
+		t.Fatalf("expected pending code in Alice status, got %+v", st)
+	}
+	// Bob must not see Alice's pending flow!
+	if st := regBob.Statuses()[0]; st.AuthPendingCode != "" || st.Connected {
+		t.Fatalf("ISOLATION FAILURE: Bob saw Alice's auth state: %+v", st)
+	}
+
+	approved.Store(true)
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for device auth approval")
+	}
+
+	// Alice is now connected; Bob is still completely disconnected.
+	aliceSt := regAlice.Statuses()[0]
+	if !aliceSt.Connected || aliceSt.Account != "alice@causalfoundry.ai" {
+		t.Fatalf("expected Alice connected, got %+v", aliceSt)
+	}
+	bobSt := regBob.Statuses()[0]
+	if bobSt.Connected || bobSt.Account != "" {
+		t.Fatalf("ISOLATION FAILURE: Bob became connected from Alice's login: %+v", bobSt)
+	}
+
+	// Alice's CLI run uses her isolated XDG_CONFIG_HOME AND redacts her token from stdout!
+	out, err := regAlice.RunCLI(t.Context(), "markfile", []string{"whoami"}, aliceCfg.ProjectsRoot())
+	if err != nil {
+		t.Fatalf("Alice RunCLI failed: %v", err)
+	}
+	if !strings.Contains(out, "alice@causalfoundry.ai") {
+		t.Fatalf("expected Alice email in output, got %q", out)
+	}
+	if strings.Contains(out, "mf_tok_alice_secret_999") {
+		t.Fatalf("expected Alice's Markfile token to be redacted from CLI output, got %q", out)
+	}
+	// Bob still cannot run Markfile.
+	if _, err := regBob.RunCLI(t.Context(), "markfile", []string{"whoami"}, bobCfg.ProjectsRoot()); err == nil {
+		t.Fatal("ISOLATION FAILURE: Bob ran Markfile without connecting his own account")
+	}
+
+	// Alice disconnects -> token removed & Connected flips false.
+	if err := regAlice.DisconnectIntegration(t.Context(), "markfile"); err != nil {
+		t.Fatalf("DisconnectIntegration: %v", err)
+	}
+	if st := regAlice.Statuses()[0]; st.Connected || st.Account != "" {
+		t.Fatalf("expected Alice disconnected after DisconnectIntegration, got %+v", st)
+	}
+}

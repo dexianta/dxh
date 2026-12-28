@@ -126,14 +126,19 @@ type CronRunView = core.CronRun
 
 // WorkIntegrationView describes one configured company/server integration in `dxh work` mode.
 type WorkIntegrationView struct {
-	Name        string   `json:"name"`
-	Label       string   `json:"label"`
-	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type"` // "cli" | "http" | "skill"
-	Ready       bool     `json:"ready"`
-	StatusNote  string   `json:"status_note,omitempty"`
-	Subcommands []string `json:"subcommands,omitempty"`
-	HasSkill    bool     `json:"has_skill,omitempty"`
+	Name            string   `json:"name"`
+	Label           string   `json:"label"`
+	Description     string   `json:"description,omitempty"`
+	Type            string   `json:"type"` // "cli" | "http" | "skill"
+	Ready           bool     `json:"ready"`
+	StatusNote      string   `json:"status_note,omitempty"`
+	Subcommands     []string `json:"subcommands,omitempty"`
+	HasSkill        bool     `json:"has_skill,omitempty"`
+	AuthSupported   bool     `json:"auth_supported,omitempty"`
+	Connected       bool     `json:"connected,omitempty"`
+	Account         string   `json:"account,omitempty"`
+	AuthPendingURL  string   `json:"auth_pending_url,omitempty"`
+	AuthPendingCode string   `json:"auth_pending_code,omitempty"`
 }
 
 // WorkSkillView describes one server-wide SKILL.md available to the `dxh work` agent loop.

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -366,7 +367,8 @@ func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt, err := startWorkRuntime(userCfg, p.reg, true)
+	// Each user gets their own Registry bound strictly to users/<userID>/ for isolated CLI credentials.
+	rt, err := startWorkRuntime(userCfg, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +519,9 @@ func (rt *workRuntime) Close() {
 	if rt.agent != nil {
 		rt.agent.StopKeepingLink()
 	}
+	if rt.reg != nil {
+		rt.reg.Close()
+	}
 	if rt.mgr != nil {
 		rt.mgr.Close()
 	}
@@ -564,6 +569,7 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 	mgr.StartCron()
 
 	models := workModelOptions(cfg)
+	var agPtr atomic.Pointer[remote.Agent]
 	agentCfg := remote.AgentConfig{
 		DirectOnly:       directOnly,
 		HostName:         cfg.Title,
@@ -572,6 +578,20 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 		WorkListProjects: cfg.ListProjects,
 		WorkCreateProject: func(name string) (string, error) {
 			return work.EnsureProjectPath(cfg.ProjectsRoot(), name)
+		},
+		WorkConnectIntegration: func(ctx context.Context, name string) (string, string, error) {
+			sess, err := reg.StartDeviceAuth(ctx, name, func() {
+				if a := agPtr.Load(); a != nil {
+					a.BroadcastFullState()
+				}
+			})
+			if err != nil {
+				return "", "", err
+			}
+			return sess.VerifyURL, sess.UserCode, nil
+		},
+		WorkDisconnectIntegration: func(ctx context.Context, name string) error {
+			return reg.DisconnectIntegration(ctx, name)
 		},
 		WorkModels: models,
 		WorkMode: func() *remote.WorkModeView {
@@ -599,10 +619,12 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 
 	ag, err := remote.StartAgent(mgr, agentCfg)
 	if err != nil {
+		reg.Close()
 		mgr.Close()
 		_ = st.Close()
 		return nil, fmt.Errorf("start work remote agent: %w", err)
 	}
+	agPtr.Store(ag)
 	return &workRuntime{
 		cfg:   cfg,
 		reg:   reg,
@@ -630,14 +652,19 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 	igs := make([]remote.WorkIntegrationView, 0, len(statuses))
 	for _, st := range statuses {
 		igs = append(igs, remote.WorkIntegrationView{
-			Name:        st.Name,
-			Label:       st.Label,
-			Description: st.Description,
-			Type:        st.Type,
-			Ready:       st.Ready,
-			StatusNote:  st.StatusNote,
-			Subcommands: append([]string(nil), st.Subcommands...),
-			HasSkill:    st.HasSkill,
+			Name:            st.Name,
+			Label:           st.Label,
+			Description:     st.Description,
+			Type:            st.Type,
+			Ready:           st.Ready,
+			StatusNote:      st.StatusNote,
+			Subcommands:     append([]string(nil), st.Subcommands...),
+			HasSkill:        st.HasSkill,
+			AuthSupported:   st.AuthSupported,
+			Connected:       st.Connected,
+			Account:         st.Account,
+			AuthPendingURL:  st.AuthPendingURL,
+			AuthPendingCode: st.AuthPendingCode,
 		})
 	}
 	skillSums := reg.Skills().Summaries()
@@ -780,6 +807,12 @@ func printWorkIntegrationsAndSkills(reg *work.Registry, out io.Writer) {
 				mark = "○ unavailable"
 				if s.StatusNote != "" {
 					mark += " (" + s.StatusNote + ")"
+				}
+			} else if s.AuthSupported {
+				if s.Connected {
+					mark = "● connected (" + s.Account + ")"
+				} else {
+					mark = "● ready (per-user sign-in)"
 				}
 			}
 			fmt.Fprintf(out, "    %-16s [%-5s] %s\n", s.Label, s.Type, mark)

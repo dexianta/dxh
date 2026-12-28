@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -445,8 +447,39 @@ func TestWorkMultiUserAuthBrowser(t *testing.T) {
 	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
 		t.Skip("requires Playwright Chromium")
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	logBuf := &syncBuf{}
+
+	// Stub Markfile CLI + mock device-code auth server to verify per-user Connect/Disconnect in Chromium!
+	stubCLI := filepath.Join(dir, "fake-markfile")
+	if err := os.WriteFile(stubCLI, []byte("#!/bin/sh\n[ \"${1:-}\" = \"logout\" ] && rm -f \"$XDG_CONFIG_HOME/markfile/config.json\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var mfApproved atomic.Bool
+	mfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/cli/start":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"device_code":"dev_browser_1","user_code":"BR-4242","expires_in":120,"interval":1}`))
+		case "/api/v1/auth/cli/token":
+			if !mfApproved.Load() {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"status":"pending"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"token":"mf_browser_secret_token","user":{"email":"alice@causalfoundry.ai"}}`))
+		case "/approve":
+			mfApproved.Store(true)
+			_, _ = w.Write([]byte("ok"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mfSrv.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -469,6 +502,20 @@ func TestWorkMultiUserAuthBrowser(t *testing.T) {
 			BaseURL: "http://127.0.0.1:18080/v1",
 			Model:   "company-llm",
 		},
+		Integrations: []work.IntegrationConfig{{
+			Name:             "markfile",
+			Label:            "Markfile",
+			Description:      "Per-user company knowledge",
+			Type:             "cli",
+			Command:          stubCLI,
+			AllowSubcommands: []string{"list", "read"},
+			PerUserConfig:    true,
+			DeviceAuth: &work.DeviceAuthConfig{
+				ServerURL:     mfSrv.URL,
+				ConfigRelPath: "markfile/config.json",
+				LogoutCommand: "logout",
+			},
+		}},
 	}
 	cfg.ApplyDefaults()
 	reg := work.NewRegistry(cfg)
@@ -546,21 +593,41 @@ async function signIn(browser, email) {
     await alice.page.click('#btnWorkNewProjSave');
     await alice.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).waitFor({ timeout: 10000 });
 
+    // Alice opens Tools dialog and connects her own Markfile account via device-code flow!
+    await alice.page.click('#btnDrawerTools');
+    await alice.page.waitForSelector('#workToolsDialog[open]');
+    await alice.page.locator('#workToolsBody button[data-tool-connect="markfile"]').click();
+    await alice.page.locator('#workToolsBody .work-auth-code', { hasText: 'BR-4242' }).waitFor({ timeout: 10000 });
+    await alice.page.locator('#workToolsBody a.work-auth-link').waitFor({ timeout: 10000 });
+    // Simulate Alice approving in her browser tab -> open dialog auto-flips to Connected!
+    await fetch(process.env.MF_APPROVE_URL);
+    await alice.page.locator('#workToolsBody .work-tool-status', { hasText: 'Connected as alice@causalfoundry.ai' }).waitFor({ timeout: 10000 });
+
     const bob = await signIn(browser, 'bob@causalfoundry.ai');
     await bob.page.click('#btnDrawer');
     await bob.page.waitForSelector('#drawer.open');
     await bob.page.waitForTimeout(300);
     assert.strictEqual(await bob.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).count(), 0, 'Bob must not see Alice project');
+    // Bob opens Tools -> must still see Markfile NOT connected (zero credential bleed)!
+    await bob.page.click('#btnDrawerTools');
+    await bob.page.waitForSelector('#workToolsDialog[open]');
+    await bob.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
+    assert.strictEqual(await bob.page.locator('#workToolsBody .work-tool-status', { hasText: 'alice@causalfoundry.ai' }).count(), 0, 'Bob must never see Alice Markfile account');
+
+    // Alice disconnects -> flips back to Connect Markfile cleanly!
+    await alice.page.locator('#workToolsBody button[data-tool-disconnect="markfile"]').click();
+    await alice.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
+
     assert.strictEqual(alice.errs.length, 0, 'Alice page errors: ' + alice.errs.join('; '));
     assert.strictEqual(bob.errs.length, 0, 'Bob page errors: ' + bob.errs.join('; '));
-    console.log('Multi-user Auth Chromium E2E passed!');
+    console.log('Multi-user Auth + Per-user Markfile Connect Chromium E2E passed!');
   } finally {
     await browser.close();
   }
 })().catch(e => { console.error(e); process.exit(1); });
 `
 	cmd := exec.Command("node", "-e", script)
-	cmd.Env = append(os.Environ(), "WORK_URL="+ts.URL, "OTP_URL="+otpSrv.URL)
+	cmd.Env = append(os.Environ(), "WORK_URL="+ts.URL, "OTP_URL="+otpSrv.URL, "MF_APPROVE_URL="+mfSrv.URL+"/approve")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("multi-user auth browser test failed: %v\n%s", err, string(out))

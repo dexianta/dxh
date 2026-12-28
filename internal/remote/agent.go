@@ -92,11 +92,13 @@ type AgentConfig struct {
 	WorkReason func() string
 	// WorkMode enables the DXH Work lens (company/admin workspace with built-in agent loop,
 	// server-managed project folders, and configured integrations/skills).
-	WorkMode          func() *WorkModeView
-	WorkProjectsRoot  string
-	WorkListProjects  func() []string
-	WorkCreateProject func(name string) (string, error)
-	WorkModels        []discover.ModelOption
+	WorkMode                  func() *WorkModeView
+	WorkProjectsRoot          string
+	WorkListProjects          func() []string
+	WorkCreateProject         func(name string) (string, error)
+	WorkConnectIntegration    func(ctx context.Context, name string) (verifyURL, userCode string, err error)
+	WorkDisconnectIntegration func(ctx context.Context, name string) error
+	WorkModels                []discover.ModelOption
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
@@ -1878,6 +1880,39 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		})
 		a.sendFullState(clientID, sel)
 
+	case "work_connect_integration":
+		if a.cfg.WorkConnectIntegration == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "integration sign-in is not available on this server", "", "")
+			return
+		}
+		name := strings.TrimSpace(msg.Name)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			verifyURL, _, err := a.cfg.WorkConnectIntegration(a.ctx, name)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendActionResult(clientID, reqID, true, "", "", verifyURL)
+			a.BroadcastFullState()
+		})
+
+	case "work_disconnect_integration":
+		if a.cfg.WorkDisconnectIntegration == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "integration disconnect is not available on this server", "", "")
+			return
+		}
+		name := strings.TrimSpace(msg.Name)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			if err := a.cfg.WorkDisconnectIntegration(a.ctx, name); err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendActionResult(clientID, reqID, true, "", "", "Disconnected")
+			a.BroadcastFullState()
+		})
+
 	case "create_task":
 		workMode := a.isWorkMode()
 		h := core.HarnessAgy
@@ -3349,6 +3384,23 @@ func (a *Agent) projectRootForFolder(cwd string) string {
 	return projectRootForRemoteFolder(cwd)
 }
 
+// BroadcastFullState sends a fresh state_sync snapshot to every connected client on this Agent.
+func (a *Agent) BroadcastFullState() {
+	a.connMu.Lock()
+	if a.stopping {
+		a.connMu.Unlock()
+		return
+	}
+	targets := make(map[string]string, len(a.clientTasks))
+	for cid, sel := range a.clientTasks {
+		targets[cid] = sel
+	}
+	a.connMu.Unlock()
+	for cid, sel := range targets {
+		a.sendFullState(cid, sel)
+	}
+}
+
 // isAllowedWorkWSAction enforces a strict server-side allowlist in DXH Work mode so
 // coding-only endpoints (diff, usage, hq topic_auto, sub, preview, host update/restart)
 // are unreachable even via crafted WebSocket frames.
@@ -3358,7 +3410,8 @@ func isAllowedWorkWSAction(action string) bool {
 		"cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft",
 		"hq", "select_task", "send_prompt", "respond_input", "cancel_turn", "send_queued_now", "cancel_queued",
 		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
-		"create_project", "create_task", "set_permission", "set_model", "rename_task", "kill_task",
+		"create_project", "work_connect_integration", "work_disconnect_integration",
+		"create_task", "set_permission", "set_model", "rename_task", "kill_task",
 		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",
 		"get_models", "upload_file", "read_file", "download_file", "list_files", "refresh":
 		return true

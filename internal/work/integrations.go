@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,31 +26,60 @@ const (
 
 // IntegrationStatus describes one configured server integration for the UI left panel and checks.
 type IntegrationStatus struct {
-	Name        string   `json:"name"`
-	Label       string   `json:"label"`
-	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type"` // "cli" | "http" | "skill"
-	Ready       bool     `json:"ready"`
-	StatusNote  string   `json:"status_note,omitempty"`
-	Subcommands []string `json:"subcommands,omitempty"`
-	HasSkill    bool     `json:"has_skill,omitempty"`
+	Name            string   `json:"name"`
+	Label           string   `json:"label"`
+	Description     string   `json:"description,omitempty"`
+	Type            string   `json:"type"` // "cli" | "http" | "skill"
+	Ready           bool     `json:"ready"`
+	StatusNote      string   `json:"status_note,omitempty"`
+	Subcommands     []string `json:"subcommands,omitempty"`
+	HasSkill        bool     `json:"has_skill,omitempty"`
+	AuthSupported   bool     `json:"auth_supported,omitempty"`
+	Connected       bool     `json:"connected,omitempty"`
+	Account         string   `json:"account,omitempty"`
+	AuthPendingURL  string   `json:"auth_pending_url,omitempty"`
+	AuthPendingCode string   `json:"auth_pending_code,omitempty"`
+}
+
+// DeviceAuthSession describes an active browser approval flow for a per-user CLI integration.
+type DeviceAuthSession struct {
+	Integration string `json:"integration"`
+	VerifyURL   string `json:"verify_url"`
+	UserCode    string `json:"user_code"`
+	ExpiresAt   int64  `json:"expires_at"`
+}
+
+type pendingDeviceAuth struct {
+	verifyURL string
+	userCode  string
+	expiresAt time.Time
+	cancel    context.CancelFunc
 }
 
 // Registry manages all configured CLI, HTTP, and skill integrations for a `dxh work` server.
 type Registry struct {
-	cfg        Config
-	skills     *SkillStore
-	byName     map[string]IntegrationConfig
-	order      []string
-	httpClient *http.Client
+	cfg         Config
+	skills      *SkillStore
+	byName      map[string]IntegrationConfig
+	order       []string
+	httpClient  *http.Client
+	mu          sync.Mutex
+	pending     map[string]*pendingDeviceAuth
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 // NewRegistry builds an integration and skill registry from a validated Config.
 func NewRegistry(cfg Config) *Registry {
+	cctx, ccancel := context.WithCancel(context.Background())
 	r := &Registry{
-		cfg:    cfg,
-		skills: LoadSkills(cfg),
-		byName: make(map[string]IntegrationConfig, len(cfg.Integrations)),
+		cfg:         cfg,
+		skills:      LoadSkills(cfg),
+		byName:      make(map[string]IntegrationConfig, len(cfg.Integrations)),
+		pending:     make(map[string]*pendingDeviceAuth),
+		closeCtx:    cctx,
+		closeCancel: ccancel,
 		httpClient: &http.Client{
 			Timeout: defaultHTTPTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -69,6 +99,15 @@ func NewRegistry(cfg Config) *Registry {
 		r.order = append(r.order, ig.Name)
 	}
 	return r
+}
+
+// Close cancels any in-flight device-auth polling goroutines cleanly.
+func (r *Registry) Close() {
+	if r == nil {
+		return
+	}
+	r.closeCancel()
+	r.wg.Wait()
 }
 
 func (r *Registry) Skills() *SkillStore { return r.skills }
@@ -112,6 +151,21 @@ func (r *Registry) Statuses() []IntegrationStatus {
 				st.Ready = true
 			}
 			st.Subcommands = append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
+			if ig.DeviceAuth != nil {
+				st.AuthSupported = true
+				if _, _, email, ok := r.readUserDeviceConfig(ig); ok {
+					st.Connected = true
+					st.Account = email
+				} else if st.Ready {
+					st.StatusNote = "Not connected"
+				}
+				r.mu.Lock()
+				if p := r.pending[ig.Name]; p != nil && time.Now().Before(p.expiresAt) {
+					st.AuthPendingURL = p.verifyURL
+					st.AuthPendingCode = p.userCode
+				}
+				r.mu.Unlock()
+			}
 		case "http":
 			st.Ready = true
 			if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
@@ -233,6 +287,11 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 	if err != nil {
 		return "", err
 	}
+	if ig.DeviceAuth != nil {
+		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
+			return "", fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label)
+		}
+	}
 	binPath, err := exec.LookPath(ig.Command)
 	if err != nil {
 		return "", fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
@@ -248,7 +307,7 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 	if projectDir != "" {
 		cmd.Dir = projectDir
 	}
-	env, secrets := buildIntegrationEnv(ig.EnvPassthrough, projectDir)
+	env, secrets := r.buildCLIEnv(ig, projectDir)
 	cmd.Env = env
 
 	var stdout, stderr limitedBuf
@@ -283,6 +342,358 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 		return "(no output)", nil
 	}
 	return outStr, nil
+}
+
+func (r *Registry) buildCLIEnv(ig IntegrationConfig, projectDir string) ([]string, []string) {
+	if !ig.PerUserConfig {
+		return buildIntegrationEnv(ig.EnvPassthrough, projectDir)
+	}
+	cfgDir := r.cfg.UserConfigDir()
+	homeDir := r.cfg.UserHomeDir()
+	_ = os.MkdirAll(cfgDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	var env []string
+	var secrets []string
+	for _, k := range []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	env = append(env,
+		"HOME="+homeDir,
+		"XDG_CONFIG_HOME="+cfgDir,
+		"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
+		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
+	)
+	for _, k := range ig.EnvPassthrough {
+		if k == "HOME" || k == "XDG_CONFIG_HOME" || k == "XDG_CACHE_HOME" || k == "XDG_DATA_HOME" {
+			continue
+		}
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+			if len(v) >= 6 && k != "PATH" && k != "TMPDIR" && !strings.HasSuffix(k, "_URL") && !strings.HasSuffix(k, "_DIR") {
+				secrets = append(secrets, v)
+			}
+		}
+	}
+	if ig.DeviceAuth != nil {
+		if _, tok, _, ok := r.readUserDeviceConfig(ig); ok && len(tok) >= 6 {
+			secrets = append(secrets, tok)
+		}
+	}
+	return env, secrets
+}
+
+type savedDeviceConfig struct {
+	Server string `json:"server"`
+	Token  string `json:"token"`
+	Email  string `json:"email"`
+}
+
+func (r *Registry) readUserDeviceConfig(ig IntegrationConfig) (server, token, email string, ok bool) {
+	if ig.DeviceAuth == nil || r.cfg.DataDir == "" {
+		return "", "", "", false
+	}
+	cfgDir := r.cfg.UserConfigDir()
+	root, err := os.OpenRoot(cfgDir)
+	if err != nil {
+		return "", "", "", false
+	}
+	defer root.Close()
+	rel := filepath.Clean(filepath.FromSlash(ig.DeviceAuth.ConfigRelPath))
+	if !filepath.IsLocal(rel) {
+		return "", "", "", false
+	}
+	st, err := root.Lstat(rel)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return "", "", "", false
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return "", "", "", false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 32<<10))
+	if err != nil {
+		return "", "", "", false
+	}
+	var saved savedDeviceConfig
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", "", "", false
+	}
+	if strings.TrimSpace(saved.Token) == "" || strings.TrimSpace(saved.Email) == "" {
+		return "", "", "", false
+	}
+	return strings.TrimSpace(saved.Server), strings.TrimSpace(saved.Token), strings.TrimSpace(saved.Email), true
+}
+
+func (r *Registry) saveUserDeviceConfig(ig IntegrationConfig, server, token, email string) error {
+	if ig.DeviceAuth == nil || r.cfg.DataDir == "" {
+		return errors.New("device auth is not configured")
+	}
+	cfgDir := r.cfg.UserConfigDir()
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		return fmt.Errorf("create user config dir: %w", err)
+	}
+	rel := filepath.Clean(filepath.FromSlash(ig.DeviceAuth.ConfigRelPath))
+	if !filepath.IsLocal(rel) {
+		return errors.New("invalid config relative path")
+	}
+	root, err := os.OpenRoot(cfgDir)
+	if err != nil {
+		return fmt.Errorf("open user config root: %w", err)
+	}
+	defer root.Close()
+	if dir := filepath.Dir(rel); dir != "" && dir != "." {
+		cur := ""
+		for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
+			if cur == "" {
+				cur = seg
+			} else {
+				cur = filepath.Join(cur, seg)
+			}
+			if st, err := root.Lstat(cur); err == nil {
+				if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+					return fmt.Errorf("config path %q is not a regular directory", cur)
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
+				if err := root.Mkdir(cur, 0o700); err != nil {
+					return fmt.Errorf("create config subdir: %w", err)
+				}
+			} else {
+				return err
+			}
+		}
+	}
+	if st, err := root.Lstat(rel); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return errors.New("refusing to write through config symlink")
+	}
+	payload, err := json.Marshal(savedDeviceConfig{Server: server, Token: token, Email: email})
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	tmpRel := rel + ".tmp"
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("write config temp file: %w", err)
+	}
+	_, werr := f.Write(payload)
+	cerr := f.Close()
+	if werr != nil {
+		_ = root.Remove(tmpRel)
+		return werr
+	}
+	if cerr != nil {
+		_ = root.Remove(tmpRel)
+		return cerr
+	}
+	if err := root.Rename(tmpRel, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
+	}
+	return nil
+}
+
+func (r *Registry) removeUserDeviceConfig(ig IntegrationConfig) error {
+	if ig.DeviceAuth == nil || r.cfg.DataDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(r.cfg.UserConfigDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	rel := filepath.Clean(filepath.FromSlash(ig.DeviceAuth.ConfigRelPath))
+	if !filepath.IsLocal(rel) {
+		return errors.New("invalid config relative path")
+	}
+	if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// StartDeviceAuth initiates a browser device-code login for a per-user CLI integration and polls
+// in the background until approved, saving the credential strictly into this user's config dir.
+func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange func()) (DeviceAuthSession, error) {
+	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
+		return DeviceAuthSession{}, fmt.Errorf("integration %q does not support per-user sign-in", name)
+	}
+	da := ig.DeviceAuth
+	startURL := da.ServerURL + da.StartPath
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, startURL, nil)
+	if err != nil {
+		return DeviceAuthSession{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.httpClient.Do(req)
+	if err != nil {
+		return DeviceAuthSession{}, fmt.Errorf("start %s sign-in: %w", ig.Label, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if err != nil {
+		return DeviceAuthSession{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return DeviceAuthSession{}, fmt.Errorf("%s sign-in start failed (HTTP %d)", ig.Label, resp.StatusCode)
+	}
+	var started struct {
+		DeviceCode string `json:"device_code"`
+		UserCode   string `json:"user_code"`
+		ExpiresIn  int    `json:"expires_in"`
+		Interval   int    `json:"interval"`
+	}
+	if err := json.Unmarshal(raw, &started); err != nil || strings.TrimSpace(started.DeviceCode) == "" || strings.TrimSpace(started.UserCode) == "" {
+		return DeviceAuthSession{}, fmt.Errorf("%s returned an invalid device login response", ig.Label)
+	}
+	interval := time.Duration(started.Interval) * time.Second
+	if interval < 2*time.Second {
+		interval = 2 * time.Second
+	}
+	if interval > 10*time.Second {
+		interval = 10 * time.Second
+	}
+	ttl := time.Duration(started.ExpiresIn) * time.Second
+	if ttl < 30*time.Second {
+		ttl = 5 * time.Minute
+	}
+	if ttl > 10*time.Minute {
+		ttl = 10 * time.Minute
+	}
+	expiresAt := time.Now().Add(ttl)
+	verifyURL := da.ServerURL + strings.ReplaceAll(da.VerifyPath, "{code}", url.QueryEscape(started.UserCode))
+
+	pollCtx, pollCancel := context.WithDeadline(r.closeCtx, expiresAt)
+	entry := &pendingDeviceAuth{
+		verifyURL: verifyURL,
+		userCode:  started.UserCode,
+		expiresAt: expiresAt,
+		cancel:    pollCancel,
+	}
+
+	r.mu.Lock()
+	if prev := r.pending[ig.Name]; prev != nil {
+		prev.cancel()
+	}
+	r.pending[ig.Name] = entry
+	r.mu.Unlock()
+
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer pollCancel()
+		defer func() {
+			r.mu.Lock()
+			if r.pending[ig.Name] == entry {
+				delete(r.pending, ig.Name)
+			}
+			r.mu.Unlock()
+			if onChange != nil {
+				onChange()
+			}
+		}()
+
+		tokenURL := da.ServerURL + da.TokenPath
+		payload, _ := json.Marshal(map[string]string{"device_code": started.DeviceCode})
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			tctx, tcancel := context.WithTimeout(pollCtx, 10*time.Second)
+			treq, err := http.NewRequestWithContext(tctx, http.MethodPost, tokenURL, bytes.NewReader(payload))
+			if err != nil {
+				tcancel()
+				return
+			}
+			treq.Header.Set("Content-Type", "application/json")
+			treq.Header.Set("Accept", "application/json")
+			tresp, err := r.httpClient.Do(treq)
+			if err != nil {
+				tcancel()
+				if pollCtx.Err() != nil {
+					return
+				}
+				continue
+			}
+			tbody, _ := io.ReadAll(io.LimitReader(tresp.Body, 16<<10))
+			tresp.Body.Close()
+			tcancel()
+
+			if tresp.StatusCode == http.StatusOK {
+				var approved struct {
+					Token string `json:"token"`
+					User  struct {
+						Email string `json:"email"`
+					} `json:"user"`
+					Email string `json:"email"`
+				}
+				if json.Unmarshal(tbody, &approved) == nil && strings.TrimSpace(approved.Token) != "" {
+					email := strings.TrimSpace(approved.User.Email)
+					if email == "" {
+						email = strings.TrimSpace(approved.Email)
+					}
+					if email != "" {
+						_ = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
+						return
+					}
+				}
+				return
+			}
+			if tresp.StatusCode == http.StatusAccepted || tresp.StatusCode == http.StatusTooManyRequests || tresp.StatusCode >= 500 {
+				continue
+			}
+			// Terminal 4xx (denied / expired / invalid device_code).
+			return
+		}
+	}()
+
+	return DeviceAuthSession{
+		Integration: ig.Name,
+		VerifyURL:   verifyURL,
+		UserCode:    started.UserCode,
+		ExpiresAt:   expiresAt.Unix(),
+	}, nil
+}
+
+// DisconnectIntegration cancels any pending sign-in, runs optional server-side logout, and
+// deletes this user's local credential file for the named integration.
+func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error {
+	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
+		return fmt.Errorf("integration %q does not support per-user sign-in", name)
+	}
+	r.mu.Lock()
+	if prev := r.pending[ig.Name]; prev != nil {
+		prev.cancel()
+		delete(r.pending, ig.Name)
+	}
+	r.mu.Unlock()
+
+	// Best-effort server-side token revocation via the CLI's logout command (e.g. `markfile logout`).
+	if ig.DeviceAuth.LogoutCommand != "" {
+		if binPath, err := exec.LookPath(ig.Command); err == nil {
+			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			cmd := exec.CommandContext(runCtx, binPath, strings.Fields(ig.DeviceAuth.LogoutCommand)...)
+			cmd.Env, _ = r.buildCLIEnv(ig, "")
+			_ = cmd.Run()
+			cancel()
+		}
+	}
+	return r.removeUserDeviceConfig(ig)
 }
 
 func buildIntegrationEnv(passthrough []string, projectDir string) ([]string, []string) {
@@ -524,10 +935,17 @@ func (r *Registry) SystemPromptCatalog() string {
 			if st.Description != "" {
 				fmt.Fprintf(&b, ": %s", st.Description)
 			}
-			if len(st.Subcommands) > 0 {
+			if st.AuthSupported {
+				if st.Connected {
+					fmt.Fprintf(&b, " (signed in as %s)", st.Account)
+				} else {
+					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; do not run it until they tap Tools → %s → Connect to sign in with their own account", st.Label)
+				}
+			}
+			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
 				fmt.Fprintf(&b, " — allowed: `%s`", strings.Join(st.Subcommands, "`, `"))
 			}
-			if st.HasSkill {
+			if st.HasSkill && (!st.AuthSupported || st.Connected) {
 				fmt.Fprintf(&b, " (call `read_skill` with name `%s` before first use)", st.Name)
 			}
 			b.WriteByte('\n')
