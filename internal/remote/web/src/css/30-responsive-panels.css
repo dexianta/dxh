@@ -471,7 +471,12 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
     border-radius: 16px;
     background: color-mix(in srgb, var(--surface) 88%, var(--bg));
     box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+    /* As tall as its content; past the window's height the lists inside scroll. */
+    display: flex; flex-direction: column;
+    align-self: flex-start; max-height: calc(100% - 26px);
   }
+  #hqRail > #hqPanel { flex: 0 1 auto; height: auto; min-height: 0; }
+  #hqRail :is(#hq-work, #hqList, #hqResults, #hq-notes, #hq-cron) { flex: 0 1 auto; }
 }
 /* Scheduled prompts share the same panel and mobile sheet as topics and notes. */
 #hq-cron { padding: 2px; overflow-wrap: anywhere; font-size: 13px; }

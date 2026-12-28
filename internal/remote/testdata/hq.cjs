@@ -275,6 +275,30 @@ const { [engine]: playwright } = require('playwright');
     }
     console.log('Drawer, chat, Topics & Agents, and Notes fit all eight widths.');
 
+    // The desktop panel is as tall as its content, and scrolls inside once the window is too short.
+    const resize = async height => {
+      await desktop.setViewportSize({width: 1280, height});
+      await desktop.waitForFunction(h => Math.abs(document.querySelector('.app').getBoundingClientRect().bottom - h) < 2, height);
+    };
+    const railFit = () => desktop.locator('#hqRail').evaluate(rail => {
+      const box = rail.getBoundingClientRect();
+      const list = rail.querySelector('#hqList');
+      return {
+        below: rail.parentElement.getBoundingClientRect().bottom - box.bottom,
+        slack: box.bottom - rail.querySelector('.hq-actions').getBoundingClientRect().bottom,
+        scrolls: list.scrollHeight > list.clientHeight + 1,
+      };
+    });
+    await resize(1600);
+    const tall = await railFit();
+    assert(tall.below > 200 && tall.slack < 16 && !tall.scrolls, 'panel should hug its content: ' + JSON.stringify(tall));
+    await shot(desktop, 'height-tall');
+    await resize(420);
+    const short = await railFit();
+    assert(short.below > 0 && short.slack >= 0 && short.slack < 16 && short.scrolls, 'panel should scroll inside a short window: ' + JSON.stringify(short));
+    await shot(desktop, 'height-short');
+    await desktop.setViewportSize({width: 1440, height: 800});
+
     await send(desktop, 'Finish native review');
     await native(desktop).getByText('Done', {exact: true}).waitFor();
     await desktop.locator('#timelineInner', {hasText: 'Native review finished.'}).waitFor();
