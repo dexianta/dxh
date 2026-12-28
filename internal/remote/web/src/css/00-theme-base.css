@@ -236,10 +236,14 @@ html.kb-compact .composer { padding-block: 4px; }
 .sub-row {
   display: flex; align-items: center; gap: 6px;
   margin-top: 2px;
-  font-size: 12px; color: var(--muted);
+  font-size: 12.5px; color: var(--muted);
   white-space: nowrap; overflow: hidden;
 }
-.sub-row .sub-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sub-row .sub-meta {
+  overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  color: color-mix(in srgb, var(--text) 80%, var(--muted)); font-weight: 500;
+}
+.sub-row.has-harness .sub-meta:not(:empty)::before { content: "· "; color: var(--muted); }
 .sub-harness { font-weight: 650; flex-shrink: 0; }
 .sub-harness.agy { color: var(--agy); }
 .sub-harness.codex { color: var(--codex); }
@@ -349,23 +353,28 @@ html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBa
   color: var(--red);
 }
 .host-bar {
-  display: grid; align-content: center; align-items: center; column-gap: 5px;
-  grid-template-columns: 8px minmax(0, 1fr);
+  display: inline-flex; align-items: center; gap: 5px;
   max-width: min(36%, 13rem); min-height: 44px; padding: 4px 6px;
   border: 0; border-radius: 8px; background: none;
-  text-align: left; cursor: pointer;
+  text-align: left; cursor: pointer; flex-shrink: 0;
+}
+.host-bar.has-state {
+  display: grid; align-content: center; align-items: center; column-gap: 5px;
+  grid-template-columns: 8px minmax(0, 1fr);
 }
 .host-bar:is(:hover, :active) { background: var(--surface-2); }
 .host-bar-name {
-  font-size: 12px; font-weight: 650; color: var(--bright);
+  font-size: 12px; font-weight: 650; color: var(--bright); min-width: 0;
 }
 .host-bar-name, .host-bar-state > span {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .host-bar-state {
-  grid-column: 2; display: flex; align-items: center; gap: 4px;
-  font-size: 11px; line-height: 14px; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 14px; color: var(--muted); flex-shrink: 0;
 }
+.host-bar:not(.has-state) #hostBarState { display: none; }
+.host-bar.has-state .host-bar-state { grid-column: 2; }
 .host-bar-state svg { flex-shrink: 0; }
 .host-bar-state .direct { color: var(--green); }
 .host-bar-state .relay { color: var(--accent); }

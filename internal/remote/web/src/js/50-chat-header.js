@@ -271,6 +271,7 @@
         $('sessSub').textContent = state.connected ? `${state.sessions.length} sessions` : 'DXH remote control';
       }
       $('sessHarness').style.display = 'none';
+      $('sessHarness').parentElement?.classList.remove('has-model', 'has-harness');
       $('sessState').style.display = 'none';
       $('sessFolder').style.display = 'none';
       return;
@@ -293,7 +294,7 @@
     fChip.title = t.cwd || folderName;
     fChip.style.display = folderName ? 'inline-flex' : 'none';
 
-    // Row 2: status · harness · model · permission · context.
+    // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
     const sEl = $('sessState');
     const effState = (isYourTurn && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
     if (sEl.dataset.state !== effState) {
@@ -308,33 +309,32 @@
         sEl.textContent = '✕ error';
         sEl.title = '';
       } else {
-        sEl.innerHTML = statusIcon('idle');
-        sEl.title = 'Idle';
+        sEl.innerHTML = '';
+        sEl.title = '';
       }
       sEl.setAttribute('aria-label', effState === 'needs_input' ? 'Needs you' : effState);
       sEl.className = 'sess-state ' + effState;
     }
-    sEl.style.display = 'inline-flex';
+    sEl.style.display = effState === 'idle' ? 'none' : 'inline-flex';
 
     const hEl = $('sessHarness');
     hEl.textContent = t.harness;
     hEl.className = 'sub-harness ' + t.harness;
     hEl.style.display = 'inline';
 
+    const subRow = hEl.parentElement;
     const subParts = [];
     if (t.model) {
-      // The harness is already shown, so drop a redundant "claude-" style prefix from the model id.
+      // The harness is already shown (or carried via color on phone), so drop a redundant "claude-" prefix.
       const model = t.harness && t.model.startsWith(t.harness + '-') ? t.model.slice(t.harness.length + 1) : t.model;
-      subParts.push(esc(model + (t.effort ? ' (' + t.effort + ')' : '')));
+      subParts.push(`<span class="sub-model ${esc(t.harness || '')}">${esc(model + (t.effort ? ' (' + t.effort + ')' : ''))}</span>`);
     }
-    // Auto is the default; only call out "ask" so the line has room for context %.
     if (t.permission_mode === 'ask') subParts.push('<span class="perm-ask">ask</span>');
-    if (t.context_tokens > 0 && t.context_window > 0) {
-      const pct = Math.round((t.context_tokens * 100) / t.context_window);
-      const cls = pct >= 90 ? 'ctx-hot' : (pct >= 70 ? 'ctx-warn' : '');
-      subParts.push(cls ? `<span class="${cls}">${pct}% ctx</span>` : `${pct}% ctx`);
+    if (subRow) {
+      subRow.classList.toggle('has-harness', !!t.harness);
+      subRow.classList.toggle('has-model', !!t.model);
     }
-    $('sessSub').innerHTML = subParts.length ? '· ' + subParts.join(' · ') : '';
+    $('sessSub').innerHTML = subParts.join(' · ');
   }
 
   function isSubagentActive(s) {

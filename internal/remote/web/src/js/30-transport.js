@@ -385,6 +385,9 @@
     const barState = $('hostBarState');
     barState.className = cur.stateCls;
     barState.textContent = cur.stateText;
+    // Only show the second-line status text in the header when disconnected/reconnecting;
+    // when online, the green dot suffices and tapping opens the Hosts sheet with full details.
+    bar.classList.toggle('has-state', cur.status !== 'online');
 
     const card = $('drawerHostCard');
     card.title = displayName + ' · ' + cur.stateText + ' · Switch host';

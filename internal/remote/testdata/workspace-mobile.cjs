@@ -319,7 +319,8 @@ async function check(browser) {
   await page.getByRole('button', {name: 'Remove icon-180.jpg'}).tap();
   assert.equal(await el('#attachStrip').isVisible(), false);
   await el('.topbar #hostBar').getByText('MacBook', {exact: true}).waitFor();
-  await el('#hostBarState').getByText('Relay', {exact: true}).waitFor();
+  await el('#hostBarDot.up').waitFor();
+  assert.equal(await el('#hostBarState').isVisible(), false, 'online transport text (Relay) should stay hidden in the header');
   await tap('#btnHeaderActions');
   await tap('#btnNotesTop');
   await el('#notesSheet.open').waitFor();

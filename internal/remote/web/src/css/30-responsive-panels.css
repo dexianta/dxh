@@ -59,14 +59,22 @@
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
   .icon-btn:active { background: var(--surface-2); }
   .badge-dot { top: -1px; right: 0; box-shadow: 0 0 0 2px var(--surface); }
-  .title-wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0 4px; }
+  .title-wrap { display: grid; grid-template-columns: minmax(0, auto) minmax(58px, 1fr); margin: 0 4px; }
   .title-row { display: contents; }
-  .session-title { grid-area: 1 / 1 / 2 / -1; font-size: 16px; letter-spacing: -.25px; }
+  .session-title { grid-area: 1 / 1 / 2 / -1; font-size: 15.5px; letter-spacing: -.2px; }
   .sess-folder {
-    grid-area: 2 / 1; align-self: center; max-width: 20vw; margin-right: 6px;
-    background: none; border: 0; padding: 0; font-size: 12px;
+    grid-area: 2 / 1; align-self: center;
+    max-width: 34vw; margin: 3px 6px 0 0;
+    padding: 1px 7px 1px 6px; font-size: 12px; line-height: 17px;
   }
-  .sub-row { grid-area: 2 / 2; margin: 0; gap: 4px; }
+  .sub-row { grid-area: 2 / 2; margin: 3px 0 0; gap: 4px; font-size: 12px; }
+  .sub-row.has-model .sub-harness { display: none !important; }
+  .sub-row.has-harness.has-model .sub-meta:not(:empty)::before { content: none; }
+  .sub-row.has-model .sub-model { font-weight: 600; }
+  .sub-row.has-model .sub-model.agy { color: var(--agy); }
+  .sub-row.has-model .sub-model.codex { color: var(--codex); }
+  .sub-row.has-model .sub-model.claude { color: var(--claude); }
+  .host-bar { max-width: min(26%, 6.2rem); padding: 4px; }
   .timeline { padding: 18px 16px; }
   .strip-toggle { min-height: 42px; padding: 8px 14px; }
   .strip-panel { padding: 8px 14px 12px; }
@@ -292,6 +300,8 @@
 .folder-foot .folder-pin.pinned svg { color: var(--amber); }
 @media (max-width: 359px) {
   .folder-badge + .folder-badge { display: none; }
+  .host-bar { max-width: min(23%, 5.2rem); }
+  .sess-folder { max-width: 32vw; }
 }
 .folder-result-go { font-size: 16px; line-height: 1; color: var(--dim); }
 @media (hover: hover) and (pointer: fine) {

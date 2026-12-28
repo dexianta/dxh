@@ -251,10 +251,14 @@ html.kb-compact .composer { padding-block: 4px; }
 .sub-row {
   display: flex; align-items: center; gap: 6px;
   margin-top: 2px;
-  font-size: 12px; color: var(--muted);
+  font-size: 12.5px; color: var(--muted);
   white-space: nowrap; overflow: hidden;
 }
-.sub-row .sub-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sub-row .sub-meta {
+  overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  color: color-mix(in srgb, var(--text) 80%, var(--muted)); font-weight: 500;
+}
+.sub-row.has-harness .sub-meta:not(:empty)::before { content: "· "; color: var(--muted); }
 .sub-harness { font-weight: 650; flex-shrink: 0; }
 .sub-harness.agy { color: var(--agy); }
 .sub-harness.codex { color: var(--codex); }
@@ -364,23 +368,28 @@ html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBa
   color: var(--red);
 }
 .host-bar {
-  display: grid; align-content: center; align-items: center; column-gap: 5px;
-  grid-template-columns: 8px minmax(0, 1fr);
+  display: inline-flex; align-items: center; gap: 5px;
   max-width: min(36%, 13rem); min-height: 44px; padding: 4px 6px;
   border: 0; border-radius: 8px; background: none;
-  text-align: left; cursor: pointer;
+  text-align: left; cursor: pointer; flex-shrink: 0;
+}
+.host-bar.has-state {
+  display: grid; align-content: center; align-items: center; column-gap: 5px;
+  grid-template-columns: 8px minmax(0, 1fr);
 }
 .host-bar:is(:hover, :active) { background: var(--surface-2); }
 .host-bar-name {
-  font-size: 12px; font-weight: 650; color: var(--bright);
+  font-size: 12px; font-weight: 650; color: var(--bright); min-width: 0;
 }
 .host-bar-name, .host-bar-state > span {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .host-bar-state {
-  grid-column: 2; display: flex; align-items: center; gap: 4px;
-  font-size: 11px; line-height: 14px; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 14px; color: var(--muted); flex-shrink: 0;
 }
+.host-bar:not(.has-state) #hostBarState { display: none; }
+.host-bar.has-state .host-bar-state { grid-column: 2; }
 .host-bar-state svg { flex-shrink: 0; }
 .host-bar-state .direct { color: var(--green); }
 .host-bar-state .relay { color: var(--accent); }
@@ -2141,14 +2150,22 @@ label.ctl-row { cursor: pointer; }
   .icon-btn { min-width: 42px; height: 42px; padding: 0; background: transparent; border: 0; }
   .icon-btn:active { background: var(--surface-2); }
   .badge-dot { top: -1px; right: 0; box-shadow: 0 0 0 2px var(--surface); }
-  .title-wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0 4px; }
+  .title-wrap { display: grid; grid-template-columns: minmax(0, auto) minmax(58px, 1fr); margin: 0 4px; }
   .title-row { display: contents; }
-  .session-title { grid-area: 1 / 1 / 2 / -1; font-size: 16px; letter-spacing: -.25px; }
+  .session-title { grid-area: 1 / 1 / 2 / -1; font-size: 15.5px; letter-spacing: -.2px; }
   .sess-folder {
-    grid-area: 2 / 1; align-self: center; max-width: 20vw; margin-right: 6px;
-    background: none; border: 0; padding: 0; font-size: 12px;
+    grid-area: 2 / 1; align-self: center;
+    max-width: 34vw; margin: 3px 6px 0 0;
+    padding: 1px 7px 1px 6px; font-size: 12px; line-height: 17px;
   }
-  .sub-row { grid-area: 2 / 2; margin: 0; gap: 4px; }
+  .sub-row { grid-area: 2 / 2; margin: 3px 0 0; gap: 4px; font-size: 12px; }
+  .sub-row.has-model .sub-harness { display: none !important; }
+  .sub-row.has-harness.has-model .sub-meta:not(:empty)::before { content: none; }
+  .sub-row.has-model .sub-model { font-weight: 600; }
+  .sub-row.has-model .sub-model.agy { color: var(--agy); }
+  .sub-row.has-model .sub-model.codex { color: var(--codex); }
+  .sub-row.has-model .sub-model.claude { color: var(--claude); }
+  .host-bar { max-width: min(26%, 6.2rem); padding: 4px; }
   .timeline { padding: 18px 16px; }
   .strip-toggle { min-height: 42px; padding: 8px 14px; }
   .strip-panel { padding: 8px 14px 12px; }
@@ -2374,6 +2391,8 @@ label.ctl-row { cursor: pointer; }
 .folder-foot .folder-pin.pinned svg { color: var(--amber); }
 @media (max-width: 359px) {
   .folder-badge + .folder-badge { display: none; }
+  .host-bar { max-width: min(23%, 5.2rem); }
+  .sess-folder { max-width: 32vw; }
 }
 .folder-result-go { font-size: 16px; line-height: 1; color: var(--dim); }
 @media (hover: hover) and (pointer: fine) {
@@ -2801,7 +2820,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v115';
+const PWA_VERSION = 'v116';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -5753,6 +5772,9 @@ function startRemote(gateway, distributed) {
     const barState = $('hostBarState');
     barState.className = cur.stateCls;
     barState.textContent = cur.stateText;
+    // Only show the second-line status text in the header when disconnected/reconnecting;
+    // when online, the green dot suffices and tapping opens the Hosts sheet with full details.
+    bar.classList.toggle('has-state', cur.status !== 'online');
 
     const card = $('drawerHostCard');
     card.title = displayName + ' · ' + cur.stateText + ' · Switch host';
@@ -8147,6 +8169,7 @@ function startRemote(gateway, distributed) {
         $('sessSub').textContent = state.connected ? `${state.sessions.length} sessions` : 'DXH remote control';
       }
       $('sessHarness').style.display = 'none';
+      $('sessHarness').parentElement?.classList.remove('has-model', 'has-harness');
       $('sessState').style.display = 'none';
       $('sessFolder').style.display = 'none';
       return;
@@ -8169,7 +8192,7 @@ function startRemote(gateway, distributed) {
     fChip.title = t.cwd || folderName;
     fChip.style.display = folderName ? 'inline-flex' : 'none';
 
-    // Row 2: status · harness · model · permission · context.
+    // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
     const sEl = $('sessState');
     const effState = (isYourTurn && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
     if (sEl.dataset.state !== effState) {
@@ -8184,33 +8207,32 @@ function startRemote(gateway, distributed) {
         sEl.textContent = '✕ error';
         sEl.title = '';
       } else {
-        sEl.innerHTML = statusIcon('idle');
-        sEl.title = 'Idle';
+        sEl.innerHTML = '';
+        sEl.title = '';
       }
       sEl.setAttribute('aria-label', effState === 'needs_input' ? 'Needs you' : effState);
       sEl.className = 'sess-state ' + effState;
     }
-    sEl.style.display = 'inline-flex';
+    sEl.style.display = effState === 'idle' ? 'none' : 'inline-flex';
 
     const hEl = $('sessHarness');
     hEl.textContent = t.harness;
     hEl.className = 'sub-harness ' + t.harness;
     hEl.style.display = 'inline';
 
+    const subRow = hEl.parentElement;
     const subParts = [];
     if (t.model) {
-      // The harness is already shown, so drop a redundant "claude-" style prefix from the model id.
+      // The harness is already shown (or carried via color on phone), so drop a redundant "claude-" prefix.
       const model = t.harness && t.model.startsWith(t.harness + '-') ? t.model.slice(t.harness.length + 1) : t.model;
-      subParts.push(esc(model + (t.effort ? ' (' + t.effort + ')' : '')));
+      subParts.push(`<span class="sub-model ${esc(t.harness || '')}">${esc(model + (t.effort ? ' (' + t.effort + ')' : ''))}</span>`);
     }
-    // Auto is the default; only call out "ask" so the line has room for context %.
     if (t.permission_mode === 'ask') subParts.push('<span class="perm-ask">ask</span>');
-    if (t.context_tokens > 0 && t.context_window > 0) {
-      const pct = Math.round((t.context_tokens * 100) / t.context_window);
-      const cls = pct >= 90 ? 'ctx-hot' : (pct >= 70 ? 'ctx-warn' : '');
-      subParts.push(cls ? `<span class="${cls}">${pct}% ctx</span>` : `${pct}% ctx`);
+    if (subRow) {
+      subRow.classList.toggle('has-harness', !!t.harness);
+      subRow.classList.toggle('has-model', !!t.model);
     }
-    $('sessSub').innerHTML = subParts.length ? '· ' + subParts.join(' · ') : '';
+    $('sessSub').innerHTML = subParts.join(' · ');
   }
 
   function isSubagentActive(s) {
