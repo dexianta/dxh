@@ -278,23 +278,43 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .work-auth-label {
   font-size: 12px;
   color: var(--muted);
 }
+.work-auth-code-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .work-auth-code {
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: .06em;
+  white-space: nowrap;
   color: var(--bright);
-  padding: 2px 8px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
 }
+.work-auth-copy {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 11.5px/1 var(--sans);
+  min-height: 28px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: transform 110ms var(--ease-out);
+}
+.work-auth-copy:active { transform: scale(.96); }
 .work-auth-actions {
   display: flex;
   flex-wrap: wrap;
@@ -337,11 +357,13 @@
 .work-tools-bar[hidden], .work-tools-filter[hidden] { display: none !important; }
 .work-tools-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   align-self: flex-start;
   gap: 2px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
@@ -351,15 +373,16 @@
   background: transparent;
   color: var(--muted);
   font: 600 12px/1 var(--sans);
+  min-height: 32px;
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: 11px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
 }
-.work-tools-tab[aria-selected="true"] {
+.work-tools-tab[aria-pressed="true"] {
   background: var(--surface);
   color: var(--bright);
   box-shadow: 0 1px 2px rgb(0 0 0 / 24%), 0 0 0 1px color-mix(in srgb, var(--border) 80%, transparent);
@@ -373,7 +396,7 @@
 .work-tools-filter {
   width: 100%;
   box-sizing: border-box;
-  min-height: 36px;
+  min-height: 38px;
   padding: 7px 11px;
   border-radius: 10px;
   border: 1px solid var(--border);
@@ -413,15 +436,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.work-tool-acct-row {
+.work-tool-acct-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   font-size: 12px;
   color: var(--muted);
-  margin-top: 1px;
+  padding: 2px 0;
 }
 .work-tool-acct {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -430,13 +456,34 @@
   appearance: none;
   border: 0;
   background: none;
-  padding: 0;
-  font: 600 11.5px/1 var(--sans);
+  padding: 6px 4px;
+  min-height: 32px;
+  font: 600 12px/1 var(--sans);
   color: var(--muted);
   cursor: pointer;
   flex-shrink: 0;
+  border-radius: 6px;
 }
-.work-tool-link-btn:hover { color: var(--red); text-decoration: underline; }
+.work-tool-link-btn:hover, .work-tool-link-btn.confirming { color: var(--red); }
+.work-tool-link-btn.confirming {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  padding: 6px 10px;
+}
+.work-tool-setup {
+  font-size: 12.5px;
+  color: var(--amber);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.work-tool-tech {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-word;
+}
 .work-status-pill {
   margin-left: auto;
   display: inline-flex;
@@ -485,7 +532,7 @@
   padding-top: 7px;
 }
 .work-tool-caps summary {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
@@ -493,6 +540,7 @@
   list-style: none;
   display: flex;
   align-items: center;
+  min-height: 32px;
   gap: 5px;
 }
 .work-tool-caps summary::-webkit-details-marker { display: none; }
@@ -545,4 +593,15 @@
   border-radius: 50%;
   background: var(--amber);
   box-shadow: 0 0 0 2px var(--surface);
+}
+/* Drop redundant drawer header '+' in Work mode (the full-width + New session button is right below). */
+html[data-work-mode="1"] #btnNewDrawer { display: none; }
+/* Prevent iOS auto-zoom and enlarge touch targets on phones. */
+@media (max-width: 768px) {
+  #workNewProjInput, .work-tools-filter { font-size: 16px; min-height: 44px; }
+  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add { min-height: 40px; }
+  .work-auth-copy { min-height: 36px; padding: 6px 11px; }
+}
+@media (max-width: 480px) {
+  html[data-work-mode="1"] #sessModel { display: none; }
 }

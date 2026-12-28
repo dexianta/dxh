@@ -2292,6 +2292,7 @@ label.ctl-row { cursor: pointer; }
 .mode-switch-btn {
   appearance: none; border: 0; background: transparent; color: var(--muted);
   font: 600 12px/1 var(--sans); letter-spacing: -.01em;
+  min-height: 32px;
   padding: 7px 12px; border-radius: 999px; cursor: pointer;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
 }
@@ -3627,23 +3628,43 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .work-auth-label {
   font-size: 12px;
   color: var(--muted);
 }
+.work-auth-code-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .work-auth-code {
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: .06em;
+  white-space: nowrap;
   color: var(--bright);
-  padding: 2px 8px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
 }
+.work-auth-copy {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 11.5px/1 var(--sans);
+  min-height: 28px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: transform 110ms var(--ease-out);
+}
+.work-auth-copy:active { transform: scale(.96); }
 .work-auth-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3686,11 +3707,13 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .work-tools-bar[hidden], .work-tools-filter[hidden] { display: none !important; }
 .work-tools-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   align-self: flex-start;
   gap: 2px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
@@ -3700,15 +3723,16 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   background: transparent;
   color: var(--muted);
   font: 600 12px/1 var(--sans);
+  min-height: 32px;
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: 11px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
 }
-.work-tools-tab[aria-selected="true"] {
+.work-tools-tab[aria-pressed="true"] {
   background: var(--surface);
   color: var(--bright);
   box-shadow: 0 1px 2px rgb(0 0 0 / 24%), 0 0 0 1px color-mix(in srgb, var(--border) 80%, transparent);
@@ -3722,7 +3746,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .work-tools-filter {
   width: 100%;
   box-sizing: border-box;
-  min-height: 36px;
+  min-height: 38px;
   padding: 7px 11px;
   border-radius: 10px;
   border: 1px solid var(--border);
@@ -3762,15 +3786,18 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.work-tool-acct-row {
+.work-tool-acct-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   font-size: 12px;
   color: var(--muted);
-  margin-top: 1px;
+  padding: 2px 0;
 }
 .work-tool-acct {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3779,13 +3806,34 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   appearance: none;
   border: 0;
   background: none;
-  padding: 0;
-  font: 600 11.5px/1 var(--sans);
+  padding: 6px 4px;
+  min-height: 32px;
+  font: 600 12px/1 var(--sans);
   color: var(--muted);
   cursor: pointer;
   flex-shrink: 0;
+  border-radius: 6px;
 }
-.work-tool-link-btn:hover { color: var(--red); text-decoration: underline; }
+.work-tool-link-btn:hover, .work-tool-link-btn.confirming { color: var(--red); }
+.work-tool-link-btn.confirming {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  padding: 6px 10px;
+}
+.work-tool-setup {
+  font-size: 12.5px;
+  color: var(--amber);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.work-tool-tech {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-word;
+}
 .work-status-pill {
   margin-left: auto;
   display: inline-flex;
@@ -3834,7 +3882,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   padding-top: 7px;
 }
 .work-tool-caps summary {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
@@ -3842,6 +3890,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   list-style: none;
   display: flex;
   align-items: center;
+  min-height: 32px;
   gap: 5px;
 }
 .work-tool-caps summary::-webkit-details-marker { display: none; }
@@ -3895,13 +3944,24 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   background: var(--amber);
   box-shadow: 0 0 0 2px var(--surface);
 }
+/* Drop redundant drawer header '+' in Work mode (the full-width + New session button is right below). */
+html[data-work-mode="1"] #btnNewDrawer { display: none; }
+/* Prevent iOS auto-zoom and enlarge touch targets on phones. */
+@media (max-width: 768px) {
+  #workNewProjInput, .work-tools-filter { font-size: 16px; min-height: 44px; }
+  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add { min-height: 40px; }
+  .work-auth-copy { min-height: 36px; padding: 6px 11px; }
+}
+@media (max-width: 480px) {
+  html[data-work-mode="1"] #sessModel { display: none; }
+}
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v128';
+const PWA_VERSION = 'v129';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4293,7 +4353,7 @@ const readingFont = (() => {
     <div class="drawer-head">
       <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
       <img class="drawer-mode-logo" src="/icons/icon.svg?v=5" width="21" height="21" alt="" hidden>
-      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Mode" hidden>
+      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Switch between Code and Work" hidden>
         <button type="button" class="mode-switch-btn" id="btnModeCode" data-mode="code" aria-pressed="false">Code</button>
         <button type="button" class="mode-switch-btn" id="btnModeWork" data-mode="work" aria-pressed="false">Work</button>
       </div>
@@ -4782,7 +4842,7 @@ const readingFont = (() => {
     </button>
   </div>
   <div class="work-tools-bar" id="workToolsBar" hidden>
-    <div class="work-tools-tabs" id="workToolsTabs" role="tablist" aria-label="Filter tools and skills"></div>
+    <div class="work-tools-tabs" id="workToolsTabs" role="group" aria-label="Filter tools and skills"></div>
     <input type="search" id="workToolsFilter" class="work-tools-filter" placeholder="Filter tools &amp; skills…" aria-label="Filter tools and skills" autocomplete="off" spellcheck="false" hidden>
   </div>
   <div class="work-tools-body" id="workToolsBody"></div>
@@ -4967,6 +5027,7 @@ function startGateway() {
   const noticeKey = 'dxh_gateway_notice';
   const personalModeKey = 'dxh_server_personal_v1';
   const personalSelKey = 'dxh_server_personal_sel_v1';
+  const modeKey = 'dxh_mode_v1';
   let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
   let openRelay = false, canEnroll = false;
   let activeEnroll = null; // preserved across host list refreshes: { command, email, expiresAt }
@@ -5006,6 +5067,13 @@ function startGateway() {
     }
     return true;
   }
+  function clearRememberedMode() {
+    try {
+      localStorage.removeItem(personalModeKey);
+      sessionStorage.removeItem(personalSelKey);
+      localStorage.removeItem(modeKey);
+    } catch (_) {}
+  }
   function enterPersonalMode(sel = {}) {
     if (leaving || !openRelay) return;
     if (!confirmSwitchWithDraft()) return;
@@ -5014,12 +5082,13 @@ function startGateway() {
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     try {
+      localStorage.setItem(modeKey, 'code');
       localStorage.setItem(personalModeKey, '1');
       sessionStorage.setItem(personalSelKey, JSON.stringify(sel));
     } catch (_) {}
     location.replace('/');
   }
-  function enterAccountMode(hostId = '') {
+  function enterAccountMode(hostId = '', targetMode = '') {
     if (leaving) return;
     if (!confirmSwitchWithDraft()) return;
     leaving = true;
@@ -5029,28 +5098,36 @@ function startGateway() {
     try {
       localStorage.removeItem(personalModeKey);
       sessionStorage.removeItem(personalSelKey);
+      if (targetMode === 'work' || targetMode === 'code') localStorage.setItem(modeKey, targetMode);
       if (hostId) sessionStorage.setItem(selectionKey, hostId);
       else sessionStorage.removeItem(selectionKey);
     } catch (_) {}
     location.replace('/');
   }
 
-  function remember(id) {
+  function remember(id, hostObj = null) {
     try {
-      if (id) sessionStorage.setItem(selectionKey, id);
-      else sessionStorage.removeItem(selectionKey);
+      if (id) {
+        sessionStorage.setItem(selectionKey, id);
+        const h = hostObj || hosts.find(x => x.host_id === id);
+        if (h && (openRelay || hosts.some(isWorkHost))) {
+          localStorage.setItem(modeKey, isWorkHost(h) ? 'work' : 'code');
+        }
+      } else {
+        sessionStorage.removeItem(selectionKey);
+      }
     } catch (_) {}
   }
   // A new document is the boundary between accounts and between machines.
   // This also discards pending actions, modal DOM, drafts and async callbacks.
-  async function leave({logout = false, reason = '', host = ''} = {}) {
+  async function leave({logout = false, reason = '', host = '', label = ''} = {}) {
     if (leaving) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     root.dataset.gateway = 'portal';
-    screen(logout ? 'Signing out…' : 'Opening DXH…');
+    screen(logout ? 'Signing out…' : (label || 'Opening DXH…'));
     if (host) remember(host);
     else {
       try {
@@ -5060,10 +5137,7 @@ function startGateway() {
     }
     if (logout) {
       activeEnroll = null;
-      try {
-        localStorage.removeItem(personalModeKey);
-        sessionStorage.removeItem(personalSelKey);
-      } catch (_) {}
+      clearRememberedMode();
       try { await api('auth/logout', {}); }
       catch (_) {
         screen('Could not sign out', 'Check your connection and try again to end this session.');
@@ -5307,14 +5381,14 @@ function startGateway() {
       if (isWorkHost(selected)) return;
       if (!confirmSwitchWithDraft()) return;
       const target = workHosts.find(h => h.online) || workHosts[0];
-      if (target) leave({host: target.host_id});
+      if (target) leave({host: target.host_id, label: 'Switching to Work…'});
     };
     $('btnModeCode').onclick = () => {
       if (!isWorkHost(selected)) return;
       const target = codingHosts.find(h => h.online) || codingHosts[0];
       if (target) {
         if (!confirmSwitchWithDraft()) return;
-        leave({host: target.host_id});
+        leave({host: target.host_id, label: 'Switching to Code…'});
         return;
       }
       if (openRelay) {
@@ -5385,10 +5459,17 @@ function startGateway() {
     try {
       await refreshHosts(!$('gwWaiting').hidden);
       if (leaving) return;
-      let saved;
-      try { saved = sessionStorage.getItem(selectionKey); } catch (_) {}
-      selected = hosts.find(h => h.host_id === saved) || hosts.find(h => h.online) || hosts[0];
-      remember(selected?.host_id);
+      let savedSession = '', savedMode = '';
+      try {
+        savedSession = sessionStorage.getItem(selectionKey) || '';
+        savedMode = localStorage.getItem(modeKey) || '';
+      } catch (_) {}
+      selected = hosts.find(h => h.host_id === savedSession)
+        || (savedMode === 'code' ? (hosts.find(h => !isWorkHost(h) && h.online) || hosts.find(h => !isWorkHost(h))) : null)
+        || (savedMode === 'work' ? (hosts.find(h => isWorkHost(h) && h.online) || hosts.find(isWorkHost)) : null)
+        || hosts.find(h => h.online)
+        || hosts[0];
+      remember(selected?.host_id, selected);
       if (selected?.online && !notice) {
         $('gwHosts').close();
         // Keep account actions available even if a proxy stalls the WS upgrade.
@@ -5469,7 +5550,7 @@ function startGateway() {
         let preferredWorkHostId = '';
         syncModeSwitch('code', true);
         $('btnModeCode').onclick = () => {};
-        $('btnModeWork').onclick = () => enterAccountMode(preferredWorkHostId);
+        $('btnModeWork').onclick = () => enterAccountMode(preferredWorkHostId, 'work');
         const renderAccountGroups = async () => {
           const box = $('gwGroups');
           if (!box) return;
@@ -5479,19 +5560,21 @@ function startGateway() {
           }
           try {
             const list = await api('hosts');
-            const wh = Array.isArray(list) ? (list.find(h => isWorkHost(h) && h.online) || list.find(isWorkHost)) : null;
+            const wh = Array.isArray(list)
+              ? (list.find(h => isWorkHost(h) && h.online) || list.find(isWorkHost))
+              : null;
             preferredWorkHostId = wh ? wh.host_id : '';
             const g = makeGroup('Work & Account · ' + location.host, me.user?.email || '');
             if (Array.isArray(list) && list.length) {
               for (const h of list) {
-                g.append(makeHostOption(h, () => enterAccountMode(h.host_id), true));
+                g.append(makeHostOption(h, () => enterAccountMode(h.host_id, isWorkHost(h) ? 'work' : 'code'), true));
               }
             } else {
               const btn = document.createElement('button');
               btn.type = 'button';
               btn.className = 'gw-option';
               btn.textContent = 'Open account portal';
-              btn.onclick = () => enterAccountMode();
+              btn.onclick = () => enterAccountMode('', 'work');
               g.append(btn);
             }
             box.replaceChildren(g);
@@ -8321,7 +8404,7 @@ function startRemote(gateway, distributed) {
               closeOverlays();
               if (elInput) elInput.focus();
             } else {
-              showToast('Error: ' + (msg.error || 'Could not start task'));
+              showToast('Error: ' + (msg.error || 'Could not start session'));
             }
             break;
           }
@@ -9316,7 +9399,9 @@ function startRemote(gateway, distributed) {
         const dotCls = anyRun ? 'running' : (anyErr ? 'error' : 'ok');
         const label = burst.length === 1 && burst[0].tool
           ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
-          : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`);
+          : (isWorkMode()
+            ? (burst.length === 1 ? '1 step' : `${burst.length} steps`)
+            : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`));
         const rows = burst.map(x => {
           const tl = x.tool || {};
           const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');
@@ -11302,7 +11387,8 @@ function startRemote(gateway, distributed) {
       badges.innerHTML = news.map(([kind, text]) =>
         `<span class="folder-badge ${kind}">${kind === 'running' ? statusIcon('running') : ''}${text}</span>`).join('');
     }
-    el.querySelector('.folder-count').textContent = f.count;
+    const cntEl = el.querySelector('.folder-count');
+    cntEl.textContent = (isWorkMode() && f.count === 0) ? '' : f.count;
   }
 
   const FOLDER_ROWS = 5;
@@ -12024,15 +12110,24 @@ function startRemote(gateway, distributed) {
           { id: 'connections', label: 'Connections', count: integrations.length },
           { id: 'skills', label: 'Skills', count: standaloneSkills.length },
         ];
-        tabsEl.innerHTML = tabs.map(t =>
-          `<button type="button" role="tab" class="work-tools-tab" data-tools-tab="${t.id}" aria-selected="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
-        ).join('');
-        tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
-          btn.onclick = () => {
-            workToolsTab = btn.dataset.toolsTab || 'all';
-            renderWorkToolsDialog();
-          };
-        });
+        const sig = tabs.map(t => `${t.id}:${t.count}`).join(',');
+        if (tabsEl.dataset.sig !== sig) {
+          tabsEl.dataset.sig = sig;
+          tabsEl.innerHTML = tabs.map(t =>
+            `<button type="button" class="work-tools-tab" data-tools-tab="${t.id}" aria-pressed="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
+          ).join('');
+          tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
+            btn.onclick = () => {
+              workToolsTab = btn.dataset.toolsTab || 'all';
+              renderWorkToolsDialog();
+            };
+          });
+        } else {
+          // Update aria-pressed in place so keyboard focus stays on the clicked filter pill.
+          tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.toolsTab === workToolsTab));
+          });
+        }
       }
     }
     if (filterEl) {
@@ -12066,36 +12161,37 @@ function startRemote(gateway, distributed) {
         const pending = needsAuth && !!ig.auth_pending_url;
         let dotClass = ig.ready ? 'ready' : 'warn';
         let pillClass = ig.ready ? 'ready' : 'warn';
-        let pillText = ig.ready ? 'Ready' : 'Unavailable';
-        let accountLine = '';
+        let pillText = ig.ready ? 'Available' : 'Unavailable';
+        let accountBar = '';
+        let setupNote = '';
         if (ig.ready && ig.auth_supported) {
           if (ig.connected) {
             dotClass = 'ready';
             pillClass = 'ready';
             pillText = 'Connected';
-            accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}">Disconnect</button></div>`;
+            accountBar = `<div class="work-tool-acct-bar"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}" data-tool-label="${esc(ig.label || ig.name)}">Disconnect</button></div>`;
           } else if (pending) {
             dotClass = 'pending';
             pillClass = 'warn';
-            pillText = 'Waiting…';
+            pillText = 'Waiting for approval';
           } else {
             dotClass = 'warn';
             pillClass = 'warn';
             pillText = 'Sign in needed';
           }
-        } else if (!ig.ready && ig.status_note) {
-          accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.status_note)}</span></div>`;
+        } else if (!ig.ready) {
+          setupNote = `<div class="work-tool-setup">Needs setup by your administrator.${ig.status_note ? `<details class="work-tool-caps"><summary>Details</summary><code class="work-tool-tech">${esc(ig.status_note)}</code></details>` : ''}</div>`;
         }
         const monogram = (ig.label || ig.name || '?').trim().slice(0, 1).toUpperCase();
         const pendingBox = pending
           ? `<div class="work-auth-box">` +
               `<div class="work-auth-row">` +
                 `<span class="work-auth-label">Approval code</span>` +
-                `<code class="work-auth-code">${esc(ig.auth_pending_code || '')}</code>` +
+                `<div class="work-auth-code-wrap"><code class="work-auth-code">${esc(ig.auth_pending_code || '')}</code><button type="button" class="work-auth-copy" data-copy-code="${esc(ig.auth_pending_code || '')}">Copy</button></div>` +
               `</div>` +
               `<div class="work-auth-actions">` +
                 `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(ig.label || ig.name)} to approve ↗</a>` +
-                `<button type="button" class="opt-btn" data-tool-disconnect="${esc(ig.name)}">Cancel</button>` +
+                `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
               `</div>` +
             `</div>`
           : '';
@@ -12106,12 +12202,12 @@ function startRemote(gateway, distributed) {
           }
         } else if (ig.ready) {
           actionsHtml = `<div class="work-tool-actions">` +
-            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="ig:${idx}">Ask in chat</button>` : '') +
-            `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
+            (hasTask ? `<button type="button" class="opt-btn primary" data-tool-ask="ig:${idx}">Use in this chat</button>` : '') +
+            `<button type="button" class="opt-btn${hasTask ? '' : ' primary'}" data-tool-new="ig:${idx}">New session</button>` +
           `</div>`;
         }
         const capLabel = linked.length
-          ? `Allowed actions (${subs.length}) · Includes ${linked.map(s => s.name).join(', ')} guide`
+          ? `Allowed actions (${subs.length}) · Includes ${linked.length === 1 ? linked[0].name + ' skill' : linked.length + ' skills'}`
           : `Allowed actions (${subs.length})`;
         const capsHtml = (!needsAuth && subs.length)
           ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
@@ -12123,10 +12219,11 @@ function startRemote(gateway, distributed) {
             `<span class="work-tool-icon" aria-hidden="true">${esc(monogram)}</span>` +
             `<div class="work-tool-head-meta">` +
               `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
-              accountLine +
             `</div>` +
             `<span class="work-status-pill ${pillClass}"><span class="work-dot ${dotClass}" aria-hidden="true"></span>${esc(pillText)}</span>` +
           `</div>` +
+          accountBar +
+          setupNote +
           (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
           pendingBox +
           capsHtml +
@@ -12142,12 +12239,11 @@ function startRemote(gateway, distributed) {
           `<div class="work-tool-top">` +
             `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
             `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
-            `<span class="work-type-pill">Guide</span>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
           `<div class="work-tool-actions">` +
-            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Use in chat</button>` : '') +
-            `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
+            (hasTask ? `<button type="button" class="opt-btn primary" data-tool-ask="sk:${idx}">Use in this chat</button>` : '') +
+            `<button type="button" class="opt-btn${hasTask ? '' : ' primary'}" data-tool-new="sk:${idx}">New session</button>` +
           `</div></div>`
       ).join('');
       html += `</div>`;
@@ -12202,28 +12298,60 @@ function startRemote(gateway, distributed) {
         }
       };
     });
+    const sendDisconnect = (btn, name) => {
+      if (!name || !state.connected || !state.hostOnline) {
+        showToast('Server offline');
+        return;
+      }
+      btn.disabled = true;
+      const reqId = nextReqId();
+      const timer = setTimeout(() => {
+        if (state.bgActionReqIds.delete(reqId)) {
+          renderWorkToolsDialog();
+          showToast('Timed out disconnecting — try again');
+        }
+      }, 12000);
+      state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
+      if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
+        clearTimeout(timer);
+        state.bgActionReqIds.delete(reqId);
+        renderWorkToolsDialog();
+        showToast('Not connected to server');
+      }
+    };
+    body.querySelectorAll('[data-copy-code]').forEach(btn => {
+      btn.onclick = async () => {
+        const code = btn.dataset.copyCode || '';
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.textContent = 'Copied';
+          setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1600);
+        } catch (_) {
+          showToast('Select the code to copy');
+        }
+      };
+    });
+    body.querySelectorAll('[data-tool-cancel-auth]').forEach(btn => {
+      btn.onclick = () => sendDisconnect(btn, btn.dataset.toolCancelAuth || '');
+    });
     body.querySelectorAll('[data-tool-disconnect]').forEach(btn => {
       btn.onclick = () => {
         const name = btn.dataset.toolDisconnect || '';
-        if (!name || !state.connected || !state.hostOnline) {
-          showToast('Server offline');
+        // Two-tap inline confirmation prevents accidental disconnects without native alert modals.
+        if (btn.dataset.confirming !== '1') {
+          btn.dataset.confirming = '1';
+          btn.textContent = 'Confirm disconnect';
+          btn.classList.add('confirming');
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirming === '1') {
+              delete btn.dataset.confirming;
+              btn.textContent = 'Disconnect';
+              btn.classList.remove('confirming');
+            }
+          }, 4500);
           return;
         }
-        btn.disabled = true;
-        const reqId = nextReqId();
-        const timer = setTimeout(() => {
-          if (state.bgActionReqIds.delete(reqId)) {
-            renderWorkToolsDialog();
-            showToast('Timed out disconnecting — try again');
-          }
-        }, 12000);
-        state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
-        if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
-          clearTimeout(timer);
-          state.bgActionReqIds.delete(reqId);
-          renderWorkToolsDialog();
-          showToast('Not connected to server');
-        }
+        sendDisconnect(btn, name);
       };
     });
   }
@@ -12296,7 +12424,7 @@ function startRemote(gateway, distributed) {
     }
   });
 
-  function toggleWorkNewProjectForm(show) {
+  function toggleWorkNewProjectForm(show, returnFocus = false) {
     const form = $('workNewProjForm');
     const inp = $('workNewProjInput');
     if (!form || !inp) return;
@@ -12304,6 +12432,8 @@ function startRemote(gateway, distributed) {
     if (show) {
       inp.value = '';
       inp.focus();
+    } else if (returnFocus) {
+      $('btnWorkNewProj')?.focus();
     }
   }
 
@@ -12311,7 +12441,14 @@ function startRemote(gateway, distributed) {
     const form = $('workNewProjForm');
     toggleWorkNewProjectForm(form ? form.hidden : true);
   });
-  $('btnWorkNewProjCancel')?.addEventListener('click', () => toggleWorkNewProjectForm(false));
+  $('btnWorkNewProjCancel')?.addEventListener('click', () => toggleWorkNewProjectForm(false, true));
+  $('workNewProjInput')?.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleWorkNewProjectForm(false, true);
+    }
+  });
   $('workNewProjForm')?.addEventListener('submit', ev => {
     ev.preventDefault();
     const inp = $('workNewProjInput');
@@ -13500,7 +13637,7 @@ function startRemote(gateway, distributed) {
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const emptyMsg = workOn
-      ? '<p>No active topics tracked for this project yet. Tracked topics appear here automatically as you work.</p>'
+      ? '<p>Topics will appear here as you work.</p>'
       : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = cards +
       otherTopics +
@@ -14529,8 +14666,8 @@ function startRemote(gateway, distributed) {
     const relDisplay = (f.rel_path || f.path || '') + (f.focus_start ? `:${f.focus_start}${f.focus_end && f.focus_end !== f.focus_start ? '-' + f.focus_end : ''}` : '');
     state.fileCopyPath = relDisplay;
 
-    $('fileSheetName').textContent = f.name || 'File';
-    $('fileSheetPath').textContent = f.rel_path || f.path || '';
+    $('fileSheetName').textContent = (isWorkMode() && f.is_dir && f.name === 'General') ? 'Quick session files' : (f.name || 'File');
+    $('fileSheetPath').textContent = (isWorkMode() && f.is_dir && (!f.rel_path || f.rel_path === '.')) ? 'Project workspace' : (f.rel_path || f.path || '');
     const rangeEl = $('fileSheetRange');
     if (rangeStr) {
       rangeEl.textContent = rangeStr;
@@ -14570,7 +14707,9 @@ function startRemote(gateway, distributed) {
       metaEl.style.display = f.truncated ? 'block' : 'none';
       if (f.truncated) metaEl.textContent = `Showing first ${entries.length} entries`;
       if (entries.length === 0) {
-        bodyEl.innerHTML = '<div class="fv-status">Empty directory</div>';
+        bodyEl.innerHTML = isWorkMode()
+          ? '<div class="fv-status">No files in this project yet.<br>Attach files in chat or ask Assistant to create reports, spreadsheets, or summaries.</div>'
+          : '<div class="fv-status">Empty directory</div>';
         return;
       }
       bodyEl.innerHTML = `<div class="fv-dir">${entries.map(e =>

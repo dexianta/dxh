@@ -1336,7 +1336,7 @@
               closeOverlays();
               if (elInput) elInput.focus();
             } else {
-              showToast('Error: ' + (msg.error || 'Could not start task'));
+              showToast('Error: ' + (msg.error || 'Could not start session'));
             }
             break;
           }

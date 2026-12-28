@@ -755,7 +755,7 @@
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const emptyMsg = workOn
-      ? '<p>No active topics tracked for this project yet. Tracked topics appear here automatically as you work.</p>'
+      ? '<p>Topics will appear here as you work.</p>'
       : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = cards +
       otherTopics +

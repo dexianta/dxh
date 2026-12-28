@@ -156,15 +156,24 @@
           { id: 'connections', label: 'Connections', count: integrations.length },
           { id: 'skills', label: 'Skills', count: standaloneSkills.length },
         ];
-        tabsEl.innerHTML = tabs.map(t =>
-          `<button type="button" role="tab" class="work-tools-tab" data-tools-tab="${t.id}" aria-selected="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
-        ).join('');
-        tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
-          btn.onclick = () => {
-            workToolsTab = btn.dataset.toolsTab || 'all';
-            renderWorkToolsDialog();
-          };
-        });
+        const sig = tabs.map(t => `${t.id}:${t.count}`).join(',');
+        if (tabsEl.dataset.sig !== sig) {
+          tabsEl.dataset.sig = sig;
+          tabsEl.innerHTML = tabs.map(t =>
+            `<button type="button" class="work-tools-tab" data-tools-tab="${t.id}" aria-pressed="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
+          ).join('');
+          tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
+            btn.onclick = () => {
+              workToolsTab = btn.dataset.toolsTab || 'all';
+              renderWorkToolsDialog();
+            };
+          });
+        } else {
+          // Update aria-pressed in place so keyboard focus stays on the clicked filter pill.
+          tabsEl.querySelectorAll('[data-tools-tab]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.toolsTab === workToolsTab));
+          });
+        }
       }
     }
     if (filterEl) {
@@ -198,36 +207,37 @@
         const pending = needsAuth && !!ig.auth_pending_url;
         let dotClass = ig.ready ? 'ready' : 'warn';
         let pillClass = ig.ready ? 'ready' : 'warn';
-        let pillText = ig.ready ? 'Ready' : 'Unavailable';
-        let accountLine = '';
+        let pillText = ig.ready ? 'Available' : 'Unavailable';
+        let accountBar = '';
+        let setupNote = '';
         if (ig.ready && ig.auth_supported) {
           if (ig.connected) {
             dotClass = 'ready';
             pillClass = 'ready';
             pillText = 'Connected';
-            accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}">Disconnect</button></div>`;
+            accountBar = `<div class="work-tool-acct-bar"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}" data-tool-label="${esc(ig.label || ig.name)}">Disconnect</button></div>`;
           } else if (pending) {
             dotClass = 'pending';
             pillClass = 'warn';
-            pillText = 'Waiting…';
+            pillText = 'Waiting for approval';
           } else {
             dotClass = 'warn';
             pillClass = 'warn';
             pillText = 'Sign in needed';
           }
-        } else if (!ig.ready && ig.status_note) {
-          accountLine = `<div class="work-tool-acct-row"><span class="work-tool-acct">${esc(ig.status_note)}</span></div>`;
+        } else if (!ig.ready) {
+          setupNote = `<div class="work-tool-setup">Needs setup by your administrator.${ig.status_note ? `<details class="work-tool-caps"><summary>Details</summary><code class="work-tool-tech">${esc(ig.status_note)}</code></details>` : ''}</div>`;
         }
         const monogram = (ig.label || ig.name || '?').trim().slice(0, 1).toUpperCase();
         const pendingBox = pending
           ? `<div class="work-auth-box">` +
               `<div class="work-auth-row">` +
                 `<span class="work-auth-label">Approval code</span>` +
-                `<code class="work-auth-code">${esc(ig.auth_pending_code || '')}</code>` +
+                `<div class="work-auth-code-wrap"><code class="work-auth-code">${esc(ig.auth_pending_code || '')}</code><button type="button" class="work-auth-copy" data-copy-code="${esc(ig.auth_pending_code || '')}">Copy</button></div>` +
               `</div>` +
               `<div class="work-auth-actions">` +
                 `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(ig.label || ig.name)} to approve ↗</a>` +
-                `<button type="button" class="opt-btn" data-tool-disconnect="${esc(ig.name)}">Cancel</button>` +
+                `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
               `</div>` +
             `</div>`
           : '';
@@ -238,12 +248,12 @@
           }
         } else if (ig.ready) {
           actionsHtml = `<div class="work-tool-actions">` +
-            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="ig:${idx}">Ask in chat</button>` : '') +
-            `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
+            (hasTask ? `<button type="button" class="opt-btn primary" data-tool-ask="ig:${idx}">Use in this chat</button>` : '') +
+            `<button type="button" class="opt-btn${hasTask ? '' : ' primary'}" data-tool-new="ig:${idx}">New session</button>` +
           `</div>`;
         }
         const capLabel = linked.length
-          ? `Allowed actions (${subs.length}) · Includes ${linked.map(s => s.name).join(', ')} guide`
+          ? `Allowed actions (${subs.length}) · Includes ${linked.length === 1 ? linked[0].name + ' skill' : linked.length + ' skills'}`
           : `Allowed actions (${subs.length})`;
         const capsHtml = (!needsAuth && subs.length)
           ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
@@ -255,10 +265,11 @@
             `<span class="work-tool-icon" aria-hidden="true">${esc(monogram)}</span>` +
             `<div class="work-tool-head-meta">` +
               `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
-              accountLine +
             `</div>` +
             `<span class="work-status-pill ${pillClass}"><span class="work-dot ${dotClass}" aria-hidden="true"></span>${esc(pillText)}</span>` +
           `</div>` +
+          accountBar +
+          setupNote +
           (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
           pendingBox +
           capsHtml +
@@ -274,12 +285,11 @@
           `<div class="work-tool-top">` +
             `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
             `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
-            `<span class="work-type-pill">Guide</span>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
           `<div class="work-tool-actions">` +
-            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Use in chat</button>` : '') +
-            `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
+            (hasTask ? `<button type="button" class="opt-btn primary" data-tool-ask="sk:${idx}">Use in this chat</button>` : '') +
+            `<button type="button" class="opt-btn${hasTask ? '' : ' primary'}" data-tool-new="sk:${idx}">New session</button>` +
           `</div></div>`
       ).join('');
       html += `</div>`;
@@ -334,28 +344,60 @@
         }
       };
     });
+    const sendDisconnect = (btn, name) => {
+      if (!name || !state.connected || !state.hostOnline) {
+        showToast('Server offline');
+        return;
+      }
+      btn.disabled = true;
+      const reqId = nextReqId();
+      const timer = setTimeout(() => {
+        if (state.bgActionReqIds.delete(reqId)) {
+          renderWorkToolsDialog();
+          showToast('Timed out disconnecting — try again');
+        }
+      }, 12000);
+      state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
+      if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
+        clearTimeout(timer);
+        state.bgActionReqIds.delete(reqId);
+        renderWorkToolsDialog();
+        showToast('Not connected to server');
+      }
+    };
+    body.querySelectorAll('[data-copy-code]').forEach(btn => {
+      btn.onclick = async () => {
+        const code = btn.dataset.copyCode || '';
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.textContent = 'Copied';
+          setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1600);
+        } catch (_) {
+          showToast('Select the code to copy');
+        }
+      };
+    });
+    body.querySelectorAll('[data-tool-cancel-auth]').forEach(btn => {
+      btn.onclick = () => sendDisconnect(btn, btn.dataset.toolCancelAuth || '');
+    });
     body.querySelectorAll('[data-tool-disconnect]').forEach(btn => {
       btn.onclick = () => {
         const name = btn.dataset.toolDisconnect || '';
-        if (!name || !state.connected || !state.hostOnline) {
-          showToast('Server offline');
+        // Two-tap inline confirmation prevents accidental disconnects without native alert modals.
+        if (btn.dataset.confirming !== '1') {
+          btn.dataset.confirming = '1';
+          btn.textContent = 'Confirm disconnect';
+          btn.classList.add('confirming');
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirming === '1') {
+              delete btn.dataset.confirming;
+              btn.textContent = 'Disconnect';
+              btn.classList.remove('confirming');
+            }
+          }, 4500);
           return;
         }
-        btn.disabled = true;
-        const reqId = nextReqId();
-        const timer = setTimeout(() => {
-          if (state.bgActionReqIds.delete(reqId)) {
-            renderWorkToolsDialog();
-            showToast('Timed out disconnecting — try again');
-          }
-        }, 12000);
-        state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
-        if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
-          clearTimeout(timer);
-          state.bgActionReqIds.delete(reqId);
-          renderWorkToolsDialog();
-          showToast('Not connected to server');
-        }
+        sendDisconnect(btn, name);
       };
     });
   }
@@ -428,7 +470,7 @@
     }
   });
 
-  function toggleWorkNewProjectForm(show) {
+  function toggleWorkNewProjectForm(show, returnFocus = false) {
     const form = $('workNewProjForm');
     const inp = $('workNewProjInput');
     if (!form || !inp) return;
@@ -436,6 +478,8 @@
     if (show) {
       inp.value = '';
       inp.focus();
+    } else if (returnFocus) {
+      $('btnWorkNewProj')?.focus();
     }
   }
 
@@ -443,7 +487,14 @@
     const form = $('workNewProjForm');
     toggleWorkNewProjectForm(form ? form.hidden : true);
   });
-  $('btnWorkNewProjCancel')?.addEventListener('click', () => toggleWorkNewProjectForm(false));
+  $('btnWorkNewProjCancel')?.addEventListener('click', () => toggleWorkNewProjectForm(false, true));
+  $('workNewProjInput')?.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleWorkNewProjectForm(false, true);
+    }
+  });
   $('workNewProjForm')?.addEventListener('submit', ev => {
     ev.preventDefault();
     const inp = $('workNewProjInput');

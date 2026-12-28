@@ -174,6 +174,7 @@ function startGateway() {
   const noticeKey = 'dxh_gateway_notice';
   const personalModeKey = 'dxh_server_personal_v1';
   const personalSelKey = 'dxh_server_personal_sel_v1';
+  const modeKey = 'dxh_mode_v1';
   let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
   let openRelay = false, canEnroll = false;
   let activeEnroll = null; // preserved across host list refreshes: { command, email, expiresAt }
@@ -213,6 +214,13 @@ function startGateway() {
     }
     return true;
   }
+  function clearRememberedMode() {
+    try {
+      localStorage.removeItem(personalModeKey);
+      sessionStorage.removeItem(personalSelKey);
+      localStorage.removeItem(modeKey);
+    } catch (_) {}
+  }
   function enterPersonalMode(sel = {}) {
     if (leaving || !openRelay) return;
     if (!confirmSwitchWithDraft()) return;
@@ -221,12 +229,13 @@ function startGateway() {
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     try {
+      localStorage.setItem(modeKey, 'code');
       localStorage.setItem(personalModeKey, '1');
       sessionStorage.setItem(personalSelKey, JSON.stringify(sel));
     } catch (_) {}
     location.replace('/');
   }
-  function enterAccountMode(hostId = '') {
+  function enterAccountMode(hostId = '', targetMode = '') {
     if (leaving) return;
     if (!confirmSwitchWithDraft()) return;
     leaving = true;
@@ -236,28 +245,36 @@ function startGateway() {
     try {
       localStorage.removeItem(personalModeKey);
       sessionStorage.removeItem(personalSelKey);
+      if (targetMode === 'work' || targetMode === 'code') localStorage.setItem(modeKey, targetMode);
       if (hostId) sessionStorage.setItem(selectionKey, hostId);
       else sessionStorage.removeItem(selectionKey);
     } catch (_) {}
     location.replace('/');
   }
 
-  function remember(id) {
+  function remember(id, hostObj = null) {
     try {
-      if (id) sessionStorage.setItem(selectionKey, id);
-      else sessionStorage.removeItem(selectionKey);
+      if (id) {
+        sessionStorage.setItem(selectionKey, id);
+        const h = hostObj || hosts.find(x => x.host_id === id);
+        if (h && (openRelay || hosts.some(isWorkHost))) {
+          localStorage.setItem(modeKey, isWorkHost(h) ? 'work' : 'code');
+        }
+      } else {
+        sessionStorage.removeItem(selectionKey);
+      }
     } catch (_) {}
   }
   // A new document is the boundary between accounts and between machines.
   // This also discards pending actions, modal DOM, drafts and async callbacks.
-  async function leave({logout = false, reason = '', host = ''} = {}) {
+  async function leave({logout = false, reason = '', host = '', label = ''} = {}) {
     if (leaving) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     root.dataset.gateway = 'portal';
-    screen(logout ? 'Signing out…' : 'Opening DXH…');
+    screen(logout ? 'Signing out…' : (label || 'Opening DXH…'));
     if (host) remember(host);
     else {
       try {
@@ -267,10 +284,7 @@ function startGateway() {
     }
     if (logout) {
       activeEnroll = null;
-      try {
-        localStorage.removeItem(personalModeKey);
-        sessionStorage.removeItem(personalSelKey);
-      } catch (_) {}
+      clearRememberedMode();
       try { await api('auth/logout', {}); }
       catch (_) {
         screen('Could not sign out', 'Check your connection and try again to end this session.');
@@ -514,14 +528,14 @@ function startGateway() {
       if (isWorkHost(selected)) return;
       if (!confirmSwitchWithDraft()) return;
       const target = workHosts.find(h => h.online) || workHosts[0];
-      if (target) leave({host: target.host_id});
+      if (target) leave({host: target.host_id, label: 'Switching to Work…'});
     };
     $('btnModeCode').onclick = () => {
       if (!isWorkHost(selected)) return;
       const target = codingHosts.find(h => h.online) || codingHosts[0];
       if (target) {
         if (!confirmSwitchWithDraft()) return;
-        leave({host: target.host_id});
+        leave({host: target.host_id, label: 'Switching to Code…'});
         return;
       }
       if (openRelay) {
@@ -592,10 +606,17 @@ function startGateway() {
     try {
       await refreshHosts(!$('gwWaiting').hidden);
       if (leaving) return;
-      let saved;
-      try { saved = sessionStorage.getItem(selectionKey); } catch (_) {}
-      selected = hosts.find(h => h.host_id === saved) || hosts.find(h => h.online) || hosts[0];
-      remember(selected?.host_id);
+      let savedSession = '', savedMode = '';
+      try {
+        savedSession = sessionStorage.getItem(selectionKey) || '';
+        savedMode = localStorage.getItem(modeKey) || '';
+      } catch (_) {}
+      selected = hosts.find(h => h.host_id === savedSession)
+        || (savedMode === 'code' ? (hosts.find(h => !isWorkHost(h) && h.online) || hosts.find(h => !isWorkHost(h))) : null)
+        || (savedMode === 'work' ? (hosts.find(h => isWorkHost(h) && h.online) || hosts.find(isWorkHost)) : null)
+        || hosts.find(h => h.online)
+        || hosts[0];
+      remember(selected?.host_id, selected);
       if (selected?.online && !notice) {
         $('gwHosts').close();
         // Keep account actions available even if a proxy stalls the WS upgrade.
@@ -676,7 +697,7 @@ function startGateway() {
         let preferredWorkHostId = '';
         syncModeSwitch('code', true);
         $('btnModeCode').onclick = () => {};
-        $('btnModeWork').onclick = () => enterAccountMode(preferredWorkHostId);
+        $('btnModeWork').onclick = () => enterAccountMode(preferredWorkHostId, 'work');
         const renderAccountGroups = async () => {
           const box = $('gwGroups');
           if (!box) return;
@@ -686,19 +707,21 @@ function startGateway() {
           }
           try {
             const list = await api('hosts');
-            const wh = Array.isArray(list) ? (list.find(h => isWorkHost(h) && h.online) || list.find(isWorkHost)) : null;
+            const wh = Array.isArray(list)
+              ? (list.find(h => isWorkHost(h) && h.online) || list.find(isWorkHost))
+              : null;
             preferredWorkHostId = wh ? wh.host_id : '';
             const g = makeGroup('Work & Account · ' + location.host, me.user?.email || '');
             if (Array.isArray(list) && list.length) {
               for (const h of list) {
-                g.append(makeHostOption(h, () => enterAccountMode(h.host_id), true));
+                g.append(makeHostOption(h, () => enterAccountMode(h.host_id, isWorkHost(h) ? 'work' : 'code'), true));
               }
             } else {
               const btn = document.createElement('button');
               btn.type = 'button';
               btn.className = 'gw-option';
               btn.textContent = 'Open account portal';
-              btn.onclick = () => enterAccountMode();
+              btn.onclick = () => enterAccountMode('', 'work');
               g.append(btn);
             }
             box.replaceChildren(g);

@@ -806,7 +806,9 @@
         const dotCls = anyRun ? 'running' : (anyErr ? 'error' : 'ok');
         const label = burst.length === 1 && burst[0].tool
           ? `${burst[0].tool.name}${burst[0].tool.info ? ' ' + burst[0].tool.info : ''}`
-          : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`);
+          : (isWorkMode()
+            ? (burst.length === 1 ? '1 step' : `${burst.length} steps`)
+            : (burst.length === 1 ? '1 tool action' : `${burst.length} tool actions`));
         const rows = burst.map(x => {
           const tl = x.tool || {};
           const st = tl.status === 'failed' ? '✗' : (tl.status === 'running' ? '✦' : '●');

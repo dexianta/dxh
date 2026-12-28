@@ -617,8 +617,10 @@ async function signIn(browser, email) {
     await bob.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
     assert.strictEqual(await bob.page.locator('#workToolsBody', { hasText: 'alice@causalfoundry.ai' }).count(), 0, 'Bob must never see Alice Markfile account');
 
-    // Alice disconnects -> flips back to Connect Markfile cleanly!
-    await alice.page.locator('#workToolsBody button[data-tool-disconnect="markfile"]').click();
+    // Alice disconnects (two-tap confirmation) -> flips back to Connect Markfile cleanly!
+    const discBtn = alice.page.locator('#workToolsBody button[data-tool-disconnect="markfile"]');
+    await discBtn.click();
+    await alice.page.locator('#workToolsBody button[data-tool-disconnect="markfile"]', { hasText: 'Confirm disconnect' }).click();
     await alice.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
 
     assert.strictEqual(alice.errs.length, 0, 'Alice page errors: ' + alice.errs.join('; '));

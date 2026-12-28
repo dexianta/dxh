@@ -961,8 +961,8 @@
     const relDisplay = (f.rel_path || f.path || '') + (f.focus_start ? `:${f.focus_start}${f.focus_end && f.focus_end !== f.focus_start ? '-' + f.focus_end : ''}` : '');
     state.fileCopyPath = relDisplay;
 
-    $('fileSheetName').textContent = f.name || 'File';
-    $('fileSheetPath').textContent = f.rel_path || f.path || '';
+    $('fileSheetName').textContent = (isWorkMode() && f.is_dir && f.name === 'General') ? 'Quick session files' : (f.name || 'File');
+    $('fileSheetPath').textContent = (isWorkMode() && f.is_dir && (!f.rel_path || f.rel_path === '.')) ? 'Project workspace' : (f.rel_path || f.path || '');
     const rangeEl = $('fileSheetRange');
     if (rangeStr) {
       rangeEl.textContent = rangeStr;
@@ -1002,7 +1002,9 @@
       metaEl.style.display = f.truncated ? 'block' : 'none';
       if (f.truncated) metaEl.textContent = `Showing first ${entries.length} entries`;
       if (entries.length === 0) {
-        bodyEl.innerHTML = '<div class="fv-status">Empty directory</div>';
+        bodyEl.innerHTML = isWorkMode()
+          ? '<div class="fv-status">No files in this project yet.<br>Attach files in chat or ask Assistant to create reports, spreadsheets, or summaries.</div>'
+          : '<div class="fv-status">Empty directory</div>';
         return;
       }
       bodyEl.innerHTML = `<div class="fv-dir">${entries.map(e =>

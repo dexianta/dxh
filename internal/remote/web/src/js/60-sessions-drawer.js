@@ -747,7 +747,8 @@
       badges.innerHTML = news.map(([kind, text]) =>
         `<span class="folder-badge ${kind}">${kind === 'running' ? statusIcon('running') : ''}${text}</span>`).join('');
     }
-    el.querySelector('.folder-count').textContent = f.count;
+    const cntEl = el.querySelector('.folder-count');
+    cntEl.textContent = (isWorkMode() && f.count === 0) ? '' : f.count;
   }
 
   const FOLDER_ROWS = 5;
