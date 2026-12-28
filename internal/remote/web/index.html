@@ -2565,6 +2565,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .chat-layout .main-area { min-width: 0; }
 #hqStrip [hidden], #hqStrip[hidden], #hqPanel [hidden], #hqRail[hidden] { display: none; }
 #hqStrip {
+  position: relative;
   display: inline-flex; align-items: center; gap: 2px;
   max-width: 100%; padding: 2px 4px;
   border-radius: 999px;
@@ -2572,6 +2573,45 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   background: color-mix(in srgb, var(--surface) 84%, transparent);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 5px 16px rgb(0 0 0 / 26%);
+  transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+}
+#hqStrip[data-state="live"] {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--green) 18%, rgb(0 0 0 / 28%));
+}
+#hqStrip[data-state="live"]::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--green) 60%, transparent);
+  pointer-events: none;
+  animation: hq-ring-pulse 2.2s ease-out infinite;
+}
+#hqStrip[data-state="unread"] {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 20%, rgb(0 0 0 / 26%));
+}
+#hqStrip[data-state="wait"] {
+  border-color: color-mix(in srgb, var(--amber) 62%, var(--border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--amber) 22%, rgb(0 0 0 / 28%));
+}
+@keyframes hq-ring-pulse {
+  0% { opacity: 0.7; transform: scale(1); }
+  70% { opacity: 0; transform: scale(1.06, 1.24); }
+  100% { opacity: 0; transform: scale(1.06, 1.24); }
+}
+@keyframes hq-badge-pop {
+  0% { opacity: 0; transform: scale(0.72); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes hq-dot-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.82); }
+}
+@keyframes hq-sheet-in {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 #hqStrip button {
   min-height: 32px; padding: 0 10px; border-radius: 999px;
@@ -2582,6 +2622,32 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqStrip button:active { opacity: 0.78; transform: scale(.97); }
 .hq-head button, #hq-work button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
 #hqAgents { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+.hq-lead { display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 1; }
+.hq-lead .px-status.running { color: var(--green); }
+.hq-lead-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+  animation: hq-dot-breathe 1.8s ease-in-out infinite;
+}
+#hqLive {
+  color: var(--green); font-weight: 650;
+  background: linear-gradient(90deg, var(--green) 0%, var(--bright) 48%, var(--green) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: text-shimmer 2s linear infinite;
+}
+#hqUnread {
+  color: var(--accent); font-weight: 650;
+  animation: hq-badge-pop 280ms cubic-bezier(0.34, 1.36, 0.64, 1);
+}
+#hqLive:not([hidden]) ~ #hqUnread:not([hidden])::before,
+#hqLive:not([hidden]) ~ #hqWaiting:not([hidden])::before,
+#hqUnread:not([hidden]) ~ #hqWaiting:not([hidden])::before {
+  content: '· '; color: var(--muted); font-weight: 500;
+}
+.hq-chev { opacity: .72; font-size: 11px; }
 #hqBack {
   flex: none; color: var(--text);
   border-right: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
@@ -2589,6 +2655,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 }
 #hqRail { width: clamp(264px, 24vw, 356px); flex: none; min-height: 0; }
 #hqDialog { border: 1px solid var(--border); border-radius: 20px 20px 0 0; margin: auto auto 0; padding: 0; height: min(660px, 82dvh, var(--view-h, 100vh)); width: min(440px, 100%); max-width: 100%; background: var(--surface); color: var(--text); }
+#hqDialog[open] { animation: hq-sheet-in 220ms cubic-bezier(0.32, 0.72, 0, 1); }
 #hqDialog::backdrop { background: rgb(0 0 0 / 45%); }
 #hqPanel { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
 .hq-head, .hq-actions, .hq-title { display: flex; align-items: center; gap: 8px; }
@@ -2632,6 +2699,42 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel .hq-live { color: var(--green); }
 #hqPanel .hq-error { color: var(--red); }
 #hqPanel .hq-unread { color: var(--accent); }
+.hq-status-line { display: inline-flex; align-items: center; gap: 5px; }
+.hq-status-line .px-status { width: 11px; height: 11px; }
+.hq-status-line .px-status.running { color: var(--green); }
+.hq-unread-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex: none;
+  background: var(--accent);
+  animation: hq-dot-breathe 2s ease-in-out infinite;
+}
+.hq-live-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  border-color: color-mix(in srgb, var(--green) 42%, var(--border));
+}
+.hq-live-pill .px-status { width: 10px; height: 10px; color: var(--green); }
+.hq-shimmer {
+  background: linear-gradient(90deg, var(--green) 0%, var(--bright) 48%, var(--green) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: text-shimmer 2s linear infinite;
+}
+.hq-topic.is-working {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--border));
+}
+.hq-topic.is-working .hq-topic-status .hq-status-glyph {
+  display: inline-block;
+  animation: hq-dot-breathe 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  #hqStrip[data-state="live"]::after,
+  .hq-lead-dot, .hq-unread-dot, #hqLive, #hqUnread,
+  #hqDialog[open], .hq-shimmer,
+  .hq-topic.is-working .hq-topic-status .hq-status-glyph {
+    animation: none !important;
+  }
+  #hqLive, .hq-shimmer { -webkit-text-fill-color: var(--green); background: none; }
+}
 .hq-actions { flex-wrap: wrap; justify-content: space-between; gap: 0 6px; padding: 0 4px; border-top: 1px solid var(--border); }
 #hq-work .hq-actions button { padding: 0 2px; font-size: 13px; }
 .hq-topic { margin: 6px 0; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
@@ -3076,6 +3179,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .toast { bottom: 118px; }
 /* Going down is one quiet round arrow; it only speaks up when there's something new. */
 .jump-bottom-btn, .toast, #hqStrip { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
+#hqStrip[data-state="live"] { border: 1px solid color-mix(in srgb, var(--green) 48%, transparent); background: color-mix(in srgb, var(--green) 12%, var(--surface-2)); }
+#hqStrip[data-state="unread"] { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+#hqStrip[data-state="wait"] { border: 1px solid color-mix(in srgb, var(--amber) 52%, transparent); background: color-mix(in srgb, var(--amber) 14%, var(--surface-2)); }
 .toast, #hqStrip, .attn-pill { border-radius: 12px; }
 .jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
 .jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -3325,7 +3431,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   /* The approval card says it in words; up here the mark leaves room for the agent. */
   .sess-state.needs_input { display: inline-block !important; width: 12px; padding: 0; overflow: hidden; white-space: nowrap; }
   #hqStrip { padding: 0; }
-  #hqStrip button { min-height: 34px; padding: 0 6px; font-size: 12px; }
+  #hqStrip button { min-height: 34px; padding: 0 10px; font-size: 12px; }
   .timeline { padding: 18px 16px; }
   .input-card { margin-inline: 12px; }
   .user-bubble { padding: 0 0 0 19px; font-size: 15px; }
@@ -3980,7 +4086,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v130';
+const PWA_VERSION = 'v131';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4190,7 +4296,12 @@ const readingFont = (() => {
         <div id="hqStrip" hidden>
           <button id="hqBack" type="button" hidden>← Main</button>
           <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-            <span id="hqCount"></span><span id="hqWaiting" hidden></span><span aria-hidden="true">▾</span>
+            <span id="hqLead" class="hq-lead" aria-hidden="true">◈</span>
+            <span id="hqCount"></span>
+            <span id="hqLive" hidden></span>
+            <span id="hqUnread" hidden></span>
+            <span id="hqWaiting" hidden></span>
+            <span class="hq-chev" aria-hidden="true">▾</span>
           </button>
         </div>
         <button class="attn-pill" id="attnPill" type="button" hidden></button>
@@ -13439,9 +13550,13 @@ function startRemote(gateway, distributed) {
     const cleared = cutoff && tsMs(s.hq_message_at || s.updated_at) <= tsMs(cutoff) && s.state === 'idle';
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
-    return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
+    const glyph = style === 'live' ? statusIcon('running')
+      : style === 'wait' ? statusIcon('needs_input')
+      : style === 'unread' ? '<span class="hq-unread-dot" aria-hidden="true"></span>' : '';
+    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small><span class="hq-${style}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${glyph}<span class="${statusCls}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -13480,9 +13595,11 @@ function startRemote(gateway, distributed) {
     const [status, style] = isSubagentActive(s) ? ['Working', 'live']
       : ['error', 'failed'].includes(s.status) ? ['Error', 'error']
       : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
-    return `<div class="hq-row hq-native">
+    const glyph = style === 'live' ? statusIcon('running') : '';
+    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    return `<div class="hq-row hq-native hq-row-${style}">
       <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
-      <small class="hq-${style}">${esc(status)}</small>${hqPill('native')}
+      <small class="hq-status-line">${glyph}<span class="${statusCls}">${esc(status)}</span>${hqPill('native')}</small>
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
@@ -13502,14 +13619,15 @@ function startRemote(gateway, distributed) {
     ].filter(Boolean).join('  ·  ');
     const pills = [
       blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
-      working.length ? hqPill(`●${working.length} working`, 'hq-live') : '',
+      working.length ? `<span class="hq-meta-pill hq-live hq-live-pill" title="${working.length} working">${statusIcon('running')}<span class="hq-shimmer">${working.length} working</span></span>` : '',
       unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
       agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
-    return `<section class="hq-topic" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
+    const topicCls = `hq-topic${working.length ? ' is-working' : ''}${unread ? ' has-unread' : ''}`;
+    return `<section class="${topicCls}" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
-        <span class="hq-topic-status hq-${style}">${glyph} ${status}</span></div>
+        <span class="hq-topic-status hq-${style}"><span class="hq-status-glyph" aria-hidden="true">${glyph}</span> ${status}</span></div>
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
@@ -13640,13 +13758,44 @@ function startRemote(gateway, distributed) {
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
+    const live = agents.filter(s => !isYourTurnSession(s) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const unread = agents.filter(s => !isYourTurnSession(s) && !isWorkingSession(s) && s.unread).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
+    const liveLabel = live ? `${live} working` : '';
+    const unreadLabel = unread ? `${unread} new` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : '◈ topics';
+    const stripState = waiting ? 'wait' : live ? 'live' : unread ? 'unread' : 'idle';
+    const stripEl = $('hqStrip');
+    if (stripEl) stripEl.dataset.state = stripState;
+    const leadEl = $('hqLead');
+    if (leadEl) {
+      const leadKey = cronOnly ? 'cron' : stripState;
+      if (leadEl.dataset.lead !== leadKey) {
+        leadEl.dataset.lead = leadKey;
+        leadEl.innerHTML = cronOnly ? '◷'
+          : stripState === 'live' ? statusIcon('running')
+          : stripState === 'wait' ? statusIcon('needs_input')
+          : stripState === 'unread' ? '<span class="hq-lead-dot"></span>'
+          : '◈';
+      }
+    }
+    const baseWord = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
+    $('hqCount').textContent = baseWord;
+    $('hqCount').hidden = !cronOnly && (live > 0 || waiting > 0 || unread > 0);
+    const liveEl = $('hqLive');
+    if (liveEl) {
+      liveEl.textContent = liveLabel;
+      liveEl.hidden = !live;
+    }
+    const unreadEl = $('hqUnread');
+    if (unreadEl) {
+      unreadEl.textContent = unreadLabel;
+      unreadEl.hidden = !unread;
+    }
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, liveLabel, unreadLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));

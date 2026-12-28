@@ -538,9 +538,13 @@
     const cleared = cutoff && tsMs(s.hq_message_at || s.updated_at) <= tsMs(cutoff) && s.state === 'idle';
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
-    return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
+    const glyph = style === 'live' ? statusIcon('running')
+      : style === 'wait' ? statusIcon('needs_input')
+      : style === 'unread' ? '<span class="hq-unread-dot" aria-hidden="true"></span>' : '';
+    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small><span class="hq-${style}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${glyph}<span class="${statusCls}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -579,9 +583,11 @@
     const [status, style] = isSubagentActive(s) ? ['Working', 'live']
       : ['error', 'failed'].includes(s.status) ? ['Error', 'error']
       : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
-    return `<div class="hq-row hq-native">
+    const glyph = style === 'live' ? statusIcon('running') : '';
+    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    return `<div class="hq-row hq-native hq-row-${style}">
       <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
-      <small class="hq-${style}">${esc(status)}</small>${hqPill('native')}
+      <small class="hq-status-line">${glyph}<span class="${statusCls}">${esc(status)}</span>${hqPill('native')}</small>
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
@@ -601,14 +607,15 @@
     ].filter(Boolean).join('  ·  ');
     const pills = [
       blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
-      working.length ? hqPill(`●${working.length} working`, 'hq-live') : '',
+      working.length ? `<span class="hq-meta-pill hq-live hq-live-pill" title="${working.length} working">${statusIcon('running')}<span class="hq-shimmer">${working.length} working</span></span>` : '',
       unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
       agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
-    return `<section class="hq-topic" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
+    const topicCls = `hq-topic${working.length ? ' is-working' : ''}${unread ? ' has-unread' : ''}`;
+    return `<section class="${topicCls}" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
-        <span class="hq-topic-status hq-${style}">${glyph} ${status}</span></div>
+        <span class="hq-topic-status hq-${style}"><span class="hq-status-glyph" aria-hidden="true">${glyph}</span> ${status}</span></div>
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
@@ -739,13 +746,44 @@
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
+    const live = agents.filter(s => !isYourTurnSession(s) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const unread = agents.filter(s => !isYourTurnSession(s) && !isWorkingSession(s) && s.unread).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
+    const liveLabel = live ? `${live} working` : '';
+    const unreadLabel = unread ? `${unread} new` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : '◈ topics';
+    const stripState = waiting ? 'wait' : live ? 'live' : unread ? 'unread' : 'idle';
+    const stripEl = $('hqStrip');
+    if (stripEl) stripEl.dataset.state = stripState;
+    const leadEl = $('hqLead');
+    if (leadEl) {
+      const leadKey = cronOnly ? 'cron' : stripState;
+      if (leadEl.dataset.lead !== leadKey) {
+        leadEl.dataset.lead = leadKey;
+        leadEl.innerHTML = cronOnly ? '◷'
+          : stripState === 'live' ? statusIcon('running')
+          : stripState === 'wait' ? statusIcon('needs_input')
+          : stripState === 'unread' ? '<span class="hq-lead-dot"></span>'
+          : '◈';
+      }
+    }
+    const baseWord = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
+    $('hqCount').textContent = baseWord;
+    $('hqCount').hidden = !cronOnly && (live > 0 || waiting > 0 || unread > 0);
+    const liveEl = $('hqLive');
+    if (liveEl) {
+      liveEl.textContent = liveLabel;
+      liveEl.hidden = !live;
+    }
+    const unreadEl = $('hqUnread');
+    if (unreadEl) {
+      unreadEl.textContent = unreadLabel;
+      unreadEl.hidden = !unread;
+    }
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, liveLabel, unreadLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
