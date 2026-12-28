@@ -2280,6 +2280,9 @@ label.ctl-row { cursor: pointer; }
 .brand { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--bright); font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
 .brand img { border-radius: 5px; flex: none; }
 #catalogDrawerTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-head-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.drawer-mode-logo { border-radius: 5px; flex: none; }
+.drawer-mode-logo[hidden] { display: none !important; }
 .mode-switch {
   display: inline-flex; align-items: center; flex: none; gap: 2px;
   padding: 2px; border-radius: 999px;
@@ -2288,8 +2291,8 @@ label.ctl-row { cursor: pointer; }
 .mode-switch[hidden] { display: none !important; }
 .mode-switch-btn {
   appearance: none; border: 0; background: transparent; color: var(--muted);
-  font: 600 11.5px/1 var(--sans); letter-spacing: -.01em;
-  padding: 6px 10px; border-radius: 999px; cursor: pointer;
+  font: 600 12px/1 var(--sans); letter-spacing: -.01em;
+  padding: 7px 12px; border-radius: 999px; cursor: pointer;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
 }
 .mode-switch-btn[aria-pressed="true"] {
@@ -2300,12 +2303,40 @@ label.ctl-row { cursor: pointer; }
 @media (hover: hover) {
   .mode-switch-btn:not([aria-pressed="true"]):hover { color: var(--text); }
 }
-.drawer-head.has-mode-switch { gap: 4px; padding: 8px 10px 8px 12px; }
-.drawer-head.has-mode-switch .icon-btn { width: 34px; height: 34px; }
-@media (max-width: 400px) {
-  .drawer-head.has-mode-switch .pwa-ver { display: none; }
-  .drawer-head.has-mode-switch .mode-switch-btn { padding: 6px 8px; }
+/* Dual-mode drawer header: Row 1 = [logo] [Code|Work] ... [refresh + close]; Row 2 = full-width host + version. */
+.drawer-head.has-mode-switch {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  padding: 10px 12px 6px 14px;
 }
+.drawer-head.has-mode-switch .drawer-mode-logo { display: block !important; order: 1; }
+.drawer-head.has-mode-switch #modeSwitch { order: 2; }
+.drawer-head.has-mode-switch .drawer-head-actions { order: 3; margin-left: auto; gap: 4px; }
+.drawer-head.has-mode-switch .icon-btn { width: 38px; height: 38px; }
+.drawer-head.has-mode-switch #drawerHostCard {
+  order: 4;
+  flex: 1 0 100%;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  gap: 8px;
+  padding: 2px 2px;
+}
+.drawer-head.has-mode-switch #drawerHostCard .drawer-current {
+  order: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.drawer-head.has-mode-switch #drawerHostCard .brand {
+  order: 2;
+  gap: 0;
+  flex: none;
+}
+.drawer-head.has-mode-switch #drawerHostCard .brand img,
+.drawer-head.has-mode-switch #catalogDrawerTitle { display: none; }
 .pwa-ver {
   font-size: 11px; font-weight: 500; letter-spacing: 0;
   color: var(--muted); opacity: .82;
@@ -3870,7 +3901,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v127';
+const PWA_VERSION = 'v128';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -3986,14 +4017,14 @@ const readingFont = (() => {
             <button type="button" class="gw-link" id="gwResend">Resend code</button>
           </div>
         </form>
-        <button type="button" class="gw-link gw-mode-alt" id="gwUsePersonal" hidden>Personal computers (Normal mode)</button>
+        <button type="button" class="gw-link gw-mode-alt" id="gwUsePersonal" hidden>Personal computers</button>
       </div>
       <div id="gwWaiting" hidden>
         <p id="gwDestination" hidden></p>
         <div class="gw-user"><span id="gwAvatar" aria-hidden="true"></span><span><strong id="gwName"></strong><span id="gwEmailLabel"></span></span></div>
         <button id="gwSwitch" class="gw-btn" hidden>Switch host</button>
         <button id="gwCheck" class="gw-btn primary">Check again</button>
-        <button type="button" class="gw-link gw-mode-alt" id="gwWaitingPersonal" hidden>Personal computers (Normal mode)</button>
+        <button type="button" class="gw-link gw-mode-alt" id="gwWaitingPersonal" hidden>Personal computers</button>
         <button id="gwLogout" class="gw-link">Sign out</button>
       </div>
       <button id="gwRetry" class="gw-btn" hidden>Try again</button>
@@ -4261,6 +4292,11 @@ const readingFont = (() => {
   <div id="drawerCatalog">
     <div class="drawer-head">
       <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
+      <img class="drawer-mode-logo" src="/icons/icon.svg?v=5" width="21" height="21" alt="" hidden>
+      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Mode" hidden>
+        <button type="button" class="mode-switch-btn" id="btnModeCode" data-mode="code" aria-pressed="false">Code</button>
+        <button type="button" class="mode-switch-btn" id="btnModeWork" data-mode="work" aria-pressed="false">Work</button>
+      </div>
       <button class="drawer-brand-col" type="button" id="drawerHostCard" aria-controls="connectSheet" title="Switch host or check status">
         <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
         <span class="drawer-current">
@@ -4269,11 +4305,7 @@ const readingFont = (() => {
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
         </span>
       </button>
-      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Mode" hidden>
-        <button type="button" class="mode-switch-btn" id="btnModeCode" data-mode="code" aria-pressed="false">Code</button>
-        <button type="button" class="mode-switch-btn" id="btnModeWork" data-mode="work" aria-pressed="false">Work</button>
-      </div>
-      <div style="display:flex;gap:6px;flex-shrink:0">
+      <div class="drawer-head-actions">
         <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
         </button>
@@ -4937,6 +4969,7 @@ function startGateway() {
   const personalSelKey = 'dxh_server_personal_sel_v1';
   let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
   let openRelay = false, canEnroll = false;
+  let activeEnroll = null; // preserved across host list refreshes: { command, email, expiresAt }
   let hosts = [];
   let stopWorkspace;
   let notice = '';
@@ -4966,8 +4999,16 @@ function startGateway() {
     } catch (_) {}
     return [...names.entries()];
   }
+  function confirmSwitchWithDraft() {
+    const inp = $('promptInput');
+    if (inp && inp.value && inp.value.trim()) {
+      return window.confirm('You have an unsent message. Switch anyway?');
+    }
+    return true;
+  }
   function enterPersonalMode(sel = {}) {
     if (leaving || !openRelay) return;
+    if (!confirmSwitchWithDraft()) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
@@ -4980,6 +5021,7 @@ function startGateway() {
   }
   function enterAccountMode(hostId = '') {
     if (leaving) return;
+    if (!confirmSwitchWithDraft()) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
@@ -5017,6 +5059,11 @@ function startGateway() {
       } catch (_) {}
     }
     if (logout) {
+      activeEnroll = null;
+      try {
+        localStorage.removeItem(personalModeKey);
+        sessionStorage.removeItem(personalSelKey);
+      } catch (_) {}
       try { await api('auth/logout', {}); }
       catch (_) {
         screen('Could not sign out', 'Check your connection and try again to end this session.');
@@ -5071,46 +5118,71 @@ function startGateway() {
     el.append(head);
     return el;
   }
+  function mountEnrollBox(container, info) {
+    container.querySelector('.gw-enroll-box')?.remove();
+    const box = document.createElement('div');
+    box.className = 'gw-enroll-box';
+    const lbl = document.createElement('div');
+    lbl.className = 'gw-enroll-label';
+    const minsLeft = Math.max(1, Math.ceil((info.expiresAt - Date.now()) / 60000));
+    lbl.textContent = `Connect to ${info.email || user?.email || 'your account'} (expires in ${minsLeft} min):`;
+    const cmd = document.createElement('code');
+    cmd.className = 'gw-enroll-cmd';
+    cmd.textContent = info.command || '';
+    const actions = document.createElement('div');
+    actions.className = 'gw-enroll-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'gw-btn primary';
+    copyBtn.textContent = 'Copy command';
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(info.command || '');
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy command'; }, 1800);
+      } catch (_) {
+        copyBtn.textContent = 'Select text above';
+      }
+    };
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'gw-btn';
+    refreshBtn.textContent = 'Refresh';
+    refreshBtn.onclick = () => refreshHosts().catch(() => {});
+    actions.append(copyBtn, refreshBtn);
+    box.append(lbl, cmd, actions);
+    container.append(box);
+  }
   function renderEnrollPanel(container) {
     const existing = container.querySelector('.gw-enroll-box');
-    if (existing) { existing.remove(); return; }
+    if (existing) {
+      existing.remove();
+      activeEnroll = null;
+      return;
+    }
+    if (activeEnroll && activeEnroll.expiresAt > Date.now() + 15000 && activeEnroll.userId === user?.id) {
+      mountEnrollBox(container, activeEnroll);
+      return;
+    }
     const box = document.createElement('div');
     box.className = 'gw-enroll-box';
     box.innerHTML = '<div class="gw-enroll-label">Generating one-time command…</div>';
     container.append(box);
-    api('hosts/enroll', {}).then(res => {
+    api('hosts/enroll', { expected_user_id: user?.id || '' }).then(res => {
       if (!box.isConnected) return;
-      box.replaceChildren();
-      const lbl = document.createElement('div');
-      lbl.className = 'gw-enroll-label';
-      lbl.textContent = 'Run once on your computer (expires in 15 min):';
-      const cmd = document.createElement('code');
-      cmd.className = 'gw-enroll-cmd';
-      cmd.textContent = res.command || '';
-      const actions = document.createElement('div');
-      actions.className = 'gw-enroll-actions';
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'gw-btn primary';
-      copyBtn.textContent = 'Copy command';
-      copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(res.command || '');
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy command'; }, 1800);
-        } catch (_) {
-          copyBtn.textContent = 'Select text above';
-        }
+      activeEnroll = {
+        userId: user?.id || '',
+        email: res.email || user?.email || '',
+        command: res.command || '',
+        expiresAt: Date.now() + ((res.expires_in || 900) * 1000),
       };
-      const refreshBtn = document.createElement('button');
-      refreshBtn.type = 'button';
-      refreshBtn.className = 'gw-btn';
-      refreshBtn.textContent = 'Refresh';
-      refreshBtn.onclick = () => refreshHosts().catch(() => {});
-      actions.append(copyBtn, refreshBtn);
-      box.append(lbl, cmd, actions);
+      mountEnrollBox(container, activeEnroll);
     }).catch(e => {
       if (!box.isConnected) return;
+      if (e.status === 409) {
+        leave({ reason: 'Your account changed in another tab. Sign in again to continue.' });
+        return;
+      }
       box.replaceChildren();
       const err = document.createElement('div');
       err.className = 'gw-enroll-err';
@@ -5126,19 +5198,23 @@ function startGateway() {
     const codingHosts = hosts.filter(h => !isWorkHost(h));
     const grouped = workHosts.length > 0 || openRelay;
     const pickAccountHost = h => {
+      if (h.host_id === selected?.host_id) { dialog.close(); return; }
+      if (!confirmSwitchWithDraft()) return;
       dialog.close();
-      if (h.host_id !== selected?.host_id) leave({host:h.host_id});
+      leave({host:h.host_id});
     };
 
+    let enrollHostContainer = wrap;
     if (!grouped) {
       wrap.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
     } else {
       if (workHosts.length) {
-        const wg = makeGroup('Work mode');
+        const wg = makeGroup('Work');
         wg.append(...workHosts.map(h => makeHostOption(h, () => pickAccountHost(h), true)));
         wrap.append(wg);
       }
-      const cg = makeGroup('Normal mode · Coding machines');
+      const cg = makeGroup('Code');
+      enrollHostContainer = cg;
       if (codingHosts.length) {
         cg.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
       }
@@ -5147,7 +5223,7 @@ function startGateway() {
         enrollBtn.type = 'button';
         enrollBtn.id = 'gwEnrollHost';
         enrollBtn.className = 'gw-btn';
-        enrollBtn.textContent = '+ Connect a coding machine';
+        enrollBtn.textContent = '+ Connect a computer';
         enrollBtn.onclick = () => renderEnrollPanel(cg);
         cg.append(enrollBtn);
       }
@@ -5160,13 +5236,16 @@ function startGateway() {
       enrollBtn.id = 'gwEnrollHost';
       enrollBtn.className = 'gw-btn';
       enrollBtn.style.marginTop = '10px';
-      enrollBtn.textContent = '+ Connect a coding machine';
+      enrollBtn.textContent = '+ Connect a computer';
       enrollBtn.onclick = () => renderEnrollPanel(wrap);
       wrap.append(enrollBtn);
     }
+    if (canEnroll && activeEnroll && activeEnroll.expiresAt > Date.now() + 15000 && activeEnroll.userId === user?.id) {
+      mountEnrollBox(enrollHostContainer, activeEnroll);
+    }
 
     if (openRelay) {
-      const pg = makeGroup('Personal computers · QR / LAN');
+      const pg = makeGroup('Personal computers');
       const personal = readPersonalHosts();
       for (const [id, name] of personal) {
         const opt = document.createElement('button');
@@ -5175,7 +5254,7 @@ function startGateway() {
         const lbl = document.createElement('span');
         lbl.textContent = name || id;
         const tag = document.createElement('small');
-        tag.textContent = 'Normal';
+        tag.textContent = 'Code';
         opt.append(lbl, tag);
         opt.onclick = () => { dialog.close(); enterPersonalMode({personal: id}); };
         pg.append(opt);
@@ -5184,7 +5263,7 @@ function startGateway() {
       scanBtn.type = 'button';
       scanBtn.id = 'gwPersonal';
       scanBtn.className = 'gw-btn';
-      scanBtn.textContent = personal.length ? 'Scan QR or open Normal mode' : 'Open Normal mode (Scan QR / LAN)';
+      scanBtn.textContent = personal.length ? 'Scan QR or open Code' : 'Open Code (Scan QR)';
       scanBtn.onclick = () => { dialog.close(); enterPersonalMode({pair: !personal.length}); };
       pg.append(scanBtn);
       wrap.append(pg);
@@ -5226,6 +5305,7 @@ function startGateway() {
     if (!available) return;
     $('btnModeWork').onclick = () => {
       if (isWorkHost(selected)) return;
+      if (!confirmSwitchWithDraft()) return;
       const target = workHosts.find(h => h.online) || workHosts[0];
       if (target) leave({host: target.host_id});
     };
@@ -5233,6 +5313,7 @@ function startGateway() {
       if (!isWorkHost(selected)) return;
       const target = codingHosts.find(h => h.online) || codingHosts[0];
       if (target) {
+        if (!confirmSwitchWithDraft()) return;
         leave({host: target.host_id});
         return;
       }
@@ -10315,6 +10396,7 @@ function startRemote(gateway, distributed) {
     }
     state.renderedInputKey = inputKey;
     elInputCard.style.display = 'block';
+    elToast?.classList.remove('show');
     queueMicrotask(markDecisionBusy); // once the card below is in place
 
     // Multi-question prompt (ask_question / AskUserQuestion).
@@ -11904,33 +11986,43 @@ function startRemote(gateway, distributed) {
     }
     const integrations = Array.isArray(state.workMode.integrations) ? state.workMode.integrations : [];
     const allSkills = Array.isArray(state.workMode.skills) ? state.workMode.skills : [];
-    const integrationLabelByName = new Map(integrations.map(ig => [String(ig.name || '').toLowerCase(), ig.label || ig.name]));
+    const standaloneSkills = allSkills.filter(sk => !sk.integration);
+    const linkedSkillsByIntegration = new Map();
+    for (const sk of allSkills) {
+      if (sk.integration) {
+        const key = String(sk.integration).toLowerCase();
+        if (!linkedSkillsByIntegration.has(key)) linkedSkillsByIntegration.set(key, []);
+        linkedSkillsByIntegration.get(key).push(sk);
+      }
+    }
     if (sub) {
       const parts = [];
       if (integrations.length) {
-        const connectedCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
-        parts.push(`${connectedCount}/${integrations.length} connected`);
+        const hasPerUserAuth = integrations.some(i => i.auth_supported);
+        const readyCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
+        parts.push(`${readyCount}/${integrations.length} ${hasPerUserAuth ? 'connected' : 'ready'}`);
       }
-      if (allSkills.length) parts.push(`${allSkills.length} ${allSkills.length === 1 ? 'skill' : 'skills'}`);
+      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'skill' : 'skills'}`);
       sub.textContent = parts.join(' · ') || 'No tools or skills configured yet';
     }
-    if (!integrations.length && !allSkills.length) {
+    if (!integrations.length && !standaloneSkills.length) {
       if (bar) bar.hidden = true;
       body.innerHTML = '<div class="work-tools-empty">No integrations or skills are configured on this server yet.</div>';
       return;
     }
 
-    const showTabs = integrations.length > 0 && allSkills.length > 0;
-    const showFilter = (integrations.length + allSkills.length) >= 4;
+    const totalVisible = integrations.length + standaloneSkills.length;
+    const showTabs = integrations.length > 0 && standaloneSkills.length > 0;
+    const showFilter = totalVisible >= 4;
     if (!showTabs) workToolsTab = 'all';
     if (bar) bar.hidden = !showTabs && !showFilter;
     if (tabsEl) {
       tabsEl.hidden = !showTabs;
       if (showTabs) {
         const tabs = [
-          { id: 'all', label: 'All', count: integrations.length + allSkills.length },
+          { id: 'all', label: 'All', count: totalVisible },
           { id: 'connections', label: 'Connections', count: integrations.length },
-          { id: 'skills', label: 'Skills', count: allSkills.length },
+          { id: 'skills', label: 'Skills', count: standaloneSkills.length },
         ];
         tabsEl.innerHTML = tabs.map(t =>
           `<button type="button" role="tab" class="work-tools-tab" data-tools-tab="${t.id}" aria-selected="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
@@ -11954,15 +12046,9 @@ function startRemote(gateway, distributed) {
       .map((ig, idx) => ({ ig, idx }))
       .filter(({ ig }) => (workToolsTab === 'all' || workToolsTab === 'connections') &&
         matchesQ(ig.label, ig.name, ig.description, ...(Array.isArray(ig.subcommands) ? ig.subcommands : [])));
-    const filteredSkills = allSkills
+    const filteredSkills = standaloneSkills
       .map((sk, idx) => ({ sk, idx }))
-      .filter(({ sk }) => {
-        if (workToolsTab === 'connections') return false;
-        // On "All", keep standalone skills (and show linked skills on the "Skills" tab or when filtering)
-        // so single-integration setups like Markfile don't look duplicated.
-        if (workToolsTab === 'all' && !q && sk.integration) return false;
-        return matchesQ(sk.name, sk.description, sk.integration);
-      });
+      .filter(({ sk }) => workToolsTab !== 'connections' && matchesQ(sk.name, sk.description));
 
     if (!filteredIntegrations.length && !filteredSkills.length) {
       body.innerHTML = `<div class="work-tools-empty">No matching tools or skills${q ? ` for “${esc(workToolsQuery.trim())}”` : ''}.</div>`;
@@ -11975,6 +12061,7 @@ function startRemote(gateway, distributed) {
       html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connections</span><span>${filteredIntegrations.length}</span></div>`;
       html += filteredIntegrations.map(({ ig, idx }) => {
         const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
+        const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
         const needsAuth = !!ig.auth_supported && !ig.connected;
         const pending = needsAuth && !!ig.auth_pending_url;
         let dotClass = ig.ready ? 'ready' : 'warn';
@@ -12023,8 +12110,11 @@ function startRemote(gateway, distributed) {
             `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
           `</div>`;
         }
+        const capLabel = linked.length
+          ? `Allowed actions (${subs.length}) · Includes ${linked.map(s => s.name).join(', ')} guide`
+          : `Allowed actions (${subs.length})`;
         const capsHtml = (!needsAuth && subs.length)
-          ? `<details class="work-tool-caps"><summary>Allowed actions (${subs.length})</summary>` +
+          ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
               `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
             `</details>`
           : '';
@@ -12047,20 +12137,19 @@ function startRemote(gateway, distributed) {
     }
     if (filteredSkills.length) {
       html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${filteredSkills.length}</span></div>`;
-      html += filteredSkills.map(({ sk, idx }) => {
-        const linked = sk.integration ? (integrationLabelByName.get(String(sk.integration).toLowerCase()) || sk.integration) : '';
-        return `<div class="work-tool-card">` +
+      html += filteredSkills.map(({ sk, idx }) =>
+        `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
             `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
             `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
-            `<span class="work-type-pill">${esc(linked || 'Guide')}</span>` +
+            `<span class="work-type-pill">Guide</span>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
           `<div class="work-tool-actions">` +
             (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Use in chat</button>` : '') +
             `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
-          `</div></div>`;
-      }).join('');
+          `</div></div>`
+      ).join('');
       html += `</div>`;
     }
     body.innerHTML = html;
@@ -12069,7 +12158,7 @@ function startRemote(gateway, distributed) {
       const [kind, rawIdx] = String(key || '').split(':');
       const idx = Number(rawIdx);
       if (kind === 'ig') return { kind: 'integration', item: integrations[idx] };
-      if (kind === 'sk') return { kind: 'skill', item: allSkills[idx] };
+      if (kind === 'sk') return { kind: 'skill', item: standaloneSkills[idx] };
       return null;
     };
     body.querySelectorAll('[data-tool-ask]').forEach(btn => {

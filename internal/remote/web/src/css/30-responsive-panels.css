@@ -150,6 +150,9 @@
 .brand { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--bright); font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
 .brand img { border-radius: 5px; flex: none; }
 #catalogDrawerTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-head-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.drawer-mode-logo { border-radius: 5px; flex: none; }
+.drawer-mode-logo[hidden] { display: none !important; }
 .mode-switch {
   display: inline-flex; align-items: center; flex: none; gap: 2px;
   padding: 2px; border-radius: 999px;
@@ -158,8 +161,8 @@
 .mode-switch[hidden] { display: none !important; }
 .mode-switch-btn {
   appearance: none; border: 0; background: transparent; color: var(--muted);
-  font: 600 11.5px/1 var(--sans); letter-spacing: -.01em;
-  padding: 6px 10px; border-radius: 999px; cursor: pointer;
+  font: 600 12px/1 var(--sans); letter-spacing: -.01em;
+  padding: 7px 12px; border-radius: 999px; cursor: pointer;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
 }
 .mode-switch-btn[aria-pressed="true"] {
@@ -170,12 +173,40 @@
 @media (hover: hover) {
   .mode-switch-btn:not([aria-pressed="true"]):hover { color: var(--text); }
 }
-.drawer-head.has-mode-switch { gap: 4px; padding: 8px 10px 8px 12px; }
-.drawer-head.has-mode-switch .icon-btn { width: 34px; height: 34px; }
-@media (max-width: 400px) {
-  .drawer-head.has-mode-switch .pwa-ver { display: none; }
-  .drawer-head.has-mode-switch .mode-switch-btn { padding: 6px 8px; }
+/* Dual-mode drawer header: Row 1 = [logo] [Code|Work] ... [refresh + close]; Row 2 = full-width host + version. */
+.drawer-head.has-mode-switch {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  padding: 10px 12px 6px 14px;
 }
+.drawer-head.has-mode-switch .drawer-mode-logo { display: block !important; order: 1; }
+.drawer-head.has-mode-switch #modeSwitch { order: 2; }
+.drawer-head.has-mode-switch .drawer-head-actions { order: 3; margin-left: auto; gap: 4px; }
+.drawer-head.has-mode-switch .icon-btn { width: 38px; height: 38px; }
+.drawer-head.has-mode-switch #drawerHostCard {
+  order: 4;
+  flex: 1 0 100%;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  gap: 8px;
+  padding: 2px 2px;
+}
+.drawer-head.has-mode-switch #drawerHostCard .drawer-current {
+  order: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.drawer-head.has-mode-switch #drawerHostCard .brand {
+  order: 2;
+  gap: 0;
+  flex: none;
+}
+.drawer-head.has-mode-switch #drawerHostCard .brand img,
+.drawer-head.has-mode-switch #catalogDrawerTitle { display: none; }
 .pwa-ver {
   font-size: 11px; font-weight: 500; letter-spacing: 0;
   color: var(--muted); opacity: .82;

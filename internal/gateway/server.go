@@ -274,9 +274,14 @@ func (s *Server) enrollOwnHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
+		Name           string `json:"name"`
+		ExpectedUserID string `json:"expected_user_id"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	if exp := strings.TrimSpace(req.ExpectedUserID); exp != "" && exp != a.User.ID {
+		reject(w, 409)
 		return
 	}
 	name := strings.TrimSpace(req.Name)
@@ -293,6 +298,7 @@ func (s *Server) enrollOwnHost(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]any{
 		"ok":         true,
 		"token":      raw,
+		"email":      a.User.Email,
 		"command":    cmd,
 		"expires_in": int(ttl.Seconds()),
 	})

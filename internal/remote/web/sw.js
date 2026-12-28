@@ -3,7 +3,7 @@
 // sessions still boot cleanly when the relay is temporarily unreachable.
 const BASE = new URL(self.registration.scope).pathname;
 const PREFIX = BASE === '/' ? '' : BASE;
-const CACHE_NAME = PREFIX + 'dxh-pwa-v127';
+const CACHE_NAME = PREFIX + 'dxh-pwa-v128';
 const SECONDARY_ASSETS = [
   // Match the version in the page so even the previous cache-first worker
   // fetches the new launcher artwork on the first navigation after an update.
@@ -85,9 +85,12 @@ self.addEventListener('fetch', event => {
     // an offline probe into a successful response from that same cache.
     if (forceFresh && req.mode !== 'navigate') return;
     event.respondWith((async () => {
+      const isRootShell = path === '/' || path === '/index.html';
       const cached = await caches.match(BASE, { cacheName: CACHE_NAME });
       const networkPromise = fetch(req).then(resp => {
-        if (resp && resp.ok) {
+        // Only the root shell updates the cached BASE document so legacy /r/{id} responses
+        // never overwrite an account-mode shell (or vice versa).
+        if (isRootShell && resp && resp.ok) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then(c => c.put(BASE, copy)).catch(() => {});
         }

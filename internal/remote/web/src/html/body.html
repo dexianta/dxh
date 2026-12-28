@@ -43,14 +43,14 @@
             <button type="button" class="gw-link" id="gwResend">Resend code</button>
           </div>
         </form>
-        <button type="button" class="gw-link gw-mode-alt" id="gwUsePersonal" hidden>Personal computers (Normal mode)</button>
+        <button type="button" class="gw-link gw-mode-alt" id="gwUsePersonal" hidden>Personal computers</button>
       </div>
       <div id="gwWaiting" hidden>
         <p id="gwDestination" hidden></p>
         <div class="gw-user"><span id="gwAvatar" aria-hidden="true"></span><span><strong id="gwName"></strong><span id="gwEmailLabel"></span></span></div>
         <button id="gwSwitch" class="gw-btn" hidden>Switch host</button>
         <button id="gwCheck" class="gw-btn primary">Check again</button>
-        <button type="button" class="gw-link gw-mode-alt" id="gwWaitingPersonal" hidden>Personal computers (Normal mode)</button>
+        <button type="button" class="gw-link gw-mode-alt" id="gwWaitingPersonal" hidden>Personal computers</button>
         <button id="gwLogout" class="gw-link">Sign out</button>
       </div>
       <button id="gwRetry" class="gw-btn" hidden>Try again</button>
@@ -318,6 +318,11 @@
   <div id="drawerCatalog">
     <div class="drawer-head">
       <button class="opt-btn" id="btnBrowseCatalogHosts" type="button" aria-label="Back to hosts" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Hosts</button>
+      <img class="drawer-mode-logo" src="/icons/icon.svg?v=5" width="21" height="21" alt="" hidden>
+      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Mode" hidden>
+        <button type="button" class="mode-switch-btn" id="btnModeCode" data-mode="code" aria-pressed="false">Code</button>
+        <button type="button" class="mode-switch-btn" id="btnModeWork" data-mode="work" aria-pressed="false">Work</button>
+      </div>
       <button class="drawer-brand-col" type="button" id="drawerHostCard" aria-controls="connectSheet" title="Switch host or check status">
         <span class="brand"><img src="/icons/icon.svg?v=5" width="21" height="21" alt=""><span id="catalogDrawerTitle">Sessions</span> <span class="pwa-ver" id="pwaVersionDrawer"></span></span>
         <span class="drawer-current">
@@ -326,11 +331,7 @@
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
         </span>
       </button>
-      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Mode" hidden>
-        <button type="button" class="mode-switch-btn" id="btnModeCode" data-mode="code" aria-pressed="false">Code</button>
-        <button type="button" class="mode-switch-btn" id="btnModeWork" data-mode="work" aria-pressed="false">Work</button>
-      </div>
-      <div style="display:flex;gap:6px;flex-shrink:0">
+      <div class="drawer-head-actions">
         <button class="icon-btn" id="btnRefresh" title="Refresh sessions" aria-label="Refresh sessions">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1 5"/></svg>
         </button>

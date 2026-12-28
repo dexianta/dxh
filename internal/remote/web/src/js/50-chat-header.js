@@ -513,6 +513,7 @@
     }
     state.renderedInputKey = inputKey;
     elInputCard.style.display = 'block';
+    elToast?.classList.remove('show');
     queueMicrotask(markDecisionBusy); // once the card below is in place
 
     // Multi-question prompt (ask_question / AskUserQuestion).

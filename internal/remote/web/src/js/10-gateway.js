@@ -176,6 +176,7 @@ function startGateway() {
   const personalSelKey = 'dxh_server_personal_sel_v1';
   let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
   let openRelay = false, canEnroll = false;
+  let activeEnroll = null; // preserved across host list refreshes: { command, email, expiresAt }
   let hosts = [];
   let stopWorkspace;
   let notice = '';
@@ -205,8 +206,16 @@ function startGateway() {
     } catch (_) {}
     return [...names.entries()];
   }
+  function confirmSwitchWithDraft() {
+    const inp = $('promptInput');
+    if (inp && inp.value && inp.value.trim()) {
+      return window.confirm('You have an unsent message. Switch anyway?');
+    }
+    return true;
+  }
   function enterPersonalMode(sel = {}) {
     if (leaving || !openRelay) return;
+    if (!confirmSwitchWithDraft()) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
@@ -219,6 +228,7 @@ function startGateway() {
   }
   function enterAccountMode(hostId = '') {
     if (leaving) return;
+    if (!confirmSwitchWithDraft()) return;
     leaving = true;
     clearTimeout(poll);
     stopWorkspace?.();
@@ -256,6 +266,11 @@ function startGateway() {
       } catch (_) {}
     }
     if (logout) {
+      activeEnroll = null;
+      try {
+        localStorage.removeItem(personalModeKey);
+        sessionStorage.removeItem(personalSelKey);
+      } catch (_) {}
       try { await api('auth/logout', {}); }
       catch (_) {
         screen('Could not sign out', 'Check your connection and try again to end this session.');
@@ -310,46 +325,71 @@ function startGateway() {
     el.append(head);
     return el;
   }
+  function mountEnrollBox(container, info) {
+    container.querySelector('.gw-enroll-box')?.remove();
+    const box = document.createElement('div');
+    box.className = 'gw-enroll-box';
+    const lbl = document.createElement('div');
+    lbl.className = 'gw-enroll-label';
+    const minsLeft = Math.max(1, Math.ceil((info.expiresAt - Date.now()) / 60000));
+    lbl.textContent = `Connect to ${info.email || user?.email || 'your account'} (expires in ${minsLeft} min):`;
+    const cmd = document.createElement('code');
+    cmd.className = 'gw-enroll-cmd';
+    cmd.textContent = info.command || '';
+    const actions = document.createElement('div');
+    actions.className = 'gw-enroll-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'gw-btn primary';
+    copyBtn.textContent = 'Copy command';
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(info.command || '');
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy command'; }, 1800);
+      } catch (_) {
+        copyBtn.textContent = 'Select text above';
+      }
+    };
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'gw-btn';
+    refreshBtn.textContent = 'Refresh';
+    refreshBtn.onclick = () => refreshHosts().catch(() => {});
+    actions.append(copyBtn, refreshBtn);
+    box.append(lbl, cmd, actions);
+    container.append(box);
+  }
   function renderEnrollPanel(container) {
     const existing = container.querySelector('.gw-enroll-box');
-    if (existing) { existing.remove(); return; }
+    if (existing) {
+      existing.remove();
+      activeEnroll = null;
+      return;
+    }
+    if (activeEnroll && activeEnroll.expiresAt > Date.now() + 15000 && activeEnroll.userId === user?.id) {
+      mountEnrollBox(container, activeEnroll);
+      return;
+    }
     const box = document.createElement('div');
     box.className = 'gw-enroll-box';
     box.innerHTML = '<div class="gw-enroll-label">Generating one-time command…</div>';
     container.append(box);
-    api('hosts/enroll', {}).then(res => {
+    api('hosts/enroll', { expected_user_id: user?.id || '' }).then(res => {
       if (!box.isConnected) return;
-      box.replaceChildren();
-      const lbl = document.createElement('div');
-      lbl.className = 'gw-enroll-label';
-      lbl.textContent = 'Run once on your computer (expires in 15 min):';
-      const cmd = document.createElement('code');
-      cmd.className = 'gw-enroll-cmd';
-      cmd.textContent = res.command || '';
-      const actions = document.createElement('div');
-      actions.className = 'gw-enroll-actions';
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'gw-btn primary';
-      copyBtn.textContent = 'Copy command';
-      copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(res.command || '');
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy command'; }, 1800);
-        } catch (_) {
-          copyBtn.textContent = 'Select text above';
-        }
+      activeEnroll = {
+        userId: user?.id || '',
+        email: res.email || user?.email || '',
+        command: res.command || '',
+        expiresAt: Date.now() + ((res.expires_in || 900) * 1000),
       };
-      const refreshBtn = document.createElement('button');
-      refreshBtn.type = 'button';
-      refreshBtn.className = 'gw-btn';
-      refreshBtn.textContent = 'Refresh';
-      refreshBtn.onclick = () => refreshHosts().catch(() => {});
-      actions.append(copyBtn, refreshBtn);
-      box.append(lbl, cmd, actions);
+      mountEnrollBox(container, activeEnroll);
     }).catch(e => {
       if (!box.isConnected) return;
+      if (e.status === 409) {
+        leave({ reason: 'Your account changed in another tab. Sign in again to continue.' });
+        return;
+      }
       box.replaceChildren();
       const err = document.createElement('div');
       err.className = 'gw-enroll-err';
@@ -365,19 +405,23 @@ function startGateway() {
     const codingHosts = hosts.filter(h => !isWorkHost(h));
     const grouped = workHosts.length > 0 || openRelay;
     const pickAccountHost = h => {
+      if (h.host_id === selected?.host_id) { dialog.close(); return; }
+      if (!confirmSwitchWithDraft()) return;
       dialog.close();
-      if (h.host_id !== selected?.host_id) leave({host:h.host_id});
+      leave({host:h.host_id});
     };
 
+    let enrollHostContainer = wrap;
     if (!grouped) {
       wrap.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
     } else {
       if (workHosts.length) {
-        const wg = makeGroup('Work mode');
+        const wg = makeGroup('Work');
         wg.append(...workHosts.map(h => makeHostOption(h, () => pickAccountHost(h), true)));
         wrap.append(wg);
       }
-      const cg = makeGroup('Normal mode · Coding machines');
+      const cg = makeGroup('Code');
+      enrollHostContainer = cg;
       if (codingHosts.length) {
         cg.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
       }
@@ -386,7 +430,7 @@ function startGateway() {
         enrollBtn.type = 'button';
         enrollBtn.id = 'gwEnrollHost';
         enrollBtn.className = 'gw-btn';
-        enrollBtn.textContent = '+ Connect a coding machine';
+        enrollBtn.textContent = '+ Connect a computer';
         enrollBtn.onclick = () => renderEnrollPanel(cg);
         cg.append(enrollBtn);
       }
@@ -399,13 +443,16 @@ function startGateway() {
       enrollBtn.id = 'gwEnrollHost';
       enrollBtn.className = 'gw-btn';
       enrollBtn.style.marginTop = '10px';
-      enrollBtn.textContent = '+ Connect a coding machine';
+      enrollBtn.textContent = '+ Connect a computer';
       enrollBtn.onclick = () => renderEnrollPanel(wrap);
       wrap.append(enrollBtn);
     }
+    if (canEnroll && activeEnroll && activeEnroll.expiresAt > Date.now() + 15000 && activeEnroll.userId === user?.id) {
+      mountEnrollBox(enrollHostContainer, activeEnroll);
+    }
 
     if (openRelay) {
-      const pg = makeGroup('Personal computers · QR / LAN');
+      const pg = makeGroup('Personal computers');
       const personal = readPersonalHosts();
       for (const [id, name] of personal) {
         const opt = document.createElement('button');
@@ -414,7 +461,7 @@ function startGateway() {
         const lbl = document.createElement('span');
         lbl.textContent = name || id;
         const tag = document.createElement('small');
-        tag.textContent = 'Normal';
+        tag.textContent = 'Code';
         opt.append(lbl, tag);
         opt.onclick = () => { dialog.close(); enterPersonalMode({personal: id}); };
         pg.append(opt);
@@ -423,7 +470,7 @@ function startGateway() {
       scanBtn.type = 'button';
       scanBtn.id = 'gwPersonal';
       scanBtn.className = 'gw-btn';
-      scanBtn.textContent = personal.length ? 'Scan QR or open Normal mode' : 'Open Normal mode (Scan QR / LAN)';
+      scanBtn.textContent = personal.length ? 'Scan QR or open Code' : 'Open Code (Scan QR)';
       scanBtn.onclick = () => { dialog.close(); enterPersonalMode({pair: !personal.length}); };
       pg.append(scanBtn);
       wrap.append(pg);
@@ -465,6 +512,7 @@ function startGateway() {
     if (!available) return;
     $('btnModeWork').onclick = () => {
       if (isWorkHost(selected)) return;
+      if (!confirmSwitchWithDraft()) return;
       const target = workHosts.find(h => h.online) || workHosts[0];
       if (target) leave({host: target.host_id});
     };
@@ -472,6 +520,7 @@ function startGateway() {
       if (!isWorkHost(selected)) return;
       const target = codingHosts.find(h => h.online) || codingHosts[0];
       if (target) {
+        if (!confirmSwitchWithDraft()) return;
         leave({host: target.host_id});
         return;
       }

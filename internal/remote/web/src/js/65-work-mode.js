@@ -118,33 +118,43 @@
     }
     const integrations = Array.isArray(state.workMode.integrations) ? state.workMode.integrations : [];
     const allSkills = Array.isArray(state.workMode.skills) ? state.workMode.skills : [];
-    const integrationLabelByName = new Map(integrations.map(ig => [String(ig.name || '').toLowerCase(), ig.label || ig.name]));
+    const standaloneSkills = allSkills.filter(sk => !sk.integration);
+    const linkedSkillsByIntegration = new Map();
+    for (const sk of allSkills) {
+      if (sk.integration) {
+        const key = String(sk.integration).toLowerCase();
+        if (!linkedSkillsByIntegration.has(key)) linkedSkillsByIntegration.set(key, []);
+        linkedSkillsByIntegration.get(key).push(sk);
+      }
+    }
     if (sub) {
       const parts = [];
       if (integrations.length) {
-        const connectedCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
-        parts.push(`${connectedCount}/${integrations.length} connected`);
+        const hasPerUserAuth = integrations.some(i => i.auth_supported);
+        const readyCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
+        parts.push(`${readyCount}/${integrations.length} ${hasPerUserAuth ? 'connected' : 'ready'}`);
       }
-      if (allSkills.length) parts.push(`${allSkills.length} ${allSkills.length === 1 ? 'skill' : 'skills'}`);
+      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'skill' : 'skills'}`);
       sub.textContent = parts.join(' · ') || 'No tools or skills configured yet';
     }
-    if (!integrations.length && !allSkills.length) {
+    if (!integrations.length && !standaloneSkills.length) {
       if (bar) bar.hidden = true;
       body.innerHTML = '<div class="work-tools-empty">No integrations or skills are configured on this server yet.</div>';
       return;
     }
 
-    const showTabs = integrations.length > 0 && allSkills.length > 0;
-    const showFilter = (integrations.length + allSkills.length) >= 4;
+    const totalVisible = integrations.length + standaloneSkills.length;
+    const showTabs = integrations.length > 0 && standaloneSkills.length > 0;
+    const showFilter = totalVisible >= 4;
     if (!showTabs) workToolsTab = 'all';
     if (bar) bar.hidden = !showTabs && !showFilter;
     if (tabsEl) {
       tabsEl.hidden = !showTabs;
       if (showTabs) {
         const tabs = [
-          { id: 'all', label: 'All', count: integrations.length + allSkills.length },
+          { id: 'all', label: 'All', count: totalVisible },
           { id: 'connections', label: 'Connections', count: integrations.length },
-          { id: 'skills', label: 'Skills', count: allSkills.length },
+          { id: 'skills', label: 'Skills', count: standaloneSkills.length },
         ];
         tabsEl.innerHTML = tabs.map(t =>
           `<button type="button" role="tab" class="work-tools-tab" data-tools-tab="${t.id}" aria-selected="${workToolsTab === t.id}">${t.label}<span class="work-tools-tab-count">${t.count}</span></button>`
@@ -168,15 +178,9 @@
       .map((ig, idx) => ({ ig, idx }))
       .filter(({ ig }) => (workToolsTab === 'all' || workToolsTab === 'connections') &&
         matchesQ(ig.label, ig.name, ig.description, ...(Array.isArray(ig.subcommands) ? ig.subcommands : [])));
-    const filteredSkills = allSkills
+    const filteredSkills = standaloneSkills
       .map((sk, idx) => ({ sk, idx }))
-      .filter(({ sk }) => {
-        if (workToolsTab === 'connections') return false;
-        // On "All", keep standalone skills (and show linked skills on the "Skills" tab or when filtering)
-        // so single-integration setups like Markfile don't look duplicated.
-        if (workToolsTab === 'all' && !q && sk.integration) return false;
-        return matchesQ(sk.name, sk.description, sk.integration);
-      });
+      .filter(({ sk }) => workToolsTab !== 'connections' && matchesQ(sk.name, sk.description));
 
     if (!filteredIntegrations.length && !filteredSkills.length) {
       body.innerHTML = `<div class="work-tools-empty">No matching tools or skills${q ? ` for “${esc(workToolsQuery.trim())}”` : ''}.</div>`;
@@ -189,6 +193,7 @@
       html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connections</span><span>${filteredIntegrations.length}</span></div>`;
       html += filteredIntegrations.map(({ ig, idx }) => {
         const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
+        const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
         const needsAuth = !!ig.auth_supported && !ig.connected;
         const pending = needsAuth && !!ig.auth_pending_url;
         let dotClass = ig.ready ? 'ready' : 'warn';
@@ -237,8 +242,11 @@
             `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
           `</div>`;
         }
+        const capLabel = linked.length
+          ? `Allowed actions (${subs.length}) · Includes ${linked.map(s => s.name).join(', ')} guide`
+          : `Allowed actions (${subs.length})`;
         const capsHtml = (!needsAuth && subs.length)
-          ? `<details class="work-tool-caps"><summary>Allowed actions (${subs.length})</summary>` +
+          ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
               `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
             `</details>`
           : '';
@@ -261,20 +269,19 @@
     }
     if (filteredSkills.length) {
       html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${filteredSkills.length}</span></div>`;
-      html += filteredSkills.map(({ sk, idx }) => {
-        const linked = sk.integration ? (integrationLabelByName.get(String(sk.integration).toLowerCase()) || sk.integration) : '';
-        return `<div class="work-tool-card">` +
+      html += filteredSkills.map(({ sk, idx }) =>
+        `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
             `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
             `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
-            `<span class="work-type-pill">${esc(linked || 'Guide')}</span>` +
+            `<span class="work-type-pill">Guide</span>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
           `<div class="work-tool-actions">` +
             (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Use in chat</button>` : '') +
             `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
-          `</div></div>`;
-      }).join('');
+          `</div></div>`
+      ).join('');
       html += `</div>`;
     }
     body.innerHTML = html;
@@ -283,7 +290,7 @@
       const [kind, rawIdx] = String(key || '').split(':');
       const idx = Number(rawIdx);
       if (kind === 'ig') return { kind: 'integration', item: integrations[idx] };
-      if (kind === 'sk') return { kind: 'skill', item: allSkills[idx] };
+      if (kind === 'sk') return { kind: 'skill', item: standaloneSkills[idx] };
       return null;
     };
     body.querySelectorAll('[data-tool-ask]').forEach(btn => {
