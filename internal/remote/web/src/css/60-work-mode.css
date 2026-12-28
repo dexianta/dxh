@@ -1,0 +1,328 @@
+/* DXH Work mode: calm editorial workspace with Hybrid Projects + Recent sidebar
+   and an on-demand Tools & Skills modal (zero coding-agent chrome). */
+.work-only { display: none; }
+[data-work-mode="1"] .work-only { display: inline-flex; }
+[data-work-mode="1"] #headerActions .work-only { display: flex; }
+[data-work-mode="1"] .drawer-foot-btn.work-only { display: flex; }
+@media (max-width: 600px) {
+  [data-work-mode="1"] #btnHeaderTools { display: none !important; }
+}
+
+/* Hide coding-only controls cleanly without layout shifts. */
+[data-work-mode="1"] #btnDiffTop,
+[data-work-mode="1"] #btnPreviewTop,
+[data-work-mode="1"] #btnDrawerScan,
+[data-work-mode="1"] #btnDrawerUsage,
+[data-work-mode="1"] #btnSwitchHost,
+[data-work-mode="1"] #ctrlHarnessRow,
+[data-work-mode="1"] #newHarnessField,
+[data-work-mode="1"] #newFolderCustom,
+[data-work-mode="1"] #cronHarnessField,
+[data-work-mode="1"] .sess-item .pill {
+  display: none !important;
+}
+
+/* Assistant mark in Work Mode uses the clean theme accent. */
+.msg-head .who.work,
+.sub-model.work {
+  color: var(--accent);
+}
+.msg-head .who.work::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: .62em;
+  height: .62em;
+  margin-right: .45em;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* 1-tap New task button at the top of the Work sidebar. */
+.work-quick-wrap {
+  padding: 4px 12px 8px;
+  flex-shrink: 0;
+}
+.work-quick-wrap[hidden],
+.work-sec-bar[hidden],
+.work-new-proj[hidden] {
+  display: none;
+}
+.work-quick-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--bright);
+  font-size: 13.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.work-quick-btn:active { transform: scale(0.98); }
+.work-quick-btn:disabled { opacity: .55; cursor: default; }
+@media (hover: hover) {
+  .work-quick-btn:hover:enabled {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  }
+}
+
+/* Projects section header & inline project creator in the left sidebar. */
+.work-sec-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px 4px;
+  flex-shrink: 0;
+}
+.work-sec-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.work-sec-add {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.work-sec-add:active { transform: scale(0.97); }
+@media (hover: hover) {
+  .work-sec-add:hover { background: var(--surface-2); }
+}
+
+.work-new-proj {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 8px;
+  flex-shrink: 0;
+}
+.work-new-proj input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--bright);
+  font-size: 13px;
+  outline: none;
+}
+.work-proj-save {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 11px;
+  background: var(--accent);
+  color: var(--on-fill);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.work-proj-save:active { transform: scale(0.97); }
+.work-proj-save:disabled { opacity: .55; cursor: default; }
+.work-proj-cancel {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Hybrid Projects + Recent divider inside #sessList. */
+.work-projects-hint {
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-recent-sec {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.work-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* On-demand Tools & Skills dialog */
+#workToolsDialog {
+  width: min(480px, calc(100vw - 28px));
+  max-height: calc(var(--view-h, 100dvh) - 44px);
+  padding: 18px 20px 20px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 18px 54px #0004;
+  overscroll-behavior: contain;
+}
+#workToolsDialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#workToolsDialog::backdrop { background: rgb(8 7 11 / 55%); }
+.work-tools-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.work-tools-head h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--bright);
+}
+.work-tools-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-tools-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+.work-tools-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-tools-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.work-tool-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-tool-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.work-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.work-dot.ready { background: var(--green); }
+.work-dot.warn { background: var(--amber); }
+.work-dot.skill {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  color: var(--cmd);
+  font-size: 13px;
+  line-height: 1;
+}
+.work-tool-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-type-pill {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.work-tool-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+.work-tool-status.warn { color: var(--amber); }
+.work-tool-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.work-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.work-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--bright);
+  border: 1px solid var(--border);
+}
+.work-tool-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 2px;
+}
+.work-tool-actions .opt-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  text-align: center;
+}
+.work-tools-empty {
+  padding: 16px 4px;
+  font-size: 13px;
+  color: var(--muted);
+}

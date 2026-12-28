@@ -15,6 +15,8 @@ const (
 	HarnessAgy    Harness = "agy"
 	HarnessCodex  Harness = "codex"
 	HarnessClaude Harness = "claude"
+	// HarnessWork identifies the built-in hand-rolled Go agent loop used in `dxh work` mode.
+	HarnessWork Harness = "work"
 )
 
 func ParseHarness(s string) (Harness, bool) {
@@ -24,6 +26,11 @@ func ParseHarness(s string) (Harness, bool) {
 	default:
 		return "", false
 	}
+}
+
+// IsValidHarness reports whether h is any known harness including the built-in work agent loop.
+func IsValidHarness(h Harness) bool {
+	return h == HarnessAgy || h == HarnessCodex || h == HarnessClaude || h == HarnessWork
 }
 
 // TaskState is the unified attention state displayed in the TUI sidebar.

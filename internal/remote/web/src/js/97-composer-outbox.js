@@ -293,10 +293,12 @@
       showNewSheetError('This host is unavailable. Reconnect or select another host.');
       return;
     }
-    const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
+    const cwd = isWorkMode()
+      ? ($('newFolderSelect').value || '')
+      : (($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '');
     const name = ($('newName').value || '').trim();
     const prompt = ($('newPrompt').value || '').trim();
-    const harness = state.newHarness;
+    const harness = isWorkMode() ? 'work' : state.newHarness;
     if (!createDir) {
       clearNewSheetFeedback();
     } else {
@@ -413,6 +415,8 @@
     }
     $('newName').value = form?.name || '';
     $('newPrompt').value = form?.prompt || '';
+    $('newPrompt').placeholder = isWorkMode() ? 'What would you like help with?' : 'What should the agent work on?';
+    if (isWorkMode()) state.newHarness = 'work';
     clearNewSheetFeedback();
   }
 

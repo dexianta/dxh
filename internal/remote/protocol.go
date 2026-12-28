@@ -124,6 +124,36 @@ type CronJobView struct {
 // CronRunView exposes the complete run record, including errors and skipped runs.
 type CronRunView = core.CronRun
 
+// WorkIntegrationView describes one configured company/server integration in `dxh work` mode.
+type WorkIntegrationView struct {
+	Name        string   `json:"name"`
+	Label       string   `json:"label"`
+	Description string   `json:"description,omitempty"`
+	Type        string   `json:"type"` // "cli" | "http" | "skill"
+	Ready       bool     `json:"ready"`
+	StatusNote  string   `json:"status_note,omitempty"`
+	Subcommands []string `json:"subcommands,omitempty"`
+	HasSkill    bool     `json:"has_skill,omitempty"`
+}
+
+// WorkSkillView describes one server-wide SKILL.md available to the `dxh work` agent loop.
+type WorkSkillView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Integration string `json:"integration,omitempty"`
+}
+
+// WorkModeView advertises DXH Work server capabilities so the PWA switches into Work Mode.
+type WorkModeView struct {
+	Enabled        bool                  `json:"enabled"`
+	Title          string                `json:"title,omitempty"`
+	ProjectsRoot   string                `json:"projects_root,omitempty"`
+	DefaultProject string                `json:"default_project,omitempty"`
+	DefaultModel   string                `json:"default_model,omitempty"`
+	Integrations   []WorkIntegrationView `json:"integrations,omitempty"`
+	Skills         []WorkSkillView       `json:"skills,omitempty"`
+}
+
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
 type ClientEnvelope struct {
 	DeviceChallenge string `json:"device_challenge,omitempty"`
@@ -232,6 +262,7 @@ type ClientEnvelope struct {
 	Diff            *DiffResultView      `json:"diff,omitempty"`
 	Usage           []core.ProviderUsage `json:"usage,omitempty"`
 	Models          []ProviderModelsView `json:"models,omitempty"`
+	WorkMode        *WorkModeView        `json:"work_mode,omitempty"`
 	Loading         bool                 `json:"loading,omitempty"`
 }
 

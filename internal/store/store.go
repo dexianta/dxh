@@ -131,6 +131,18 @@ func (s *Store) migrate() error {
             attachments TEXT NOT NULL,
             PRIMARY KEY(task_id, prompt_hash, created_ms)
         );`,
+		`CREATE TABLE IF NOT EXISTS work_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			session_id TEXT NOT NULL,
+			role TEXT NOT NULL,
+			content TEXT NOT NULL DEFAULT '',
+			reasoning TEXT NOT NULL DEFAULT '',
+			tool_calls TEXT NOT NULL DEFAULT '',
+			tool_call_id TEXT NOT NULL DEFAULT '',
+			tool_name TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_work_messages_session ON work_messages(session_id, id);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

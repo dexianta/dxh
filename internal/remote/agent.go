@@ -27,6 +27,7 @@ import (
 	"github.com/dexianta/dxh/internal/hq"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/uploads"
+	"github.com/dexianta/dxh/internal/work"
 )
 
 // UpdateOutcome describes the result of a host-side self-update triggered from a paired phone.
@@ -84,6 +85,13 @@ type AgentConfig struct {
 	OnRestartServer func(now bool) error
 	// WorkReason reports in-flight server work outside the manager (e.g. bridge calls), if any.
 	WorkReason func() string
+	// WorkMode enables the DXH Work lens (company/admin workspace with built-in agent loop,
+	// server-managed project folders, and configured integrations/skills).
+	WorkMode          func() *WorkModeView
+	WorkProjectsRoot  string
+	WorkListProjects  func() []string
+	WorkCreateProject func(name string) (string, error)
+	WorkModels        []discover.ModelOption
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
@@ -338,12 +346,23 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		}
 	}
 
+	if len(cfg.WorkModels) > 0 {
+		a.providerModels[core.HarnessWork] = discover.ProviderModels{
+			Harness: core.HarnessWork,
+			Models:  append([]discover.ModelOption(nil), cfg.WorkModels...),
+			Live:    true,
+		}
+	}
+
 	// Kick off initial background discovery so the phone gets recent sessions immediately.
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
-		a.refreshDiscovered()
-	}()
+	// Skip coding-harness disk discovery in DXH Work mode.
+	if !a.isWorkMode() {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.refreshDiscovered()
+		}()
+	}
 
 	a.wg.Add(2)
 	go a.connectLoop()
@@ -1231,6 +1250,9 @@ func (a *Agent) updateLoop() {
 }
 
 func (a *Agent) refreshDiscoveredFromDisk() bool {
+	if a.isWorkMode() {
+		return false
+	}
 	a.connMu.Lock()
 	hasClients := (a.wsSendQ != nil || len(a.directClients) > 0) && (len(a.clientTasks) > 0 || a.workspacePhone != "")
 	disc := append([]discover.Session(nil), a.discovered...)
@@ -1431,6 +1453,10 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 		dirtyTasks = expanded
 	}
 
+	var workMode *WorkModeView
+	if all {
+		workMode = a.workModeView()
+	}
 	for cid, tid := range clients {
 		var tv *TaskView
 		if tid != "" {
@@ -1462,6 +1488,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 			PinnedFolders:   pinnedFolders,
 			ArchivedFolders: archivedFolders,
 			Parked:          parked,
+			WorkMode:        workMode,
 			Task:            tv,
 		})
 	}
@@ -1539,6 +1566,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		Sessions:        sessions,
 		Parked:          parked,
 		Models:          a.buildRemoteModelsList(),
+		WorkMode:        a.workModeView(),
 		Task:            tv,
 	})
 }
@@ -1592,6 +1620,11 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		return
 	}
 
+	if a.isWorkMode() && !isAllowedWorkWSAction(msg.Type) {
+		a.sendActionResult(clientID, msg.ReqID, false, fmt.Sprintf("action %q is disabled in DXH Work mode", msg.Type), strings.TrimSpace(msg.TaskID), "")
+		return
+	}
+
 	switch msg.Type {
 	case "device_offer":
 		if (encrypted && expectE2E) || direct {
@@ -1600,6 +1633,10 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 	case "transcribe", "cancel_transcription":
 		a.handleVoice(clientID, msg)
 	case "preview_list", "preview_ports", "preview_open", "preview_close":
+		if a.isWorkMode() {
+			a.sendActionResult(clientID, msg.ReqID, false, "localhost preview is disabled in DXH Work mode", "", "")
+			return
+		}
 		a.previewAction(clientID, msg)
 
 	case "cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft":
@@ -1650,6 +1687,10 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		a.sendFullState(clientID, tid)
 
 	case "open_discovered":
+		if a.isWorkMode() {
+			a.sendActionResult(clientID, msg.ReqID, false, "external coding session import is disabled in DXH Work mode", "", "")
+			return
+		}
 		h, ok := core.ParseHarness(string(msg.Harness))
 		if !ok {
 			a.sendActionResult(clientID, msg.ReqID, false, "invalid harness", "", "")
@@ -1796,9 +1837,38 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", "", "Deleted")
 
+	case "create_project":
+		if a.cfg.WorkCreateProject == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "project creation is only available in DXH Work mode", "", "")
+			return
+		}
+		dir, err := a.cfg.WorkCreateProject(msg.Name)
+		if err != nil {
+			a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+			return
+		}
+		a.connMu.Lock()
+		sel := a.clientTasks[clientID]
+		a.connMu.Unlock()
+		a.sendToClient(clientID, ClientEnvelope{
+			Type:    "action_result",
+			ReqID:   msg.ReqID,
+			OK:      true,
+			Cwd:     dir,
+			Message: "Created project " + filepath.Base(dir),
+		})
+		a.sendFullState(clientID, sel)
+
 	case "create_task":
+		workMode := a.isWorkMode()
 		h := core.HarnessAgy
-		if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" {
+		if workMode {
+			h = core.HarnessWork
+			if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" && core.Harness(strings.ToLower(rawH)) != core.HarnessWork {
+				a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness in DXH Work mode: "+rawH, "", "")
+				return
+			}
+		} else if rawH := strings.TrimSpace(string(msg.Harness)); rawH != "" {
 			parsed, ok := core.ParseHarness(rawH)
 			if !ok {
 				a.sendActionResult(clientID, msg.ReqID, false, "unsupported harness: "+rawH, "", "")
@@ -1806,51 +1876,61 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			}
 			h = parsed
 		}
-		cwd := core.ExpandHome(strings.TrimSpace(msg.Cwd))
-		if cwd == "" {
-			cwd = a.cfg.DefaultCwd
-		}
-		if cwd == "" {
-			cwd, _ = os.Getwd()
-		}
-		if cwd != "" && !filepath.IsAbs(cwd) {
-			base := a.cfg.DefaultCwd
-			if base == "" {
-				base, _ = os.Getwd()
-			}
-			if base != "" {
-				cwd = filepath.Join(base, cwd)
-			}
-		}
-		if cwd != "" {
-			cwd = filepath.Clean(cwd)
-		}
+		var cwd string
 		createdDir := false
-		if info, err := os.Stat(cwd); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				if !msg.CreateDir {
-					a.sendToClient(clientID, ClientEnvelope{
-						Type:      "action_result",
-						ReqID:     msg.ReqID,
-						OK:        false,
-						Error:     "folder does not exist: " + cwd,
-						ErrorCode: ErrCodeFolderNotFound,
-						Cwd:       cwd,
-					})
-					return
-				}
-				if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
-					a.sendActionResult(clientID, msg.ReqID, false, "failed to create folder: "+mkErr.Error(), "", "")
-					return
-				}
-				createdDir = true
-			} else {
-				a.sendActionResult(clientID, msg.ReqID, false, "cannot access folder: "+err.Error(), "", "")
+		if workMode && a.cfg.WorkProjectsRoot != "" {
+			var err error
+			cwd, createdDir, err = a.resolveWorkProjectCwd(msg.Cwd, msg.CreateDir)
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
 				return
 			}
-		} else if !info.IsDir() {
-			a.sendActionResult(clientID, msg.ReqID, false, "path is not a folder: "+cwd, "", "")
-			return
+		} else {
+			cwd = core.ExpandHome(strings.TrimSpace(msg.Cwd))
+			if cwd == "" {
+				cwd = a.cfg.DefaultCwd
+			}
+			if cwd == "" {
+				cwd, _ = os.Getwd()
+			}
+			if cwd != "" && !filepath.IsAbs(cwd) {
+				base := a.cfg.DefaultCwd
+				if base == "" {
+					base, _ = os.Getwd()
+				}
+				if base != "" {
+					cwd = filepath.Join(base, cwd)
+				}
+			}
+			if cwd != "" {
+				cwd = filepath.Clean(cwd)
+			}
+			if info, err := os.Stat(cwd); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if !msg.CreateDir {
+						a.sendToClient(clientID, ClientEnvelope{
+							Type:      "action_result",
+							ReqID:     msg.ReqID,
+							OK:        false,
+							Error:     "folder does not exist: " + cwd,
+							ErrorCode: ErrCodeFolderNotFound,
+							Cwd:       cwd,
+						})
+						return
+					}
+					if mkErr := os.MkdirAll(cwd, 0o755); mkErr != nil {
+						a.sendActionResult(clientID, msg.ReqID, false, "failed to create folder: "+mkErr.Error(), "", "")
+						return
+					}
+					createdDir = true
+				} else {
+					a.sendActionResult(clientID, msg.ReqID, false, "cannot access folder: "+err.Error(), "", "")
+					return
+				}
+			} else if !info.IsDir() {
+				a.sendActionResult(clientID, msg.ReqID, false, "path is not a folder: "+cwd, "", "")
+				return
+			}
 		}
 		name := strings.TrimSpace(msg.Name)
 		prompt := strings.TrimSpace(msg.Prompt)
@@ -1858,7 +1938,11 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			name = truncateRunesSingleLine(prompt, 40)
 		}
 		if name == "" {
-			name = fmt.Sprintf("%s-%s", h, filepath.Base(cwd))
+			if workMode {
+				name = "New session"
+			} else {
+				name = fmt.Sprintf("%s-%s", h, filepath.Base(cwd))
+			}
 		}
 		task, err := a.mgr.CreateTask(name, h, cwd)
 		if err != nil {
@@ -1877,12 +1961,20 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		a.setClientTaskIfConnected(clientID, task.ID)
 		createdMsg := "Created " + task.Name
 		if createdDir {
-			createdMsg = "Created folder & " + task.Name
+			if workMode {
+				createdMsg = "Created project & " + task.Name
+			} else {
+				createdMsg = "Created folder & " + task.Name
+			}
 		}
 		a.sendActionResult(clientID, msg.ReqID, true, "", task.ID, createdMsg)
 		a.sendFullState(clientID, task.ID)
 
 	case "switch_harness":
+		if a.isWorkMode() {
+			a.sendActionResult(clientID, msg.ReqID, false, "harness switching is not used in DXH Work mode", strings.TrimSpace(msg.TaskID), "")
+			return
+		}
 		tid := strings.TrimSpace(msg.TaskID)
 		h, ok := core.ParseHarness(string(msg.Harness))
 		if !ok {
@@ -2206,10 +2298,20 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 
 	case "toggle_folder_archive":
-		cwd := projectRootForRemoteFolder(msg.Cwd)
-		if !filepath.IsAbs(cwd) {
-			a.sendActionResult(clientID, msg.ReqID, false, "choose a project folder on this host", "", "")
-			return
+		var cwd string
+		if a.isWorkMode() && a.cfg.WorkProjectsRoot != "" {
+			valid, _, err := a.resolveWorkProjectCwd(msg.Cwd, false)
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				return
+			}
+			cwd = valid
+		} else {
+			cwd = projectRootForRemoteFolder(msg.Cwd)
+			if !filepath.IsAbs(cwd) {
+				a.sendActionResult(clientID, msg.ReqID, false, "choose a project folder on this host", "", "")
+				return
+			}
 		}
 		a.folderArchiveMu.Lock()
 		archived := a.mgr.ToggleFolderArchive(cwd)
@@ -2228,7 +2330,18 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			}
 			return
 		}
-		cwd = projectRootForRemoteFolder(cwd)
+		if a.isWorkMode() && a.cfg.WorkProjectsRoot != "" {
+			valid, _, err := a.resolveWorkProjectCwd(cwd, false)
+			if err != nil {
+				if msg.ReqID != "" {
+					a.sendActionResult(clientID, msg.ReqID, false, err.Error(), "", "")
+				}
+				return
+			}
+			cwd = valid
+		} else {
+			cwd = projectRootForRemoteFolder(cwd)
+		}
 		pinned := a.mgr.ToggleFolderPin(cwd)
 		label := shortFolder(cwd)
 		if label == "" {
@@ -2244,6 +2357,15 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 
 	case "get_models":
 		reqID := msg.ReqID
+		if a.isWorkMode() {
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "models_data",
+				ReqID:   reqID,
+				Models:  a.buildRemoteModelsList(),
+				Loading: false,
+			})
+			return
+		}
 		targets := []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
 		switch msg.Harness {
 		case core.HarnessAgy, core.HarnessCodex, core.HarnessClaude:
@@ -2364,7 +2486,58 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 
 	case "upload_file":
-		path, err := a.fileUploads.write(clientID, msg)
+		destDir := ""
+		var projectRoot string
+		if a.isWorkMode() && a.cfg.WorkProjectsRoot != "" {
+			tid := strings.TrimSpace(msg.TaskID)
+			if tid == "" {
+				a.connMu.Lock()
+				tid = a.clientTasks[clientID]
+				a.connMu.Unlock()
+			}
+			rawCwd := a.cfg.DefaultCwd
+			if tid != "" {
+				if snap, ok := a.mgr.Snapshot(tid); ok && snap.Task.Cwd != "" {
+					rawCwd = snap.Task.Cwd
+				}
+			}
+			validDir, _, err := a.resolveWorkProjectCwd(rawCwd, false)
+			if err != nil {
+				a.replyTransfer(clientID, msg.ReqID, "", nil, err)
+				return
+			}
+			root, err := os.OpenRoot(validDir)
+			if err != nil {
+				a.replyTransfer(clientID, msg.ReqID, "", nil, err)
+				return
+			}
+			if st, err := root.Lstat("uploads"); err == nil {
+				if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+					_ = root.Close()
+					a.replyTransfer(clientID, msg.ReqID, "", nil, errors.New("project uploads path is not a regular directory"))
+					return
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
+				if err := root.Mkdir("uploads", 0o755); err != nil {
+					_ = root.Close()
+					a.replyTransfer(clientID, msg.ReqID, "", nil, err)
+					return
+				}
+			} else {
+				_ = root.Close()
+				a.replyTransfer(clientID, msg.ReqID, "", nil, err)
+				return
+			}
+			_ = root.Close()
+			projectRoot = validDir
+			destDir = filepath.Join(validDir, "uploads")
+		}
+		path, err := a.fileUploads.writeTo(clientID, msg, destDir)
+		if err == nil && projectRoot != "" && path != "" {
+			if rel, rErr := filepath.Rel(projectRoot, path); rErr == nil && filepath.IsLocal(rel) {
+				path = filepath.ToSlash(rel)
+			}
+		}
 		a.replyTransfer(clientID, msg.ReqID, path, nil, err)
 
 	case "read_file", "download_file", "list_files":
@@ -2393,28 +2566,57 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 					}
 				}
 			}
-			_, folders := a.buildSessionList()
-			allowedRoots := make([]string, 0, len(folders)+2)
-			if taskCwd != "" {
-				allowedRoots = append(allowedRoots, taskCwd)
+			var allowedRoots []string
+			var baseCwd string
+			if a.isWorkMode() && a.cfg.WorkProjectsRoot != "" {
+				// Strictly scope Work Mode file access to ONE authorized project directory,
+				// never client-controlled pins and never sibling projects when a task is open.
+				cand := taskCwd
+				if cand == "" {
+					cand = hintCwd
+				}
+				if cand == "" && reqPath != "" && filepath.IsAbs(reqPath) {
+					cand = a.projectRootForFolder(reqPath)
+				}
+				if cand == "" {
+					cand = a.cfg.DefaultCwd
+				}
+				validRoot, _, err := a.resolveWorkProjectCwd(cand, false)
+				if err != nil {
+					if msg.Type == "download_file" {
+						a.replyTransfer(clientID, msg.ReqID, "", nil, err)
+					} else if msg.Type == "list_files" {
+						a.sendToClient(clientID, ClientEnvelope{Type: "file_list", ReqID: msg.ReqID, OK: false, Error: err.Error()})
+					} else {
+						a.sendToClient(clientID, ClientEnvelope{Type: "file_content", ReqID: msg.ReqID, OK: false, Error: err.Error()})
+					}
+					return
+				}
+				allowedRoots = []string{validRoot}
+				baseCwd = validRoot
+			} else {
+				_, folders := a.buildSessionList()
+				allowedRoots = make([]string, 0, len(folders)+2)
+				if taskCwd != "" {
+					allowedRoots = append(allowedRoots, taskCwd)
+				}
+				if a.cfg.DefaultCwd != "" {
+					allowedRoots = append(allowedRoots, a.cfg.DefaultCwd)
+				}
+				allowedRoots = append(allowedRoots, folders...)
+				// Base dir defaults to server-side taskCwd; hintCwd is only honored inside allowedRoots.
+				baseCwd = taskCwd
+				if hintCwd != "" && msg.Type != "list_files" {
+					baseCwd = hintCwd
+				}
+				if baseCwd == "" {
+					baseCwd = a.cfg.DefaultCwd
+				}
 			}
-			if a.cfg.DefaultCwd != "" {
-				allowedRoots = append(allowedRoots, a.cfg.DefaultCwd)
-			}
-			allowedRoots = append(allowedRoots, folders...)
 			if msg.Type == "download_file" {
 				part, err := downloadChunk(reqPath, allowedRoots, msg.Chunk)
 				a.replyTransfer(clientID, msg.ReqID, "", part, err)
 				return
-			}
-
-			// Base dir defaults to server-side taskCwd; hintCwd is only honored inside allowedRoots.
-			baseCwd := taskCwd
-			if hintCwd != "" && msg.Type != "list_files" {
-				baseCwd = hintCwd
-			}
-			if baseCwd == "" {
-				baseCwd = a.cfg.DefaultCwd
 			}
 			if msg.Type == "list_files" {
 				list, err := listFilesForRemote(a.ctx, reqPath, baseCwd, allowedRoots)
@@ -2663,6 +2865,9 @@ func truncateRunesSingleLine(s string, maxRunes int) string {
 
 func (a *Agent) buildRemoteModelsList() []ProviderModelsView {
 	order := []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
+	if a.isWorkMode() {
+		order = []core.Harness{core.HarnessWork}
+	}
 	a.connMu.Lock()
 	out := make([]ProviderModelsView, 0, len(order))
 	for _, h := range order {
@@ -2894,6 +3099,9 @@ func fitClientPayload(payload ClientEnvelope, budget int) ([]byte, bool) {
 }
 
 func (a *Agent) refreshDiscovered() {
+	if a.isWorkMode() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
 	defer cancel()
 	res := a.mgr.Discover(ctx, discover.Options{LimitPerProv: 25})
@@ -2928,7 +3136,7 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 		if s.NativeID != "" {
 			seenNative[string(s.Task.ActiveHarness)+":"+s.NativeID] = struct{}{}
 		}
-		projRoot := projectRootForRemoteFolder(s.Task.Cwd)
+		projRoot := a.projectRootForFolder(s.Task.Cwd)
 		if projRoot != "" && projRoot != manager.CatalogTabRemoteForks {
 			folderSet[projRoot] = struct{}{}
 		}
@@ -2982,9 +3190,12 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 		})
 	}
 
-	a.connMu.Lock()
-	disc := append([]discover.Session(nil), a.discovered...)
-	a.connMu.Unlock()
+	var disc []discover.Session
+	if !a.isWorkMode() {
+		a.connMu.Lock()
+		disc = append([]discover.Session(nil), a.discovered...)
+		a.connMu.Unlock()
+	}
 
 	for _, d := range disc {
 		if d.SessionID == "" {
@@ -3057,11 +3268,20 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
 
+	if a.cfg.WorkListProjects != nil {
+		for _, p := range a.cfg.WorkListProjects() {
+			if p = filepath.Clean(strings.TrimSpace(p)); p != "" {
+				folderSet[p] = struct{}{}
+			}
+		}
+	}
 	if a.cfg.DefaultCwd != "" {
 		folderSet[a.cfg.DefaultCwd] = struct{}{}
 	}
-	for _, pf := range a.orderedPinnedFolders() {
-		folderSet[pf] = struct{}{}
+	if !a.isWorkMode() {
+		for _, pf := range a.orderedPinnedFolders() {
+			folderSet[pf] = struct{}{}
+		}
 	}
 	folders := make([]string, 0, len(folderSet))
 	for f := range folderSet {
@@ -3076,6 +3296,99 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 // scratch folders roll up cleanly into their logical project root on the phone PWA too.
 func projectRootForRemoteFolder(cwd string) string {
 	return manager.ResolveProjectRootForCwd(cwd)
+}
+
+func (a *Agent) workModeView() *WorkModeView {
+	if a.cfg.WorkMode == nil {
+		return nil
+	}
+	wm := a.cfg.WorkMode()
+	if wm == nil || !wm.Enabled {
+		return nil
+	}
+	return wm
+}
+
+func (a *Agent) isWorkMode() bool {
+	return a.workModeView() != nil
+}
+
+// projectRootForFolder isolates each server-managed project directory in Work Mode so an
+// enclosing git repo (if any) never merges separate projects together.
+func (a *Agent) projectRootForFolder(cwd string) string {
+	if root := strings.TrimSpace(a.cfg.WorkProjectsRoot); root != "" && strings.TrimSpace(cwd) != "" {
+		cleanRoot := filepath.Clean(root)
+		cleanCwd := filepath.Clean(cwd)
+		if rel, err := filepath.Rel(cleanRoot, cleanCwd); err == nil && rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			first := rel
+			if idx := strings.IndexRune(first, filepath.Separator); idx >= 0 {
+				first = first[:idx]
+			}
+			return filepath.Join(cleanRoot, first)
+		}
+	}
+	return projectRootForRemoteFolder(cwd)
+}
+
+// isAllowedWorkWSAction enforces a strict server-side allowlist in DXH Work mode so
+// coding-only endpoints (diff, usage, hq topic_auto, sub, preview, host update/restart)
+// are unreachable even via crafted WebSocket frames.
+func isAllowedWorkWSAction(action string) bool {
+	switch action {
+	case "device_offer", "transcribe", "cancel_transcription",
+		"cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft",
+		"hq", "select_task", "send_prompt", "respond_input", "cancel_turn", "send_queued_now", "cancel_queued",
+		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
+		"create_project", "create_task", "set_permission", "set_model", "rename_task", "kill_task",
+		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",
+		"get_models", "upload_file", "read_file", "download_file", "list_files", "refresh":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveWorkProjectCwd ensures every Work Mode task, file request, upload, pin, and cron job
+// stays strictly inside a real, non-symlink project directory within WorkProjectsRoot.
+func (a *Agent) resolveWorkProjectCwd(raw string, createDir bool) (string, bool, error) {
+	root := filepath.Clean(a.cfg.WorkProjectsRoot)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = a.cfg.DefaultCwd
+	}
+	if raw == "" && a.cfg.WorkListProjects != nil {
+		if list := a.cfg.WorkListProjects(); len(list) > 0 {
+			raw = list[0]
+		}
+	}
+	if raw == "" {
+		return "", false, errors.New("no project folder available")
+	}
+	if !filepath.IsAbs(raw) {
+		if createDir && a.cfg.WorkCreateProject != nil {
+			dir, err := a.cfg.WorkCreateProject(raw)
+			return dir, err == nil, err
+		}
+		raw = filepath.Join(root, raw)
+	}
+	valid, err := work.ValidateExistingProjectDir(root, raw)
+	if err == nil {
+		return valid, false, nil
+	}
+	if createDir && a.cfg.WorkCreateProject != nil {
+		clean := filepath.Clean(raw)
+		rel, rErr := filepath.Rel(root, clean)
+		if rErr != nil || !filepath.IsLocal(rel) || strings.ContainsRune(rel, filepath.Separator) {
+			if realRoot, eErr := filepath.EvalSymlinks(root); eErr == nil {
+				rel, rErr = filepath.Rel(realRoot, clean)
+			}
+		}
+		if rErr == nil && rel != "" && rel != "." && filepath.IsLocal(rel) && !strings.ContainsRune(rel, filepath.Separator) {
+			dir, mkErr := a.cfg.WorkCreateProject(rel)
+			return dir, mkErr == nil, mkErr
+		}
+	}
+	return "", false, err
 }
 
 func (a *Agent) orderedArchivedFolders() []string {

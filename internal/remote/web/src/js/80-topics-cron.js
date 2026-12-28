@@ -432,9 +432,17 @@
     cronSaveReq++;
     const form = $('cronForm');
     form.reset();
-    $('cronHeading').textContent = cronEditing ? 'Edit cron job' : 'Add cron job';
-    $('cronCwd').value = state.task?.cwd || '';
-    if (state.task?.harness) $('cronHarness').value = state.task.harness;
+    $('cronHeading').textContent = cronEditing ? (isWorkMode() ? 'Edit schedule' : 'Edit cron job') : (isWorkMode() ? 'Add schedule' : 'Add cron job');
+    $('cronCwd').value = state.task?.cwd || (isWorkMode() ? (state.selectedFolder || state.folders[0] || '') : '');
+    if (isWorkMode()) {
+      const hSel = $('cronHarness');
+      if (!Array.from(hSel.options).some(o => o.value === 'work')) {
+        hSel.add(new Option('work', 'work'));
+      }
+      hSel.value = 'work';
+    } else if (state.task?.harness) {
+      $('cronHarness').value = state.task.harness;
+    }
     for (const field of form.elements) {
       if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
     }
@@ -510,7 +518,7 @@
     hqHistoryOpen = open;
     $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
-    $('hqHistory').textContent = open ? '← Topics' : 'History';
+    $('hqHistory').textContent = open ? (isWorkMode() ? '← Tasks' : '← Topics') : 'History';
     if (open) {
       showHQPanel();
       $('hqQuery').value = query;
@@ -704,8 +712,9 @@
       (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
     const notes = notesForCurrentView().length;
     const work = main || topics.length || agents.length || native.length || notes;
-    const contextual = !!(work || state.cronJobs.length);
-    const cronOnly = !work && state.cronJobs.length > 0;
+    const workOn = isWorkMode();
+    const contextual = !!(work || state.cronJobs.length || workOn);
+    const cronOnly = !work && state.cronJobs.length > 0 && !workOn;
     if (cronOnly && !hqExplicit && (changedThread || ($('hqRail').hidden && $('hqStrip').hidden))) setHQTab('cron');
     const visible = !!id && (contextual || hqExplicit);
     $('hqRail').hidden = !visible || !hqWide.matches;
@@ -724,8 +733,8 @@
       if (hqDialog.open) hqDialog.close();
       return;
     }
-    $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen;
-    $('hqRestore').hidden = !!main || hqHistoryOpen || !hidden?.size;
+    $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen || workOn;
+    $('hqRestore').hidden = !!main || hqHistoryOpen || workOn || !hidden?.size;
     $('hqNotesTab').textContent = `Notes (${notes})`;
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
@@ -733,10 +742,10 @@
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? '◷ cron' : '◈ topics';
+    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : (workOn ? '◈ tasks' : '◈ topics');
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Tasks, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
@@ -744,11 +753,14 @@
       return hqTopicCard(topic, linked);
     }).join('');
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
-    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const otherTopics = other.length ? `<details class="hq-other"><summary>${workOn ? 'Other tasks' : 'Other topics'} (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const emptyMsg = workOn
+      ? '<p>No active tasks tracked for this project yet. Tracked workstreams appear here automatically as you work.</p>'
+      : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = cards +
       otherTopics +
       (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
-      (!cards && !general && !otherTopics ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '');
+      (!cards && !general && !otherTopics ? emptyMsg : '');
     if (html !== hqSignature) {
       const focus = document.activeElement?.dataset;
       const otherOpen = !!$('hqList').querySelector('.hq-other[open]');

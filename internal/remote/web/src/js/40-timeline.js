@@ -829,11 +829,12 @@
         });
       } else if (it.kind === 'assistant') {
         const h = it.harness || t.harness || 'assistant';
+        const label = senderDisplayName(h);
         const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
         blocks.push({
           key: `asst:${i}`,
-          sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
-          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+          sig: JSON.stringify([h, label, it.timestamp, it.text || '', isStreamingItem]),
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(label)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
         });
       } else if (it.kind === 'error') {
         blocks.push({
@@ -950,7 +951,7 @@
       elWorkingBar.style.display = 'none';
       return;
     }
-    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${senderDisplayName(t.harness)} is working…` : 'background work running…';
     if (elWorkVerb.textContent !== verb) elWorkVerb.textContent = verb;
     const sinceIso = t.running_since || '';
     if (sinceIso) {
@@ -1159,9 +1160,15 @@
         }
         return;
       }
-      if (state.renderedSignature !== 'empty:' + state.sessions.length) {
-        state.renderedSignature = 'empty:' + state.sessions.length;
-        elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+      const emptySig = 'empty:' + state.sessions.length + ':' + (isWorkMode() ? (state.workMode.title || 'work') : '');
+      if (state.renderedSignature !== emptySig) {
+        state.renderedSignature = emptySig;
+        if (isWorkMode()) {
+          const wt = state.workMode.title || 'DXH Work';
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>${esc(wt)}</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'Pick a project from ☰ or tap ＋ to start a session.'}</p></div>`;
+        } else {
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+        }
       }
       return;
     }
@@ -1202,10 +1209,13 @@
       state.hasNewBelow = false;
       updateJumpBottomUI();
       hideStickyPrompt();
-      let hint = 'Ready for your prompt.';
+      let hint = isWorkMode() ? 'Ask a question, use an integration, or generate files in this project.' : 'Ready for your prompt.';
       if (t.loading) hint = '<span class="spinner" aria-hidden="true"></span> Loading conversation…';
       else if (hqHidden.get(t.id)?.has(t.id)) hint = 'View cleared. Use /restore to show earlier messages.';
-      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${hint}</p></div>`;
+      const loc = isWorkMode()
+        ? (workDefaultProject() && projectRootForCwd(t.cwd) === workDefaultProject() ? 'Quick session' : (t.folder || folderBaseLabel(t.cwd)))
+        : t.cwd;
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(loc)}<br>${hint}</p></div>`;
       return;
     }
 

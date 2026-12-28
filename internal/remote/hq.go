@@ -18,6 +18,15 @@ const freshThreadMessage = "Fresh thread ready"
 
 var remoteHQErrorCopy = strings.NewReplacer("HQ topic slug", "topic slug")
 
+func (a *Agent) hqProjectRootForCwd(cwd string) string {
+	if a.isWorkMode() && a.cfg.WorkProjectsRoot != "" {
+		if valid, _, err := a.resolveWorkProjectCwd(cwd, false); err == nil && valid != "" {
+			return valid
+		}
+	}
+	return hq.ProjectRoot(cwd)
+}
+
 func remoteHQHistoryLabel(name string) string {
 	if name == "HQ" || name == "Coordinator" {
 		return "Main"
@@ -30,7 +39,7 @@ func (a *Agent) readHQState(root string) remoteHQState {
 	if !ok {
 		return remoteHQState{}
 	}
-	projectRoot := hq.ProjectRoot(snap.Task.Cwd)
+	projectRoot := a.hqProjectRootForCwd(snap.Task.Cwd)
 	topics := a.mgr.ListHQTopics(projectRoot)
 	for _, topic := range topics {
 		if topic.EntryCount > 0 {
@@ -63,7 +72,7 @@ func (a *Agent) hqAction(msg ClientEnvelope) (ClientEnvelope, error) {
 	if !ok || rootSnap.Task.Archived {
 		return out, fmt.Errorf("main thread unavailable")
 	}
-	projectRoot := hq.ProjectRoot(rootSnap.Task.Cwd)
+	projectRoot := a.hqProjectRootForCwd(rootSnap.Task.Cwd)
 	out.TaskID = root
 	switch action {
 	case "history":

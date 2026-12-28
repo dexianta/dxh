@@ -102,6 +102,13 @@ func (a *Agent) handleSendPrompt(clientID string, msg ClientEnvelope) {
 		return
 	}
 	a.markTaskSeen(tid)
+	if a.isWorkMode() && text != "" {
+		if snap, ok := a.mgr.SnapshotMeta(tid); ok && snap.Task.ActiveHarness == core.HarnessWork && snap.Task.Name == "New session" {
+			if title := truncateRunesSingleLine(text, 44); title != "" {
+				_ = a.mgr.RenameTask(tid, title)
+			}
+		}
+	}
 	spawned := false
 	message, err := a.sentPrompts.once(msg.MsgID, func() (string, error) {
 		var atts []core.Attachment

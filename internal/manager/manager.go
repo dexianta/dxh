@@ -2891,7 +2891,7 @@ func (m *Manager) SendPromptWithAttachments(taskID, text string, attachments []c
 // harnessQueuesMidTurn reports which harnesses queue follow-ups during ordinary turns.
 // Codex handles mid-turn prompts through its native turn/steer RPC.
 func harnessQueuesMidTurn(h core.Harness) bool {
-	return h == core.HarnessAgy || h == core.HarnessClaude
+	return h == core.HarnessAgy || h == core.HarnessClaude || h == core.HarnessWork
 }
 
 // forceEscalateAfterNs is the minimum wait before a second SendQueuedNow / CancelTurn
@@ -3678,6 +3678,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	var priorTimeline []TimelineItem
 	baseEnv := m.launchEnvLocked(taskID)
 	if mt, ok := m.tasks[taskID]; ok {
+		if mt.task.PermissionMode != "" {
+			perms.DefaultMode = mt.task.PermissionMode
+		}
 		if bridgeSock != "" {
 			bridgeToken = ensureBridgeTokenLocked(mt)
 		}
@@ -5076,6 +5079,7 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 	}
 	mt.task.PermissionMode = mode
 	t := mt.task
+	liveAd := mt.liveAdapter
 
 	var autoApproveAdapter adapter.Adapter
 	var autoApproveIDs []string
@@ -5111,6 +5115,9 @@ func (m *Manager) SetPermissionMode(taskID string, mode core.PermissionMode) err
 	m.enqueuePersist(func() { m.saveLatestTask(t) })
 	m.mu.Unlock()
 
+	if pc, ok := liveAd.(adapter.PermissionConfigurableAdapter); ok {
+		pc.SetPermissionMode(mode)
+	}
 	if autoApproveAdapter != nil {
 		go func() {
 			for _, id := range autoApproveIDs {
@@ -7268,6 +7275,11 @@ func resolveBgConflictChoice(decision core.InputDecision) string {
 // permission (not a question, not a plan approval) that the side-effect guard doesn't hold.
 func (m *Manager) autoApprovableLocked(mt *managedTask, req *core.InputRequest) bool {
 	if req == nil || req.Kind != core.InputKindPermission || mt.task.PermissionMode == core.PermAsk {
+		return false
+	}
+	// The built-in DXH Work agent only emits InputRequest for explicit admin-configured
+	// confirmations (confirm_subcommands / HTTP confirm) or PermAsk — never silently auto-approve.
+	if mt.task.ActiveHarness == core.HarnessWork {
 		return false
 	}
 	if isAlwaysPromptRequest(req) {

@@ -331,10 +331,15 @@ function startRemote(gateway, distributed) {
     // session (the rest act on the connected host, not the one browsed).
     elDrawer.classList.toggle('one-host', multi && !!machineFilter && !choosing);
     $('btnBrowseCatalogHosts').hidden = !multi || choosing;
-    $('sessFilter').placeholder = selected ? 'Search sessions' : 'Search all sessions';
+    const workHere = isWorkMode() && !choosing && (!machineFilter || machineFilter === tunnelId);
+    const searching = !!($('sessFilter')?.value || '').trim();
+    $('sessFilter').placeholder = workHere ? 'Search projects & sessions' : (selected ? 'Search sessions' : 'Search all sessions');
     $('catalogScope').hidden = !multi;
     $('catalogScope').textContent = choosing ? 'Hosts' : selected ? machineName(selected) : 'All hosts';
-    $('catalogDrawerTitle').textContent = multi ? 'dxh' : 'Sessions';
+    $('catalogDrawerTitle').textContent = multi ? 'dxh' : (workHere ? (state.workMode.title || 'DXH Work') : 'Sessions');
+    if ($('workQuickWrap')) $('workQuickWrap').hidden = !workHere || searching;
+    if ($('workProjectsBar')) $('workProjectsBar').hidden = !workHere || searching;
+    if ((!workHere || searching) && $('workNewProjForm')) $('workNewProjForm').hidden = true;
     $('drawerHostCard').classList.toggle('pills-shown', multi);
     const notice = $('workspaceNotice');
     const warning = state.netOffline ? 'Phone offline' : directoryError;
@@ -710,6 +715,7 @@ function startRemote(gateway, distributed) {
     usageUpdatedAt: 0,
     models: {},
     modelsLoading: false,
+    workMode: null,
     controlsModelOptions: [],
     notesTab: 'note',
     noteEditID: '',

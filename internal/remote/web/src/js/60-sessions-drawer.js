@@ -649,6 +649,26 @@
     const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
     const folders = folderSummaryStats(sessions, canPin);
     for (const f of folders) f.cwd = f.cwd || OTHER_FOLDER;
+    if (isWorkMode()) {
+      const pinMap = canPin ? pinnedIndexMap() : new Map();
+      const seen = new Set(folders.map(f => f.cwd));
+      for (const raw of (state.folders || [])) {
+        const cwd = projectRootForCwd(raw);
+        if (!cwd || seen.has(cwd)) continue;
+        seen.add(cwd);
+        folders.push({
+          cwd,
+          name: folderBaseLabel(cwd),
+          count: 0,
+          attn: 0,
+          unread: 0,
+          running: 0,
+          latest: 0,
+          pinned: pinMap.has(cwd),
+          pinIdx: pinMap.has(cwd) ? pinMap.get(cwd) : -1,
+        });
+      }
+    }
     if (!state.selectedFolder && !state.foldersClosed) {
       // Start with the folder of the session on screen open.
       const cur = sessions.find(x => x.task_id && x.task_id === state.selectedTaskId && (!x.machine || x.machine === tunnelId));
@@ -780,12 +800,13 @@
       section.querySelector('.folder-new').onclick = () => openNewSheet(section.dataset.sec);
       section.querySelector('.folder-pin').onclick = () => toggleFolderPin(section.dataset.sec);
     }
+    const workOn = isWorkMode();
     const special = f.cwd === REMOTE_FORKS_TAB || f.cwd === OTHER_FOLDER;
     const open = f.cwd === state.selectedFolder;
     const head = section.querySelector('.folder-row');
     head.setAttribute('aria-expanded', String(open));
     head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : '') + (special ? '' : ', hold for new session'));
-    head.title = special ? '' : (f.cwd + ' (hold for new session)');
+    head.title = special ? '' : (workOn ? f.name : (f.cwd + ' (hold for new session)'));
     section.querySelector('.folder-row-name').textContent = f.name;
     section.querySelector('.folder-row-pin').hidden = !f.pinned;
     syncFolderBadges(head, f);
@@ -800,17 +821,21 @@
     }
     kids.hidden = !open && !shown.length;
     section.querySelector('.folder-foot').hidden = !open;
-    section.querySelector('.folder-empty').hidden = !open || rows.length > 0;
+    const emptyEl = section.querySelector('.folder-empty');
+    emptyEl.textContent = 'No sessions here yet';
+    emptyEl.hidden = !open || rows.length > 0;
     patchSessionList(section.querySelector('.sess-sec-body'), shown, true);
     if (!open) return section;
     const more = section.querySelector('.folder-more');
     more.hidden = rows.length === shown.length && !all;
     more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
-    section.querySelector('.folder-new').hidden = special;
+    const newBtn = section.querySelector('.folder-new');
+    newBtn.hidden = special;
+    newBtn.innerHTML = FOLDER_NEW_ICON + 'New session';
     const pin = section.querySelector('.folder-pin');
     pin.hidden = !canPin || special;
     pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
-    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : 'Pin folder');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder'));
     return section;
   }
 
@@ -853,6 +878,7 @@
     const recent = rest.filter(s => !isWorkingSession(s)).sort(compareSessionRecency);
     const ordered = [...waiting, ...working, ...recent];
     const sessSig = JSON.stringify([
+      isWorkMode(), workDefaultProject(),
       selFolder, state.folderShowAll, canPin, availableHosts().length > 1,
       folders.map(f => [f.cwd, f.count, f.attn, f.unread, f.running, f.pinned]),
       rawQ,
@@ -911,7 +937,7 @@
       const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
       let position = 0;
       const searchGroups = [
-        ['folders', 'Folders', matchedFolders, (body, rows) => patchFolderResultList(body, rows, selFolder)],
+        ['folders', isWorkMode() ? 'Projects' : 'Folders', matchedFolders, (body, rows) => patchFolderResultList(body, rows, selFolder)],
         ['sessions', 'Sessions', ordered, (body, rows) => patchSessionList(body, rows, false)],
       ];
       for (const [id, label, rows, renderRows] of searchGroups) {
@@ -929,6 +955,57 @@
         heading.textContent = label + ' · ' + rows.length;
         renderRows(section.lastElementChild, rows);
         position++;
+      }
+      for (const section of sections.values()) section.remove();
+      return;
+    }
+
+    if (isWorkMode()) {
+      if (state.renderedDrawerMode !== 'work-hybrid') {
+        listEl.replaceChildren();
+        state.renderedDrawerMode = 'work-hybrid';
+      }
+      const defProj = workDefaultProject();
+      const namedProjects = folders.filter(f => f.cwd !== defProj && f.cwd !== OTHER_FOLDER);
+      const recentTasks = defProj
+        ? ordered.filter(x => folderKey(x) === defProj || folderKey(x) === OTHER_FOLDER)
+        : [];
+      const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
+      let pos = 0;
+      if (namedProjects.length > 0) {
+        for (const f of namedProjects) {
+          const section = syncFolderSection(sections.get(f.cwd), f, ordered.filter(x => folderKey(x) === f.cwd), canPin);
+          sections.delete(f.cwd);
+          if (listEl.children[pos] !== section) listEl.insertBefore(section, listEl.children[pos] || null);
+          pos++;
+        }
+      } else {
+        let hint = sections.get('__work_proj_hint__');
+        sections.delete('__work_proj_hint__');
+        if (!hint) {
+          hint = document.createElement('div');
+          hint.dataset.sec = '__work_proj_hint__';
+          hint.className = 'work-projects-hint';
+          hint.textContent = 'Group ongoing work & shared files into projects.';
+        }
+        if (listEl.children[pos] !== hint) listEl.insertBefore(hint, listEl.children[pos] || null);
+        pos++;
+      }
+
+      if (defProj) {
+        let recSec = sections.get('__work_recent__');
+        sections.delete('__work_recent__');
+        if (!recSec) {
+          recSec = document.createElement('section');
+          recSec.dataset.sec = '__work_recent__';
+          recSec.className = 'work-recent-sec';
+          recSec.innerHTML = '<div class="work-recent-head"><span>Recent</span><span class="work-recent-count"></span></div><div class="sess-sec-body"></div><div class="work-projects-hint work-recent-empty" hidden>No recent sessions yet — tap + New session above.</div>';
+        }
+        if (listEl.children[pos] !== recSec) listEl.insertBefore(recSec, listEl.children[pos] || null);
+        recSec.querySelector('.work-recent-count').textContent = recentTasks.length ? String(recentTasks.length) : '';
+        recSec.querySelector('.work-recent-empty').hidden = recentTasks.length > 0;
+        patchSessionList(recSec.querySelector('.sess-sec-body'), recentTasks, true);
+        pos++;
       }
       for (const section of sections.values()) section.remove();
       return;
@@ -961,18 +1038,25 @@
         opts.push(norm);
       }
     };
+    const defProj = workDefaultProject();
+    if (defProj) addOpt(defProj);
     for (const pf of (state.pinnedFolders || [])) addOpt(pf);
     for (const f of (state.folders || [])) addOpt(f);
     for (const s of (state.sessions || [])) addOpt(sessionProjectRoot(s));
     if (state.task) addOpt(sessionProjectRoot(state.task) || state.task.cwd);
     const prefNorm = preferred && preferred !== OTHER_FOLDER && preferred !== REMOTE_FORKS_TAB ? normFolderCwd(preferred) : '';
+    const workOn = isWorkMode();
     if (opts.length === 0) opts.push('');
     sel.innerHTML = opts.map(f => {
-      const label = f ? (pinMap.has(f) ? `📌 ${f}` : f) : '(current working directory)';
+      const disp = f ? (workOn ? (f === defProj ? 'Quick sessions (Recent)' : folderBaseLabel(f)) : f) : '(current working directory)';
+      const label = f ? (pinMap.has(f) && f !== defProj ? `📌 ${disp}` : disp) : disp;
       return `<option value="${esc(f)}">${esc(label)}</option>`;
     }).join('');
     if (prefNorm && opts.includes(prefNorm)) {
       sel.value = prefNorm;
+    } else if (elNew && elNew.classList.contains('open') && prev && opts.includes(prev)) {
+      // Preserve an explicit user selection while the New Task/Session dialog is open.
+      sel.value = prev;
     } else if (state.task) {
       const tr = normFolderCwd(sessionProjectRoot(state.task) || state.task.cwd || '');
       if (tr && opts.includes(tr)) sel.value = tr;
@@ -992,10 +1076,11 @@
 
   function matchingSlashCommands(prefix) {
     const p = String(prefix || '').toLowerCase();
-    if (!p) return MOBILE_COMMANDS.filter(c => !c.hiddenWhenEmpty);
+    const pool = isWorkMode() ? MOBILE_COMMANDS.filter(c => !WORK_HIDDEN_COMMANDS.has(c.name)) : MOBILE_COMMANDS;
+    if (!p) return pool.filter(c => !c.hiddenWhenEmpty);
     const pref = [];
     const sub = [];
-    for (const c of MOBILE_COMMANDS) {
+    for (const c of pool) {
       if (c.name.startsWith(p)) pref.push(c);
       else if (c.name.includes(p)) sub.push(c);
     }
@@ -1207,7 +1292,8 @@
     const listEl = $('helpCmdList');
     if (listEl && !listEl.dataset.built) {
       listEl.dataset.built = '1';
-      listEl.innerHTML = MOBILE_COMMANDS.map(c =>
+      const cmds = isWorkMode() ? MOBILE_COMMANDS.filter(c => !WORK_HIDDEN_COMMANDS.has(c.name)) : MOBILE_COMMANDS;
+      listEl.innerHTML = cmds.map(c =>
         `<button class="help-cmd-row" type="button" data-hcmd="${esc(c.name)}">` +
           `<span class="slash-name">/${esc(c.name)}</span>` +
           (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +

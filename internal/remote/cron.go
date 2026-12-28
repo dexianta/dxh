@@ -77,6 +77,30 @@ func (a *Agent) cronAction(msg ClientEnvelope, raw json.RawMessage) (ClientEnvel
 		if err := json.Unmarshal(raw, &input); err != nil {
 			return out, errors.New("invalid scheduled job input")
 		}
+		if a.isWorkMode() {
+			if msg.Type == "cron_create" && (input.Harness == nil || strings.TrimSpace(string(*input.Harness)) == "") {
+				h := core.HarnessWork
+				input.Harness = &h
+			} else if input.Harness != nil && core.Harness(strings.ToLower(strings.TrimSpace(string(*input.Harness)))) != core.HarnessWork {
+				return out, errors.New("scheduled jobs in DXH Work mode must use the built-in work assistant")
+			}
+			if a.cfg.WorkProjectsRoot != "" {
+				if input.Cwd != nil || input.ProjectRoot != nil || msg.Type == "cron_create" {
+					rawCwd := ""
+					if input.Cwd != nil && strings.TrimSpace(*input.Cwd) != "" {
+						rawCwd = *input.Cwd
+					} else if input.ProjectRoot != nil && strings.TrimSpace(*input.ProjectRoot) != "" {
+						rawCwd = *input.ProjectRoot
+					}
+					cwd, _, err := a.resolveWorkProjectCwd(rawCwd, false)
+					if err != nil {
+						return out, err
+					}
+					input.Cwd = &cwd
+					input.ProjectRoot = &cwd
+				}
+			}
+		}
 		if msg.Type == "cron_create" {
 			job, err = a.mgr.CronCreate(input)
 		} else {

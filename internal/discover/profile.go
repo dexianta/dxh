@@ -76,6 +76,8 @@ func ProfileFor(h core.Harness) HarnessProfile {
 		return codexProfile{}
 	case core.HarnessClaude:
 		return claudeProfile{}
+	case core.HarnessWork:
+		return workProfile{}
 	default:
 		return genericProfile{harness: h}
 	}
@@ -476,6 +478,32 @@ func (claudeProfile) SandboxOptions() []PermissionChoice { return nil }
 
 func (p claudeProfile) PermissionBadge(in core.ProviderPermissions) string {
 	return buildPermissionBadge(p, in)
+}
+
+// --- Built-in DXH Work agent profile ---
+
+type workProfile struct {
+	genericProfile
+}
+
+func (workProfile) Harness() core.Harness { return core.HarnessWork }
+func (workProfile) DisplayName() string   { return "Assistant" }
+func (workProfile) EffortLabel() string   { return "Reasoning" }
+func (workProfile) DefaultModels() ProviderModels {
+	return ProviderModels{
+		Harness: core.HarnessWork,
+		Models:  []ModelOption{{ID: "", Label: "default (server config)", IsDefault: true}},
+	}
+}
+func (workProfile) DefaultPermissions() core.ProviderPermissions {
+	return core.ProviderPermissions{
+		Harness:         core.HarnessWork,
+		DefaultMode:     core.PermAuto,
+		SideEffectGuard: true,
+	}
+}
+func (p workProfile) NormalizePermissions(in core.ProviderPermissions) core.ProviderPermissions {
+	return normalizePermissionsWithProfile(p, in)
 }
 
 // --- Generic fallback profile ---

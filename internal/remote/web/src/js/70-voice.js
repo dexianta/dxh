@@ -398,8 +398,8 @@
     $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
-      : (isYourTurn ? `Needs you — reply to ${state.task.harness}…`
-        : (state.task ? `Message ${state.task.harness} or /command…` : 'Type /help or select a session…'));
+      : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
+        : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
   }
 

@@ -77,6 +77,11 @@ type ConfigurableAdapter interface {
 	SetModelEffort(ctx context.Context, model, effort string) error
 }
 
+// PermissionConfigurableAdapter is implemented by adapters that apply task permission mode changes live.
+type PermissionConfigurableAdapter interface {
+	SetPermissionMode(mode core.PermissionMode)
+}
+
 // SteerableAdapter is implemented by adapters that can inject a follow-up prompt
 // mid-turn without sending a destructive cancel that terminates running subagents
 // or background tasks (e.g. agy ACP accepts concurrent session/prompt directly, and

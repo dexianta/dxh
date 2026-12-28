@@ -1,0 +1,29 @@
+{
+  "title": "DXH Work",
+  "listen": ":8788",
+  "data_dir": "~/dxh-work",
+  "llm": {
+    "base_url": "http://localhost:8000/v1",
+    "model": "deepseek-chat",
+    "api_key_env": "LLM_API_KEY",
+    "max_steps": 24,
+    "context_window": 128000
+  },
+  "default_projects": ["General"],
+  "skills_dirs": [
+    "~/dxh-work/skills"
+  ],
+  "integrations": [
+    {
+      "name": "markfile",
+      "label": "Markfile",
+      "description": "Query and export Markfile records",
+      "type": "cli",
+      "command": "markfile",
+      "skill": "~/dxh-work/skills/markfile/SKILL.md",
+      "allow_subcommands": ["search", "list", "get", "export"],
+      "confirm_subcommands": ["update", "delete"],
+      "env_passthrough": ["MARKFILE_URL", "MARKFILE_TOKEN"]
+    }
+  ]
+}

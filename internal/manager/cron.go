@@ -516,8 +516,8 @@ func (m *Manager) applyCronInput(job *core.CronJob, in core.CronJobInput, now ti
 	if job.Name == "" {
 		job.Name = core.OneLine(job.Prompt, 40)
 	}
-	if _, ok := core.ParseHarness(string(job.Harness)); !ok {
-		return fmt.Errorf("invalid harness %q (expected agy, codex, or claude)", job.Harness)
+	if !core.IsValidHarness(job.Harness) {
+		return fmt.Errorf("invalid harness %q (expected agy, codex, claude, or work)", job.Harness)
 	}
 	switch job.Permission {
 	case "", core.PermAuto, core.PermAsk:
@@ -595,13 +595,17 @@ func (m *Manager) applyCronSession(job *core.CronJob, was core.CronJob, in core.
 	if picked {
 		m.mu.RLock()
 		mt, ok := m.tasks[job.ReuseTaskID]
-		matches := ok && mt.task.ActiveHarness == job.Harness
+		matchesHarness := ok && mt.task.ActiveHarness == job.Harness
+		matchesCwd := ok && (job.Cwd == "" || filepath.Clean(mt.task.Cwd) == filepath.Clean(job.Cwd))
 		m.mu.RUnlock()
 		if !ok {
 			return fmt.Errorf("session %q not found", job.ReuseTaskID)
 		}
-		if !matches {
+		if !matchesHarness {
 			return fmt.Errorf("session %q doesn't run on %s", job.ReuseTaskID, job.Harness)
+		}
+		if !matchesCwd {
+			return fmt.Errorf("session %q belongs to a different project", job.ReuseTaskID)
 		}
 		return nil
 	}

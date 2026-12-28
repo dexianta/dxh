@@ -95,6 +95,12 @@
         <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 3 3 3-3"/></svg>
       </span>
     </button>
+    <button class="icon-btn work-only" id="btnHeaderFiles" type="button" title="Project files" aria-label="Project files" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
+    </button>
+    <button class="icon-btn work-only" id="btnHeaderTools" type="button" title="Tools &amp; skills" aria-label="Tools and skills" aria-haspopup="dialog" aria-controls="workToolsDialog" hidden>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+    </button>
     <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       <span id="previewHeaderDot" aria-hidden="true" hidden></span>
@@ -277,7 +283,7 @@
       <textarea id="cronPrompt" name="prompt" rows="3" placeholder="What should the agent do?" required></textarea>
     </div>
     <div class="cron-settings">
-      <div class="field"><label for="cronHarness">Harness</label>
+      <div class="field" id="cronHarnessField"><label for="cronHarness">Harness</label>
         <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
       </div>
       <div class="field"><label for="cronMode">Session mode</label>
@@ -288,7 +294,7 @@
       </div>
     </div>
     <div class="field">
-      <label for="cronCwd">Working directory</label>
+      <label for="cronCwd" id="cronCwdLabel">Working directory</label>
       <input id="cronCwd" name="cwd" required spellcheck="false">
     </div>
     <div class="field">
@@ -336,9 +342,27 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
       <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search sessions">
     </div>
+    <div class="work-quick-wrap" id="workQuickWrap" hidden>
+      <button type="button" class="work-quick-btn" id="btnWorkQuickTask">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New session</span>
+      </button>
+    </div>
+    <div class="work-sec-bar" id="workProjectsBar" hidden>
+      <span class="work-sec-label">Projects</span>
+      <button type="button" class="work-sec-add" id="btnWorkNewProj">+ New</button>
+    </div>
+    <form class="work-new-proj" id="workNewProjForm" hidden>
+      <input id="workNewProjInput" type="text" autocomplete="off" spellcheck="false" maxlength="48" placeholder="Project name (e.g. Q2 Ops)" aria-label="New project name" required>
+      <button type="submit" class="work-proj-save" id="btnWorkNewProjSave">Add</button>
+      <button type="button" class="work-proj-cancel" id="btnWorkNewProjCancel" aria-label="Cancel">✕</button>
+    </form>
     <div class="drawer-list" id="sessList"></div>
     <div class="drawer-foot">
       <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerFiles" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg> Files</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerTools" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Tools</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerSchedules" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg> Schedules</button>
       <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
       <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
       <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
@@ -363,6 +387,10 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
     Browse files
   </button>
+  <button id="btnToolsTop" class="work-only" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+    Tools &amp; skills
+  </button>
   <button id="btnDiffTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
     Git diff
@@ -377,7 +405,7 @@
   </button>
   <button id="btnNewTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-    New session
+    <span id="lblNewTop">New session</span>
   </button>
   <button id="btnControls" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
@@ -447,7 +475,7 @@
       <button id="btnCloseControls" type="button">Done</button>
     </div>
   </div>
-  <div class="ctl-row">
+  <div class="ctl-row" id="ctrlHarnessRow">
     <label for="ctrlHarness">Fork to</label>
     <select id="ctrlHarness">
       <option value="agy">agy</option>
@@ -498,9 +526,9 @@
 </section>
 
 <section class="sheet" id="newSheet">
-  <h3>New Session</h3>
+  <h3 id="newSheetTitle">New Session</h3>
   <div id="newMachineField" class="field" hidden><label for="newMachine">Host</label><select id="newMachine"></select></div>
-  <div class="field">
+  <div class="field" id="newHarnessField">
     <label>Harness</label>
     <div class="seg-row" id="newHarnessSeg">
       <button class="seg-btn active" type="button" data-h="agy">agy</button>
@@ -509,7 +537,7 @@
     </div>
   </div>
   <div class="field">
-    <label for="newFolderSelect">Project folder</label>
+    <label for="newFolderSelect" id="newFolderLabel">Project folder</label>
     <select id="newFolderSelect"></select>
     <input id="newFolderCustom" autocomplete="off" autocapitalize="off" spellcheck="false"
            aria-label="Custom folder path" placeholder="Or enter a folder path">
@@ -760,6 +788,19 @@
     <div class="file-viewer-body" id="fileViewerBody"></div>
   </div>
 </section>
+
+<dialog id="workToolsDialog" aria-labelledby="workToolsTitle">
+  <div class="work-tools-head">
+    <div>
+      <h2 id="workToolsTitle">Tools &amp; Skills</h2>
+      <p class="work-tools-sub" id="workToolsSub">Configured on this server</p>
+    </div>
+    <button class="icon-btn" id="btnCloseWorkTools" type="button" title="Close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="work-tools-body" id="workToolsBody"></div>
+</dialog>
 
 <div class="toast" id="toast"></div>
 

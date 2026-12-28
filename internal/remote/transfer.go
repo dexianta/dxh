@@ -67,6 +67,10 @@ func (u *fileUploads) discard(client string) {
 var unsafeUploadChars = regexp.MustCompile(`[^\pL\pM\pN._-]+`)
 
 func (u *fileUploads) write(client string, msg ClientEnvelope) (string, error) {
+	return u.writeTo(client, msg, "")
+}
+
+func (u *fileUploads) writeTo(client string, msg ClientEnvelope, destDir string) (string, error) {
 	c := msg.Chunk
 	if c == nil || c.Size < 0 || c.Size > maxTransferBytes || c.Offset < 0 ||
 		c.Offset > c.Size || len(c.Data) > transferChunkBytes || int64(len(c.Data)) > c.Size-c.Offset ||
@@ -77,12 +81,23 @@ func (u *fileUploads) write(client string, msg ClientEnvelope) (string, error) {
 	defer u.mu.Unlock()
 	if c.Offset == 0 {
 		name := unsafeUploadChars.ReplaceAllString(filepath.Base(msg.Name), "_")
+		if name == "" || name == "." || name == ".." {
+			name = "upload"
+		}
 		if len(name) > 220 {
 			return "", fmt.Errorf("file name too long")
 		}
-		dir, err := uploads.Dir()
-		if err != nil {
-			return "", err
+		dir := destDir
+		if dir == "" {
+			var err error
+			dir, err = uploads.Dir()
+			if err != nil {
+				return "", err
+			}
+		} else {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", err
+			}
 		}
 		u.discard(client)
 		f, err := os.CreateTemp(dir, "file-*-"+name)

@@ -271,6 +271,9 @@
       if (!tunnelId || (!gateway && !secret)) {
         $('sessTitle').textContent = 'DXH remote';
         $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
+      } else if (isWorkMode()) {
+        $('sessTitle').textContent = state.connected ? (state.workMode.title || 'DXH Work') : (state.revoked ? 'Disconnected' : 'Connecting…');
+        $('sessSub').textContent = state.connected ? `${state.sessions.length} ${state.sessions.length === 1 ? 'session' : 'sessions'}` : 'Connecting…';
       } else {
         $('sessTitle').textContent = state.connected ? 'Select a session' : (state.revoked ? 'Disconnected' : 'Connecting…');
         $('sessSub').textContent = state.connected ? `${state.sessions.length} sessions` : 'DXH remote control';
@@ -288,10 +291,12 @@
     $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 
     // Row 1: [folder chip] session name. The folder is the "where am I" anchor.
-    const folderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
+    const rawFolderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
+    const isQuickSession = isWorkMode() && workDefaultProject() && projectRootForCwd(t.cwd) === workDefaultProject();
+    const folderName = isQuickSession ? 'Quick session' : rawFolderName;
     const fChip = $('sessFolder');
     $('sessFolderName').textContent = folderName;
-    fChip.title = t.cwd || folderName;
+    fChip.title = isWorkMode() ? folderName : (t.cwd || folderName);
     fChip.style.display = folderName ? 'inline-flex' : 'none';
 
     // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
@@ -318,21 +323,23 @@
     sEl.style.display = effState === 'idle' ? 'none' : 'inline-flex';
 
     const hEl = $('sessHarness');
+    const workOn = isWorkMode();
     hEl.textContent = t.harness;
     hEl.className = 'sub-harness ' + t.harness;
-    hEl.style.display = 'inline';
+    hEl.style.display = workOn ? 'none' : 'inline';
 
     const subRow = hEl.parentElement;
     const subParts = [];
-    if (t.model) {
+    const effModel = t.model || (workOn && state.workMode?.default_model) || '';
+    if (effModel) {
       // The harness is already shown (or carried via color on phone), so drop a redundant "claude-" prefix.
-      const model = t.harness && t.model.startsWith(t.harness + '-') ? t.model.slice(t.harness.length + 1) : t.model;
+      const model = t.harness && effModel.startsWith(t.harness + '-') ? effModel.slice(t.harness.length + 1) : effModel;
       subParts.push(`<span class="sub-model ${esc(t.harness || '')}">${esc(model + (t.effort ? ' (' + t.effort + ')' : ''))}</span>`);
     }
     if (t.permission_mode === 'ask') subParts.push('<span class="perm-ask">ask</span>');
     if (subRow) {
-      subRow.classList.toggle('has-harness', !!t.harness);
-      subRow.classList.toggle('has-model', !!t.model);
+      subRow.classList.toggle('has-harness', !workOn && !!t.harness);
+      subRow.classList.toggle('has-model', !!effModel);
     }
     $('sessSub').innerHTML = subParts.join(' · ');
   }

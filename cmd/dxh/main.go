@@ -41,7 +41,7 @@ func isKnownSubcommand(arg string) bool {
 	switch arg {
 	case "sessions", "ps", "read", "send", "spawn", "topics", "hq", "cron", "schedule", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
-		"server", "relay", "gateway", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
+		"server", "relay", "gateway", "work", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
 		return true
 	}
 	return false
@@ -197,6 +197,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gateway error: %v\n", err)
 			os.Exit(1)
 		}
+	case "work":
+		if err := runWorkCLI(os.Args[2:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "work error: %v\n", err)
+			os.Exit(1)
+		}
 	case "relay":
 		if err := runRelay(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "relay error: %v\n", err)
@@ -257,6 +262,7 @@ Usage:
   dxh skill install|show|path               Install or inspect the bundled dxh agent skill
   dxh update [--check] [--version <tag>]    Update dxh from GitHub Releases (with SHA-256 verification)
   dxh gateway serve|user|host|join          Run the login portal or manage user and host enrollment
+  dxh work serve|check|init [flags]         Run a company/admin Work server with built-in LLM agent loop & integrations
   dxh relay [--listen :8787] [flags]        Run the self-hostable phone relay (PWA loads from GitHub Pages)
   dxh server [status|stop|restart [--now]]  The session server windows attach to (started for you); or control it
   dxh status [--db path]                    Show running dxh server status (alias for dxh server status)

@@ -743,6 +743,8 @@ func (m *Manager) summarizeProjectTopics(ctx context.Context, projectRoot string
 	var err error
 	if runner != nil {
 		raw, _, err = runner(ctx, digest.preferred, prompt)
+	} else if digest.preferred == core.HarnessWork {
+		return 0, errors.New("work LLM topic monitor runner is not configured")
 	} else {
 		raw, _, err = adapter.RunBackgroundPrompt(ctx, nil, m.Setting, digest.preferred, prompt)
 	}

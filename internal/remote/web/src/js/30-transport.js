@@ -630,6 +630,7 @@
     state.models = {};
     state.modelsLoading = false;
     state.controlsModelOptions = [];
+    applyWorkMode(null);
     state.pendingNoteSave = null;
     state.pendingCreateTask = null;
     state.confirmCreateFolder = null;
@@ -1216,6 +1217,7 @@
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
+        applyWorkMode(msg.work_mode || null);
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (Array.isArray(msg.models)) applyIncomingModels(msg.models);
@@ -1272,6 +1274,7 @@
           }
         }
         if (elConnect.classList.contains('open')) renderSavedHosts();
+        if ('work_mode' in msg) applyWorkMode(msg.work_mode || null);
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
         if (!msg.task_id || msg.task_id === state.selectedTaskId) receiveHQState(msg);
@@ -1306,6 +1309,37 @@
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
         if (bgAct) {
           state.bgActionReqIds.delete(msg.req_id);
+          if (bgAct.kind === 'create_project') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            const saveBtn = $('btnWorkNewProjSave');
+            if (saveBtn) saveBtn.disabled = false;
+            if (msg.ok) {
+              toggleWorkNewProjectForm(false);
+              if (msg.cwd) {
+                openFolder(msg.cwd);
+                if (!state.folders.includes(msg.cwd)) state.folders.push(msg.cwd);
+                populateFolderSelect(msg.cwd);
+                renderSessions();
+                revealFolder(msg.cwd);
+              }
+              showToast(msg.message || 'Project created');
+            } else {
+              showToast('Error: ' + (msg.error || 'Could not create project'));
+            }
+            break;
+          }
+          if (bgAct.kind === 'quick_work_task') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            const quickBtn = $('btnWorkQuickTask');
+            if (quickBtn) quickBtn.disabled = false;
+            if (msg.ok) {
+              closeOverlays();
+              if (elInput) elInput.focus();
+            } else {
+              showToast('Error: ' + (msg.error || 'Could not start task'));
+            }
+            break;
+          }
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {

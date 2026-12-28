@@ -3271,13 +3271,341 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .note-card-actions .queue-btn, #btnSaveNoteQuick, #notesTabSeg .seg-btn { min-height: 44px; }
   .input-card .opt-btn { min-height: 44px; }
 }
+/* DXH Work mode: calm editorial workspace with Hybrid Projects + Recent sidebar
+   and an on-demand Tools & Skills modal (zero coding-agent chrome). */
+.work-only { display: none; }
+[data-work-mode="1"] .work-only { display: inline-flex; }
+[data-work-mode="1"] #headerActions .work-only { display: flex; }
+[data-work-mode="1"] .drawer-foot-btn.work-only { display: flex; }
+@media (max-width: 600px) {
+  [data-work-mode="1"] #btnHeaderTools { display: none !important; }
+}
+
+/* Hide coding-only controls cleanly without layout shifts. */
+[data-work-mode="1"] #btnDiffTop,
+[data-work-mode="1"] #btnPreviewTop,
+[data-work-mode="1"] #btnDrawerScan,
+[data-work-mode="1"] #btnDrawerUsage,
+[data-work-mode="1"] #btnSwitchHost,
+[data-work-mode="1"] #ctrlHarnessRow,
+[data-work-mode="1"] #newHarnessField,
+[data-work-mode="1"] #newFolderCustom,
+[data-work-mode="1"] #cronHarnessField,
+[data-work-mode="1"] .sess-item .pill {
+  display: none !important;
+}
+
+/* Assistant mark in Work Mode uses the clean theme accent. */
+.msg-head .who.work,
+.sub-model.work {
+  color: var(--accent);
+}
+.msg-head .who.work::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: .62em;
+  height: .62em;
+  margin-right: .45em;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* 1-tap New task button at the top of the Work sidebar. */
+.work-quick-wrap {
+  padding: 4px 12px 8px;
+  flex-shrink: 0;
+}
+.work-quick-wrap[hidden],
+.work-sec-bar[hidden],
+.work-new-proj[hidden] {
+  display: none;
+}
+.work-quick-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--bright);
+  font-size: 13.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.work-quick-btn:active { transform: scale(0.98); }
+.work-quick-btn:disabled { opacity: .55; cursor: default; }
+@media (hover: hover) {
+  .work-quick-btn:hover:enabled {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  }
+}
+
+/* Projects section header & inline project creator in the left sidebar. */
+.work-sec-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px 4px;
+  flex-shrink: 0;
+}
+.work-sec-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.work-sec-add {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.work-sec-add:active { transform: scale(0.97); }
+@media (hover: hover) {
+  .work-sec-add:hover { background: var(--surface-2); }
+}
+
+.work-new-proj {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 8px;
+  flex-shrink: 0;
+}
+.work-new-proj input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--bright);
+  font-size: 13px;
+  outline: none;
+}
+.work-proj-save {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 11px;
+  background: var(--accent);
+  color: var(--on-fill);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.work-proj-save:active { transform: scale(0.97); }
+.work-proj-save:disabled { opacity: .55; cursor: default; }
+.work-proj-cancel {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Hybrid Projects + Recent divider inside #sessList. */
+.work-projects-hint {
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-recent-sec {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.work-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* On-demand Tools & Skills dialog */
+#workToolsDialog {
+  width: min(480px, calc(100vw - 28px));
+  max-height: calc(var(--view-h, 100dvh) - 44px);
+  padding: 18px 20px 20px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 18px 54px #0004;
+  overscroll-behavior: contain;
+}
+#workToolsDialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#workToolsDialog::backdrop { background: rgb(8 7 11 / 55%); }
+.work-tools-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.work-tools-head h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--bright);
+}
+.work-tools-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-tools-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+.work-tools-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-tools-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.work-tool-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.work-tool-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.work-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.work-dot.ready { background: var(--green); }
+.work-dot.warn { background: var(--amber); }
+.work-dot.skill {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  color: var(--cmd);
+  font-size: 13px;
+  line-height: 1;
+}
+.work-tool-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-type-pill {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.work-tool-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+.work-tool-status.warn { color: var(--amber); }
+.work-tool-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.work-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.work-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--bright);
+  border: 1px solid var(--border);
+}
+.work-tool-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 2px;
+}
+.work-tool-actions .opt-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  text-align: center;
+}
+.work-tools-empty {
+  padding: 16px 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
 </style>
 <script>
 // The static site declares its project path. Relay pages can also live at /r/<id>.
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v124';
+const PWA_VERSION = 'v125';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -3444,6 +3772,12 @@ const readingFont = (() => {
         <span id="hostBarState">Not paired</span>
         <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 3 3 3-3"/></svg>
       </span>
+    </button>
+    <button class="icon-btn work-only" id="btnHeaderFiles" type="button" title="Project files" aria-label="Project files" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
+    </button>
+    <button class="icon-btn work-only" id="btnHeaderTools" type="button" title="Tools &amp; skills" aria-label="Tools and skills" aria-haspopup="dialog" aria-controls="workToolsDialog" hidden>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
     </button>
     <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
@@ -3627,7 +3961,7 @@ const readingFont = (() => {
       <textarea id="cronPrompt" name="prompt" rows="3" placeholder="What should the agent do?" required></textarea>
     </div>
     <div class="cron-settings">
-      <div class="field"><label for="cronHarness">Harness</label>
+      <div class="field" id="cronHarnessField"><label for="cronHarness">Harness</label>
         <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
       </div>
       <div class="field"><label for="cronMode">Session mode</label>
@@ -3638,7 +3972,7 @@ const readingFont = (() => {
       </div>
     </div>
     <div class="field">
-      <label for="cronCwd">Working directory</label>
+      <label for="cronCwd" id="cronCwdLabel">Working directory</label>
       <input id="cronCwd" name="cwd" required spellcheck="false">
     </div>
     <div class="field">
@@ -3686,9 +4020,27 @@ const readingFont = (() => {
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
       <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search sessions">
     </div>
+    <div class="work-quick-wrap" id="workQuickWrap" hidden>
+      <button type="button" class="work-quick-btn" id="btnWorkQuickTask">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New session</span>
+      </button>
+    </div>
+    <div class="work-sec-bar" id="workProjectsBar" hidden>
+      <span class="work-sec-label">Projects</span>
+      <button type="button" class="work-sec-add" id="btnWorkNewProj">+ New</button>
+    </div>
+    <form class="work-new-proj" id="workNewProjForm" hidden>
+      <input id="workNewProjInput" type="text" autocomplete="off" spellcheck="false" maxlength="48" placeholder="Project name (e.g. Q2 Ops)" aria-label="New project name" required>
+      <button type="submit" class="work-proj-save" id="btnWorkNewProjSave">Add</button>
+      <button type="button" class="work-proj-cancel" id="btnWorkNewProjCancel" aria-label="Cancel">✕</button>
+    </form>
     <div class="drawer-list" id="sessList"></div>
     <div class="drawer-foot">
       <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerFiles" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg> Files</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerTools" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Tools</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerSchedules" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg> Schedules</button>
       <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
       <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
       <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
@@ -3713,6 +4065,10 @@ const readingFont = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
     Browse files
   </button>
+  <button id="btnToolsTop" class="work-only" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+    Tools &amp; skills
+  </button>
   <button id="btnDiffTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><path d="M5 19h14" opacity=".5"/></svg>
     Git diff
@@ -3727,7 +4083,7 @@ const readingFont = (() => {
   </button>
   <button id="btnNewTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-    New session
+    <span id="lblNewTop">New session</span>
   </button>
   <button id="btnControls" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></svg>
@@ -3797,7 +4153,7 @@ const readingFont = (() => {
       <button id="btnCloseControls" type="button">Done</button>
     </div>
   </div>
-  <div class="ctl-row">
+  <div class="ctl-row" id="ctrlHarnessRow">
     <label for="ctrlHarness">Fork to</label>
     <select id="ctrlHarness">
       <option value="agy">agy</option>
@@ -3848,9 +4204,9 @@ const readingFont = (() => {
 </section>
 
 <section class="sheet" id="newSheet">
-  <h3>New Session</h3>
+  <h3 id="newSheetTitle">New Session</h3>
   <div id="newMachineField" class="field" hidden><label for="newMachine">Host</label><select id="newMachine"></select></div>
-  <div class="field">
+  <div class="field" id="newHarnessField">
     <label>Harness</label>
     <div class="seg-row" id="newHarnessSeg">
       <button class="seg-btn active" type="button" data-h="agy">agy</button>
@@ -3859,7 +4215,7 @@ const readingFont = (() => {
     </div>
   </div>
   <div class="field">
-    <label for="newFolderSelect">Project folder</label>
+    <label for="newFolderSelect" id="newFolderLabel">Project folder</label>
     <select id="newFolderSelect"></select>
     <input id="newFolderCustom" autocomplete="off" autocapitalize="off" spellcheck="false"
            aria-label="Custom folder path" placeholder="Or enter a folder path">
@@ -4110,6 +4466,19 @@ const readingFont = (() => {
     <div class="file-viewer-body" id="fileViewerBody"></div>
   </div>
 </section>
+
+<dialog id="workToolsDialog" aria-labelledby="workToolsTitle">
+  <div class="work-tools-head">
+    <div>
+      <h2 id="workToolsTitle">Tools &amp; Skills</h2>
+      <p class="work-tools-sub" id="workToolsSub">Configured on this server</p>
+    </div>
+    <button class="icon-btn" id="btnCloseWorkTools" type="button" title="Close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="work-tools-body" id="workToolsBody"></div>
+</dialog>
 
 <div class="toast" id="toast"></div>
 
@@ -5130,10 +5499,15 @@ function startRemote(gateway, distributed) {
     // session (the rest act on the connected host, not the one browsed).
     elDrawer.classList.toggle('one-host', multi && !!machineFilter && !choosing);
     $('btnBrowseCatalogHosts').hidden = !multi || choosing;
-    $('sessFilter').placeholder = selected ? 'Search sessions' : 'Search all sessions';
+    const workHere = isWorkMode() && !choosing && (!machineFilter || machineFilter === tunnelId);
+    const searching = !!($('sessFilter')?.value || '').trim();
+    $('sessFilter').placeholder = workHere ? 'Search projects & sessions' : (selected ? 'Search sessions' : 'Search all sessions');
     $('catalogScope').hidden = !multi;
     $('catalogScope').textContent = choosing ? 'Hosts' : selected ? machineName(selected) : 'All hosts';
-    $('catalogDrawerTitle').textContent = multi ? 'dxh' : 'Sessions';
+    $('catalogDrawerTitle').textContent = multi ? 'dxh' : (workHere ? (state.workMode.title || 'DXH Work') : 'Sessions');
+    if ($('workQuickWrap')) $('workQuickWrap').hidden = !workHere || searching;
+    if ($('workProjectsBar')) $('workProjectsBar').hidden = !workHere || searching;
+    if ((!workHere || searching) && $('workNewProjForm')) $('workNewProjForm').hidden = true;
     $('drawerHostCard').classList.toggle('pills-shown', multi);
     const notice = $('workspaceNotice');
     const warning = state.netOffline ? 'Phone offline' : directoryError;
@@ -5509,6 +5883,7 @@ function startRemote(gateway, distributed) {
     usageUpdatedAt: 0,
     models: {},
     modelsLoading: false,
+    workMode: null,
     controlsModelOptions: [],
     notesTab: 'note',
     noteEditID: '',
@@ -6504,6 +6879,7 @@ function startRemote(gateway, distributed) {
     state.models = {};
     state.modelsLoading = false;
     state.controlsModelOptions = [];
+    applyWorkMode(null);
     state.pendingNoteSave = null;
     state.pendingCreateTask = null;
     state.confirmCreateFolder = null;
@@ -7090,6 +7466,7 @@ function startRemote(gateway, distributed) {
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
+        applyWorkMode(msg.work_mode || null);
         populateFolderSelect();
         state.parked = Array.isArray(msg.parked) ? msg.parked : [];
         if (Array.isArray(msg.models)) applyIncomingModels(msg.models);
@@ -7146,6 +7523,7 @@ function startRemote(gateway, distributed) {
           }
         }
         if (elConnect.classList.contains('open')) renderSavedHosts();
+        if ('work_mode' in msg) applyWorkMode(msg.work_mode || null);
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
         if (!msg.task_id || msg.task_id === state.selectedTaskId) receiveHQState(msg);
@@ -7180,6 +7558,37 @@ function startRemote(gateway, distributed) {
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
         if (bgAct) {
           state.bgActionReqIds.delete(msg.req_id);
+          if (bgAct.kind === 'create_project') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            const saveBtn = $('btnWorkNewProjSave');
+            if (saveBtn) saveBtn.disabled = false;
+            if (msg.ok) {
+              toggleWorkNewProjectForm(false);
+              if (msg.cwd) {
+                openFolder(msg.cwd);
+                if (!state.folders.includes(msg.cwd)) state.folders.push(msg.cwd);
+                populateFolderSelect(msg.cwd);
+                renderSessions();
+                revealFolder(msg.cwd);
+              }
+              showToast(msg.message || 'Project created');
+            } else {
+              showToast('Error: ' + (msg.error || 'Could not create project'));
+            }
+            break;
+          }
+          if (bgAct.kind === 'quick_work_task') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            const quickBtn = $('btnWorkQuickTask');
+            if (quickBtn) quickBtn.disabled = false;
+            if (msg.ok) {
+              closeOverlays();
+              if (elInput) elInput.focus();
+            } else {
+              showToast('Error: ' + (msg.error || 'Could not start task'));
+            }
+            break;
+          }
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {
@@ -8176,11 +8585,12 @@ function startRemote(gateway, distributed) {
         });
       } else if (it.kind === 'assistant') {
         const h = it.harness || t.harness || 'assistant';
+        const label = senderDisplayName(h);
         const isStreamingItem = isLast && t.state === 'running' && i === items.length - 1;
         blocks.push({
           key: `asst:${i}`,
-          sig: JSON.stringify([h, it.timestamp, it.text || '', isStreamingItem]),
-          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(h)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
+          sig: JSON.stringify([h, label, it.timestamp, it.text || '', isStreamingItem]),
+          html: `<div class="msg-head"><span class="who ${esc(h)}">${esc(label)}</span><span data-rel-ts="${esc(it.timestamp)}">${esc(relTime(it.timestamp))}</span></div><div class="prose">${renderMarkdown(it.text || '', true)}${isStreamingItem ? '<span class="stream-cursor" aria-hidden="true"></span>' : ''}</div>`,
         });
       } else if (it.kind === 'error') {
         blocks.push({
@@ -8297,7 +8707,7 @@ function startRemote(gateway, distributed) {
       elWorkingBar.style.display = 'none';
       return;
     }
-    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${t.harness} is working…` : 'background work running…';
+    const verb = state.stopping ? 'Stopping…' : t.state === 'running' ? `${senderDisplayName(t.harness)} is working…` : 'background work running…';
     if (elWorkVerb.textContent !== verb) elWorkVerb.textContent = verb;
     const sinceIso = t.running_since || '';
     if (sinceIso) {
@@ -8506,9 +8916,15 @@ function startRemote(gateway, distributed) {
         }
         return;
       }
-      if (state.renderedSignature !== 'empty:' + state.sessions.length) {
-        state.renderedSignature = 'empty:' + state.sessions.length;
-        elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+      const emptySig = 'empty:' + state.sessions.length + ':' + (isWorkMode() ? (state.workMode.title || 'work') : '');
+      if (state.renderedSignature !== emptySig) {
+        state.renderedSignature = emptySig;
+        if (isWorkMode()) {
+          const wt = state.workMode.title || 'DXH Work';
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>${esc(wt)}</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'Pick a project from ☰ or tap ＋ to start a session.'}</p></div>`;
+        } else {
+          elTimelineInner.innerHTML = `<div class="empty-state"><img src="/icons/icon.svg?v=5" width="64" height="64" alt=""><h2>DXH remote</h2><p>${state.sessions.length ? 'Pick a session from ☰ or tap ＋ to start one.' : 'No active sessions yet. Tap ＋ to start one.'}</p></div>`;
+        }
       }
       return;
     }
@@ -8549,10 +8965,13 @@ function startRemote(gateway, distributed) {
       state.hasNewBelow = false;
       updateJumpBottomUI();
       hideStickyPrompt();
-      let hint = 'Ready for your prompt.';
+      let hint = isWorkMode() ? 'Ask a question, use an integration, or generate files in this project.' : 'Ready for your prompt.';
       if (t.loading) hint = '<span class="spinner" aria-hidden="true"></span> Loading conversation…';
       else if (hqHidden.get(t.id)?.has(t.id)) hint = 'View cleared. Use /restore to show earlier messages.';
-      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(t.cwd)}<br>${hint}</p></div>`;
+      const loc = isWorkMode()
+        ? (workDefaultProject() && projectRootForCwd(t.cwd) === workDefaultProject() ? 'Quick session' : (t.folder || folderBaseLabel(t.cwd)))
+        : t.cwd;
+      elTimelineInner.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>${esc(loc)}<br>${hint}</p></div>`;
       return;
     }
 
@@ -8981,6 +9400,9 @@ function startRemote(gateway, distributed) {
       if (!tunnelId || (!gateway && !secret)) {
         $('sessTitle').textContent = 'DXH remote';
         $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
+      } else if (isWorkMode()) {
+        $('sessTitle').textContent = state.connected ? (state.workMode.title || 'DXH Work') : (state.revoked ? 'Disconnected' : 'Connecting…');
+        $('sessSub').textContent = state.connected ? `${state.sessions.length} ${state.sessions.length === 1 ? 'session' : 'sessions'}` : 'Connecting…';
       } else {
         $('sessTitle').textContent = state.connected ? 'Select a session' : (state.revoked ? 'Disconnected' : 'Connecting…');
         $('sessSub').textContent = state.connected ? `${state.sessions.length} sessions` : 'DXH remote control';
@@ -8998,10 +9420,12 @@ function startRemote(gateway, distributed) {
     $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 
     // Row 1: [folder chip] session name. The folder is the "where am I" anchor.
-    const folderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
+    const rawFolderName = t.folder || String(t.cwd || '').replace(/\/+$/, '').split('/').pop() || '';
+    const isQuickSession = isWorkMode() && workDefaultProject() && projectRootForCwd(t.cwd) === workDefaultProject();
+    const folderName = isQuickSession ? 'Quick session' : rawFolderName;
     const fChip = $('sessFolder');
     $('sessFolderName').textContent = folderName;
-    fChip.title = t.cwd || folderName;
+    fChip.title = isWorkMode() ? folderName : (t.cwd || folderName);
     fChip.style.display = folderName ? 'inline-flex' : 'none';
 
     // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
@@ -9028,21 +9452,23 @@ function startRemote(gateway, distributed) {
     sEl.style.display = effState === 'idle' ? 'none' : 'inline-flex';
 
     const hEl = $('sessHarness');
+    const workOn = isWorkMode();
     hEl.textContent = t.harness;
     hEl.className = 'sub-harness ' + t.harness;
-    hEl.style.display = 'inline';
+    hEl.style.display = workOn ? 'none' : 'inline';
 
     const subRow = hEl.parentElement;
     const subParts = [];
-    if (t.model) {
+    const effModel = t.model || (workOn && state.workMode?.default_model) || '';
+    if (effModel) {
       // The harness is already shown (or carried via color on phone), so drop a redundant "claude-" prefix.
-      const model = t.harness && t.model.startsWith(t.harness + '-') ? t.model.slice(t.harness.length + 1) : t.model;
+      const model = t.harness && effModel.startsWith(t.harness + '-') ? effModel.slice(t.harness.length + 1) : effModel;
       subParts.push(`<span class="sub-model ${esc(t.harness || '')}">${esc(model + (t.effort ? ' (' + t.effort + ')' : ''))}</span>`);
     }
     if (t.permission_mode === 'ask') subParts.push('<span class="perm-ask">ask</span>');
     if (subRow) {
-      subRow.classList.toggle('has-harness', !!t.harness);
-      subRow.classList.toggle('has-model', !!t.model);
+      subRow.classList.toggle('has-harness', !workOn && !!t.harness);
+      subRow.classList.toggle('has-model', !!effModel);
     }
     $('sessSub').innerHTML = subParts.join(' · ');
   }
@@ -10023,6 +10449,26 @@ function startRemote(gateway, distributed) {
     const canPin = machineFilter ? machineFilter === tunnelId : !workspaceKey;
     const folders = folderSummaryStats(sessions, canPin);
     for (const f of folders) f.cwd = f.cwd || OTHER_FOLDER;
+    if (isWorkMode()) {
+      const pinMap = canPin ? pinnedIndexMap() : new Map();
+      const seen = new Set(folders.map(f => f.cwd));
+      for (const raw of (state.folders || [])) {
+        const cwd = projectRootForCwd(raw);
+        if (!cwd || seen.has(cwd)) continue;
+        seen.add(cwd);
+        folders.push({
+          cwd,
+          name: folderBaseLabel(cwd),
+          count: 0,
+          attn: 0,
+          unread: 0,
+          running: 0,
+          latest: 0,
+          pinned: pinMap.has(cwd),
+          pinIdx: pinMap.has(cwd) ? pinMap.get(cwd) : -1,
+        });
+      }
+    }
     if (!state.selectedFolder && !state.foldersClosed) {
       // Start with the folder of the session on screen open.
       const cur = sessions.find(x => x.task_id && x.task_id === state.selectedTaskId && (!x.machine || x.machine === tunnelId));
@@ -10154,12 +10600,13 @@ function startRemote(gateway, distributed) {
       section.querySelector('.folder-new').onclick = () => openNewSheet(section.dataset.sec);
       section.querySelector('.folder-pin').onclick = () => toggleFolderPin(section.dataset.sec);
     }
+    const workOn = isWorkMode();
     const special = f.cwd === REMOTE_FORKS_TAB || f.cwd === OTHER_FOLDER;
     const open = f.cwd === state.selectedFolder;
     const head = section.querySelector('.folder-row');
     head.setAttribute('aria-expanded', String(open));
     head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : '') + (special ? '' : ', hold for new session'));
-    head.title = special ? '' : (f.cwd + ' (hold for new session)');
+    head.title = special ? '' : (workOn ? f.name : (f.cwd + ' (hold for new session)'));
     section.querySelector('.folder-row-name').textContent = f.name;
     section.querySelector('.folder-row-pin').hidden = !f.pinned;
     syncFolderBadges(head, f);
@@ -10174,17 +10621,21 @@ function startRemote(gateway, distributed) {
     }
     kids.hidden = !open && !shown.length;
     section.querySelector('.folder-foot').hidden = !open;
-    section.querySelector('.folder-empty').hidden = !open || rows.length > 0;
+    const emptyEl = section.querySelector('.folder-empty');
+    emptyEl.textContent = 'No sessions here yet';
+    emptyEl.hidden = !open || rows.length > 0;
     patchSessionList(section.querySelector('.sess-sec-body'), shown, true);
     if (!open) return section;
     const more = section.querySelector('.folder-more');
     more.hidden = rows.length === shown.length && !all;
     more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
-    section.querySelector('.folder-new').hidden = special;
+    const newBtn = section.querySelector('.folder-new');
+    newBtn.hidden = special;
+    newBtn.innerHTML = FOLDER_NEW_ICON + 'New session';
     const pin = section.querySelector('.folder-pin');
     pin.hidden = !canPin || special;
     pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
-    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : 'Pin folder');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder'));
     return section;
   }
 
@@ -10227,6 +10678,7 @@ function startRemote(gateway, distributed) {
     const recent = rest.filter(s => !isWorkingSession(s)).sort(compareSessionRecency);
     const ordered = [...waiting, ...working, ...recent];
     const sessSig = JSON.stringify([
+      isWorkMode(), workDefaultProject(),
       selFolder, state.folderShowAll, canPin, availableHosts().length > 1,
       folders.map(f => [f.cwd, f.count, f.attn, f.unread, f.running, f.pinned]),
       rawQ,
@@ -10285,7 +10737,7 @@ function startRemote(gateway, distributed) {
       const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
       let position = 0;
       const searchGroups = [
-        ['folders', 'Folders', matchedFolders, (body, rows) => patchFolderResultList(body, rows, selFolder)],
+        ['folders', isWorkMode() ? 'Projects' : 'Folders', matchedFolders, (body, rows) => patchFolderResultList(body, rows, selFolder)],
         ['sessions', 'Sessions', ordered, (body, rows) => patchSessionList(body, rows, false)],
       ];
       for (const [id, label, rows, renderRows] of searchGroups) {
@@ -10303,6 +10755,57 @@ function startRemote(gateway, distributed) {
         heading.textContent = label + ' · ' + rows.length;
         renderRows(section.lastElementChild, rows);
         position++;
+      }
+      for (const section of sections.values()) section.remove();
+      return;
+    }
+
+    if (isWorkMode()) {
+      if (state.renderedDrawerMode !== 'work-hybrid') {
+        listEl.replaceChildren();
+        state.renderedDrawerMode = 'work-hybrid';
+      }
+      const defProj = workDefaultProject();
+      const namedProjects = folders.filter(f => f.cwd !== defProj && f.cwd !== OTHER_FOLDER);
+      const recentTasks = defProj
+        ? ordered.filter(x => folderKey(x) === defProj || folderKey(x) === OTHER_FOLDER)
+        : [];
+      const sections = new Map(Array.from(listEl.children, el => [el.dataset.sec, el]));
+      let pos = 0;
+      if (namedProjects.length > 0) {
+        for (const f of namedProjects) {
+          const section = syncFolderSection(sections.get(f.cwd), f, ordered.filter(x => folderKey(x) === f.cwd), canPin);
+          sections.delete(f.cwd);
+          if (listEl.children[pos] !== section) listEl.insertBefore(section, listEl.children[pos] || null);
+          pos++;
+        }
+      } else {
+        let hint = sections.get('__work_proj_hint__');
+        sections.delete('__work_proj_hint__');
+        if (!hint) {
+          hint = document.createElement('div');
+          hint.dataset.sec = '__work_proj_hint__';
+          hint.className = 'work-projects-hint';
+          hint.textContent = 'Group ongoing work & shared files into projects.';
+        }
+        if (listEl.children[pos] !== hint) listEl.insertBefore(hint, listEl.children[pos] || null);
+        pos++;
+      }
+
+      if (defProj) {
+        let recSec = sections.get('__work_recent__');
+        sections.delete('__work_recent__');
+        if (!recSec) {
+          recSec = document.createElement('section');
+          recSec.dataset.sec = '__work_recent__';
+          recSec.className = 'work-recent-sec';
+          recSec.innerHTML = '<div class="work-recent-head"><span>Recent</span><span class="work-recent-count"></span></div><div class="sess-sec-body"></div><div class="work-projects-hint work-recent-empty" hidden>No recent sessions yet — tap + New session above.</div>';
+        }
+        if (listEl.children[pos] !== recSec) listEl.insertBefore(recSec, listEl.children[pos] || null);
+        recSec.querySelector('.work-recent-count').textContent = recentTasks.length ? String(recentTasks.length) : '';
+        recSec.querySelector('.work-recent-empty').hidden = recentTasks.length > 0;
+        patchSessionList(recSec.querySelector('.sess-sec-body'), recentTasks, true);
+        pos++;
       }
       for (const section of sections.values()) section.remove();
       return;
@@ -10335,18 +10838,25 @@ function startRemote(gateway, distributed) {
         opts.push(norm);
       }
     };
+    const defProj = workDefaultProject();
+    if (defProj) addOpt(defProj);
     for (const pf of (state.pinnedFolders || [])) addOpt(pf);
     for (const f of (state.folders || [])) addOpt(f);
     for (const s of (state.sessions || [])) addOpt(sessionProjectRoot(s));
     if (state.task) addOpt(sessionProjectRoot(state.task) || state.task.cwd);
     const prefNorm = preferred && preferred !== OTHER_FOLDER && preferred !== REMOTE_FORKS_TAB ? normFolderCwd(preferred) : '';
+    const workOn = isWorkMode();
     if (opts.length === 0) opts.push('');
     sel.innerHTML = opts.map(f => {
-      const label = f ? (pinMap.has(f) ? `📌 ${f}` : f) : '(current working directory)';
+      const disp = f ? (workOn ? (f === defProj ? 'Quick sessions (Recent)' : folderBaseLabel(f)) : f) : '(current working directory)';
+      const label = f ? (pinMap.has(f) && f !== defProj ? `📌 ${disp}` : disp) : disp;
       return `<option value="${esc(f)}">${esc(label)}</option>`;
     }).join('');
     if (prefNorm && opts.includes(prefNorm)) {
       sel.value = prefNorm;
+    } else if (elNew && elNew.classList.contains('open') && prev && opts.includes(prev)) {
+      // Preserve an explicit user selection while the New Task/Session dialog is open.
+      sel.value = prev;
     } else if (state.task) {
       const tr = normFolderCwd(sessionProjectRoot(state.task) || state.task.cwd || '');
       if (tr && opts.includes(tr)) sel.value = tr;
@@ -10366,10 +10876,11 @@ function startRemote(gateway, distributed) {
 
   function matchingSlashCommands(prefix) {
     const p = String(prefix || '').toLowerCase();
-    if (!p) return MOBILE_COMMANDS.filter(c => !c.hiddenWhenEmpty);
+    const pool = isWorkMode() ? MOBILE_COMMANDS.filter(c => !WORK_HIDDEN_COMMANDS.has(c.name)) : MOBILE_COMMANDS;
+    if (!p) return pool.filter(c => !c.hiddenWhenEmpty);
     const pref = [];
     const sub = [];
-    for (const c of MOBILE_COMMANDS) {
+    for (const c of pool) {
       if (c.name.startsWith(p)) pref.push(c);
       else if (c.name.includes(p)) sub.push(c);
     }
@@ -10581,7 +11092,8 @@ function startRemote(gateway, distributed) {
     const listEl = $('helpCmdList');
     if (listEl && !listEl.dataset.built) {
       listEl.dataset.built = '1';
-      listEl.innerHTML = MOBILE_COMMANDS.map(c =>
+      const cmds = isWorkMode() ? MOBILE_COMMANDS.filter(c => !WORK_HIDDEN_COMMANDS.has(c.name)) : MOBILE_COMMANDS;
+      listEl.innerHTML = cmds.map(c =>
         `<button class="help-cmd-row" type="button" data-hcmd="${esc(c.name)}">` +
           `<span class="slash-name">/${esc(c.name)}</span>` +
           (c.args ? `<span class="slash-args">${esc(c.args)}</span>` : '') +
@@ -10599,6 +11111,296 @@ function startRemote(gateway, distributed) {
     elBackdrop.classList.add('open');
   }
 
+  // DXH Work mode: Hybrid Projects + Recent sidebar and on-demand Tools & Skills dialog.
+  const WORK_HIDDEN_COMMANDS = new Set([
+    'sub', 'diff', 'preview', 'review', 'usage', 'scan', 'update', 'reload', 'agents', 'compact', 'clear', 'restore',
+  ]);
+
+  function isWorkMode() {
+    return !!(state.workMode && state.workMode.enabled);
+  }
+
+  function workDefaultProject() {
+    if (!isWorkMode()) return '';
+    return projectRootForCwd(state.workMode.default_project || '');
+  }
+
+  function senderDisplayName(h) {
+    if (h === 'work' || isWorkMode()) return 'Assistant';
+    return h || 'assistant';
+  }
+
+  function workTypeLabel(t) {
+    if (t === 'cli') return 'CLI';
+    if (t === 'http') return 'API';
+    if (t === 'skill') return 'Guide';
+    return 'Skill';
+  }
+
+  function applyWorkMode(wm) {
+    const prev = isWorkMode();
+    state.workMode = (wm && wm.enabled) ? wm : null;
+    const on = isWorkMode();
+    if (on) {
+      document.documentElement.dataset.workMode = '1';
+      state.newHarness = 'work';
+    } else {
+      delete document.documentElement.dataset.workMode;
+      if (state.newHarness === 'work') state.newHarness = 'agy';
+      // Remove any injected 'work' harness option when switching back to a coding host.
+      const cronH = $('cronHarness');
+      if (cronH) {
+        for (const opt of Array.from(cronH.options)) {
+          if (opt.value === 'work') opt.remove();
+        }
+      }
+      const dlg = $('workToolsDialog');
+      if (dlg?.open) dlg.close();
+      if ($('workToolsBody')) $('workToolsBody').innerHTML = '';
+    }
+
+    const title = on ? (state.workMode.title || 'DXH Work') : 'Sessions';
+    if ($('catalogDrawerTitle')) $('catalogDrawerTitle').textContent = title;
+    if ($('sessFilter')) $('sessFilter').placeholder = on ? 'Search projects & sessions' : 'Search sessions';
+    if ($('lblNewTop')) $('lblNewTop').textContent = 'New session';
+    if ($('btnNewOnHost')) $('btnNewOnHost').textContent = '+ New session';
+    if ($('newSheetTitle')) $('newSheetTitle').textContent = 'New Session';
+    if ($('newFolderLabel')) $('newFolderLabel').textContent = on ? 'Project' : 'Project folder';
+    if ($('cronCwdLabel')) $('cronCwdLabel').textContent = on ? 'Project' : 'Working directory';
+    if ($('hqTab')) $('hqTab').textContent = on ? 'Tasks' : 'Topics';
+    if ($('hqCronTab')) $('hqCronTab').textContent = on ? 'Schedules' : 'Cron';
+    if ($('hqHistoryHeading')) $('hqHistoryHeading').textContent = on ? 'Tasks & history' : 'Topics & history';
+    if ($('btnHeaderFiles')) $('btnHeaderFiles').hidden = !on;
+    if ($('btnHeaderTools')) $('btnHeaderTools').hidden = !on;
+    if ($('workQuickWrap')) $('workQuickWrap').hidden = !on;
+    if ($('workProjectsBar')) $('workProjectsBar').hidden = !on;
+    if (!on && $('workNewProjForm')) $('workNewProjForm').hidden = true;
+    document.title = on ? (state.workMode.title || 'DXH Work') : 'DXH remote';
+
+    if (prev !== on) {
+      state.renderedSessionsSig = '';
+      state.renderedDrawerMode = '';
+      state.renderedSignature = '';
+      const helpList = $('helpCmdList');
+      if (helpList) delete helpList.dataset.built;
+    }
+    if ($('workToolsDialog')?.open) {
+      renderWorkToolsDialog();
+    }
+  }
+
+  function workStarterPrompt(kind, item) {
+    const label = item?.label || item?.name || '';
+    if (!label) return '';
+    return kind === 'integration' ? `Use ${label} to ` : `Follow the ${label} skill to `;
+  }
+
+  function insertWorkStarterInChat(starter) {
+    if (!starter || !elInput) return;
+    const existing = elInput.value;
+    if (existing.trim()) {
+      const sep = existing.endsWith('\n') || existing.endsWith(' ') ? '' : '\n';
+      elInput.value = existing + sep + starter;
+    } else {
+      elInput.value = starter;
+    }
+    resizeComposerInput();
+    updateComposerState();
+    elInput.focus();
+    elInput.setSelectionRange(elInput.value.length, elInput.value.length);
+  }
+
+  function renderWorkToolsDialog() {
+    const body = $('workToolsBody');
+    const sub = $('workToolsSub');
+    if (!body) return;
+    if (!isWorkMode()) {
+      body.innerHTML = '';
+      return;
+    }
+    const integrations = Array.isArray(state.workMode.integrations) ? state.workMode.integrations : [];
+    const allSkills = Array.isArray(state.workMode.skills) ? state.workMode.skills : [];
+    const standaloneSkills = allSkills.filter(sk => !sk.integration);
+    if (sub) {
+      const parts = [];
+      if (integrations.length) parts.push(`${integrations.filter(i => i.ready).length}/${integrations.length} integrations ready`);
+      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'skill' : 'skills'}`);
+      sub.textContent = parts.join(' · ') || 'No server tools configured yet';
+    }
+    if (!integrations.length && !standaloneSkills.length) {
+      body.innerHTML = '<div class="work-tools-empty">No integrations or skills are configured on this server yet.</div>';
+      return;
+    }
+    const hasTask = !!state.task;
+    let html = '';
+    if (integrations.length) {
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Integrations</span><span>${integrations.length}</span></div>`;
+      html += integrations.map((ig, idx) => {
+        const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
+        const statusText = ig.ready ? 'Ready' : ('Unavailable' + (ig.status_note ? ' · ' + ig.status_note : ''));
+        return `<div class="work-tool-card">` +
+          `<div class="work-tool-top">` +
+            `<span class="work-dot ${ig.ready ? 'ready' : 'warn'}" aria-hidden="true"></span>` +
+            `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
+            `<span class="work-type-pill">${esc(workTypeLabel(ig.type))}</span>` +
+          `</div>` +
+          `<div class="work-tool-status${ig.ready ? '' : ' warn'}">${esc(statusText)}</div>` +
+          (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
+          (subs.length ? `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` : '') +
+          `<div class="work-tool-actions">` +
+            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="ig:${idx}">Ask in chat</button>` : '') +
+            `<button type="button" class="opt-btn primary" data-tool-new="ig:${idx}">New session</button>` +
+          `</div></div>`;
+      }).join('');
+      html += `</div>`;
+    }
+    if (standaloneSkills.length) {
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${standaloneSkills.length}</span></div>`;
+      html += standaloneSkills.map((sk, idx) =>
+        `<div class="work-tool-card">` +
+          `<div class="work-tool-top">` +
+            `<span class="work-dot skill" aria-hidden="true">✦</span>` +
+            `<span class="work-tool-name">${esc(sk.name)}</span>` +
+            `<span class="work-type-pill">Skill</span>` +
+          `</div>` +
+          (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
+          `<div class="work-tool-actions">` +
+            (hasTask ? `<button type="button" class="opt-btn" data-tool-ask="sk:${idx}">Ask in chat</button>` : '') +
+            `<button type="button" class="opt-btn primary" data-tool-new="sk:${idx}">New session</button>` +
+          `</div></div>`
+      ).join('');
+      html += `</div>`;
+    }
+    body.innerHTML = html;
+
+    const resolveEntry = key => {
+      const [kind, rawIdx] = String(key || '').split(':');
+      const idx = Number(rawIdx);
+      if (kind === 'ig') return { kind: 'integration', item: integrations[idx] };
+      if (kind === 'sk') return { kind: 'skill', item: standaloneSkills[idx] };
+      return null;
+    };
+    body.querySelectorAll('[data-tool-ask]').forEach(btn => {
+      btn.onclick = () => {
+        const entry = resolveEntry(btn.dataset.toolAsk);
+        $('workToolsDialog')?.close();
+        closeOverlays();
+        if (entry?.item) insertWorkStarterInChat(workStarterPrompt(entry.kind, entry.item));
+      };
+    });
+    body.querySelectorAll('[data-tool-new]').forEach(btn => {
+      btn.onclick = () => {
+        const entry = resolveEntry(btn.dataset.toolNew);
+        $('workToolsDialog')?.close();
+        const pref = state.selectedFolder || (state.task && state.task.cwd) || workDefaultProject();
+        openNewSheet(pref, { prompt: entry?.item ? workStarterPrompt(entry.kind, entry.item) : '' });
+      };
+    });
+  }
+
+  function openWorkToolsDialog() {
+    const dlg = $('workToolsDialog');
+    if (!dlg || !isWorkMode()) return;
+    renderWorkToolsDialog();
+    dlg.showModal();
+  }
+
+  $('btnHeaderTools')?.addEventListener('click', openWorkToolsDialog);
+  $('btnDrawerTools')?.addEventListener('click', openWorkToolsDialog);
+  $('btnToolsTop')?.addEventListener('click', () => {
+    elHeaderActions?.close();
+    openWorkToolsDialog();
+  });
+  $('btnCloseWorkTools')?.addEventListener('click', () => $('workToolsDialog')?.close());
+  $('workToolsDialog')?.addEventListener('click', ev => {
+    if (ev.target === $('workToolsDialog')) $('workToolsDialog').close();
+  });
+
+  function openWorkFiles() {
+    const target = state.task?.cwd || state.selectedFolder || workDefaultProject() || (state.folders && state.folders[0]) || '';
+    if (!target) { showToast('Create or pick a project first'); return; }
+    closeOverlays();
+    openFileViewer(target);
+  }
+
+  $('btnHeaderFiles')?.addEventListener('click', openWorkFiles);
+  $('btnDrawerFiles')?.addEventListener('click', openWorkFiles);
+  $('btnDrawerSchedules')?.addEventListener('click', () => {
+    closeOverlays();
+    showHQPanel('cron');
+  });
+
+  // 1-tap New session starts straight into the default recent sessions workspace with zero modal friction.
+  $('btnWorkQuickTask')?.addEventListener('click', () => {
+    const btn = $('btnWorkQuickTask');
+    if (!state.connected || !state.hostOnline) {
+      showToast('Server offline — cannot start a session');
+      return;
+    }
+    const cwd = workDefaultProject() || (state.folders && state.folders[0]) || '';
+    if (!cwd) {
+      openNewSheet();
+      return;
+    }
+    const reqId = nextReqId();
+    if (btn) btn.disabled = true;
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        if (btn) btn.disabled = false;
+        showToast('Server did not reply — try again');
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'quick_work_task', timer });
+    if (!sendWS({ type: 'create_task', req_id: reqId, harness: 'work', cwd, name: '', prompt: '' })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      if (btn) btn.disabled = false;
+      showToast('Not connected to server');
+    }
+  });
+
+  function toggleWorkNewProjectForm(show) {
+    const form = $('workNewProjForm');
+    const inp = $('workNewProjInput');
+    if (!form || !inp) return;
+    form.hidden = !show;
+    if (show) {
+      inp.value = '';
+      inp.focus();
+    }
+  }
+
+  $('btnWorkNewProj')?.addEventListener('click', () => {
+    const form = $('workNewProjForm');
+    toggleWorkNewProjectForm(form ? form.hidden : true);
+  });
+  $('btnWorkNewProjCancel')?.addEventListener('click', () => toggleWorkNewProjectForm(false));
+  $('workNewProjForm')?.addEventListener('submit', ev => {
+    ev.preventDefault();
+    const inp = $('workNewProjInput');
+    const saveBtn = $('btnWorkNewProjSave');
+    const name = (inp?.value || '').trim();
+    if (!name) return;
+    if (!state.connected || !state.hostOnline) {
+      showToast('Server offline — cannot create project');
+      return;
+    }
+    const reqId = nextReqId();
+    if (saveBtn) saveBtn.disabled = true;
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        if (saveBtn) saveBtn.disabled = false;
+        showToast('Timed out creating project — try again');
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'create_project', name, timer });
+    if (!sendWS({ type: 'create_project', req_id: reqId, name })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      if (saveBtn) saveBtn.disabled = false;
+      showToast('Not connected to server');
+    }
+  });
   // A clip belongs to exactly one socket and draft. Keep it in memory until
   // the user explicitly taps Transcribe, including at the one-minute limit.
   const voiceLimit = 1024 * 1024;
@@ -10999,8 +11801,8 @@ function startRemote(gateway, distributed) {
     $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
-      : (isYourTurn ? `Needs you — reply to ${state.task.harness}…`
-        : (state.task ? `Message ${state.task.harness} or /command…` : 'Type /help or select a session…'));
+      : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
+        : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
   }
 
@@ -11438,9 +12240,17 @@ function startRemote(gateway, distributed) {
     cronSaveReq++;
     const form = $('cronForm');
     form.reset();
-    $('cronHeading').textContent = cronEditing ? 'Edit cron job' : 'Add cron job';
-    $('cronCwd').value = state.task?.cwd || '';
-    if (state.task?.harness) $('cronHarness').value = state.task.harness;
+    $('cronHeading').textContent = cronEditing ? (isWorkMode() ? 'Edit schedule' : 'Edit cron job') : (isWorkMode() ? 'Add schedule' : 'Add cron job');
+    $('cronCwd').value = state.task?.cwd || (isWorkMode() ? (state.selectedFolder || state.folders[0] || '') : '');
+    if (isWorkMode()) {
+      const hSel = $('cronHarness');
+      if (!Array.from(hSel.options).some(o => o.value === 'work')) {
+        hSel.add(new Option('work', 'work'));
+      }
+      hSel.value = 'work';
+    } else if (state.task?.harness) {
+      $('cronHarness').value = state.task.harness;
+    }
     for (const field of form.elements) {
       if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
     }
@@ -11516,7 +12326,7 @@ function startRemote(gateway, distributed) {
     hqHistoryOpen = open;
     $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
-    $('hqHistory').textContent = open ? '← Topics' : 'History';
+    $('hqHistory').textContent = open ? (isWorkMode() ? '← Tasks' : '← Topics') : 'History';
     if (open) {
       showHQPanel();
       $('hqQuery').value = query;
@@ -11710,8 +12520,9 @@ function startRemote(gateway, distributed) {
       (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
     const notes = notesForCurrentView().length;
     const work = main || topics.length || agents.length || native.length || notes;
-    const contextual = !!(work || state.cronJobs.length);
-    const cronOnly = !work && state.cronJobs.length > 0;
+    const workOn = isWorkMode();
+    const contextual = !!(work || state.cronJobs.length || workOn);
+    const cronOnly = !work && state.cronJobs.length > 0 && !workOn;
     if (cronOnly && !hqExplicit && (changedThread || ($('hqRail').hidden && $('hqStrip').hidden))) setHQTab('cron');
     const visible = !!id && (contextual || hqExplicit);
     $('hqRail').hidden = !visible || !hqWide.matches;
@@ -11730,8 +12541,8 @@ function startRemote(gateway, distributed) {
       if (hqDialog.open) hqDialog.close();
       return;
     }
-    $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen;
-    $('hqRestore').hidden = !!main || hqHistoryOpen || !hidden?.size;
+    $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen || workOn;
+    $('hqRestore').hidden = !!main || hqHistoryOpen || workOn || !hidden?.size;
     $('hqNotesTab').textContent = `Notes (${notes})`;
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
@@ -11739,10 +12550,10 @@ function startRemote(gateway, distributed) {
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? '◷ cron' : '◈ topics';
+    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : (workOn ? '◈ tasks' : '◈ topics');
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Tasks, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
@@ -11750,11 +12561,14 @@ function startRemote(gateway, distributed) {
       return hqTopicCard(topic, linked);
     }).join('');
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
-    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const otherTopics = other.length ? `<details class="hq-other"><summary>${workOn ? 'Other tasks' : 'Other topics'} (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const emptyMsg = workOn
+      ? '<p>No active tasks tracked for this project yet. Tracked workstreams appear here automatically as you work.</p>'
+      : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = cards +
       otherTopics +
       (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
-      (!cards && !general && !otherTopics ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '');
+      (!cards && !general && !otherTopics ? emptyMsg : '');
     if (html !== hqSignature) {
       const focus = document.activeElement?.dataset;
       const otherOpen = !!$('hqList').querySelector('.hq-other[open]');
@@ -14613,10 +15427,12 @@ function startRemote(gateway, distributed) {
       showNewSheetError('This host is unavailable. Reconnect or select another host.');
       return;
     }
-    const cwd = ($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '';
+    const cwd = isWorkMode()
+      ? ($('newFolderSelect').value || '')
+      : (($('newFolderCustom').value || '').trim() || $('newFolderSelect').value || '');
     const name = ($('newName').value || '').trim();
     const prompt = ($('newPrompt').value || '').trim();
-    const harness = state.newHarness;
+    const harness = isWorkMode() ? 'work' : state.newHarness;
     if (!createDir) {
       clearNewSheetFeedback();
     } else {
@@ -14733,6 +15549,8 @@ function startRemote(gateway, distributed) {
     }
     $('newName').value = form?.name || '';
     $('newPrompt').value = form?.prompt || '';
+    $('newPrompt').placeholder = isWorkMode() ? 'What would you like help with?' : 'What should the agent work on?';
+    if (isWorkMode()) state.newHarness = 'work';
     clearNewSheetFeedback();
   }
 

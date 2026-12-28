@@ -1,0 +1,477 @@
+package work
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func TestConfigLoadAndStrictValidation(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "work.json")
+	if err := os.WriteFile(cfgPath, []byte(ExampleConfigJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFile(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFile: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate example config: %v", err)
+	}
+	if cfg.LLM.ChatCompletionsURL() != "http://localhost:8000/v1/chat/completions" {
+		t.Fatalf("unexpected completions URL: %q", cfg.LLM.ChatCompletionsURL())
+	}
+
+	// Reject unknown fields (such as an accidentally embedded api_key secret).
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`{"llm":{"base_url":"http://localhost:8000/v1","model":"deepseek-chat","api_key":"sk-nope"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFile(badPath); err == nil {
+		t.Fatal("expected unknown field api_key to be rejected")
+	}
+}
+
+func TestWorkspaceFSJailsPathsAndSymlinks(t *testing.T) {
+	project := t.TempDir()
+	outside := t.TempDir()
+	secretFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretFile, filepath.Join(project, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	wfs, err := NewWorkspaceFS(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wfs.WriteFile("reports/q4.md", "# Q4 Report\nRevenue up 18%\n"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := wfs.EditFile("reports/q4.md", "18%", "22%"); err != nil {
+		t.Fatalf("EditFile: %v", err)
+	}
+	got, err := wfs.ReadFile("reports/q4.md", 1, 10)
+	if err != nil || !strings.Contains(got, "22%") {
+		t.Fatalf("ReadFile = (%q, %v)", got, err)
+	}
+	hits, err := wfs.SearchFiles("revenue", "")
+	if err != nil || !strings.Contains(hits, "reports/q4.md:2:") {
+		t.Fatalf("SearchFiles = (%q, %v)", hits, err)
+	}
+	// Traversal, hidden dotfiles, and symlink escapes must all be rejected.
+	for _, bad := range []string{"../secret.txt", "/etc/passwd", ".env", "escape.txt"} {
+		if _, err := wfs.ReadFile(bad, 1, 10); err == nil {
+			t.Fatalf("expected ReadFile(%q) to be rejected", bad)
+		}
+	}
+}
+
+func TestAgentLoopDeepSeekStreamSkillCLIConfirmAndResume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stub")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	skillDir := filepath.Join(dir, "skills", "markfile")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MARKFILE_TOKEN", "srv-secret-42")
+	t.Setenv("UNRELATED_SECRET", "must-not-leak")
+
+	// Stub markfile CLI verifying env_passthrough and no leaked unrelated secrets.
+	stub := `#!/bin/sh
+if [ -n "$UNRELATED_SECRET" ]; then echo "LEAKED" >&2; exit 2; fi
+if [ "$MARKFILE_TOKEN" != "srv-secret-42" ]; then echo "MISSING_TOKEN" >&2; exit 3; fi
+case "$1" in
+  search)
+    echo "MF-101 | Q4 Vendor Renewal | Due Jan 5"
+    ;;
+  update)
+    echo "Updated $2"
+    ;;
+  *)
+    echo "unknown" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "markfile"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "---\nname: markfile\ndescription: Query and update Markfile records\n---\nUse `markfile search <query>` to find records.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mock DeepSeek OpenAI-compatible SSE server:
+	// Turn 1 call 1: streams reasoning_content + tool calls read_skill("markfile") and run_cli("markfile", ["search", "Q4"])
+	// Turn 1 call 2: calls write_file("q4-summary.md", ...) and confirm-gated run_cli("markfile", ["update", "MF-101"])
+	// Turn 1 call 3: streams final prose answer referencing [q4-summary.md](q4-summary.md)
+	var step atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		send := func(obj any) {
+			b, _ := json.Marshal(obj)
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		switch n {
+		case 1:
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"reasoning_content": "Let me read the markfile skill first."}}}})
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
+				map[string]any{"index": 0, "id": "call_1", "function": map[string]any{"name": "read_skill", "arguments": `{"name":"markfile"}`}},
+				map[string]any{"index": 1, "id": "call_2", "function": map[string]any{"name": "run_cli", "arguments": `{"integration":"markfile","args":["search","Q4"]}`}},
+			}}}}})
+		case 2:
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
+				map[string]any{"index": 0, "id": "call_3", "function": map[string]any{"name": "write_file", "arguments": `{"path":"q4-summary.md","content":"# Q4 Summary\n- MF-101 Vendor Renewal\n"}`}},
+				map[string]any{"index": 1, "id": "call_4", "function": map[string]any{"name": "run_cli", "arguments": `{"integration":"markfile","args":["update","MF-101"]}`}},
+			}}}}})
+		default:
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "Done! Created [q4-summary.md](q4-summary.md) and updated MF-101."}}}})
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Title:   "Acme Work",
+		DataDir: filepath.Join(dir, "data"),
+		LLM: LLMConfig{
+			BaseURL: srv.URL + "/v1",
+			Model:   "deepseek-reasoner",
+		},
+		SkillsDirs: []string{filepath.Join(dir, "skills")},
+		Integrations: []IntegrationConfig{{
+			Name:               "markfile",
+			Label:              "Markfile",
+			Description:        "Query Markfile records",
+			Type:               "cli",
+			Command:            "markfile",
+			Skill:              filepath.Join(skillDir, "SKILL.md"),
+			AllowSubcommands:   []string{"search"},
+			ConfirmSubcommands: []string{"update"},
+			EnvPassthrough:     []string{"MARKFILE_TOKEN"},
+		}},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatalf("EnsureProjects: %v", err)
+	}
+	reg := NewRegistry(cfg)
+	statuses := reg.Statuses()
+	if len(statuses) != 1 || !statuses[0].Ready || !statuses[0].HasSkill {
+		t.Fatalf("unexpected integration statuses: %+v", statuses)
+	}
+	// Disallowed subcommand must be blocked cleanly.
+	if _, err := reg.RunCLI(t.Context(), "markfile", []string{"delete", "MF-101"}, dir); err == nil {
+		t.Fatal("expected disallowed subcommand delete to fail")
+	}
+
+	st, err := store.Open(filepath.Join(dir, "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	projectDir := projects[0]
+	ag := NewAgent(cfg, reg, st)
+	defer ag.Close()
+
+	sid, err := ag.Start(t.Context(), adapter.StartOptions{Cwd: projectDir})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := ag.Prompt(t.Context(), "Check Q4 Markfile items and summarize"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var gotThought, gotText strings.Builder
+	var sawConfirm bool
+	deadline := time.After(5 * time.Second)
+loop:
+	for {
+		select {
+		case ev := <-ag.Events():
+			switch ev.Type {
+			case core.EventThinkDelta:
+				gotThought.WriteString(ev.Text)
+			case core.EventTextDelta:
+				gotText.WriteString(ev.Text)
+			case core.EventInputRequest:
+				sawConfirm = true
+				if err := ag.Respond(t.Context(), core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"}); err != nil {
+					t.Fatalf("Respond: %v", err)
+				}
+			case core.EventTurnDone:
+				break loop
+			case core.EventError:
+				t.Fatalf("unexpected EventError: %s", ev.Error)
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for work agent turn")
+		}
+	}
+
+	if !sawConfirm {
+		t.Fatal("expected confirmation prompt for confirm_subcommands=update")
+	}
+	if !strings.Contains(gotThought.String(), "markfile skill") {
+		t.Fatalf("expected DeepSeek reasoning_content delta, got %q", gotThought.String())
+	}
+	if !strings.Contains(gotText.String(), "[q4-summary.md](q4-summary.md)") {
+		t.Fatalf("expected generated file link in final answer, got %q", gotText.String())
+	}
+	rawOut, err := os.ReadFile(filepath.Join(projectDir, "q4-summary.md"))
+	if err != nil || !strings.Contains(string(rawOut), "MF-101") {
+		t.Fatalf("generated workspace file missing/bad: %q err=%v", string(rawOut), err)
+	}
+
+	// Verify persisted SQLite history survives resume.
+	msgs, err := st.ListWorkMessages(sid)
+	if err != nil || len(msgs) < 6 {
+		t.Fatalf("expected persisted work_messages in SQLite, got %d (err=%v)", len(msgs), err)
+	}
+}
+
+func TestSecurityHardeningCLIHTTPSkillsAndLifecycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script fixture")
+	}
+	dir := t.TempDir()
+
+	// 1. Private ~/.dxh data_dir and empty CLI allowlists must fail validation.
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		badHomeCfg := Config{
+			DataDir: filepath.Join(home, ".dxh", "work"),
+			LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "m"},
+		}
+		badHomeCfg.ApplyDefaults()
+		if err := badHomeCfg.Validate(); err == nil {
+			t.Fatal("expected ~/.dxh/work data_dir to be rejected")
+		}
+	}
+	emptyCLICfg := Config{
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "m"},
+		Integrations: []IntegrationConfig{{
+			Name: "tool", Type: "cli", Command: "echo",
+		}},
+	}
+	emptyCLICfg.ApplyDefaults()
+	if err := emptyCLICfg.Validate(); err == nil {
+		t.Fatal("expected CLI integration with empty allow_subcommands to fail validation")
+	}
+
+	// 2. CLI: block flag smuggling, isolate HOME, redact env_passthrough secrets.
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliScript := filepath.Join(binDir, "toolcli")
+	if err := os.WriteFile(cliScript, []byte("#!/bin/sh\necho \"HOME=$HOME TOKEN=$TOOL_SECRET\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOOL_SECRET", "super-secret-value-12345")
+
+	// 3. HTTP: block undeclared params, path traversal, cross-origin redirects; redact auth token.
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "redirected")
+	}))
+	defer otherSrv.Close()
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redir" {
+			http.Redirect(w, r, otherSrv.URL+"/steal", http.StatusFound)
+			return
+		}
+		fmt.Fprintf(w, "ok %s auth=%s", r.URL.Path, r.Header.Get("Authorization"))
+	}))
+	defer apiSrv.Close()
+	t.Setenv("API_TOKEN", "api-bearer-secret-999")
+
+	// 4. Skill with mismatched frontmatter name still registers under integration alias,
+	// and rejects hidden files and symlinks.
+	skDir := filepath.Join(dir, "skills", "custom-frontmatter")
+	if err := os.MkdirAll(skDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skDir, "SKILL.md"), []byte("---\nname: different-name\ndescription: Custom desc\n---\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skDir, ".secret"), []byte("hidden"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
+		Integrations: []IntegrationConfig{
+			{
+				Name:             "toolcli",
+				Type:             "cli",
+				Command:          cliScript,
+				Skill:            filepath.Join(skDir, "SKILL.md"),
+				AllowSubcommands: []string{"show"},
+				EnvPassthrough:   []string{"TOOL_SECRET"},
+			},
+			{
+				Name:    "crm",
+				Type:    "http",
+				BaseURL: apiSrv.URL,
+				AuthEnv: "API_TOKEN",
+				Endpoints: []HTTPEndpointConfig{
+					{Name: "get", Method: "GET", Path: "/items/{id}", Params: []HTTPParamConfig{{Name: "id", In: "path", Required: true}}},
+					{Name: "redir", Method: "GET", Path: "/redir"},
+				},
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatalf("EnsureProjects: %v", err)
+	}
+	reg := NewRegistry(cfg)
+
+	// Skill alias registered under integration name "toolcli" despite frontmatter "different-name".
+	if !reg.Skills().Has("toolcli") {
+		t.Fatal("expected integration skill to register under integration alias 'toolcli'")
+	}
+	if _, err := reg.Skills().Read("toolcli", ".secret"); err == nil {
+		t.Fatal("expected hidden skill resource .secret to be rejected")
+	}
+
+	// Flag smuggling before subcommand must fail.
+	if _, _, err := reg.CLIConfirmationCheck("toolcli", []string{"--config", "/etc/passwd", "show"}); err == nil {
+		t.Fatal("expected leading flag smuggling before subcommand to be rejected")
+	}
+	// CLI runs with isolated HOME = projectDir and redacts TOOL_SECRET.
+	out, err := reg.RunCLI(t.Context(), "toolcli", []string{"show"}, projects[0])
+	if err != nil {
+		t.Fatalf("RunCLI show: %v", err)
+	}
+	if strings.Contains(out, "super-secret-value-12345") {
+		t.Fatalf("expected TOOL_SECRET to be redacted from CLI output, got %q", out)
+	}
+	if !strings.Contains(out, "HOME="+projects[0]) {
+		t.Fatalf("expected isolated HOME=%s, got %q", projects[0], out)
+	}
+
+	// HTTP: undeclared param rejected, path traversal rejected, cross-origin redirect blocked, auth redacted.
+	if _, err := reg.CallHTTP(t.Context(), "crm", "get", map[string]any{"id": "1", "evil": "2"}); err == nil {
+		t.Fatal("expected undeclared HTTP param to be rejected")
+	}
+	if _, err := reg.CallHTTP(t.Context(), "crm", "get", map[string]any{"id": "../admin"}); err == nil {
+		t.Fatal("expected dot-segment path param to be rejected")
+	}
+	if _, err := reg.CallHTTP(t.Context(), "crm", "redir", nil); err == nil {
+		t.Fatal("expected cross-origin HTTP redirect to be blocked")
+	}
+	httpOut, err := reg.CallHTTP(t.Context(), "crm", "get", map[string]any{"id": "42"})
+	if err != nil {
+		t.Fatalf("CallHTTP get: %v", err)
+	}
+	if strings.Contains(httpOut, "api-bearer-secret-999") {
+		t.Fatalf("expected API_TOKEN to be redacted from HTTP response, got %q", httpOut)
+	}
+	confStr := reg.FormatHTTPConfirmation(cfg.Integrations[1], cfg.Integrations[1].Endpoints[0], map[string]any{"id": "42", "api_key": "xyz"})
+	if strings.Contains(confStr, "xyz") || !strings.Contains(confStr, "id=42") {
+		t.Fatalf("unexpected FormatHTTPConfirmation: %q", confStr)
+	}
+
+	// 5. repairHistoryMessages repairs leading orphan tool messages and unmatched assistant tool_calls.
+	repaired := repairHistoryMessages([]chatMessage{
+		{Role: "tool", ToolCallID: "orphan-0", Content: "stale"},
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", ToolCalls: []openAIToolCall{{ID: "call-1", Type: "function", Function: openAIToolFunction{Name: "read_file"}}}},
+		{Role: "user", Content: "next"},
+	})
+	if len(repaired) != 4 || repaired[0].Role != "user" || repaired[2].Role != "tool" || repaired[2].ToolCallID != "call-1" {
+		t.Fatalf("unexpected repaired history: %+v", repaired)
+	}
+
+	// 6. Failed LLM turn must emit EventTurnDone with Error and end in StateError (not StateIdle).
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+	failCfg := cfg
+	failCfg.LLM.BaseURL = failSrv.URL + "/v1"
+	st, err := store.Open(filepath.Join(dir, "fail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ag := NewAgent(failCfg, reg, st)
+	defer ag.Close()
+	if _, err := ag.Start(t.Context(), adapter.StartOptions{Cwd: projects[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ag.Prompt(t.Context(), "trigger error"); err != nil {
+		t.Fatal(err)
+	}
+	var turnDoneErr string
+	var finalState core.TaskState
+	deadline := time.After(5 * time.Second)
+	gotDone := false
+	for !gotDone {
+		select {
+		case ev := <-ag.Events():
+			if ev.Type == core.EventTurnDone {
+				turnDoneErr = ev.Error
+				gotDone = true
+			}
+			if ev.Type == core.EventStateChanged {
+				finalState = ev.State
+			}
+		case <-deadline:
+			t.Fatal("timeout waiting for failed turn")
+		}
+	}
+	// Drain the immediate deferred StateError event.
+	select {
+	case ev := <-ag.Events():
+		if ev.Type == core.EventStateChanged {
+			finalState = ev.State
+		}
+	case <-time.After(500 * time.Millisecond):
+	}
+	if turnDoneErr == "" {
+		t.Fatal("expected EventTurnDone.Error to be populated on LLM failure")
+	}
+	if finalState != core.StateError {
+		t.Fatalf("expected final state StateError, got %q", finalState)
+	}
+}
