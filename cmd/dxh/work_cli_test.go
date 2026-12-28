@@ -767,14 +767,18 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		}
 	}
 
-	pool := newWorkUserPool(wCfg, work.NewRegistry(wCfg), logBuf)
+	pool := newWorkUserPoolWithAuth(wCfg, work.NewRegistry(wCfg), logBuf, true)
 	defer pool.Close()
 
+	// Use a long AuthLeaseGrace (10s) and short ReconnectBase (50ms) so host revocation below
+	// proves immediate HTTP 401 suspension rather than grace-period expiration, and wire the
+	// exact production SubmitActiveUsers path.
 	relayCli, err := remote.StartWorkRelay(remote.WorkRelayConfig{
 		ServerURL:      srvURL,
 		HostToken:      wCfg.ServerToken,
 		HostName:       wCfg.Title,
-		AuthLeaseGrace: 200 * time.Millisecond,
+		AuthLeaseGrace: 10 * time.Second,
+		ReconnectBase:  50 * time.Millisecond,
 		AgentForUser: func(userID string) (*remote.Agent, error) {
 			rt, err := pool.GetOrStart(userID)
 			if err != nil {
@@ -783,7 +787,7 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 			return rt.agent, nil
 		},
 		OnActiveUsers: func(activeUIDs []string) {
-			pool.SyncActiveUsers(activeUIDs)
+			pool.SubmitActiveUsers(activeUIDs)
 		},
 		LogWriter: logBuf,
 	})
@@ -945,7 +949,8 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		t.Fatal("Bob's live connection on shared work host should stay working after revoking Alice")
 	}
 
-	// Disabling Alice on dxh server -> Sync propagates active_users -> Alice's runtime (including cron) is shut down!
+	// Disabling Alice on dxh server -> Registering a SECOND shared host before gw.Sync() MUST NOT
+	// suppress broadcasting Alice's disablement to the first shared host!
 	st2, err := gateway.OpenStore(authDB)
 	if err != nil {
 		t.Fatal(err)
@@ -955,6 +960,59 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	st2.Close()
+	var tokOut2 bytes.Buffer
+	if err := runGateway([]string{"host", "token", "--shared", "--name", "CF Work 2", "--db", authDB, "--public-url", srvURL}, &tokOut2); err != nil {
+		t.Fatalf("host token --shared 2: %v", err)
+	}
+	secondEnroll := regexp.MustCompile(`dxgw_[A-Za-z0-9_-]+`).FindString(tokOut2.String())
+	if secondEnroll == "" {
+		t.Fatalf("expected second dxgw_ token in output:\n%s", tokOut2.String())
+	}
+	w2Dir := filepath.Join(dir, "work-data-2")
+	var joinOut2 bytes.Buffer
+	if err := runWorkCLI([]string{"join", srvURL, "--token", secondEnroll, "--name", "CF Work 2", "--data-dir", w2Dir}, &joinOut2); err != nil {
+		t.Fatalf("runWorkCLI join 2: %v", err)
+	}
+	w2Cfg := wCfg
+	w2Cfg.DataDir = w2Dir
+	w2Cfg.ServerToken = ""
+	if err := w2Cfg.ResolveServerToken(); err != nil {
+		t.Fatalf("ResolveServerToken 2: %v", err)
+	}
+	pool2 := newWorkUserPoolWithAuth(w2Cfg, work.NewRegistry(w2Cfg), logBuf, true)
+	defer pool2.Close()
+	relayCli2, err := remote.StartWorkRelay(remote.WorkRelayConfig{
+		ServerURL:      srvURL,
+		HostToken:      w2Cfg.ServerToken,
+		HostName:       "CF Work 2",
+		AuthLeaseGrace: 10 * time.Second,
+		ReconnectBase:  50 * time.Millisecond,
+		AgentForUser: func(userID string) (*remote.Agent, error) {
+			rt, err := pool2.GetOrStart(userID)
+			if err != nil {
+				return nil, err
+			}
+			return rt.agent, nil
+		},
+		OnActiveUsers: func(activeUIDs []string) {
+			pool2.SubmitActiveUsers(activeUIDs)
+		},
+		LogWriter: logBuf,
+	})
+	if err != nil {
+		t.Fatalf("StartWorkRelay 2: %v", err)
+	}
+	defer relayCli2.Close()
+	dl2 := time.Now().Add(3 * time.Second)
+	for !relayCli2.Status().Connected && time.Now().Before(dl2) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !relayCli2.Status().Connected {
+		t.Fatalf("second shared host failed to connect: %+v", relayCli2.Status())
+	}
+
+	// Now Sync() runs AFTER host 2 registered with the post-disable list: host 1 MUST STILL receive
+	// active_users and shut down Alice's runtime!
 	gw.Sync()
 	stopDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(stopDeadline) {
@@ -970,14 +1028,20 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	_, stillRunning := pool.users[aliceUID]
 	pool.mu.Unlock()
 	if stillRunning {
-		t.Fatal("expected disabled user's background workRuntime to be shut down immediately after gw.Sync()")
+		t.Fatal("expected disabled user's background workRuntime to be shut down immediately after gw.Sync(), even after a second shared host registered")
+	}
+	// Disabled user must also be rejected by GetOrStart (cannot be revived while disabled).
+	if _, err := pool.GetOrStart(aliceUID); err == nil {
+		t.Fatal("expected GetOrStart to reject disabled user")
 	}
 
-	// Revoking the shared host itself -> WorkRelayClient hits 401 and immediately suspends ALL remaining user runtimes!
+	// Revoking the shared host itself -> WorkRelayClient hits HTTP 401 within ~50ms and immediately
+	// suspends ALL remaining user runtimes well before the 10s AuthLeaseGrace!
+	revokeStart := time.Now()
 	if err := gw.RevokeHost(hostID); err != nil {
 		t.Fatalf("RevokeHost: %v", err)
 	}
-	revokeDeadline := time.Now().Add(4 * time.Second)
+	revokeDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(revokeDeadline) {
 		pool.mu.Lock()
 		rem := len(pool.users)
@@ -991,6 +1055,82 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	remUsers := len(pool.users)
 	pool.mu.Unlock()
 	if remUsers != 0 {
-		t.Fatalf("expected all user runtimes to suspend after host revocation, still running: %d", remUsers)
+		t.Fatalf("expected all user runtimes to suspend immediately on HTTP 401 host revocation, still running: %d", remUsers)
 	}
+	if time.Since(revokeStart) >= 5*time.Second {
+		t.Fatalf("expected immediate 401 revocation (<5s), took %s", time.Since(revokeStart))
+	}
+
+	// Independently verify network-partition AuthLeaseGrace expiry (without HTTP 401):
+	// Shut down the server while a shared host with a 200ms lease is running Bob's runtime;
+	// Bob's runtime must suspend once the 200ms lease expires.
+	if _, err := pool2.GetOrStart(bobUIDFromStore(t, authDB)); err != nil {
+		t.Fatalf("pool2 GetOrStart Bob: %v", err)
+	}
+	relayCli2.Close()
+	relayCli3, err := remote.StartWorkRelay(remote.WorkRelayConfig{
+		ServerURL:      srvURL,
+		HostToken:      w2Cfg.ServerToken,
+		HostName:       "CF Work 2",
+		AuthLeaseGrace: 200 * time.Millisecond,
+		ReconnectBase:  50 * time.Millisecond,
+		AgentForUser: func(userID string) (*remote.Agent, error) {
+			rt, err := pool2.GetOrStart(userID)
+			if err != nil {
+				return nil, err
+			}
+			return rt.agent, nil
+		},
+		OnActiveUsers: func(activeUIDs []string) {
+			pool2.SubmitActiveUsers(activeUIDs)
+		},
+		LogWriter: logBuf,
+	})
+	if err != nil {
+		t.Fatalf("StartWorkRelay 3: %v", err)
+	}
+	defer relayCli3.Close()
+	dl3 := time.Now().Add(3 * time.Second)
+	for !relayCli3.Status().Connected && time.Now().Before(dl3) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := pool2.GetOrStart(bobUIDFromStore(t, authDB)); err != nil {
+		t.Fatalf("pool2 GetOrStart Bob (3): %v", err)
+	}
+	// Simulate complete network partition / server outage (no HTTP 401).
+	ts.Close()
+	gw.Close()
+	leaseDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(leaseDeadline) {
+		pool2.mu.Lock()
+		rem := len(pool2.users)
+		pool2.mu.Unlock()
+		if rem == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	pool2.mu.Lock()
+	remLease := len(pool2.users)
+	pool2.mu.Unlock()
+	if remLease != 0 {
+		t.Fatalf("expected user runtimes to suspend after AuthLeaseGrace expiry on server outage, still running: %d", remLease)
+	}
+}
+
+func bobUIDFromStore(t *testing.T, authDB string) string {
+	t.Helper()
+	st, err := gateway.OpenStore(authDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	users, _ := st.Users()
+	for _, u := range users {
+		if u.Email == "bob@causalfoundry.ai" {
+			return u.ID
+		}
+	}
+	t.Fatal("bob user not found")
+	return ""
 }

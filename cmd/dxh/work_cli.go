@@ -454,36 +454,84 @@ func buildWorkGatewayConfig(cfg work.Config, handleClient func(gateway.DirectCli
 }
 
 // workUserPool lazily starts and owns one isolated workRuntime (DB + projects/ + Manager + Agent)
-// per authenticated user ID.
+// per authenticated user ID. Membership updates are applied synchronously in arrival order under
+// mu, while runtime teardown and cron DB warmups execute in a single serialized reconciler
+// goroutine that revalidates the active generation before inserting any runtime.
 type workUserPool struct {
-	baseCfg work.Config
-	reg     *work.Registry
-	logOut  io.Writer
+	baseCfg     work.Config
+	reg         *work.Registry
+	logOut      io.Writer
+	requireAuth bool
 
 	mu            sync.Mutex
 	closed        bool
 	users         map[string]*workRuntime
+	authKnown     bool
+	authGen       uint64
+	authorized    map[string]bool
 	lastActiveSig string
+	pendingClose  []*workRuntime
+	pendingWarm   bool
+	reconcileCh   chan struct{}
+	reconcileDone chan struct{}
+	warmMu        sync.Mutex
+	warmedTotal   atomic.Int32
 }
 
 func newWorkUserPool(cfg work.Config, reg *work.Registry, out io.Writer) *workUserPool {
-	return &workUserPool{
-		baseCfg: cfg,
-		reg:     reg,
-		logOut:  out,
-		users:   make(map[string]*workRuntime),
+	return newWorkUserPoolWithAuth(cfg, reg, out, false)
+}
+
+func newWorkUserPoolWithAuth(cfg work.Config, reg *work.Registry, out io.Writer, requireAuth bool) *workUserPool {
+	p := &workUserPool{
+		baseCfg:       cfg,
+		reg:           reg,
+		logOut:        out,
+		requireAuth:   requireAuth,
+		users:         make(map[string]*workRuntime),
+		reconcileCh:   make(chan struct{}, 1),
+		reconcileDone: make(chan struct{}),
 	}
+	go p.reconcileLoop()
+	return p
+}
+
+// AuthorizeUser records a user whose active status was just verified directly by the in-process
+// gateway (direct mode only).
+func (p *workUserPool) AuthorizeUser(userID string) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	if p.authorized == nil {
+		p.authorized = make(map[string]bool)
+	}
+	p.authorized[userID] = true
+	p.authKnown = true
 }
 
 func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return nil, errors.New("work server is shutting down")
 	}
+	if (p.requireAuth || p.authKnown) && !p.authorized[userID] {
+		p.mu.Unlock()
+		return nil, errors.New("user is not authorized")
+	}
 	if rt := p.users[userID]; rt != nil {
+		p.mu.Unlock()
 		return rt, nil
 	}
+	gen := p.authGen
+	p.mu.Unlock()
+
 	userCfg, err := p.baseCfg.ForUser(userID)
 	if err != nil {
 		return nil, err
@@ -493,11 +541,25 @@ func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	p.mu.Lock()
+	if p.closed || ((p.requireAuth || p.authKnown) && !p.authorized[userID]) || (p.authKnown && p.authGen != gen) {
+		p.mu.Unlock()
+		rt.Close()
+		return nil, errors.New("user authorization changed")
+	}
+	if existing := p.users[userID]; existing != nil {
+		p.mu.Unlock()
+		rt.Close()
+		return existing, nil
+	}
 	p.users[userID] = rt
+	p.mu.Unlock()
 	return rt, nil
 }
 
 func (p *workUserPool) HandleClient(dc gateway.DirectClient) {
+	p.AuthorizeUser(dc.User.ID)
 	rt, err := p.GetOrStart(dc.User.ID)
 	if err != nil {
 		if p.logOut != nil {
@@ -537,11 +599,11 @@ func (p *workUserPool) WarmCronUsers(authDBPath string) int {
 	return p.SyncActiveUsers(active)
 }
 
-// SyncActiveUsers reconciles running per-user runtimes against the server's authoritative active
-// user list: immediately stops any disabled/removed user's runtime (including cron jobs) and
-// warms only active users who have enabled scheduled jobs. No-ops in O(1) when membership is unchanged.
-func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
-	allowed := make(map[string]bool, len(activeUIDs))
+func (p *workUserPool) applyActiveUsersLocked(activeUIDs []string) (gen uint64, allowed map[string]bool, toClose []*workRuntime, needWarm bool) {
+	if p.closed {
+		return 0, nil, nil, false
+	}
+	allowed = make(map[string]bool, len(activeUIDs))
 	sorted := make([]string, 0, len(activeUIDs))
 	for _, id := range activeUIDs {
 		id = strings.TrimSpace(id)
@@ -553,37 +615,121 @@ func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 	slices.Sort(sorted)
 	sig := strings.Join(sorted, ",")
 
-	// 1. Immediately shut down any running user runtime that is no longer active.
-	var toClose []*workRuntime
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return 0
+	unchanged := p.authKnown && sig == p.lastActiveSig
+	p.authKnown = true
+	p.authorized = allowed
+	if !unchanged {
+		p.lastActiveSig = sig
+		p.authGen++
 	}
-	unchanged := sig != "" && sig == p.lastActiveSig
-	p.lastActiveSig = sig
+	gen = p.authGen
 	for uid, rt := range p.users {
 		if !allowed[uid] {
 			toClose = append(toClose, rt)
 			delete(p.users, uid)
 		}
 	}
+	return gen, allowed, toClose, !unchanged && len(allowed) > 0
+}
+
+// SubmitActiveUsers applies authoritative membership immediately in strict arrival order and
+// schedules teardown + cron warmup on the pool's single serialized reconciler goroutine.
+func (p *workUserPool) SubmitActiveUsers(activeUIDs []string) {
+	p.mu.Lock()
+	_, _, toClose, needWarm := p.applyActiveUsersLocked(activeUIDs)
+	if len(toClose) > 0 {
+		p.pendingClose = append(p.pendingClose, toClose...)
+	}
+	if needWarm {
+		p.pendingWarm = true
+	}
+	notify := len(toClose) > 0 || needWarm
+	p.mu.Unlock()
+	if notify {
+		select {
+		case p.reconcileCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (p *workUserPool) reconcileLoop() {
+	defer close(p.reconcileDone)
+	for range p.reconcileCh {
+		for {
+			p.mu.Lock()
+			closed := p.closed
+			toClose := p.pendingClose
+			p.pendingClose = nil
+			doWarm := p.pendingWarm && !closed
+			p.pendingWarm = false
+			gen := p.authGen
+			var allowed map[string]bool
+			if doWarm {
+				allowed = make(map[string]bool, len(p.authorized))
+				for k, v := range p.authorized {
+					allowed[k] = v
+				}
+			}
+			p.mu.Unlock()
+
+			for _, rt := range toClose {
+				rt.Close()
+			}
+			if closed {
+				return
+			}
+			if doWarm {
+				if n := p.warmCronUsersForGen(gen, allowed); n > 0 {
+					p.warmedTotal.Add(int32(n))
+				}
+			}
+
+			p.mu.Lock()
+			more := p.closed || len(p.pendingClose) > 0 || p.pendingWarm
+			p.mu.Unlock()
+			if !more {
+				break
+			}
+		}
+	}
+}
+
+// SyncActiveUsers synchronously reconciles running per-user runtimes against the server's
+// authoritative active user list: immediately stops any disabled/removed user's runtime (including
+// cron jobs) and warms only active users who have enabled scheduled jobs.
+func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
+	p.mu.Lock()
+	gen, allowed, toClose, needWarm := p.applyActiveUsersLocked(activeUIDs)
 	p.mu.Unlock()
 	for _, rt := range toClose {
 		rt.Close()
 	}
-
-	if unchanged || len(allowed) == 0 {
+	if !needWarm {
 		return 0
 	}
+	return p.warmCronUsersForGen(gen, allowed)
+}
 
-	// 2. Warm only active users who already have enabled cron jobs on disk.
+func (p *workUserPool) warmCronUsersForGen(gen uint64, allowed map[string]bool) int {
+	if len(allowed) == 0 {
+		return 0
+	}
+	p.warmMu.Lock()
+	defer p.warmMu.Unlock()
+
 	entries, err := os.ReadDir(p.baseCfg.UsersRoot())
 	if err != nil {
 		return 0
 	}
 	warmed := 0
 	for _, e := range entries {
+		p.mu.Lock()
+		stale := p.closed || p.authGen != gen
+		p.mu.Unlock()
+		if stale {
+			return warmed
+		}
 		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
@@ -593,9 +739,9 @@ func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 			continue
 		}
 		p.mu.Lock()
-		alreadyRunning := p.users[uid] != nil
+		skip := p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil
 		p.mu.Unlock()
-		if alreadyRunning {
+		if skip {
 			continue
 		}
 		dbPath := filepath.Join(p.baseCfg.UsersRoot(), dirName, "work.db")
@@ -608,24 +754,62 @@ func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 		}
 		n, err := st.CountEnabledCronJobs()
 		_ = st.Close()
-		if err == nil && n > 0 {
-			if _, err := p.GetOrStart(uid); err == nil {
-				warmed++
-			}
+		if err != nil || n == 0 {
+			continue
+		}
+		if p.startWarmRuntime(uid, gen) {
+			warmed++
 		}
 	}
 	return warmed
 }
 
+func (p *workUserPool) startWarmRuntime(uid string, gen uint64) bool {
+	p.mu.Lock()
+	if p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil {
+		p.mu.Unlock()
+		return false
+	}
+	p.mu.Unlock()
+
+	userCfg, err := p.baseCfg.ForUser(uid)
+	if err != nil {
+		return false
+	}
+	rt, err := startWorkRuntime(userCfg, nil, true)
+	if err != nil {
+		return false
+	}
+
+	p.mu.Lock()
+	if p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil {
+		p.mu.Unlock()
+		rt.Close()
+		return false
+	}
+	p.users[uid] = rt
+	p.mu.Unlock()
+	return true
+}
+
 func (p *workUserPool) Close() {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
 	p.closed = true
-	rts := make([]*workRuntime, 0, len(p.users))
+	rts := make([]*workRuntime, 0, len(p.users)+len(p.pendingClose))
 	for id, rt := range p.users {
 		rts = append(rts, rt)
 		delete(p.users, id)
 	}
+	rts = append(rts, p.pendingClose...)
+	p.pendingClose = nil
+	p.pendingWarm = false
+	close(p.reconcileCh)
 	p.mu.Unlock()
+	<-p.reconcileDone
 	for _, rt := range rts {
 		rt.Close()
 	}
@@ -635,12 +819,11 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create work data dir: %w", err)
 	}
-	pool := newWorkUserPool(cfg, reg, out)
+	pool := newWorkUserPoolWithAuth(cfg, reg, out, true)
 	defer pool.Close()
 
 	// Fail closed on startup: wait for central `dxh server` to deliver the authoritative active
 	// user list on registration before warming any user's scheduled jobs.
-	var warmed atomic.Int32
 	relayClient, err := remote.StartWorkRelay(remote.WorkRelayConfig{
 		ServerURL:     cfg.ServerURL,
 		HostToken:     cfg.ServerToken,
@@ -654,11 +837,7 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 			return rt.agent, nil
 		},
 		OnActiveUsers: func(activeUIDs []string) {
-			go func(ids []string) {
-				if n := pool.SyncActiveUsers(ids); n > 0 {
-					warmed.Add(int32(n))
-				}
-			}(append([]string(nil), activeUIDs...))
+			pool.SubmitActiveUsers(activeUIDs)
 		},
 		LogWriter: out,
 	})
@@ -681,7 +860,7 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 	}
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
-	if w := warmed.Load(); w > 0 {
+	if w := pool.warmedTotal.Load(); w > 0 {
 		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", w)
 	}
 	fmt.Fprintln(out)

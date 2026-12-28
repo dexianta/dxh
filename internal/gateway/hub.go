@@ -19,13 +19,12 @@ import (
 // All membership changes and routing decisions are serialized. No network I/O
 // occurs under mu. A superseded host cannot address its replacement's clients.
 type hub struct {
-	mu            sync.Mutex
-	online        map[string]*liveHost
-	direct        map[string]*liveDirectClient
-	closing       bool
-	pendingAuth   chan struct{}
-	dataVersion   int
-	lastActiveSig string
+	mu          sync.Mutex
+	online      map[string]*liveHost
+	direct      map[string]*liveDirectClient
+	closing     bool
+	pendingAuth chan struct{}
+	dataVersion int
 }
 type liveDirectClient struct {
 	uid      string
@@ -50,6 +49,8 @@ type liveHost struct {
 	id, uid, name string
 	shared        bool
 	clients       map[string]*liveClient
+	lastActiveSig string
+	knownActive   map[string]bool
 }
 type liveClient struct {
 	*socket
@@ -67,6 +68,7 @@ type socket struct {
 	conn     *websocket.Conn
 	ctx      context.Context
 	cancel   context.CancelFunc
+	ctrl     chan outItem
 	out      chan outItem
 	maxBytes int64
 	queued   atomic.Int64
@@ -84,7 +86,14 @@ func (s *Server) acceptWithQueue(w http.ResponseWriter, r *http.Request, limit i
 	}
 	conn.SetReadLimit(limit)
 	ctx, cancel := context.WithCancel(s.ctx)
-	return &socket{conn: conn, ctx: ctx, cancel: cancel, out: make(chan outItem, queueFrames), maxBytes: maxBytes}
+	return &socket{
+		conn:     conn,
+		ctx:      ctx,
+		cancel:   cancel,
+		ctrl:     make(chan outItem, 256),
+		out:      make(chan outItem, queueFrames),
+		maxBytes: maxBytes,
+	}
 }
 
 func (p *socket) close() { p.cancel(); p.conn.CloseNow() }
@@ -144,12 +153,30 @@ func (p *socket) envelope(env any) {
 	}
 }
 
+// ctrlEnvelope queues high-priority control frames (registered, client_joined, client_left,
+// active_users) on a dedicated channel so relay backpressure cannot drop control signals or
+// disconnect a shared host during client detach.
+func (p *socket) ctrlEnvelope(env any) {
+	if p.ctx.Err() != nil {
+		return
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return
+	}
+	select {
+	case p.ctrl <- outItem{data: b}:
+		return
+	default:
+	}
+	p.cancel()
+}
+
 func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 	defer p.cancel()
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
-	// A terminal frame takes priority over queued snapshots. The reader stays
-	// alive until the writer has sent it and initiated the close handshake.
+	// A terminal frame takes priority over queued control frames and relay traffic.
 	finish := func(reason string) {
 		b, _ := json.Marshal(remote.ClientEnvelope{Type: "revoked", Reason: reason})
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
@@ -157,6 +184,18 @@ func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 		if p.conn.Write(ctx, websocket.MessageText, b) == nil {
 			_ = p.conn.Close(websocket.StatusNormalClosure, "revoked")
 		}
+	}
+	writeItem := func(item outItem, tracked bool) bool {
+		if tracked {
+			p.queued.Add(-int64(len(item.data)))
+		}
+		ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+		err := p.conn.Write(ctx, websocket.MessageText, item.data)
+		cancel()
+		if item.onSent != nil {
+			item.onSent()
+		}
+		return err == nil
 	}
 	for {
 		select {
@@ -169,17 +208,25 @@ func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 		case reason := <-revokeCh:
 			finish(reason)
 			return
+		case item := <-p.ctrl:
+			if !writeItem(item, false) {
+				return
+			}
+			continue
+		default:
+		}
+		select {
+		case reason := <-revokeCh:
+			finish(reason)
+			return
 		case <-p.ctx.Done():
 			return
-		case item := <-p.out:
-			p.queued.Add(-int64(len(item.data)))
-			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
-			err := p.conn.Write(ctx, websocket.MessageText, item.data)
-			cancel()
-			if item.onSent != nil {
-				item.onSent()
+		case item := <-p.ctrl:
+			if !writeItem(item, false) {
+				return
 			}
-			if err != nil {
+		case item := <-p.out:
+			if !writeItem(item, true) {
 				return
 			}
 		case <-ticker.C:
@@ -279,12 +326,12 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	registered := remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id}
 	if h.shared {
 		registered.ActiveUsers = activeUIDs
-		s.lastActiveSig = strings.Join(activeUIDs, ",")
+		h.setActiveUsers(activeUIDs)
 	}
 	if s.previews != nil && !h.shared {
 		registered.PreviewDomain, registered.ShareURL = s.cfg.PreviewDomain, s.cfg.PublicURL
 	}
-	h.envelope(registered)
+	h.ctrlEnvelope(registered)
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.dropHost(h, ""); s.mu.Unlock() }()
 	go p.writeLoop(nil, func() {
@@ -586,10 +633,15 @@ func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost
 	c.envelope(remote.ClientEnvelope{Type: "authed", TunnelID: h.id, HostOnline: true, Online: true, HostName: h.name})
 	joined := remote.HostEnvelope{Type: "client_joined", ClientID: cid, ClientCount: len(h.clients), E2E: false}
 	if h.shared {
+		// Ensure newly registered active users are pushed to the shared host BEFORE client_joined
+		// so the Work host authorizes GetOrStart immediately on first login.
+		if !h.knownActive[a.User.ID] {
+			s.broadcastActiveUsersLocked(false)
+		}
 		joined.UserID = a.User.ID
 		joined.UserEmail = a.User.Email
 	}
-	h.envelope(joined)
+	h.ctrlEnvelope(joined)
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); h.detach(cid, ""); s.mu.Unlock() }()
 	go p.writeLoop(c.revokeCh, nil)
@@ -644,7 +696,7 @@ func (h *liveHost) detach(id, reason string) {
 	if c := h.clients[id]; c != nil {
 		delete(h.clients, id)
 		c.disconnect(reason)
-		h.envelope(remote.HostEnvelope{Type: "client_left", ClientID: id, ClientCount: len(h.clients)})
+		h.ctrlEnvelope(remote.HostEnvelope{Type: "client_left", ClientID: id, ClientCount: len(h.clients)})
 	}
 }
 
@@ -680,6 +732,17 @@ func (s *Server) activeUserIDsLocked() ([]string, error) {
 	return ids, rows.Err()
 }
 
+func (h *liveHost) setActiveUsers(uids []string) string {
+	sig := strings.Join(uids, ",")
+	h.lastActiveSig = sig
+	m := make(map[string]bool, len(uids))
+	for _, id := range uids {
+		m[id] = true
+	}
+	h.knownActive = m
+	return sig
+}
+
 func (s *Server) broadcastActiveUsersLocked(force bool) {
 	hasShared := false
 	for _, h := range s.online {
@@ -696,15 +759,16 @@ func (s *Server) broadcastActiveUsersLocked(force bool) {
 		return
 	}
 	sig := strings.Join(uids, ",")
-	if !force && sig == s.lastActiveSig {
-		return
-	}
-	s.lastActiveSig = sig
 	msg := remote.HostEnvelope{Type: "active_users", ActiveUsers: uids}
 	for _, h := range s.online {
-		if h.shared {
-			h.envelope(msg)
+		if !h.shared {
+			continue
 		}
+		if !force && h.lastActiveSig == sig {
+			continue
+		}
+		h.setActiveUsers(uids)
+		h.ctrlEnvelope(msg)
 	}
 }
 

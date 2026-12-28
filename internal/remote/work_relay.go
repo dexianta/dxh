@@ -31,7 +31,9 @@ type WorkRelayConfig struct {
 	// AuthLeaseGrace bounds how long background per-user runtimes/crons may stay alive while
 	// disconnected from `dxh server` before suspending (defaults to 60s; host revocation suspends immediately).
 	AuthLeaseGrace time.Duration
-	LogWriter      io.Writer
+	// ReconnectBase sets the initial reconnect backoff (defaults to 1s).
+	ReconnectBase time.Duration
+	LogWriter     io.Writer
 }
 
 // WorkRelayStatus summarizes the live connection between `dxh work` and `dxh server`.
@@ -75,6 +77,9 @@ func StartWorkRelay(cfg WorkRelayConfig) (*WorkRelayClient, error) {
 	if cfg.AuthLeaseGrace <= 0 {
 		cfg.AuthLeaseGrace = 60 * time.Second
 	}
+	if cfg.ReconnectBase <= 0 {
+		cfg.ReconnectBase = time.Second
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &WorkRelayClient{
@@ -113,7 +118,7 @@ func (c *WorkRelayClient) setStatus(connected bool, tunnelID, lastErr string) {
 
 func (c *WorkRelayClient) connectLoop() {
 	defer c.wg.Done()
-	backoff := time.Second
+	backoff := c.cfg.ReconnectBase
 	const maxBackoff = 30 * time.Second
 	var disconnectedSince time.Time
 	leaseSuspended := false
@@ -126,7 +131,7 @@ func (c *WorkRelayClient) connectLoop() {
 			return
 		}
 		if connected {
-			backoff = time.Second
+			backoff = c.cfg.ReconnectBase
 			disconnectedSince = time.Now()
 			leaseSuspended = false
 		} else if disconnectedSince.IsZero() {

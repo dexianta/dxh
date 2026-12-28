@@ -781,6 +781,26 @@ cat "$cfg"
 	if _, err := argReg.RunCLI(t.Context(), "markfile", []string{"read", "escape.txt"}, projDir); err == nil {
 		t.Fatal("expected symlink escape argument in projectDir to be rejected")
 	}
+	// Missing output file beneath a symlinked directory pointing outside workspace must also be rejected.
+	outsideDir := filepath.Join(dir, "outside-dir")
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(projDir, "out-link")
+	if err := os.Symlink(outsideDir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := argReg.RunCLI(t.Context(), "markfile", []string{"read", "out-link/new-output.txt"}, projDir); err == nil {
+		t.Fatal("expected non-existent output beneath symlinked directory to be rejected")
+	}
+	// Dangling symlink pointing outside workspace must be rejected (never fall back to parent dir).
+	danglingLink := filepath.Join(projDir, "dangling.txt")
+	if err := os.Symlink(filepath.Join(outsideDir, "does-not-exist.txt"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := argReg.RunCLI(t.Context(), "markfile", []string{"read", "dangling.txt"}, projDir); err == nil {
+		t.Fatal("expected dangling symlink argument to be rejected")
+	}
 
 	// Legacy unbound plaintext server_token must fail ResolveServerToken.
 	plainDir := filepath.Join(dir, "plain-tok")

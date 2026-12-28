@@ -259,6 +259,9 @@ func validateCLIArgs(matchedSub string, args []string, allowedRoot, projectDir s
 				continue
 			}
 		}
+		if strings.ContainsRune(val, '\x00') {
+			return fmt.Errorf("argument %q contains invalid NUL byte", raw)
+		}
 		if hasParentPathSegment(val) {
 			return fmt.Errorf("parent directory traversal in argument %q is not allowed", raw)
 		}
@@ -271,13 +274,13 @@ func validateCLIArgs(matchedSub string, args []string, allowedRoot, projectDir s
 			}
 			continue
 		}
-		// Resolve relative paths (including symlinks inside projectDir) if they refer to an existing file/symlink.
+		// Validate every relative path argument against existing ancestors and symlinks inside
+		// projectDir — including non-existent output files beneath symlinked directories or
+		// dangling symlinks.
 		if projectDir != "" {
 			cand := filepath.Join(projectDir, val)
-			if _, err := os.Lstat(cand); err == nil {
-				if !resolvedPathWithinRoot(projectDir, cand) {
-					return fmt.Errorf("path argument %q escapes your project workspace via symlink", raw)
-				}
+			if !resolvedPathWithinRoot(projectDir, cand) {
+				return fmt.Errorf("path argument %q escapes your project workspace via symlink", raw)
 			}
 		}
 	}
@@ -301,24 +304,45 @@ func resolvedPathWithinRoot(root, cand string) bool {
 	if err != nil {
 		return false
 	}
-	if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil && realRoot != "" {
-		absRoot = realRoot
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil || realRoot == "" {
+		return false
 	}
+	absRoot = realRoot
 	cleanCand := filepath.Clean(cand)
 	if !filepath.IsAbs(cleanCand) {
 		return false
 	}
-	// Resolve symlinks on the target (or its parent directory if the file doesn't exist yet).
-	realCand, err := filepath.EvalSymlinks(cleanCand)
-	if err != nil {
-		parent, perr := filepath.EvalSymlinks(filepath.Dir(cleanCand))
-		if perr != nil {
+	// Walk up to the nearest existing ancestor via Lstat (without following the final link yet).
+	// Any non-NotExist error (such as ELOOP, EACCES, or ENOTDIR from traversing through a file
+	// symlink) fails closed. Once an existing path is found, EvalSymlinks must succeed (rejecting
+	// dangling/unresolved symlinks) and the reconstructed canonical target must remain under absRoot.
+	cur := cleanCand
+	var tail []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			realCur, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil || realCur == "" {
+				return false
+			}
+			resolved := realCur
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			rel, rerr := filepath.Rel(absRoot, resolved)
+			return rerr == nil && rel != "" && filepath.IsLocal(rel)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			return false
 		}
-		realCand = filepath.Join(parent, filepath.Base(cleanCand))
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	rel, err := filepath.Rel(absRoot, realCand)
-	return err == nil && rel != "" && filepath.IsLocal(rel)
 }
 
 func validSubcommandPattern(raw string) bool {
