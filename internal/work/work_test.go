@@ -475,3 +475,93 @@ func TestSecurityHardeningCLIHTTPSkillsAndLifecycle(t *testing.T) {
 		t.Fatalf("expected final state StateError, got %q", finalState)
 	}
 }
+
+func TestMultiWordCLISubcommands(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{
+		DataDir: dir,
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{{
+			Name:               "markfile",
+			Type:               "cli",
+			Command:            "markfile",
+			AllowSubcommands:   []string{"ls", "sheet read", "sheet tabs", "base row get"},
+			ConfirmSubcommands: []string{"sheet set", "base row", "base row delete"},
+		}},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate failed for multi-word subcommands: %v", err)
+	}
+	reg := NewRegistry(cfg)
+
+	cases := []struct {
+		args    []string
+		confirm bool
+		wantErr bool
+	}{
+		{[]string{"ls", "/docs"}, false, false},
+		{[]string{"sheet", "read", "/budget.sheet"}, false, false},
+		{[]string{"sheet", "tabs", "/budget.sheet"}, false, false},
+		{[]string{"sheet", "set", "/budget.sheet", "A1", "10"}, true, false},
+		// Longest prefix wins: "base row get" (3 tokens) overrides "base row" (2 tokens).
+		{[]string{"base", "row", "get", "b1", "r1"}, false, false},
+		{[]string{"base", "row", "delete", "b1", "r1"}, true, false},
+		{[]string{"base", "row", "add", "b1"}, true, false},
+		// Unmatched or flag-smuggled prefixes must be rejected.
+		{[]string{"sheet", "create", "/x.sheet"}, false, true},
+		{[]string{"--raw", "sheet", "read", "/budget.sheet"}, false, true},
+		{[]string{"sheet", "--flag", "read"}, false, true},
+		{[]string{"delete", "/x.md"}, false, true},
+	}
+	for _, tc := range cases {
+		_, conf, err := reg.CLIConfirmationCheck("markfile", tc.args)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("args=%v: expected error, got nil (confirm=%v)", tc.args, conf)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("args=%v: unexpected error: %v", tc.args, err)
+			continue
+		}
+		if conf != tc.confirm {
+			t.Errorf("args=%v: confirm=%v, want %v", tc.args, conf, tc.confirm)
+		}
+	}
+
+	// Equal-length conflict must fail safe to confirm=true.
+	tieCfg := Config{
+		DataDir: dir,
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{{
+			Name:               "mf",
+			Type:               "cli",
+			Command:            "markfile",
+			AllowSubcommands:   []string{"sheet set"},
+			ConfirmSubcommands: []string{"sheet set"},
+		}},
+	}
+	tieCfg.ApplyDefaults()
+	tieReg := NewRegistry(tieCfg)
+	if _, conf, err := tieReg.CLIConfirmationCheck("mf", []string{"sheet", "set", "x"}); err != nil || !conf {
+		t.Fatalf("expected equal-length tie to require confirmation, got conf=%v err=%v", conf, err)
+	}
+
+	// Invalid flag token inside pattern must fail Validate.
+	badCfg := Config{
+		DataDir: dir,
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{{
+			Name:             "mf",
+			Type:             "cli",
+			Command:          "markfile",
+			AllowSubcommands: []string{"sheet --force"},
+		}},
+	}
+	badCfg.ApplyDefaults()
+	if err := badCfg.Validate(); err == nil {
+		t.Fatal("expected Validate to reject flag token in multi-word subcommand")
+	}
+}

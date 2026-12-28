@@ -2,11 +2,26 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/gateway"
+	"github.com/dexianta/dxh/internal/remote"
 	"github.com/dexianta/dxh/internal/work"
 )
 
@@ -60,7 +75,7 @@ func TestWorkRuntimeBootsAndServesProjects(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	rt, err := startWorkRuntime(cfg, nil)
+	rt, err := startWorkRuntime(cfg, nil, false)
 	if err != nil {
 		t.Fatalf("startWorkRuntime: %v", err)
 	}
@@ -74,4 +89,481 @@ func TestWorkRuntimeBootsAndServesProjects(t *testing.T) {
 	if !st.Active || !st.LocalMode || st.ServerURL == "" {
 		t.Fatalf("unexpected agent status: %+v", st)
 	}
+}
+
+type syncBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func waitForOTP(t *testing.T, logBuf *syncBuf, email string) string {
+	t.Helper()
+	re := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(email) + `\s*\n[^\n]*\b(\d{6})\b`)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if m := re.FindStringSubmatch(logBuf.String()); len(m) == 2 {
+			return m[1]
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for OTP for %s in logs:\n%s", email, logBuf.String())
+	return ""
+}
+
+func readWSFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) remote.ClientEnvelope {
+	t.Helper()
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, raw, err := conn.Read(rctx)
+	if err != nil {
+		t.Fatalf("ws read: %v", err)
+	}
+	var env remote.ClientEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal ws frame: %v (%s)", err, string(raw))
+	}
+	return env
+}
+
+func TestWorkMultiUserAuthIsolation(t *testing.T) {
+	dir := t.TempDir()
+	logBuf := &syncBuf{}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvURL := "http://" + ln.Addr().String()
+
+	cfg := work.Config{
+		Title:           "CF Work",
+		Listen:          "127.0.0.1:0",
+		DataDir:         filepath.Join(dir, "cf-work"),
+		DefaultProjects: []string{"General"},
+		Auth: &work.AuthConfig{
+			PublicURL:        srvURL,
+			RegistrationMode: "domain",
+			AllowedDomains:   []string{"causalfoundry.ai"},
+			AllowedOrigins:   []string{"https://dexianta.github.io"},
+			DevMailLog:       true,
+		},
+		LLM: work.LLMConfig{
+			BaseURL: "http://127.0.0.1:18080/v1",
+			Model:   "company-llm",
+		},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	reg := work.NewRegistry(cfg)
+	pool := newWorkUserPool(cfg, reg, logBuf)
+	defer pool.Close()
+
+	gwCfg, err := buildWorkGatewayConfig(cfg, pool.HandleClient, logBuf)
+	if err != nil {
+		t.Fatalf("buildWorkGatewayConfig: %v", err)
+	}
+	gw, err := gateway.NewServer(gwCfg)
+	if err != nil {
+		t.Fatalf("gateway.NewServer: %v", err)
+	}
+	defer gw.Close()
+	ts := httptest.NewUnstartedServer(gw.Handler())
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+
+	// External host endpoints must be disabled (404) in single-process DirectHost mode.
+	for _, ep := range []struct{ method, path string }{
+		{"POST", "/api/gateway/hosts/join"},
+		{"GET", "/api/host/check"},
+		{"GET", "/ws/host"},
+	} {
+		req, _ := http.NewRequest(ep.method, srvURL+ep.path, strings.NewReader(`{}`))
+		if ep.method == "POST" {
+			req.Header.Set("Origin", srvURL)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", ep.method, ep.path, err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s: status=%d, want 404", ep.method, ep.path, res.StatusCode)
+		}
+	}
+
+	// 1. Unauthorized domain must not receive an OTP code.
+	{
+		req, _ := http.NewRequest("POST", srvURL+"/api/gateway/auth/email/start", strings.NewReader(`{"email":"outsider@gmail.com"}`))
+		req.Header.Set("Origin", srvURL)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		time.Sleep(100 * time.Millisecond)
+		if strings.Contains(logBuf.String(), "outsider@gmail.com") {
+			t.Fatalf("unexpected OTP sent to unauthorized domain:\n%s", logBuf.String())
+		}
+	}
+
+	// 2. Sign in Alice (same-origin cookie).
+	aliceJar, _ := cookiejar.New(nil)
+	aliceClient := &http.Client{Jar: aliceJar}
+	postJSON := func(cli *http.Client, origin, token, path, body string) (*http.Response, []byte) {
+		req, _ := http.NewRequest("POST", srvURL+path, strings.NewReader(body))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, b
+	}
+	res, _ := postJSON(aliceClient, srvURL, "", "/api/gateway/auth/email/start", `{"email":"alice@causalfoundry.ai"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("alice email start status=%d", res.StatusCode)
+	}
+	aliceOTP := waitForOTP(t, logBuf, "alice@causalfoundry.ai")
+	res, _ = postJSON(aliceClient, srvURL, "", "/api/gateway/auth/email/verify", `{"email":"alice@causalfoundry.ai","code":"`+aliceOTP+`"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("alice email verify status=%d", res.StatusCode)
+	}
+
+	// Fetch hosts for Alice: must return single virtual online "CF Work" host.
+	reqHosts, _ := http.NewRequest("GET", srvURL+"/api/gateway/hosts", nil)
+	reqHosts.Header.Set("Origin", srvURL)
+	resHosts, err := aliceClient.Do(reqHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts []gateway.Host
+	if err := json.NewDecoder(resHosts.Body).Decode(&hosts); err != nil {
+		t.Fatal(err)
+	}
+	resHosts.Body.Close()
+	if len(hosts) != 1 || hosts[0].ID != "cf-work" || hosts[0].Name != "CF Work" || !hosts[0].Online {
+		t.Fatalf("unexpected virtual hosts for Alice: %+v", hosts)
+	}
+
+	// Open Alice's WebSocket (same-origin cookie).
+	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/ws/gateway/client?host=cf-work"
+	cookieHdr := http.Header{"Origin": {srvURL}}
+	for _, c := range aliceJar.Cookies(reqHosts.URL) {
+		cookieHdr.Add("Cookie", c.Name+"="+c.Value)
+	}
+	aliceWS, _, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPHeader: cookieHdr})
+	if err != nil {
+		t.Fatalf("dial alice WS: %v", err)
+	}
+	defer aliceWS.CloseNow()
+
+	authFrame := readWSFrame(t, t.Context(), aliceWS)
+	if authFrame.Type != "authed" || authFrame.TunnelID != "cf-work" || !authFrame.HostOnline {
+		t.Fatalf("unexpected alice authed frame: %+v", authFrame)
+	}
+	syncFrame := readWSFrame(t, t.Context(), aliceWS)
+	if syncFrame.Type != "state_sync" || syncFrame.WorkMode == nil || !syncFrame.WorkMode.Enabled || syncFrame.WorkMode.Title != "CF Work" {
+		t.Fatalf("unexpected alice state_sync: type=%s work=%+v", syncFrame.Type, syncFrame.WorkMode)
+	}
+	aliceRoot := syncFrame.WorkMode.ProjectsRoot
+
+	// Alice creates a private project and writes a secret file inside it.
+	createReq, _ := json.Marshal(map[string]any{"type": "create_project", "req_id": "req-p1", "name": "Alice Secret"})
+	if err := aliceWS.Write(t.Context(), websocket.MessageText, createReq); err != nil {
+		t.Fatal(err)
+	}
+	var createdOK bool
+	for i := 0; i < 6 && !createdOK; i++ {
+		f := readWSFrame(t, t.Context(), aliceWS)
+		if f.Type == "action_result" && f.ReqID == "req-p1" {
+			if !f.OK {
+				t.Fatalf("alice create_project failed: %s", f.Error)
+			}
+			createdOK = true
+		}
+	}
+	if !createdOK {
+		t.Fatal("did not receive create_project action_result for Alice")
+	}
+	aliceSecretFile := filepath.Join(aliceRoot, "Alice-Secret", "payroll.txt")
+	if err := os.WriteFile(aliceSecretFile, []byte("TOP_SECRET_ALICE_DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Sign in Bob via cross-origin distributed PWA (Bearer token).
+	pwaOrigin := "https://dexianta.github.io"
+	res, _ = postJSON(http.DefaultClient, pwaOrigin, "", "/api/gateway/auth/email/start", `{"email":"bob@causalfoundry.ai"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("bob email start status=%d", res.StatusCode)
+	}
+	bobOTP := waitForOTP(t, logBuf, "bob@causalfoundry.ai")
+	res, body := postJSON(http.DefaultClient, pwaOrigin, "", "/api/gateway/auth/email/verify", `{"email":"bob@causalfoundry.ai","code":"`+bobOTP+`"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("bob email verify status=%d body=%s", res.StatusCode, string(body))
+	}
+	var bobAuth struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &bobAuth); err != nil || !bobAuth.OK || bobAuth.Token == "" {
+		t.Fatalf("unexpected bob verify body: %s", string(body))
+	}
+
+	bobWS, _, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": {pwaOrigin}},
+	})
+	if err != nil {
+		t.Fatalf("dial bob cross-origin WS: %v", err)
+	}
+	defer bobWS.CloseNow()
+	authSend, _ := json.Marshal(map[string]string{"type": "auth", "token": bobAuth.Token})
+	if err := bobWS.Write(t.Context(), websocket.MessageText, authSend); err != nil {
+		t.Fatal(err)
+	}
+
+	bobAuthed := readWSFrame(t, t.Context(), bobWS)
+	if bobAuthed.Type != "authed" {
+		t.Fatalf("unexpected bob authed frame: %+v", bobAuthed)
+	}
+	bobSync := readWSFrame(t, t.Context(), bobWS)
+	if bobSync.Type != "state_sync" || bobSync.WorkMode == nil {
+		t.Fatalf("unexpected bob state_sync: %+v", bobSync)
+	}
+	if bobSync.WorkMode.ProjectsRoot == aliceRoot {
+		t.Fatalf("ISOLATION FAILURE: Bob shares ProjectsRoot with Alice (%s)", aliceRoot)
+	}
+	for _, f := range bobSync.Folders {
+		if strings.Contains(f, "Alice-Secret") {
+			t.Fatalf("ISOLATION FAILURE: Bob can see Alice's project in folders: %v", bobSync.Folders)
+		}
+	}
+
+	// Bob tries to read Alice's secret file directly over WS -> MUST be denied!
+	stealReq, _ := json.Marshal(map[string]any{"type": "read_file", "req_id": "req-steal", "path": aliceSecretFile})
+	if err := bobWS.Write(t.Context(), websocket.MessageText, stealReq); err != nil {
+		t.Fatal(err)
+	}
+	var gotDenied bool
+	for i := 0; i < 6 && !gotDenied; i++ {
+		f := readWSFrame(t, t.Context(), bobWS)
+		if f.Type == "file_content" && f.ReqID == "req-steal" {
+			if f.OK || f.Error == "" || (f.File != nil && strings.Contains(f.File.Content, "TOP_SECRET_ALICE_DATA")) {
+				t.Fatalf("ISOLATION FAILURE: Bob read Alice's file! frame=%+v", f)
+			}
+			gotDenied = true
+		}
+	}
+	if !gotDenied {
+		t.Fatal("expected file_content denial for Bob's cross-user read attempt")
+	}
+
+	// 4. Revoke Alice -> her active direct WS must receive a `revoked` frame promptly!
+	authStore, err := gateway.OpenStore(cfg.AuthDBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := authStore.Users()
+	authStore.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aliceUID string
+	for _, u := range users {
+		if u.Email == "alice@causalfoundry.ai" {
+			aliceUID = u.ID
+		}
+	}
+	if aliceUID == "" {
+		t.Fatal("alice user not found in auth.db")
+	}
+	if err := gw.RevokeUser(aliceUID); err != nil {
+		t.Fatalf("RevokeUser: %v", err)
+	}
+	var gotRevoked bool
+	for i := 0; i < 6 && !gotRevoked; i++ {
+		f := readWSFrame(t, t.Context(), aliceWS)
+		if f.Type == "revoked" {
+			gotRevoked = true
+		}
+	}
+	if !gotRevoked {
+		t.Fatal("expected Alice's live WS to receive a revoked frame upon RevokeUser")
+	}
+
+	// 5. Verify WarmCronUsers wakes only users with enabled scheduled jobs.
+	aliceRT, err := pool.GetOrStart(aliceUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := aliceRT.store.CreateCronJob(core.CronJob{
+		ID:          "cj-alice-1",
+		Name:        "Daily brief",
+		ProjectRoot: filepath.Join(aliceRoot, "General"),
+		Harness:       core.HarnessWork,
+		SessionMode:   core.CronSessionReuse,
+		OverlapPolicy: core.CronOverlapSkip,
+		Prompt:        "Summarize today",
+		Schedule:    "0 9 * * *",
+		Enabled:     true,
+		NextRunAt:   time.Now().Add(time.Hour),
+		CreatedAt:   time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pool2 := newWorkUserPool(cfg, reg, logBuf)
+	defer pool2.Close()
+	warmed := pool2.WarmCronUsers(cfg.AuthDBPath())
+	if warmed != 1 {
+		t.Fatalf("WarmCronUsers = %d, want 1 (only Alice has an enabled cron job)", warmed)
+	}
+}
+
+// DXH_DEVICE_BROWSER=1 go test -v -run TestWorkMultiUserAuthBrowser ./cmd/dxh
+func TestWorkMultiUserAuthBrowser(t *testing.T) {
+	if os.Getenv("DXH_DEVICE_BROWSER") != "1" {
+		t.Skip("requires Playwright Chromium")
+	}
+	dir := t.TempDir()
+	logBuf := &syncBuf{}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvURL := "http://" + ln.Addr().String()
+
+	cfg := work.Config{
+		Title:           "CF Work",
+		Listen:          "127.0.0.1:0",
+		DataDir:         filepath.Join(dir, "cf-work"),
+		DefaultProjects: []string{"General"},
+		Auth: &work.AuthConfig{
+			PublicURL:        srvURL,
+			RegistrationMode: "domain",
+			AllowedDomains:   []string{"causalfoundry.ai"},
+			DevMailLog:       true,
+		},
+		LLM: work.LLMConfig{
+			BaseURL: "http://127.0.0.1:18080/v1",
+			Model:   "company-llm",
+		},
+	}
+	cfg.ApplyDefaults()
+	reg := work.NewRegistry(cfg)
+	pool := newWorkUserPool(cfg, reg, logBuf)
+	defer pool.Close()
+	gwCfg, err := buildWorkGatewayConfig(cfg, pool.HandleClient, logBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.NewServer(gwCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	ts := httptest.NewUnstartedServer(gw.Handler())
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+
+	// Small helper endpoint on a side server so Playwright can fetch the dev OTP from logBuf.
+	otpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		email := r.URL.Query().Get("email")
+		re := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(email) + `\s*\n[^\n]*\b(\d{6})\b`)
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if m := re.FindStringSubmatch(logBuf.String()); len(m) == 2 {
+				_, _ = w.Write([]byte(m[1]))
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		http.Error(w, "otp timeout", http.StatusGatewayTimeout)
+	}))
+	defer otpSrv.Close()
+
+	script := `
+const assert = require('assert');
+const { chromium } = require('playwright');
+const baseURL = process.env.WORK_URL;
+const otpURL = process.env.OTP_URL;
+
+async function signIn(browser, email) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto(baseURL);
+  await page.waitForSelector('#gwEmail', { state: 'visible', timeout: 10000 });
+  await page.fill('#gwEmail', email);
+  await page.click('#gwEmailForm button[type="submit"]');
+  await page.waitForSelector('#gwCode', { state: 'visible', timeout: 10000 });
+  const res = await fetch(otpURL + '?email=' + encodeURIComponent(email));
+  assert.strictEqual(res.status, 200);
+  const code = (await res.text()).trim();
+  await page.fill('#gwCode', code);
+  await page.click('#gwCodeForm button[type="submit"]');
+  // Must auto-connect straight into CF Work with zero extra host clicks!
+  await page.waitForFunction(() =>
+    document.documentElement.dataset.gateway === 'workspace' &&
+    document.documentElement.dataset.workMode === '1',
+    { timeout: 15000 }
+  );
+  assert.strictEqual(await page.locator('#hqTab').textContent(), 'Topics');
+  return { ctx, page, errs };
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    const alice = await signIn(browser, 'alice@causalfoundry.ai');
+    await alice.page.click('#btnDrawer');
+    await alice.page.waitForSelector('#drawer.open');
+    await alice.page.click('#btnWorkNewProj');
+    await alice.page.fill('#workNewProjInput', 'Alice Board');
+    await alice.page.click('#btnWorkNewProjSave');
+    await alice.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).waitFor({ timeout: 10000 });
+
+    const bob = await signIn(browser, 'bob@causalfoundry.ai');
+    await bob.page.click('#btnDrawer');
+    await bob.page.waitForSelector('#drawer.open');
+    await bob.page.waitForTimeout(300);
+    assert.strictEqual(await bob.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).count(), 0, 'Bob must not see Alice project');
+    assert.strictEqual(alice.errs.length, 0, 'Alice page errors: ' + alice.errs.join('; '));
+    assert.strictEqual(bob.errs.length, 0, 'Bob page errors: ' + bob.errs.join('; '));
+    console.log('Multi-user Auth Chromium E2E passed!');
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+`
+	cmd := exec.Command("node", "-e", script)
+	cmd.Env = append(os.Environ(), "WORK_URL="+ts.URL, "OTP_URL="+otpSrv.URL)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("multi-user auth browser test failed: %v\n%s", err, string(out))
+	}
+	t.Log(string(out))
 }

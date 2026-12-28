@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -31,6 +32,7 @@ const (
 var (
 	integrationNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 	envVarNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	userIDDirRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 )
 
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
@@ -39,6 +41,7 @@ type Config struct {
 	Listen          string              `json:"listen,omitempty"`
 	DataDir         string              `json:"data_dir,omitempty"`
 	PublicURL       string              `json:"public_url,omitempty"`
+	Auth            *AuthConfig         `json:"auth,omitempty"`
 	LLM             LLMConfig           `json:"llm"`
 	Models          []ModelSpec         `json:"models,omitempty"`
 	SystemPrompt    string              `json:"system_prompt,omitempty"`
@@ -53,6 +56,27 @@ type Config struct {
 	APIKey       string `json:"-"`
 	GatewayToken string `json:"-"`
 	ConfigDir    string `json:"-"`
+}
+
+// AuthConfig enables built-in multi-user sign-in (Google OAuth and/or email OTP) directly
+// inside `dxh work serve`, isolating every signed-in user in <DataDir>/users/<user-id>/.
+type AuthConfig struct {
+	PublicURL             string   `json:"public_url"`
+	RegistrationMode      string   `json:"registration,omitempty"` // "domain", "invite", or "open"
+	AllowedDomains        []string `json:"allow_domains,omitempty"`
+	AllowedOrigins        []string `json:"allowed_origins,omitempty"`
+	AllowPublicPWA        *bool    `json:"allow_public_pwa,omitempty"`
+	GoogleClientID        string   `json:"google_client_id,omitempty"`
+	GoogleClientSecretEnv string   `json:"google_client_secret_env,omitempty"`
+	ResendFrom            string   `json:"resend_from,omitempty"`
+	ResendAPIKeyEnv       string   `json:"resend_api_key_env,omitempty"`
+	TrustProxyHeaders     bool     `json:"trust_proxy,omitempty"`
+	SessionTTL            string   `json:"session_ttl,omitempty"`
+	DevMailLog            bool     `json:"dev_mail_log,omitempty"`
+
+	// Runtime-resolved secrets (never serialized into config JSON).
+	GoogleClientSecret string `json:"-"`
+	ResendAPIKey       string `json:"-"`
 }
 
 // LLMConfig points the built-in agent loop at any OpenAI-compatible LLM provider API.
@@ -170,6 +194,38 @@ func (c *Config) ApplyDefaults() {
 	if c.GatewayToken == "" && c.GatewayTokenEnv != "" {
 		c.GatewayToken = strings.TrimSpace(os.Getenv(c.GatewayTokenEnv))
 	}
+	if c.Auth != nil {
+		a := c.Auth
+		a.PublicURL = strings.TrimRight(strings.TrimSpace(a.PublicURL), "/")
+		if a.PublicURL == "" && c.PublicURL != "" {
+			a.PublicURL = strings.TrimRight(strings.TrimSpace(c.PublicURL), "/")
+		}
+		a.RegistrationMode = strings.ToLower(strings.TrimSpace(a.RegistrationMode))
+		if a.RegistrationMode == "" {
+			if len(a.AllowedDomains) > 0 {
+				a.RegistrationMode = "domain"
+			} else {
+				a.RegistrationMode = "invite"
+			}
+		}
+		a.GoogleClientID = strings.TrimSpace(a.GoogleClientID)
+		a.GoogleClientSecretEnv = strings.TrimSpace(a.GoogleClientSecretEnv)
+		if a.GoogleClientID != "" && a.GoogleClientSecretEnv == "" {
+			a.GoogleClientSecretEnv = "GOOGLE_CLIENT_SECRET"
+		}
+		if a.GoogleClientSecret == "" && a.GoogleClientSecretEnv != "" {
+			a.GoogleClientSecret = strings.TrimSpace(os.Getenv(a.GoogleClientSecretEnv))
+		}
+		a.ResendFrom = strings.TrimSpace(a.ResendFrom)
+		a.ResendAPIKeyEnv = strings.TrimSpace(a.ResendAPIKeyEnv)
+		if a.ResendFrom != "" && a.ResendAPIKeyEnv == "" {
+			a.ResendAPIKeyEnv = "RESEND_API_KEY"
+		}
+		if a.ResendAPIKey == "" && a.ResendAPIKeyEnv != "" {
+			a.ResendAPIKey = strings.TrimSpace(os.Getenv(a.ResendAPIKeyEnv))
+		}
+		a.SessionTTL = strings.TrimSpace(a.SessionTTL)
+	}
 	for i := range c.SkillsDirs {
 		c.SkillsDirs[i] = resolveConfigPath(c.ConfigDir, c.SkillsDirs[i])
 	}
@@ -196,6 +252,12 @@ func (c *Config) ApplyDefaults() {
 			ig.TimeoutSeconds = DefaultCLITimeoutSec
 		}
 		ig.BaseURL = strings.TrimRight(strings.TrimSpace(ig.BaseURL), "/")
+		for j, sub := range ig.AllowSubcommands {
+			ig.AllowSubcommands[j] = strings.Join(strings.Fields(sub), " ")
+		}
+		for j, sub := range ig.ConfirmSubcommands {
+			ig.ConfirmSubcommands[j] = strings.Join(strings.Fields(sub), " ")
+		}
 	}
 	if len(c.DefaultProjects) == 0 {
 		c.DefaultProjects = []string{"General"}
@@ -241,6 +303,35 @@ func (c Config) Validate() error {
 	if c.GatewayTokenEnv != "" && !envVarNameRe.MatchString(c.GatewayTokenEnv) {
 		return fmt.Errorf("gateway_token_env must be a valid environment variable name, got %q", c.GatewayTokenEnv)
 	}
+	if c.Auth != nil {
+		if strings.TrimSpace(c.GatewayURL) != "" {
+			return errors.New("auth cannot be combined with gateway_url; use auth for single-process login")
+		}
+		if c.Auth.PublicURL == "" {
+			return errors.New("auth.public_url is required")
+		}
+		if c.Auth.GoogleClientSecretEnv != "" && !envVarNameRe.MatchString(c.Auth.GoogleClientSecretEnv) {
+			return fmt.Errorf("auth.google_client_secret_env must be a valid environment variable name, got %q", c.Auth.GoogleClientSecretEnv)
+		}
+		if c.Auth.ResendAPIKeyEnv != "" && !envVarNameRe.MatchString(c.Auth.ResendAPIKeyEnv) {
+			return fmt.Errorf("auth.resend_api_key_env must be a valid environment variable name, got %q", c.Auth.ResendAPIKeyEnv)
+		}
+		if c.Auth.SessionTTL != "" {
+			d, err := time.ParseDuration(c.Auth.SessionTTL)
+			if err != nil || d < time.Second {
+				return fmt.Errorf("auth.session_ttl must be a valid duration >= 1s, got %q", c.Auth.SessionTTL)
+			}
+		}
+		switch c.Auth.RegistrationMode {
+		case "open", "invite":
+		case "domain":
+			if len(c.Auth.AllowedDomains) == 0 {
+				return errors.New("auth.allow_domains is required when auth.registration is domain")
+			}
+		default:
+			return fmt.Errorf("auth.registration must be domain, invite, or open (got %q)", c.Auth.RegistrationMode)
+		}
+	}
 	seen := make(map[string]bool, len(c.Integrations))
 	for _, ig := range c.Integrations {
 		if !integrationNameRe.MatchString(ig.Name) {
@@ -259,9 +350,8 @@ func (c Config) Validate() error {
 				return fmt.Errorf("integration %q: at least one allow_subcommands or confirm_subcommands entry is required", ig.Name)
 			}
 			for _, sub := range append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...) {
-				s := strings.TrimSpace(sub)
-				if s == "" || strings.HasPrefix(s, "-") || strings.ContainsAny(s, " \t\r\n/\\") {
-					return fmt.Errorf("integration %q: invalid subcommand name %q", ig.Name, sub)
+				if !validSubcommandPattern(sub) {
+					return fmt.Errorf("integration %q: invalid subcommand pattern %q", ig.Name, sub)
 				}
 			}
 			for _, envName := range ig.EnvPassthrough {
@@ -316,6 +406,78 @@ func (c Config) ProjectsRoot() string {
 // DBPath returns <DataDir>/work.db.
 func (c Config) DBPath() string {
 	return filepath.Join(c.DataDir, "work.db")
+}
+
+// AuthDBPath returns <DataDir>/auth.db for single-process multi-user authentication.
+func (c Config) AuthDBPath() string {
+	return filepath.Join(c.DataDir, "auth.db")
+}
+
+// UsersRoot returns <DataDir>/users where isolated per-user workspaces live.
+func (c Config) UsersRoot() string {
+	return filepath.Join(c.DataDir, "users")
+}
+
+// UserDataDir validates userID and ensures a non-symlink directory <DataDir>/users/<userID>.
+func (c Config) UserDataDir(userID string) (string, error) {
+	id := strings.TrimSpace(userID)
+	if !userIDDirRe.MatchString(id) {
+		return "", fmt.Errorf("invalid user ID %q", userID)
+	}
+	absUsers, err := filepath.Abs(c.UsersRoot())
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(absUsers, 0o700); err != nil {
+		return "", fmt.Errorf("create users root: %w", err)
+	}
+	realUsers, err := filepath.EvalSymlinks(absUsers)
+	if err != nil {
+		return "", fmt.Errorf("resolve users root: %w", err)
+	}
+	root, err := os.OpenRoot(realUsers)
+	if err != nil {
+		return "", fmt.Errorf("open users root: %w", err)
+	}
+	defer root.Close()
+	if st, err := root.Lstat(id); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("user workspace %q cannot be a symlink", id)
+		}
+		if !st.IsDir() {
+			return "", fmt.Errorf("user workspace %q is not a directory", id)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := root.Mkdir(id, 0o700); err != nil {
+			return "", fmt.Errorf("create user workspace: %w", err)
+		}
+	} else {
+		return "", fmt.Errorf("stat user workspace: %w", err)
+	}
+	dir := filepath.Join(realUsers, id)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve user workspace: %w", err)
+	}
+	rel, err := filepath.Rel(realUsers, realDir)
+	if err != nil || rel != id || !filepath.IsLocal(rel) {
+		return "", errors.New("user workspace escapes users root")
+	}
+	return realDir, nil
+}
+
+// ForUser returns a scoped copy of Config whose DataDir (work.db + projects/) is isolated to userID.
+func (c Config) ForUser(userID string) (Config, error) {
+	dir, err := c.UserDataDir(userID)
+	if err != nil {
+		return Config{}, err
+	}
+	uc := c
+	uc.DataDir = dir
+	uc.Auth = nil
+	uc.GatewayURL = ""
+	uc.GatewayToken = ""
+	return uc, nil
 }
 
 // ChatCompletionsURL resolves the OpenAI-compatible chat completions endpoint URL.

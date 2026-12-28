@@ -54,9 +54,9 @@
     if ($('newSheetTitle')) $('newSheetTitle').textContent = 'New Session';
     if ($('newFolderLabel')) $('newFolderLabel').textContent = on ? 'Project' : 'Project folder';
     if ($('cronCwdLabel')) $('cronCwdLabel').textContent = on ? 'Project' : 'Working directory';
-    if ($('hqTab')) $('hqTab').textContent = on ? 'Tasks' : 'Topics';
+    if ($('hqTab')) $('hqTab').textContent = 'Topics';
     if ($('hqCronTab')) $('hqCronTab').textContent = on ? 'Schedules' : 'Cron';
-    if ($('hqHistoryHeading')) $('hqHistoryHeading').textContent = on ? 'Tasks & history' : 'Topics & history';
+    if ($('hqHistoryHeading')) $('hqHistoryHeading').textContent = 'Topics & history';
     if ($('btnHeaderFiles')) $('btnHeaderFiles').hidden = !on;
     if ($('btnHeaderTools')) $('btnHeaderTools').hidden = !on;
     if ($('workQuickWrap')) $('workQuickWrap').hidden = !on;

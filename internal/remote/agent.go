@@ -48,6 +48,11 @@ type AgentConfig struct {
 	HostToken string
 	// GatewayMode uses account authorization exclusively, without personal links or peers.
 	GatewayMode bool
+	// DirectOnly skips local HTTP relay listeners and outbound relay connections; authenticated
+	// WebSockets are attached directly via ServeDirectConn (used by single-process `dxh work`).
+	DirectOnly bool
+	// HostName overrides os.Hostname() in state_sync snapshots when non-empty.
+	HostName string
 	// AllowInsecure permits a plain http:// / ws:// relay on a non-loopback host (see
 	// CheckRelayURL). Without it StartAgent refuses such relays.
 	AllowInsecure bool
@@ -260,7 +265,10 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	if tunnelID != "" && !ValidTunnelID(tunnelID) {
 		tunnelID = "" // relays reject malformed IDs; let the relay assign a fresh one
 	}
-	hostName, _ := os.Hostname()
+	hostName := strings.TrimSpace(cfg.HostName)
+	if hostName == "" {
+		hostName, _ = os.Hostname()
+	}
 	if hostName == "" {
 		hostName = "dxh-host"
 	}
@@ -294,7 +302,12 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 	}
 
 	serverURL := strings.TrimSpace(cfg.ServerURL)
-	if serverURL == "" {
+	if cfg.DirectOnly {
+		a.status = AgentStatus{
+			Active:    true,
+			Connected: true,
+		}
+	} else if serverURL == "" {
 		lns, pubHost, selfHost, warning, err := listenLocalRelay(strings.TrimSpace(cfg.LocalListenAddr), cfg.Identity.LocalPort)
 		if err != nil {
 			cancel()
@@ -364,19 +377,25 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		}()
 	}
 
-	a.wg.Add(2)
-	go a.connectLoop()
-	go a.updateLoop()
-	a.spawn(a.reapPreviews)
-
-	// Start a direct Tailscale HTTPS listener in the background whenever running against a
-	// non-loopback relay (or when explicitly configured via DirectTLS in tests).
-	if !cfg.GatewayMode && (cfg.DirectTLS != nil || (serverURL != "" && !isLoopbackServerURL(serverURL))) {
+	if cfg.DirectOnly {
 		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			a.startDirectTailscaleListener()
-		}()
+		go a.updateLoop()
+		a.spawn(a.reapPreviews)
+	} else {
+		a.wg.Add(2)
+		go a.connectLoop()
+		go a.updateLoop()
+		a.spawn(a.reapPreviews)
+
+		// Start a direct Tailscale HTTPS listener in the background whenever running against a
+		// non-loopback relay (or when explicitly configured via DirectTLS in tests).
+		if !cfg.GatewayMode && (cfg.DirectTLS != nil || (serverURL != "" && !isLoopbackServerURL(serverURL))) {
+			a.wg.Add(1)
+			go func() {
+				defer a.wg.Done()
+				a.startDirectTailscaleListener()
+			}()
+		}
 	}
 
 	a.emitStatus()

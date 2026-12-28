@@ -8,16 +8,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/dexianta/dxh/internal/adapter"
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/discover"
+	"github.com/dexianta/dxh/internal/gateway"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/remote"
 	"github.com/dexianta/dxh/internal/store"
@@ -32,6 +38,7 @@ Usage:
                  [--gateway-url URL] [--gateway-token-env ENV] [--allow-insecure]
   dxh work check [--config FILE] [same overrides as serve]
   dxh work init  [--out work.json] [--force]
+  dxh work user  list|add|disable|enable|revoke|rm ... [--config FILE] [--db PATH]
 
 Environment overrides:
   DXH_WORK_CONFIG, DXH_WORK_LISTEN, DXH_WORK_DATA_DIR, DXH_WORK_TITLE,
@@ -44,7 +51,7 @@ func workEnv(key string) string { return strings.TrimSpace(os.Getenv("DXH_WORK_"
 func runWorkCLI(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		fmt.Fprint(out, workUsage)
-		return errors.New("subcommand required (serve, check, or init)")
+		return errors.New("subcommand required (serve, check, init, or user)")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -56,8 +63,10 @@ func runWorkCLI(args []string, out io.Writer) error {
 		return runWorkServeOrCheck(args[1:], true, out)
 	case "serve":
 		return runWorkServeOrCheck(args[1:], false, out)
+	case "user":
+		return runWorkUserCLI(args[1:], out)
 	default:
-		return fmt.Errorf("unknown work subcommand %q (expected serve, check, or init)", args[0])
+		return fmt.Errorf("unknown work subcommand %q (expected serve, check, init, or user)", args[0])
 	}
 }
 
@@ -180,12 +189,26 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 		return err
 	}
 	reg := work.NewRegistry(cfg)
+	if cfg.Auth != nil {
+		gwCfg, err := buildWorkGatewayConfig(cfg, nil, out)
+		if err != nil {
+			return err
+		}
+		if checkOnly {
+			if err := gwCfg.Validate(); err != nil {
+				return err
+			}
+			printWorkCheck(cfg, reg, out)
+			return nil
+		}
+		return serveWorkAuth(cfg, reg, out)
+	}
 	if checkOnly {
 		printWorkCheck(cfg, reg, out)
 		return nil
 	}
 
-	rt, err := startWorkRuntime(cfg, reg)
+	rt, err := startWorkRuntime(cfg, reg, false)
 	if err != nil {
 		return err
 	}
@@ -208,6 +231,270 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 	return nil
 }
 
+func runWorkUserCLI(args []string, out io.Writer) error {
+	// Resolve --config FILE to --db <DataDir>/auth.db and delegate to gateway user management.
+	var forwarded []string
+	var cfgPath string
+	hasDB := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--db" || strings.HasPrefix(a, "--db=") {
+			hasDB = true
+			forwarded = append(forwarded, a)
+			continue
+		}
+		if a == "--config" && i+1 < len(args) {
+			cfgPath = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--config="); ok {
+			cfgPath = v
+			continue
+		}
+		forwarded = append(forwarded, a)
+	}
+	if !hasDB {
+		if cfgPath == "" {
+			cfgPath = workEnv("CONFIG")
+		}
+		var cfg work.Config
+		if cfgPath != "" {
+			var err error
+			cfg, err = work.LoadConfigFile(core.ExpandHome(cfgPath))
+			if err != nil {
+				return err
+			}
+		} else {
+			cfg.DataDir = workEnv("DATA_DIR")
+			cfg.ApplyDefaults()
+		}
+		forwarded = append(forwarded, "--db", cfg.AuthDBPath())
+	}
+	return runGateway(append([]string{"user"}, forwarded...), out)
+}
+
+func workDirectHostID(title string) string {
+	slug, err := work.SanitizeProjectName(title)
+	if err != nil || slug == "" {
+		return "dxh-work"
+	}
+	return strings.ToLower(slug)
+}
+
+func buildWorkGatewayConfig(cfg work.Config, handleClient func(gateway.DirectClient), out io.Writer) (gateway.Config, error) {
+	a := cfg.Auth
+	if a == nil {
+		return gateway.Config{}, errors.New("auth configuration missing")
+	}
+	if handleClient == nil {
+		handleClient = func(gateway.DirectClient) {}
+	}
+	gwCfg := gateway.Config{
+		Listen:             cfg.Listen,
+		PublicURL:          a.PublicURL,
+		DBPath:             cfg.AuthDBPath(),
+		RegistrationMode:   a.RegistrationMode,
+		AllowedDomains:     append([]string(nil), a.AllowedDomains...),
+		AllowedOrigins:     a.AllowedOrigins,
+		AllowPublicPWA:     a.AllowPublicPWA,
+		ResendAPIKey:       a.ResendAPIKey,
+		ResendFrom:         a.ResendFrom,
+		GoogleClientID:     a.GoogleClientID,
+		GoogleClientSecret: a.GoogleClientSecret,
+		DevMailLog:         a.DevMailLog,
+		TrustProxyHeaders:  a.TrustProxyHeaders,
+		LogWriter:          out,
+		DirectHost: &gateway.DirectHostConfig{
+			HostID:       workDirectHostID(cfg.Title),
+			Name:         cfg.Title,
+			Harnesses:    []core.Harness{core.HarnessWork},
+			HandleClient: handleClient,
+		},
+	}
+	if a.SessionTTL != "" {
+		d, err := time.ParseDuration(a.SessionTTL)
+		if err != nil || d < time.Second {
+			return gateway.Config{}, fmt.Errorf("invalid auth.session_ttl %q", a.SessionTTL)
+		}
+		gwCfg.SessionTTL = d
+	}
+	return gwCfg, nil
+}
+
+// workUserPool lazily starts and owns one isolated workRuntime (DB + projects/ + Manager + Agent)
+// per authenticated user ID.
+type workUserPool struct {
+	baseCfg work.Config
+	reg     *work.Registry
+	logOut  io.Writer
+
+	mu     sync.Mutex
+	closed bool
+	users  map[string]*workRuntime
+}
+
+func newWorkUserPool(cfg work.Config, reg *work.Registry, out io.Writer) *workUserPool {
+	return &workUserPool{
+		baseCfg: cfg,
+		reg:     reg,
+		logOut:  out,
+		users:   make(map[string]*workRuntime),
+	}
+}
+
+func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errors.New("work server is shutting down")
+	}
+	if rt := p.users[userID]; rt != nil {
+		return rt, nil
+	}
+	userCfg, err := p.baseCfg.ForUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := startWorkRuntime(userCfg, p.reg, true)
+	if err != nil {
+		return nil, err
+	}
+	p.users[userID] = rt
+	return rt, nil
+}
+
+func (p *workUserPool) HandleClient(dc gateway.DirectClient) {
+	rt, err := p.GetOrStart(dc.User.ID)
+	if err != nil {
+		if p.logOut != nil {
+			fmt.Fprintf(p.logOut, "work user workspace error (%s): %v\n", dc.User.Email, err)
+		}
+		b, _ := json.Marshal(remote.ClientEnvelope{Type: "error", Error: "failed to open user workspace"})
+		wctx, cancel := context.WithTimeout(dc.Ctx, 2*time.Second)
+		_ = dc.Conn.Write(wctx, websocket.MessageText, b)
+		_ = dc.Conn.Close(websocket.StatusInternalError, "workspace error")
+		cancel()
+		return
+	}
+	rt.agent.ServeDirectConn(dc.Ctx, dc.Conn, dc.RevokeCh)
+}
+
+// WarmCronUsers wakes up any active user's workspace that has enabled scheduled jobs so their
+// schedules continue running across server restarts even before the user signs back in.
+func (p *workUserPool) WarmCronUsers(authDBPath string) int {
+	entries, err := os.ReadDir(p.baseCfg.UsersRoot())
+	if err != nil {
+		return 0
+	}
+	activeUsers := map[string]bool{}
+	if authStore, err := gateway.OpenStore(authDBPath); err == nil {
+		if users, err := authStore.Users(); err == nil {
+			for _, u := range users {
+				if u.Status == "active" {
+					activeUsers[u.ID] = true
+				}
+			}
+		}
+		_ = authStore.Close()
+	}
+	warmed := 0
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		uid := e.Name()
+		if len(activeUsers) > 0 && !activeUsers[uid] {
+			continue
+		}
+		dbPath := filepath.Join(p.baseCfg.UsersRoot(), uid, "work.db")
+		if _, err := os.Stat(dbPath); err != nil {
+			continue
+		}
+		st, err := store.Open(dbPath)
+		if err != nil {
+			continue
+		}
+		n, err := st.CountEnabledCronJobs()
+		_ = st.Close()
+		if err == nil && n > 0 {
+			if _, err := p.GetOrStart(uid); err == nil {
+				warmed++
+			}
+		}
+	}
+	return warmed
+}
+
+func (p *workUserPool) Close() {
+	p.mu.Lock()
+	p.closed = true
+	rts := make([]*workRuntime, 0, len(p.users))
+	for id, rt := range p.users {
+		rts = append(rts, rt)
+		delete(p.users, id)
+	}
+	p.mu.Unlock()
+	for _, rt := range rts {
+		rt.Close()
+	}
+}
+
+func serveWorkAuth(cfg work.Config, reg *work.Registry, out io.Writer) error {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("create work data dir: %w", err)
+	}
+	pool := newWorkUserPool(cfg, reg, out)
+	defer pool.Close()
+
+	gwCfg, err := buildWorkGatewayConfig(cfg, pool.HandleClient, out)
+	if err != nil {
+		return err
+	}
+	gw, err := gateway.NewServer(gwCfg)
+	if err != nil {
+		return err
+	}
+	defer gw.Close()
+
+	warmed := pool.WarmCronUsers(cfg.AuthDBPath())
+
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
+	}
+	httpSrv := remote.NewHTTPServer(gw.Handler())
+	errCh := make(chan error, 1)
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	printWorkAuthBanner(cfg, reg, ln.Addr().String(), warmed, out)
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigCh)
+	for {
+		select {
+		case err := <-errCh:
+			return err
+		case sig := <-sigCh:
+			if sig == syscall.SIGHUP {
+				gw.Sync()
+				continue
+			}
+			fmt.Fprintln(out, "\nShutting down DXH Work server…")
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = httpSrv.Shutdown(shutCtx)
+			cancel()
+			return nil
+		}
+	}
+}
+
 type workRuntime struct {
 	cfg   work.Config
 	reg   *work.Registry
@@ -228,11 +515,11 @@ func (rt *workRuntime) Close() {
 	}
 }
 
-func startWorkRuntime(cfg work.Config, reg *work.Registry) (*workRuntime, error) {
+func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*workRuntime, error) {
 	if reg == nil {
 		reg = work.NewRegistry(cfg)
 	}
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create work data dir: %w", err)
 	}
 	defaultProjects, err := cfg.EnsureProjects()
@@ -268,6 +555,8 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry) (*workRuntime, error)
 
 	models := workModelOptions(cfg)
 	agentCfg := remote.AgentConfig{
+		DirectOnly:       directOnly,
+		HostName:         cfg.Title,
 		DefaultCwd:       defaultCwd,
 		WorkProjectsRoot: cfg.ProjectsRoot(),
 		WorkListProjects: cfg.ListProjects,
@@ -280,7 +569,9 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry) (*workRuntime, error)
 		},
 	}
 
-	if cfg.GatewayURL != "" {
+	if directOnly {
+		// Authenticated WebSockets are attached directly via ServeDirectConn.
+	} else if cfg.GatewayURL != "" {
 		agentCfg.ServerURL = cfg.GatewayURL
 		agentCfg.HostToken = cfg.GatewayToken
 		agentCfg.GatewayMode = true
@@ -394,12 +685,61 @@ func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 		fmt.Fprintf(out, "  API key env:   %s (%s)\n", cfg.LLM.APIKeyEnv, state)
 	}
 	fmt.Fprintf(out, "  Data dir:      %s\n", cfg.DataDir)
-	fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
-	if cfg.GatewayURL != "" {
+	if cfg.Auth != nil {
+		fmt.Fprintf(out, "  Users root:    %s (isolated per user)\n", cfg.UsersRoot())
+		fmt.Fprintf(out, "  Mode:          Multi-user Auth (%s on %s)\n", cfg.Auth.PublicURL, cfg.Listen)
+		fmt.Fprintf(out, "  Registration:  %s", cfg.Auth.RegistrationMode)
+		if len(cfg.Auth.AllowedDomains) > 0 {
+			fmt.Fprintf(out, " (%s)", strings.Join(cfg.Auth.AllowedDomains, ", "))
+		}
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "  Providers:     %s\n", workAuthProvidersSummary(cfg.Auth))
+	} else if cfg.GatewayURL != "" {
+		fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
 		fmt.Fprintf(out, "  Mode:          Gateway (%s)\n", cfg.GatewayURL)
 	} else {
+		fmt.Fprintf(out, "  Projects root: %s\n", cfg.ProjectsRoot())
 		fmt.Fprintf(out, "  Mode:          Local HTTP (%s)\n", cfg.Listen)
 	}
+	printWorkIntegrationsAndSkills(reg, out)
+}
+
+func workAuthProvidersSummary(a *work.AuthConfig) string {
+	var parts []string
+	if a.GoogleClientID != "" {
+		if a.GoogleClientSecret != "" {
+			parts = append(parts, "Google OAuth (ready)")
+		} else {
+			parts = append(parts, fmt.Sprintf("Google OAuth (missing %s)", a.GoogleClientSecretEnv))
+		}
+	}
+	if a.ResendAPIKey != "" || a.DevMailLog {
+		if a.DevMailLog && a.ResendAPIKey == "" {
+			parts = append(parts, "Email OTP (dev log)")
+		} else {
+			parts = append(parts, "Email OTP (Resend)")
+		}
+	}
+	if len(parts) == 0 {
+		return "none configured"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string, warmedCron int, out io.Writer) {
+	fmt.Fprintf(out, "%s is running (single-process multi-user Work server)\n", cfg.Title)
+	fmt.Fprintf(out, "  Public URL:    %s (listening on %s)\n", cfg.Auth.PublicURL, listenAddr)
+	fmt.Fprintf(out, "  Auth:          %s", cfg.Auth.RegistrationMode)
+	if len(cfg.Auth.AllowedDomains) > 0 {
+		fmt.Fprintf(out, " [%s]", strings.Join(cfg.Auth.AllowedDomains, ", "))
+	}
+	fmt.Fprintf(out, " · %s\n", workAuthProvidersSummary(cfg.Auth))
+	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
+	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
+	if warmedCron > 0 {
+		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", warmedCron)
+	}
+	fmt.Fprintln(out)
 	printWorkIntegrationsAndSkills(reg, out)
 }
 

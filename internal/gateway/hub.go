@@ -18,8 +18,28 @@ import (
 type hub struct {
 	mu          sync.Mutex
 	online      map[string]*liveHost
+	direct      map[string]*liveDirectClient
+	closing     bool
 	pendingAuth chan struct{}
 	dataVersion int
+}
+type liveDirectClient struct {
+	uid      string
+	sid      string
+	expires  int64
+	cancel   context.CancelFunc
+	revokeCh chan string
+}
+
+func (c *liveDirectClient) disconnect(reason string) {
+	if reason == "" {
+		c.cancel()
+		return
+	}
+	select {
+	case c.revokeCh <- reason:
+	default:
+	}
 }
 type liveHost struct {
 	*socket
@@ -124,6 +144,10 @@ func (p *socket) writeLoop(revokeCh <-chan string, heartbeat func()) {
 }
 
 func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.DirectHost != nil {
+		reject(w, 404)
+		return
+	}
 	if !s.limit.allow("host-ws:"+s.ip(r), 60) {
 		reject(w, 429)
 		return
@@ -231,6 +255,13 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) owned(id, uid string) bool {
+	if dh := s.cfg.DirectHost; dh != nil {
+		if id != dh.HostID {
+			return false
+		}
+		var n int
+		return s.store.db.QueryRow("SELECT 1 FROM gateway_users WHERE id=? AND status='active'", uid).Scan(&n) == nil
+	}
 	var n int
 	return s.store.db.QueryRow("SELECT 1 FROM gateway_hosts WHERE id=? AND user_id=? AND revoked_at IS NULL", id, uid).Scan(&n) == nil
 }
@@ -242,6 +273,10 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer p.close()
+		if s.cfg.DirectHost != nil {
+			s.serveDirectClient(p, a)
+			return
+		}
 		s.relayClient(p, a, r.URL.Query().Get("host"), nil)
 		return
 	}
@@ -259,6 +294,15 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
+	if s.cfg.DirectHost != nil {
+		p := s.accept(w, r, remote.MaxClientFrameBytes)
+		if p == nil {
+			return
+		}
+		defer p.close()
+		s.serveDirectClient(p, a)
+		return
+	}
 	s.mu.Lock()
 	h := s.online[id]
 	available := h != nil && h.uid == a.User.ID && len(h.clients) < 32
@@ -273,6 +317,65 @@ func (s *Server) clientWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.close()
 	s.relayClient(p, a, id, h)
+}
+
+func (s *Server) serveDirectClient(p *socket, a session) {
+	dh := s.cfg.DirectHost
+	cid := token()
+	c := &liveDirectClient{uid: a.User.ID, sid: a.ID, expires: a.expires, cancel: p.cancel, revokeCh: make(chan string, 1)}
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return
+	}
+	userConns := 0
+	for _, dc := range s.direct {
+		if dc.uid == a.User.ID {
+			userConns++
+		}
+	}
+	if userConns >= 32 {
+		s.mu.Unlock()
+		p.rejectClient(remote.ClientEnvelope{Type: "error", Error: "too many connections"}, websocket.StatusTryAgainLater)
+		return
+	}
+	if !s.validDirectClient(a.User.ID, a.ID) {
+		s.mu.Unlock()
+		p.rejectClient(remote.ClientEnvelope{Type: "revoked", Reason: "Access revoked"}, websocket.StatusPolicyViolation)
+		return
+	}
+	s.direct[cid] = c
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.direct, cid)
+		s.mu.Unlock()
+		s.wg.Done()
+	}()
+	authFrame, err := json.Marshal(remote.ClientEnvelope{
+		Type:       "authed",
+		TunnelID:   dh.HostID,
+		HostOnline: true,
+		Online:     true,
+		HostName:   dh.Name,
+	})
+	if err != nil {
+		return
+	}
+	wctx, wcancel := context.WithTimeout(p.ctx, 5*time.Second)
+	err = p.conn.Write(wctx, websocket.MessageText, authFrame)
+	wcancel()
+	if err != nil {
+		return
+	}
+	dh.HandleClient(DirectClient{
+		Ctx:       p.ctx,
+		User:      a.User,
+		SessionID: a.ID,
+		Conn:      p.conn,
+		RevokeCh:  c.revokeCh,
+	})
 }
 
 // Bound the number and lifetime of upgrades that have yet to prove a session.
@@ -418,6 +521,12 @@ func (s *Server) RevokeUser(uid string) error {
 			s.dropHost(h, "User access revoked")
 		}
 	}
+	for id, dc := range s.direct {
+		if dc.uid == uid {
+			delete(s.direct, id)
+			dc.disconnect("User access revoked")
+		}
+	}
 	return err
 }
 
@@ -442,6 +551,12 @@ func (s *Server) RevokeSession(sid string) error {
 			}
 		}
 	}
+	for id, dc := range s.direct {
+		if dc.sid == sid {
+			delete(s.direct, id)
+			dc.disconnect("Session revoked")
+		}
+	}
 	return err
 }
 
@@ -456,13 +571,19 @@ func (s *Server) validClient(h *liveHost, c *liveClient) bool {
 	return s.store.db.QueryRow("SELECT 1 FROM gateway_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?", c.sid, h.uid, now()).Scan(&n) == nil
 }
 
+func (s *Server) validDirectClient(uid, sid string) bool {
+	var n int
+	return s.store.db.QueryRow(`SELECT 1 FROM gateway_sessions s JOIN gateway_users u ON u.id=s.user_id
+ WHERE s.id=? AND s.user_id=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'`, sid, uid, now()).Scan(&n) == nil
+}
+
 // Sync forces a full check on SIGHUP and periodically, including session expiry.
 func (s *Server) Sync() { s.syncChanges(true) }
 
 func (s *Server) syncChanges(force bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.online) == 0 {
+	if len(s.online) == 0 && len(s.direct) == 0 {
 		return
 	}
 	// The store uses a single connection, so data_version tracks out-of-process
@@ -483,6 +604,12 @@ func (s *Server) syncChanges(force bool) {
 			if !s.validClient(h, c) {
 				h.detach(id, "Session expired or revoked")
 			}
+		}
+	}
+	for id, dc := range s.direct {
+		if dc.expires <= now() || !s.validDirectClient(dc.uid, dc.sid) {
+			delete(s.direct, id)
+			dc.disconnect("Session expired or revoked")
 		}
 	}
 }

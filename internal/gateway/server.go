@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"mime"
@@ -59,6 +60,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s.pendingAuth = make(chan struct{}, 64)
 	s.online = make(map[string]*liveHost)
+	s.direct = make(map[string]*liveDirectClient)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", csp)
@@ -189,6 +191,12 @@ func (s *Server) allowedCrossOrigin(r *http.Request) bool {
 }
 
 func (s *Server) Close() {
+	s.mu.Lock()
+	s.closing = true
+	for _, dc := range s.direct {
+		dc.cancel()
+	}
+	s.mu.Unlock()
 	s.previews.Close()
 	s.cancel()
 	s.wg.Wait()
@@ -196,6 +204,10 @@ func (s *Server) Close() {
 }
 
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.DirectHost != nil {
+		reject(w, 404)
+		return
+	}
 	if !s.limit.allow("join:"+s.ip(r), 20) {
 		reject(w, 429)
 		return
@@ -226,6 +238,21 @@ func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401)
 		return
 	}
+	if dh := s.cfg.DirectHost; dh != nil {
+		harnesses, _ := json.Marshal(dh.Harnesses)
+		if len(dh.Harnesses) == 0 {
+			harnesses = json.RawMessage("[]")
+		}
+		jsonResponse(w, []Host{{
+			ID:        dh.HostID,
+			Name:      dh.Name,
+			Online:    true,
+			Version:   core.Version,
+			Harnesses: harnesses,
+			LastSeen:  now(),
+		}})
+		return
+	}
 	hosts, err := s.store.hosts(a.User.ID, "")
 	if err != nil {
 		reject(w, 500)
@@ -251,6 +278,10 @@ func (s *Server) hostAuth(r *http.Request) (Host, error) {
 }
 
 func (s *Server) hostCheck(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.DirectHost != nil {
+		reject(w, 404)
+		return
+	}
 	if !s.limit.allow("host-check:"+s.ip(r), 120) {
 		reject(w, 429)
 		return

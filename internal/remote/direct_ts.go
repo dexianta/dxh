@@ -640,6 +640,160 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 	<-writerDone
 }
 
+// ServeDirectConn attaches an already-authenticated WebSocket connection (for example from an
+// embedded gateway server in `dxh work`) directly to this Agent without opening a relay hop.
+// If revokeCh delivers a non-empty reason, the client receives a `revoked` frame before close.
+func (a *Agent) ServeDirectConn(parentCtx context.Context, conn *websocket.Conn, revokeCh <-chan string) {
+	a.connMu.Lock()
+	if a.stopping {
+		a.connMu.Unlock()
+		return
+	}
+	a.wg.Add(1)
+	a.connMu.Unlock()
+	defer a.wg.Done()
+
+	cidTok, err := core.RandomToken(8)
+	if err != nil {
+		return
+	}
+	clientID := "ts:" + cidTok
+	cctx, ccancel := context.WithCancel(a.ctx)
+	defer ccancel()
+	stopParent := context.AfterFunc(parentCtx, ccancel)
+	defer stopParent()
+
+	dc := &directClient{
+		id:       clientID,
+		sendQ:    newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes),
+		revokeCh: make(chan []byte, 1),
+		cancel:   ccancel,
+	}
+
+	a.mu.RLock()
+	sel := a.defaultTaskID
+	a.mu.RUnlock()
+
+	a.connMu.Lock()
+	if a.stopping || len(a.directClients) >= maxClientsPerTunnel {
+		a.connMu.Unlock()
+		_ = writePreAuthJSON(cctx, conn, ClientEnvelope{Type: "error", Error: "Host busy or shutting down"})
+		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
+		return
+	}
+	now := time.Now()
+	a.directClients[clientID] = dc
+	a.clientTasks[clientID] = sel
+	a.devices[clientID] = ConnectedDevice{
+		ClientID:    clientID,
+		Route:       "direct",
+		ConnectedAt: now,
+		LastSeenAt:  now,
+	}
+	directCount := a.directClientCount.Add(1)
+	a.connMu.Unlock()
+
+	a.updateClientCount(int(directCount), false, 0)
+	defer func() {
+		a.connMu.Lock()
+		_, existed := a.directClients[clientID]
+		if existed {
+			delete(a.directClients, clientID)
+			a.forgetClientLocked(clientID)
+		}
+		a.connMu.Unlock()
+		if existed {
+			rem := a.directClientCount.Add(-1)
+			a.updateClientCount(int(rem), false, 0)
+		}
+	}()
+
+	conn.SetReadLimit(MaxClientFrameBytes)
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		defer dc.sendQ.Close()
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		extRevoke := revokeCh
+		sendRevoke := func(payload []byte) {
+			if len(payload) > 0 {
+				wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = conn.Write(wctx, websocket.MessageText, payload)
+				_ = conn.Close(websocket.StatusNormalClosure, "revoked")
+				wcancel()
+			}
+			ccancel()
+		}
+		sendExtRevoke := func(reason string) {
+			b, _ := json.Marshal(ClientEnvelope{Type: "revoked", Reason: reason})
+			sendRevoke(b)
+		}
+		for {
+			select {
+			case revPayload := <-dc.revokeCh:
+				sendRevoke(revPayload)
+				return
+			case reason, ok := <-extRevoke:
+				if !ok {
+					extRevoke = nil
+				} else {
+					sendExtRevoke(reason)
+					return
+				}
+			default:
+			}
+			if payload, ok := dc.sendQ.Pop(); ok {
+				wctx, wcancel := context.WithTimeout(cctx, 10*time.Second)
+				err := conn.Write(wctx, websocket.MessageText, payload)
+				wcancel()
+				if err != nil {
+					ccancel()
+					return
+				}
+				continue
+			}
+			select {
+			case revPayload := <-dc.revokeCh:
+				sendRevoke(revPayload)
+				return
+			case reason, ok := <-extRevoke:
+				if !ok {
+					extRevoke = nil
+				} else {
+					sendExtRevoke(reason)
+					return
+				}
+			case <-cctx.Done():
+				return
+			case <-dc.sendQ.Notify():
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(cctx, 8*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					ccancel()
+					return
+				}
+			}
+		}
+	}()
+
+	a.sendFullState(clientID, sel)
+
+	for {
+		_, msg, err := conn.Read(cctx)
+		if err != nil {
+			break
+		}
+		a.handleClientFrame(clientID, json.RawMessage(msg), true)
+	}
+
+	ccancel()
+	<-writerDone
+}
+
 // closeAllDirectClientsLocked drains all active direct clients under connMu (caller holds connMu),
 // returning them so the caller can deliver revoke frames outside the lock.
 func (a *Agent) drainDirectClientsLocked() []*directClient {

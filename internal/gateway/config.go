@@ -2,6 +2,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/remote"
 )
+
+// DirectClient represents an authenticated WebSocket client handed directly to an
+// in-process host handler (used by single-process `dxh work serve`).
+type DirectClient struct {
+	Ctx       context.Context
+	User      User
+	SessionID string
+	Conn      *websocket.Conn
+	RevokeCh  <-chan string
+}
+
+// DirectHostConfig embeds one virtual multi-user host inside gateway.Server,
+// bypassing external host enrollment and relay hops.
+type DirectHostConfig struct {
+	HostID       string
+	Name         string
+	Harnesses    []core.Harness
+	HandleClient func(DirectClient)
+}
 
 type Config struct {
 	Listen, PublicURL, DBPath, RegistrationMode                string
@@ -28,6 +50,7 @@ type Config struct {
 	DevMailLog, TrustProxyHeaders                              bool
 	LogWriter                                                  io.Writer
 	SessionTTL                                                 time.Duration
+	DirectHost                                                 *DirectHostConfig
 }
 
 // LoadConfigFile reads only operator settings. Provider secrets and endpoint
@@ -101,6 +124,19 @@ func (c *Config) Validate() error {
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("invalid listen port %q", port)
+	}
+	if c.DirectHost != nil {
+		c.DirectHost.HostID = strings.TrimSpace(c.DirectHost.HostID)
+		c.DirectHost.Name = strings.TrimSpace(c.DirectHost.Name)
+		if c.DirectHost.HostID == "" {
+			return errors.New("direct host ID required")
+		}
+		if c.DirectHost.Name == "" {
+			c.DirectHost.Name = "DXH"
+		}
+		if c.DirectHost.HandleClient == nil {
+			return errors.New("direct host handler required")
+		}
 	}
 	return nil
 }

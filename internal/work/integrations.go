@@ -134,7 +134,9 @@ func (r *Registry) Statuses() []IntegrationStatus {
 
 // CLIConfirmationCheck validates an integration + argv list before execution and reports
 // whether user confirmation is required (for confirm_subcommands).
-// Args[0] must be the exact allowlisted/confirm-gated subcommand (no leading flag smuggling).
+// Leading tokens must match an allowlisted/confirm-gated single- or multi-word subcommand
+// prefix (no leading flag smuggling). When both allow and confirm patterns match, the more
+// specific (longer) prefix wins; equal-length ties require confirmation.
 func (r *Registry) CLIConfirmationCheck(name string, args []string) (IntegrationConfig, bool, error) {
 	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
 	if !ok || ig.Type != "cli" {
@@ -152,27 +154,76 @@ func (r *Registry) CLIConfirmationCheck(name string, args []string) (Integration
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "--version") {
 		return ig, false, nil
 	}
-	sub := firstSubcommand(args)
-	if sub != "" && slices.Contains(ig.ConfirmSubcommands, sub) {
+	_, allowLen := matchSubcommandPrefix(args, ig.AllowSubcommands)
+	_, confLen := matchSubcommandPrefix(args, ig.ConfirmSubcommands)
+	if confLen > 0 && confLen >= allowLen {
 		return ig, true, nil
 	}
-	if sub != "" && slices.Contains(ig.AllowSubcommands, sub) {
+	if allowLen > 0 {
 		return ig, false, nil
 	}
+	sub := firstSubcommand(args)
 	allowed := append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
-	return IntegrationConfig{}, false, fmt.Errorf("subcommand %q is not allowed for %s (first argument must be one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
+	return IntegrationConfig{}, false, fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
 }
 
-// firstSubcommand requires the subcommand to be args[0] (rejecting leading flag smuggling).
+func validSubcommandPattern(raw string) bool {
+	if strings.ContainsAny(raw, "\t\r\n") {
+		return false
+	}
+	toks := strings.Fields(raw)
+	if len(toks) == 0 || len(toks) > 4 {
+		return false
+	}
+	for _, tok := range toks {
+		if tok == "" || strings.HasPrefix(tok, "-") || strings.ContainsAny(tok, "/\\\x00") {
+			return false
+		}
+	}
+	return true
+}
+
+func matchSubcommandPrefix(args []string, patterns []string) (string, int) {
+	if len(args) == 0 || strings.HasPrefix(strings.TrimSpace(args[0]), "-") {
+		return "", 0
+	}
+	bestPat := ""
+	bestLen := 0
+	for _, pat := range patterns {
+		toks := strings.Fields(pat)
+		if len(toks) == 0 || len(args) < len(toks) || len(toks) <= bestLen {
+			continue
+		}
+		matched := true
+		for i, want := range toks {
+			got := strings.TrimSpace(args[i])
+			if got != want || strings.HasPrefix(got, "-") {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			bestPat = pat
+			bestLen = len(toks)
+		}
+	}
+	return bestPat, bestLen
+}
+
+// firstSubcommand returns a safe summary of the leading non-flag tokens for error messages.
 func firstSubcommand(args []string) string {
 	if len(args) == 0 {
 		return ""
 	}
-	a := strings.TrimSpace(args[0])
-	if a == "" || strings.HasPrefix(a, "-") {
-		return ""
+	var parts []string
+	for i := 0; i < len(args) && i < 3; i++ {
+		a := strings.TrimSpace(args[i])
+		if a == "" || strings.HasPrefix(a, "-") {
+			break
+		}
+		parts = append(parts, a)
 	}
-	return a
+	return strings.Join(parts, " ")
 }
 
 // RunCLI executes an allowlisted CLI integration directly via exec.CommandContext (never a shell),

@@ -53,9 +53,9 @@ async function checkNoOverflow(page, label) {
     await page.click('#btnWorkQuickTask');
     await page.waitForFunction(() => !document.getElementById('drawer').classList.contains('open'), { timeout: 10000 });
     await page.locator('#sessFolderName', { hasText: 'Quick session' }).waitFor({ timeout: 10000 });
-    // Inherited upper-right panel shows Tasks | Notes | Schedules right rail on desktop!
-    assert.ok(await page.locator('#hqRail').isVisible(), 'Upper-right Tasks/Notes/Schedules rail visible in Work Mode');
-    assert.strictEqual(await page.locator('#hqTab').textContent(), 'Tasks');
+    // Inherited upper-right panel shows Topics | Notes | Schedules right rail on desktop!
+    assert.ok(await page.locator('#hqRail').isVisible(), 'Upper-right Topics/Notes/Schedules rail visible in Work Mode');
+    assert.strictEqual(await page.locator('#hqTab').textContent(), 'Topics');
     assert.strictEqual(await page.locator('#hqCronTab').textContent(), 'Schedules');
     await page.fill('#promptInput', 'Quick note check');
     await page.click('#btnSend');
@@ -184,8 +184,8 @@ async function checkNoOverflow(page, label) {
     await phone.locator('.sess-item', { hasText: 'Acme Renewal Brief' }).click();
     await phone.locator('.prose', { hasText: 'was deleted after your confirmation' }).waitFor({ timeout: 15000 });
     await phone.waitForTimeout(350);
-    assert.ok(await phone.locator('#hqStrip').isVisible(), 'Upper-right Tasks corner pill visible on phone in Work Mode');
-    assert.strictEqual(await phone.locator('#hqCount').textContent(), '◈ tasks');
+    assert.ok(await phone.locator('#hqStrip').isVisible(), 'Upper-right Topics corner pill visible on phone in Work Mode');
+    assert.strictEqual(await phone.locator('#hqCount').textContent(), '◈ topics');
     await checkNoOverflow(phone, 'phone-390-chat');
     await phone.screenshot({ path: path.join(shotDir, 'phone-chat.png') });
 

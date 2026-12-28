@@ -518,7 +518,7 @@
     hqHistoryOpen = open;
     $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
-    $('hqHistory').textContent = open ? (isWorkMode() ? '← Tasks' : '← Topics') : 'History';
+    $('hqHistory').textContent = open ? '← Topics' : 'History';
     if (open) {
       showHQPanel();
       $('hqQuery').value = query;
@@ -742,10 +742,10 @@
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : (workOn ? '◈ tasks' : '◈ topics');
+    $('hqCount').textContent = cronOnly ? (workOn ? '◷ schedules' : '◷ cron') : '◈ topics';
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Tasks, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
@@ -753,9 +753,9 @@
       return hqTopicCard(topic, linked);
     }).join('');
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
-    const otherTopics = other.length ? `<details class="hq-other"><summary>${workOn ? 'Other tasks' : 'Other topics'} (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const emptyMsg = workOn
-      ? '<p>No active tasks tracked for this project yet. Tracked workstreams appear here automatically as you work.</p>'
+      ? '<p>No active topics tracked for this project yet. Tracked topics appear here automatically as you work.</p>'
       : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = cards +
       otherTopics +
