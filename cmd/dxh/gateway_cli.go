@@ -24,7 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
-const gatewayUsage = `dxh server serve [--config FILE] [--check] [--public-url URL] [--preview-domain DOMAIN] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--workspace-file FILE] [--trust-proxy] [--dev-mail-log]
+const gatewayUsage = `dxh server serve [--config FILE] [--check] [--public-url URL] [--preview-domain DOMAIN] [--listen :8787] [--registration open|domain|invite] [--allow-domains a.com,b.com] [--allowed-origins ORIGINS|none] [--workspace-file FILE] [--open-relay] [--device-file FILE] [--trust-proxy] [--dev-mail-log]
 dxh server user add EMAIL [--name NAME] [--admin] [--invite]
 dxh server user list [--json]
 dxh server user disable|enable|revoke|rm EMAIL
@@ -42,7 +42,7 @@ func gatewayEnv(key string) string {
 	if v := strings.TrimSpace(os.Getenv("DXH_GATEWAY_" + key)); v != "" {
 		return v
 	}
-	if key == "CONFIG" || key == "WORKSPACE_FILE" {
+	if key == "CONFIG" || key == "WORKSPACE_FILE" || key == "DEVICE_FILE" || key == "OPEN_RELAY" {
 		return strings.TrimSpace(os.Getenv("DXH_SERVER_" + key))
 	}
 	return ""
@@ -130,6 +130,8 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 		}
 	}
 	workspaceFile := gatewayEnv("WORKSPACE_FILE")
+	deviceFile := gatewayEnv("DEVICE_FILE")
+	openRelay := gatewayBool("OPEN_RELAY")
 	fs.Visit(func(f *flag.Flag) {
 		v := f.Value.String()
 		switch f.Name {
@@ -149,6 +151,10 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 			cfg.AllowedOrigins = gatewayOrigins(v)
 		case "workspace-file":
 			workspaceFile = v
+		case "device-file":
+			deviceFile = v
+		case "open-relay":
+			openRelay = v == "true"
 		case "trust-proxy":
 			cfg.TrustProxyHeaders = v == "true"
 		case "dev-mail-log":
@@ -158,12 +164,17 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var legacyAuth map[string]string
+	var legacyOpts legacyRelayOptions
 	if strings.TrimSpace(workspaceFile) != "" {
-		legacyAuth, err = loadWorkspaceAuth(strings.TrimSpace(workspaceFile))
+		legacyOpts.workspaceAuth, err = loadWorkspaceAuth(strings.TrimSpace(workspaceFile))
 		if err != nil {
 			return err
 		}
+	}
+	legacyOpts.openRelay = openRelay
+	legacyOpts.deviceFile = strings.TrimSpace(deviceFile)
+	if legacyOpts.deviceFile != "" && !legacyOpts.openRelay {
+		return errors.New("--device-file requires --open-relay")
 	}
 	if check {
 		fmt.Fprintln(out, "DXH server configuration OK")
@@ -171,11 +182,11 @@ func runGatewayServe(fs *flag.FlagSet, path string, check bool, out io.Writer) e
 		fmt.Fprintf(out, "preview_domain=%s\n", cfg.PreviewDomain)
 		fmt.Fprintf(out, "registration=%s allow_domains=%s allowed_origins=%s\n", cfg.RegistrationMode,
 			strings.Join(cfg.AllowedDomains, ","), cmp.Or(strings.Join(cfg.AllowedOrigins, ","), "none"))
-		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t workspaces=%d\n",
-			cfg.TrustProxyHeaders, cfg.SessionTTL, cfg.DevMailLog, cfg.ResendAPIKey != "" || cfg.DevMailLog, cfg.GoogleClientID != "", len(legacyAuth))
+		fmt.Fprintf(out, "trust_proxy=%t session_ttl=%s dev_mail_log=%t email=%t google=%t workspaces=%d open_relay=%t\n",
+			cfg.TrustProxyHeaders, cfg.SessionTTL, cfg.DevMailLog, cfg.ResendAPIKey != "" || cfg.DevMailLog, cfg.GoogleClientID != "", len(legacyOpts.workspaceAuth), legacyOpts.openRelay)
 		return nil
 	}
-	return serveGatewayWithLegacy(cfg, legacyAuth, out)
+	return serveGatewayWithLegacyOptions(cfg, legacyOpts, out)
 }
 
 func runGateway(args []string, out io.Writer) error {
@@ -204,6 +215,8 @@ func runGateway(args []string, out io.Writer) error {
 		fs.String("allow-domains", "", "comma-separated email domains")
 		fs.String("allowed-origins", "", "comma-separated PWA origins, or none")
 		fs.String("workspace-file", "", "optional legacy personal workspace file to keep active alongside account login")
+		fs.Bool("open-relay", false, "optional legacy open-relay mode to keep existing QR/device tunnels active alongside account login")
+		fs.String("device-file", "", "optional legacy device directory JSON file (requires --open-relay)")
 		fs.Bool("trust-proxy", false, "trust X-Forwarded-For from a sanitizing reverse proxy")
 		fs.Bool("dev-mail-log", false, "log login credentials locally when Resend is unset (development only)")
 		if err := fs.Parse(args); err != nil {
@@ -351,8 +364,14 @@ func gatewayHTTPServer(h http.Handler, listen string) *http.Server {
 	return srv
 }
 
+type legacyRelayOptions struct {
+	workspaceAuth map[string]string
+	openRelay     bool
+	deviceFile    string
+}
+
 func serveGateway(cfg gateway.Config, out io.Writer) error {
-	return serveGatewayWithLegacy(cfg, nil, out)
+	return serveGatewayWithLegacyOptions(cfg, legacyRelayOptions{}, out)
 }
 
 func unifiedServerHandler(gw *gateway.Server, legacy *remote.Server) http.Handler {
@@ -384,18 +403,32 @@ func unifiedServerHandler(gw *gateway.Server, legacy *remote.Server) http.Handle
 }
 
 func serveGatewayWithLegacy(cfg gateway.Config, legacyAuth map[string]string, out io.Writer) error {
+	return serveGatewayWithLegacyOptions(cfg, legacyRelayOptions{workspaceAuth: legacyAuth}, out)
+}
+
+func serveGatewayWithLegacyOptions(cfg gateway.Config, legacyOpts legacyRelayOptions, out io.Writer) error {
 	s, err := gateway.NewServer(cfg)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	var legacy *remote.Server
-	if len(legacyAuth) > 0 {
+	if len(legacyOpts.workspaceAuth) > 0 || legacyOpts.openRelay || legacyOpts.deviceFile != "" {
+		var devices *remote.DeviceDirectory
+		if legacyOpts.deviceFile != "" {
+			devices, err = remote.OpenDeviceDirectory(legacyOpts.deviceFile)
+			if err != nil {
+				return fmt.Errorf("device directory: %w", err)
+			}
+		}
 		legacy = remote.NewServer(remote.ServerConfig{
+			Devices:           devices,
 			PublicURL:         cfg.PublicURL,
 			PreviewDomain:     cfg.PreviewDomain,
-			WorkspaceAuth:     legacyAuth,
+			WorkspaceAuth:     legacyOpts.workspaceAuth,
+			OpenRelay:         legacyOpts.openRelay,
 			TrustProxyHeaders: cfg.TrustProxyHeaders,
+			ServePWA:          true,
 		})
 		defer legacy.Close()
 	}
@@ -404,9 +437,12 @@ func serveGatewayWithLegacy(cfg gateway.Config, legacyAuth map[string]string, ou
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	done := make(chan error, 1)
-	if len(legacyAuth) > 0 {
-		fmt.Fprintf(out, "DXH server %s listening on %s (accounts + %d legacy workspace(s))\n", cfg.PublicURL, cfg.Listen, len(legacyAuth))
-	} else {
+	switch {
+	case legacy != nil && legacyOpts.openRelay:
+		fmt.Fprintf(out, "DXH server %s listening on %s (accounts + legacy open relay)\n", cfg.PublicURL, cfg.Listen)
+	case len(legacyOpts.workspaceAuth) > 0:
+		fmt.Fprintf(out, "DXH server %s listening on %s (accounts + %d legacy workspace(s))\n", cfg.PublicURL, cfg.Listen, len(legacyOpts.workspaceAuth))
+	default:
 		fmt.Fprintf(out, "DXH server %s listening on %s\n", cfg.PublicURL, cfg.Listen)
 	}
 	go func() { done <- srv.ListenAndServe() }()
