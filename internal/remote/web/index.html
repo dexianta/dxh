@@ -2316,7 +2316,29 @@ label.ctl-row { cursor: pointer; }
   position: sticky; top: -6px; z-index: 1; /* the open folder stays in reach while its sessions scroll */
   width: 100%; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 12px;
   background: var(--surface); color: var(--muted); text-align: left; cursor: pointer;
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; gap: 9px; overflow: hidden;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+  transition: transform 160ms var(--ease-out), background 160ms ease;
+}
+.folder-result {
+  position: relative; overflow: hidden;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+  transition: transform 160ms var(--ease-out), background 160ms ease;
+}
+.folder-row::after, .folder-result::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none; clip-path: inset(0 100% 0 0);
+  transition: clip-path 160ms var(--ease-out);
+}
+.folder-row.holding, .folder-result.holding { transform: scale(0.985); }
+.folder-row.holding::after, .folder-result.holding::after {
+  clip-path: inset(0 0 0 0); transition: clip-path 330ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .folder-row.holding, .folder-result.holding { transform: none; }
+  .folder-row::after, .folder-result::after { clip-path: none; opacity: 0; transition: opacity 150ms ease; }
+  .folder-row.holding::after, .folder-result.holding::after { opacity: 1; transition: opacity 150ms ease; }
 }
 .folder-row:active { background: var(--surface-2); }
 .folder-row > svg, .folder-row-icon { flex: none; display: inline-flex; }
@@ -2342,7 +2364,7 @@ label.ctl-row { cursor: pointer; }
 .folder-kids[hidden] { display: none; }
 .folder-empty { padding: 8px 12px; font-size: 13px; color: var(--muted); }
 .folder-empty[hidden], .folder-foot[hidden], .folder-foot > [hidden] { display: none; }
-.folder-foot { display: flex; align-items: center; gap: 4px; }
+.folder-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
 .folder-foot button {
   display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 11px;
   border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 550; cursor: pointer;
@@ -2779,7 +2801,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v114';
+const PWA_VERSION = 'v115';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -9046,7 +9068,65 @@ function startRemote(gateway, distributed) {
 
   const PIN_ICON_FILLED = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
   const PIN_ICON_OUTLINE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  const FOLDER_NEW_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const FOLDER_RESULT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>';
+
+  const FOLDER_HOLD_DELAY = 90;
+  const FOLDER_HOLD_MS = 420;
+  const FOLDER_HOLD_MOVE = 10;
+  let cancelActiveFolderHold = null;
+  $('sessList').addEventListener('scroll', () => { cancelActiveFolderHold?.(); }, { passive: true });
+
+  // Press and hold any real folder row to jump straight into New Session for that folder
+  // without opening an existing session or toggling the folder open/closed.
+  function bindFolderLongPress(el, getCwd) {
+    let visualTimer = 0, holdTimer = 0, activeId = null, startX = 0, startY = 0, suppressClickUntil = 0;
+    const cancel = () => {
+      clearTimeout(visualTimer);
+      clearTimeout(holdTimer);
+      visualTimer = holdTimer = 0;
+      activeId = null;
+      el.classList.remove('holding');
+      if (cancelActiveFolderHold === cancel) cancelActiveFolderHold = null;
+    };
+    el.addEventListener('pointerdown', ev => {
+      if (!ev.isPrimary || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+      const cwd = getCwd();
+      if (!cwd || cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB) return;
+      cancelActiveFolderHold?.();
+      cancel();
+      activeId = ev.pointerId;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      cancelActiveFolderHold = cancel;
+      visualTimer = setTimeout(() => {
+        if (activeId === ev.pointerId) el.classList.add('holding');
+      }, FOLDER_HOLD_DELAY);
+      holdTimer = setTimeout(() => {
+        if (activeId !== ev.pointerId) return;
+        cancel();
+        suppressClickUntil = Date.now() + 650;
+        try { navigator.vibrate?.(12); } catch (_) {}
+        openNewSheet(cwd);
+      }, FOLDER_HOLD_MS);
+    });
+    el.addEventListener('pointermove', ev => {
+      if (activeId !== ev.pointerId) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > FOLDER_HOLD_MOVE) cancel();
+    });
+    el.addEventListener('pointerup', cancel);
+    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') cancel(); });
+    el.addEventListener('contextmenu', ev => {
+      if (activeId !== null || Date.now() < suppressClickUntil) ev.preventDefault();
+    });
+    el.addEventListener('click', ev => {
+      if (Date.now() < suppressClickUntil) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      }
+    }, true);
+  }
 
   function selectSearchFolder(cwd) {
     openFolder(cwd);
@@ -9068,9 +9148,10 @@ function startRemote(gateway, distributed) {
         '<span class="folder-result-main"><span class="folder-result-title"><span class="folder-result-name"></span><span class="folder-result-pin" aria-hidden="true" hidden>' + PIN_ICON_FILLED + '</span></span><span class="folder-result-path"></span></span>' +
         '<span class="folder-result-meta"><span class="folder-badges"></span><span class="folder-count"></span><span class="folder-result-go" aria-hidden="true">›</span></span>';
       el.onclick = () => selectSearchFolder(el.dataset.folderRes || '');
+      bindFolderLongPress(el, () => el.dataset.folderRes || '');
     }
     el.dataset.folderRes = f.cwd;
-    el.className = 'folder-result' + (isActive ? ' active' : '');
+    el.classList.toggle('active', !!isActive);
     const pathText = compactFolderPath(f.cwd);
     el.title = f.cwd === REMOTE_FORKS_TAB ? 'Remote worktrees' : f.cwd;
     el.setAttribute('aria-label', folderAriaLabel(f));
@@ -9228,8 +9309,10 @@ function startRemote(gateway, distributed) {
         '<span class="folder-row-icon" aria-hidden="true">' + FOLDER_RESULT_ICON + '</span><span class="folder-row-name"></span>' +
         '<span class="folder-row-pin" aria-hidden="true">' + PIN_ICON_FILLED + '</span><span class="folder-badges"></span><span class="folder-count"></span></button>' +
         '<div class="folder-kids"><div class="sess-sec-body"></div><div class="folder-empty">No sessions here yet</div>' +
-        '<div class="folder-foot"><button type="button" class="folder-more"></button><button type="button" class="folder-new">New session</button><button type="button" class="folder-pin"></button></div></div>';
-      section.querySelector('.folder-row').onclick = () => toggleFolder(section);
+        '<div class="folder-foot"><button type="button" class="folder-more"></button><button type="button" class="folder-new">' + FOLDER_NEW_ICON + 'New session</button><button type="button" class="folder-pin"></button></div></div>';
+      const rowBtn = section.querySelector('.folder-row');
+      rowBtn.onclick = () => toggleFolder(section);
+      bindFolderLongPress(rowBtn, () => section.dataset.sec || '');
       section.querySelector('.folder-more').onclick = () => {
         state.folderShowAll = state.folderShowAll === section.dataset.sec ? '' : section.dataset.sec;
         renderSessions();
@@ -9241,8 +9324,8 @@ function startRemote(gateway, distributed) {
     const open = f.cwd === state.selectedFolder;
     const head = section.querySelector('.folder-row');
     head.setAttribute('aria-expanded', String(open));
-    head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : ''));
-    head.title = special ? '' : f.cwd;
+    head.setAttribute('aria-label', folderAriaLabel(f) + (f.pinned ? ', pinned' : '') + (special ? '' : ', hold for new session'));
+    head.title = special ? '' : (f.cwd + ' (hold for new session)');
     section.querySelector('.folder-row-name').textContent = f.name;
     section.querySelector('.folder-row-pin').hidden = !f.pinned;
     syncFolderBadges(head, f);
@@ -9263,7 +9346,7 @@ function startRemote(gateway, distributed) {
     const more = section.querySelector('.folder-more');
     more.hidden = rows.length === shown.length && !all;
     more.textContent = all ? 'Show fewer' : `Show ${rows.length - shown.length} more`;
-    section.querySelector('.folder-new').hidden = rows.length > 0 || special;
+    section.querySelector('.folder-new').hidden = special;
     const pin = section.querySelector('.folder-pin');
     pin.hidden = !canPin || special;
     pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
@@ -9404,35 +9487,38 @@ function startRemote(gateway, distributed) {
     for (const section of sections.values()) section.remove();
   }
 
-  function populateFolderSelect() {
+  function populateFolderSelect(preferred) {
     const sel = $('newFolderSelect');
     const prev = sel.value;
     const pinMap = pinnedIndexMap();
     const seen = new Set();
     const opts = [];
-    for (const pf of (state.pinnedFolders || [])) {
-      const norm = normFolderCwd(pf);
+    const addOpt = raw => {
+      if (!raw || raw === OTHER_FOLDER || raw === REMOTE_FORKS_TAB) return;
+      const norm = normFolderCwd(raw);
       if (norm && !seen.has(norm)) {
         seen.add(norm);
         opts.push(norm);
       }
-    }
-    for (const f of (state.folders || [])) {
-      const norm = normFolderCwd(f);
-      if (norm && !seen.has(norm)) {
-        seen.add(norm);
-        opts.push(norm);
-      }
-    }
+    };
+    for (const pf of (state.pinnedFolders || [])) addOpt(pf);
+    for (const f of (state.folders || [])) addOpt(f);
+    for (const s of (state.sessions || [])) addOpt(sessionProjectRoot(s));
+    if (state.task) addOpt(sessionProjectRoot(state.task) || state.task.cwd);
+    const prefNorm = preferred && preferred !== OTHER_FOLDER && preferred !== REMOTE_FORKS_TAB ? normFolderCwd(preferred) : '';
     if (opts.length === 0) opts.push('');
     sel.innerHTML = opts.map(f => {
       const label = f ? (pinMap.has(f) ? `📌 ${f}` : f) : '(current working directory)';
       return `<option value="${esc(f)}">${esc(label)}</option>`;
     }).join('');
-    if (prev && opts.includes(prev)) sel.value = prev;
-    else if (state.task) {
-      const tr = sessionProjectRoot(state.task);
+    if (prefNorm && opts.includes(prefNorm)) {
+      sel.value = prefNorm;
+    } else if (state.task) {
+      const tr = normFolderCwd(sessionProjectRoot(state.task) || state.task.cwd || '');
       if (tr && opts.includes(tr)) sel.value = tr;
+      else if (prev && opts.includes(prev)) sel.value = prev;
+    } else if (prev && opts.includes(prev)) {
+      sel.value = prev;
     }
   }
 
@@ -13783,11 +13869,12 @@ function startRemote(gateway, distributed) {
   };
 
   function openNewSheet(preferredCwd, form, switchedHost = false) {
-    const real = cwd => cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB ? '' : cwd;
-    preferredCwd = real(preferredCwd);
+    const real = cwd => (cwd && cwd !== OTHER_FOLDER && cwd !== REMOTE_FORKS_TAB) ? normFolderCwd(cwd) : '';
+    const rawExplicit = String(preferredCwd || '').trim();
+    const explicit = real(rawExplicit);
     const inDrawer = elDrawer.classList.contains('open');
     if (inDrawer && !switchedHost && machineFilter && machineFilter !== tunnelId) {
-      visitMachine(machineFilter, {create: true, cwd: preferredCwd});
+      visitMachine(machineFilter, {create: true, cwd: explicit});
       return;
     }
     if (!tunnelId || (!gateway && !secret)) {
@@ -13797,10 +13884,10 @@ function startRemote(gateway, distributed) {
     }
     updateMachinePicker();
     showTool(elNew);
-    populateFolderSelect();
+    const activeTaskFolder = state.task ? real(sessionProjectRoot(state.task) || state.task.cwd) : '';
+    const pick = explicit || (inDrawer ? real(state.selectedFolder) : activeTaskFolder) || activeTaskFolder || real(state.selectedFolder);
+    populateFolderSelect(pick);
     const sel = $('newFolderSelect');
-    const explicit = String(preferredCwd || '').trim();
-    const pick = explicit || (inDrawer ? real(state.selectedFolder) : '');
     const optExists = pick && Array.from(sel.options).some(o => o.value === pick);
     if (optExists) {
       sel.value = pick;

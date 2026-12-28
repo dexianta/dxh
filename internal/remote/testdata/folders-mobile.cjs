@@ -53,6 +53,38 @@ const fails = []; const ok = (c, w) => { if (!c) { fails.push(w); console.error(
   await row('dxh').click(); await page.waitForTimeout(200); const c = await clock(); ok(c.length > 8 && c.every(x => x === 0), `one clock for ${c.length} lights`);
   await page.fill('#sessFilter', 'dxh'); await page.waitForTimeout(150); ok(await page.locator('.folder-result').count() === 1, 'search finds the folder');
   await page.click('.folder-result'); ok((await open()).join() === 'dxh', 'and opens it');
+  // Non-empty expanded folder still shows New session and prefills that folder.
+  ok(await page.locator('.folder-new:visible').count() === 1, 'non-empty expanded folder shows New session button');
+  await page.click('.folder-new:visible'); await page.waitForTimeout(250);
+  ok(await page.locator('#newSheet.open').isVisible() && await page.evaluate(() => document.getElementById('newFolderSelect').value) === '/Users/me/code/dxh', 'folder footer New session prefills dxh');
+  await page.locator('#btnDrawerBack:visible, #btnCloseNew:visible').first().click(); await page.waitForTimeout(250);
+  // Press-and-hold a collapsed folder (microset) opens New session directly for microset without toggling it open.
+  const holdFolder = async (name, ms, moveY = 0) => {
+    const box = await row(name).boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    if (moveY) { await page.waitForTimeout(120); await page.mouse.move(x, y + moveY); }
+    await page.waitForTimeout(ms);
+    await page.mouse.up();
+  };
+  await holdFolder('microset', 480); await page.waitForTimeout(250);
+  ok(await page.locator('#newSheet.open').isVisible() && await page.evaluate(() => document.getElementById('newFolderSelect').value) === '/Users/me/code/microset', 'press-and-hold collapsed folder opens New session for microset');
+  await page.locator('#btnDrawerBack:visible, #btnCloseNew:visible').first().click(); await page.waitForTimeout(250);
+  ok((await open()).join() === 'dxh', 'press-and-hold did not toggle microset open');
+  // Moving >10px during press cancels hold (safe for scrolling).
+  await holdFolder('microset', 420, 60); await page.waitForTimeout(150);
+  ok(!(await page.locator('#newSheet.open').isVisible()), 'dragging during hold cancels long-press');
+  // Check no horizontal overflow at 320px with Show more + New session + Pin folder visible.
+  await page.setViewportSize({ width: 320, height: 640 }); await page.waitForTimeout(150);
+  ok(await page.evaluate(() => document.getElementById('sessList').scrollWidth <= document.getElementById('sessList').clientWidth + 1), 'no horizontal overflow at 320px with folder-new');
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(150);
+  // Close drawer and tap New session from inside the active chat (refactor in dxh): must default to dxh, not stale microset!
+  await page.click('#btnCloseDrawer'); await page.waitForTimeout(250);
+  await page.click('#btnHeaderActions'); await page.click('#btnNewTop'); await page.waitForTimeout(250);
+  ok(await page.locator('#newSheet.open').isVisible() && await page.evaluate(() => document.getElementById('newFolderSelect').value) === '/Users/me/code/dxh', 'New session from inside chat defaults to current session folder (dxh), not stale microset');
+  await page.click('#btnCancelNew'); await page.waitForTimeout(200);
+  await page.click('#btnDrawer'); await page.waitForTimeout(300);
   await page.locator('.sess-item:visible', { hasText: 'gateway' }).click(); await page.waitForTimeout(300); ok(log.some(m => m.type === 'select_task' && m.task_id === 'g'), 'session opens');
   await b.close(); srv.close();
   if (fails.length) process.exit(1);

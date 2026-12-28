@@ -383,11 +383,12 @@
   };
 
   function openNewSheet(preferredCwd, form, switchedHost = false) {
-    const real = cwd => cwd === OTHER_FOLDER || cwd === REMOTE_FORKS_TAB ? '' : cwd;
-    preferredCwd = real(preferredCwd);
+    const real = cwd => (cwd && cwd !== OTHER_FOLDER && cwd !== REMOTE_FORKS_TAB) ? normFolderCwd(cwd) : '';
+    const rawExplicit = String(preferredCwd || '').trim();
+    const explicit = real(rawExplicit);
     const inDrawer = elDrawer.classList.contains('open');
     if (inDrawer && !switchedHost && machineFilter && machineFilter !== tunnelId) {
-      visitMachine(machineFilter, {create: true, cwd: preferredCwd});
+      visitMachine(machineFilter, {create: true, cwd: explicit});
       return;
     }
     if (!tunnelId || (!gateway && !secret)) {
@@ -397,10 +398,10 @@
     }
     updateMachinePicker();
     showTool(elNew);
-    populateFolderSelect();
+    const activeTaskFolder = state.task ? real(sessionProjectRoot(state.task) || state.task.cwd) : '';
+    const pick = explicit || (inDrawer ? real(state.selectedFolder) : activeTaskFolder) || activeTaskFolder || real(state.selectedFolder);
+    populateFolderSelect(pick);
     const sel = $('newFolderSelect');
-    const explicit = String(preferredCwd || '').trim();
-    const pick = explicit || (inDrawer ? real(state.selectedFolder) : '');
     const optExists = pick && Array.from(sel.options).some(o => o.value === pick);
     if (optExists) {
       sel.value = pick;

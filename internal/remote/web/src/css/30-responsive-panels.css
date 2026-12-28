@@ -234,7 +234,29 @@
   position: sticky; top: -6px; z-index: 1; /* the open folder stays in reach while its sessions scroll */
   width: 100%; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 12px;
   background: var(--surface); color: var(--muted); text-align: left; cursor: pointer;
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; gap: 9px; overflow: hidden;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+  transition: transform 160ms var(--ease-out), background 160ms ease;
+}
+.folder-result {
+  position: relative; overflow: hidden;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+  transition: transform 160ms var(--ease-out), background 160ms ease;
+}
+.folder-row::after, .folder-result::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none; clip-path: inset(0 100% 0 0);
+  transition: clip-path 160ms var(--ease-out);
+}
+.folder-row.holding, .folder-result.holding { transform: scale(0.985); }
+.folder-row.holding::after, .folder-result.holding::after {
+  clip-path: inset(0 0 0 0); transition: clip-path 330ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .folder-row.holding, .folder-result.holding { transform: none; }
+  .folder-row::after, .folder-result::after { clip-path: none; opacity: 0; transition: opacity 150ms ease; }
+  .folder-row.holding::after, .folder-result.holding::after { opacity: 1; transition: opacity 150ms ease; }
 }
 .folder-row:active { background: var(--surface-2); }
 .folder-row > svg, .folder-row-icon { flex: none; display: inline-flex; }
@@ -260,7 +282,7 @@
 .folder-kids[hidden] { display: none; }
 .folder-empty { padding: 8px 12px; font-size: 13px; color: var(--muted); }
 .folder-empty[hidden], .folder-foot[hidden], .folder-foot > [hidden] { display: none; }
-.folder-foot { display: flex; align-items: center; gap: 4px; }
+.folder-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
 .folder-foot button {
   display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 11px;
   border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 550; cursor: pointer;
