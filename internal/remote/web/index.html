@@ -2853,7 +2853,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .sess-folder, .note-tag, .note-tag.here, .folder-row-name, .sess-meta .project {
   color: var(--dir); font-weight: 700; border: 0;
 }
-.sess-folder, .note-tag, .folder-row-name { background: var(--dir-bg); padding: 0 6px; }
+/* Tinted where a folder stands alone; in the session list, a column of tints is only noise. */
+.sess-folder, .note-tag { background: var(--dir-bg); padding: 0 6px; }
 .folder-row-icon path { fill: currentColor; }
 .folder-row-icon, .folder-row[aria-expanded=true] .folder-row-icon { color: var(--dir); }
 .sess-state.needs_input, .pill.needs_input { background: var(--ask); color: var(--on-fill); border: 0; }
@@ -3068,7 +3069,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .drawer-tools input { background: none; border: 0; border-bottom: 1px solid var(--border); }
 .drawer-head #btnNewDrawer { background: none; }
 .folder-row { gap: 7px; }
-.folder-row-name { font-size: 13px; line-height: 1.7; }
+.folder-row-name { font-size: 13.5px; line-height: 1.7; }
+.folder-foot { gap: 2px 0; }
+.folder-foot button { font-size: 12px; white-space: nowrap; padding: 0 8px; }
 .folder-badge { padding: 0; background: none; }
 .folder-badge.attention { background: var(--ask); color: var(--on-fill); padding: 0 6px; }
 .folder-kids { border: 0; padding: 0; margin-left: 0; }
