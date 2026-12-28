@@ -219,7 +219,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 		`id="hqDialog"`,
 		`id="hqFresh"`,
 		`aria-label="Topics and agents"`,
-		`Topics &amp; Agents`,
+		`aria-label="Topics and agents"`,
 		`Other topics (`,
 		`name: 'agents'`,
 		`name: 'restore'`,

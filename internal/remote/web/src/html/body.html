@@ -175,21 +175,21 @@
         <div class="composer-bar">
           <div class="composer-left">
             <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Attach files" aria-label="Attach files">
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+              <svg width="19" height="19" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M12.8 7.2l-5 5a3 3 0 01-4.2-4.2l5.4-5.4a2 2 0 012.8 2.8l-5.3 5.3a1 1 0 01-1.4-1.4l4.6-4.6"/></svg><span class="btn-word">attach</span>
             </button>
-            <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/</button>
+            <button class="tool-pill-btn" id="btnSlashToggle" type="button" title="Slash commands" aria-label="Slash commands">/<span class="btn-word">commands</span></button>
             <button class="save-note-btn" id="btnSaveComposerNote" type="button" title="Save as note" aria-label="Save as note" disabled>
-              <svg width="18" height="12" viewBox="0 0 20 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 6 4-3h10.5A1.5 1.5 0 0 1 18 4.5v3A1.5 1.5 0 0 1 16.5 9H6L2 6ZM14 3v6"/></svg>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 13.5l.8-3.3 7.9-7.9 2.5 2.5-7.9 7.9z"/></svg>
               <span class="action-label">Note</span>
             </button>
-            <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?</button>
+            <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?<span class="btn-word">help</span></button>
           </div>
           <div class="composer-right">
             <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
             <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg><span class="btn-word">voice</span>
             </button>
-            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (⌘/Ctrl + Enter)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+            <button class="send-btn" id="btnSend" type="button" disabled aria-label="Send" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (⌘/Ctrl + Enter)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg><span class="btn-word">send</span></button>
           </div>
         </div>
         <div class="composer-bar voice-bar">
@@ -214,7 +214,7 @@
     <div id="hqPanel">
       <div class="hq-head">
         <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes and cron">
-          <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents"><span aria-hidden="true">◈</span> Topics &amp; Agents</button>
+          <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents">Topics</button>
           <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
           <button id="hqCronTab" type="button" role="tab" aria-controls="hq-cron" aria-selected="false" tabindex="-1">Cron</button>
         </div>
@@ -334,7 +334,7 @@
     <div id="machineFilters" role="group" aria-label="Choose a host" hidden></div>
     <div class="drawer-tools">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
-      <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search folders or sessions">
+      <input id="sessFilter" type="search" aria-label="Search folders, sessions, or hosts" placeholder="Search sessions">
     </div>
     <div class="drawer-list" id="sessList"></div>
     <div class="drawer-foot">
@@ -637,12 +637,12 @@
   </div>
   <div id="notesContent">
     <div class="seg-row" id="notesTabSeg">
-      <button class="seg-btn active" type="button" data-tab="note">✎ Notes <span id="notesTabCount"></span></button>
-      <button class="seg-btn" type="button" data-tab="park">❖ Parked <span id="parkedTabCount"></span></button>
+      <button class="seg-btn active" type="button" data-tab="note">Notes <span id="notesTabCount"></span></button>
+      <button class="seg-btn" type="button" data-tab="park">Parked <span id="parkedTabCount"></span></button>
     </div>
     <div class="field">
       <label id="noteQuickLabel" for="noteQuickInput">Quick Note</label>
-      <textarea id="noteQuickInput" rows="2" placeholder="Jot down a note or idea…"></textarea>
+      <textarea id="noteQuickInput" rows="1" placeholder="Jot something down"></textarea>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span id="noteFolderHint" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis"></span>
         <button class="opt-btn primary" id="btnSaveNoteQuick" type="button" style="padding:7px 14px;flex-shrink:0">Save Note</button>

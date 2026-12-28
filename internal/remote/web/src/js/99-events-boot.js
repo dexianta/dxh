@@ -251,6 +251,12 @@
     const type = state.notesTab === 'note' ? 'save_note' : 'quick_park';
     saveNoteText($('noteQuickInput'), type, txt);
   };
+  // With a real keyboard Enter saves and Shift+Enter breaks the line; phones keep Enter for lines.
+  $('noteQuickInput').addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    ev.preventDefault();
+    $('btnSaveNoteQuick').click();
+  });
   $('btnCancelNoteEdit').onclick = () => {
     state.noteEditID = '';
     $('noteEditInput').value = '';

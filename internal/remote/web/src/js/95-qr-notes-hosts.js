@@ -312,7 +312,7 @@
     const editingHere = notes.some(p => p.id === state.noteEditID);
     $('noteEditField').style.display = isNote && editingHere ? '' : 'none';
     $('noteQuickLabel').textContent = isNote ? 'Quick Note' : 'Quick Park Topic';
-    $('noteQuickInput').placeholder = isNote ? 'Jot down a note or idea…' : 'Topic or idea to revisit later…';
+    $('noteQuickInput').placeholder = isNote ? 'Jot something down' : 'Something to revisit later';
     $('btnSaveNoteQuick').textContent = isNote ? 'Save Note' : 'Quick Park';
     const scope = (inPanel && hqSession(hqRoot)) || state.task;
     const curCwd = scope?.cwd || '';
@@ -337,7 +337,6 @@
       return;
     }
     listEl.innerHTML = items.map(p => {
-      const glyph = p.kind === 'note' ? '✎' : '❖';
       const isHere = !!(curCwd && p.cwd === curCwd);
       const tagHtml = isHere
         ? `<span class="note-tag here">${esc(p.folder || 'this folder')}</span>`
@@ -345,8 +344,8 @@
       const bodyTxt = (p.kind === 'note' && p.note) ? p.note : (p.content || p.note || p.title || '');
       return `<details class="note-card" data-nid="${esc(p.id)}">` +
         `<summary>` +
-          `<div class="note-card-top"><span style="color:var(--accent)">${glyph}</span><span class="note-card-title">${esc(p.title)}</span><button class="note-card-del" type="button" data-note-del="${esc(p.id)}" aria-label="Delete ${esc(p.title)}" title="Delete">✕</button></div>` +
-          `<div class="note-card-meta">${tagHtml}${p.source_harness ? `<span>${esc(p.source_harness)}</span>` : ''}<span>${esc(relTime(p.updated_at))}</span></div>` +
+          `<div class="note-card-top"><span class="note-card-title">${esc(p.title)}</span></div>` +
+          `<div class="note-card-meta">${tagHtml}${p.source_harness ? `<span class="ag ${esc(p.source_harness)}">${esc(p.source_harness)}</span>` : ''}<span>${esc(relTime(p.updated_at))}</span></div>` +
         `</summary>` +
         `<div class="note-card-body">` +
           `<div class="note-card-text">${esc(bodyTxt)}</div>` +
@@ -354,7 +353,7 @@
             (state.task ? `<button class="queue-btn" type="button" data-note-copy="${esc(p.id)}" title="Add to your message">Use</button>` : '') +
             (isNote ? `<button class="queue-btn" type="button" data-note-edit="${esc(p.id)}">Edit</button>`
               : (state.task ? `<button class="queue-btn primary" type="button" data-note-load="${esc(p.id)}">Load into chat</button>` : '')) +
-            `<button class="queue-btn" type="button" style="color:var(--red)" data-note-del="${esc(p.id)}">Delete</button>` +
+            `<button class="queue-btn" type="button" style="color:var(--red)" data-note-del="${esc(p.id)}" aria-label="Delete ${esc(p.title)}">Delete</button>` +
           `</div>` +
         `</div>` +
       `</details>`;

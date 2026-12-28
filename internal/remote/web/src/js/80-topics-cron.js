@@ -532,7 +532,7 @@
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
     return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small><span class="hq-${style}">${status}</span>${s.harness ? ' · ' + esc(s.harness) : ''}</small>
+      <small><span class="hq-${style}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -558,7 +558,8 @@
       done ? hqPill(`✓${done} done`) : '',
     ].filter(Boolean);
 
-    const html = rollup.length ? `<div class="hq-meta-pills">${rollup.join('')}</div>` : '';
+    // One open count on its own only repeats the list below it.
+    const html = rollup.length > 1 || live || blocked || done ? `<div class="hq-meta-pills">${rollup.join('')}</div>` : '';
     metaEl.hidden = !html;
     if (html !== hqMetaSig) {
       hqMetaSig = html;
@@ -732,7 +733,7 @@
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? '◷ Cron' : '◈ Topics & Agents';
+    $('hqCount').textContent = cronOnly ? '◷ cron' : '◈ topics';
     $('hqWaiting').textContent = waitingLabel;
     $('hqWaiting').hidden = !waiting;
     $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
@@ -744,7 +745,7 @@
     }).join('');
     const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
-    const html = (cards ? '<h2 class="hq-kicker">Topics</h2>' + cards : '') +
+    const html = cards +
       otherTopics +
       (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
       (!cards && !general && !otherTopics ? '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>' : '');

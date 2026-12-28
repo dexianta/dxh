@@ -331,7 +331,7 @@ function startRemote(gateway, distributed) {
     // session (the rest act on the connected host, not the one browsed).
     elDrawer.classList.toggle('one-host', multi && !!machineFilter && !choosing);
     $('btnBrowseCatalogHosts').hidden = !multi || choosing;
-    $('sessFilter').placeholder = selected ? 'Search folders or sessions' : 'Search folders, sessions, or hosts';
+    $('sessFilter').placeholder = selected ? 'Search sessions' : 'Search all sessions';
     $('catalogScope').hidden = !multi;
     $('catalogScope').textContent = choosing ? 'Hosts' : selected ? machineName(selected) : 'All hosts';
     $('catalogDrawerTitle').textContent = multi ? 'dxh' : 'Sessions';

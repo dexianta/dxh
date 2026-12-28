@@ -3,31 +3,38 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  --sans: var(--mono); /* one typeface: the page is set like a newspaper, in mono */
 }
 /* The picker previews use the same palettes as the page. */
 [data-theme] {
   color-scheme: dark;
   --on-fill: #111;
+  --dir: var(--cmd); /* folders */
+  --dir-bg: color-mix(in srgb, var(--dir) 17%, var(--bg));
+  --mark: color-mix(in srgb, var(--amber) 25%, var(--bg)); /* marker pen on key phrases */
+  --ask: var(--red); /* something needs you */
+  --ask-bg: color-mix(in srgb, var(--ask) 15%, var(--bg));
 }
+[data-theme="midnight"] { --dir: #ff66d0; --mark: #4b3f10; }
+[data-theme="daylight"] { --dir: #b5127c; --mark: #fdeb9c; }
 [data-theme="midnight"] {
-  --bg: #14171c;
-  --surface: #1b1f27;
-  --surface-2: #242934;
-  --user-bg: #2e333c;
-  --border: #2c3340;
-  --text: #e6edf3;
-  --bright: #ffffff;
-  --muted: #9ca6b2;
-  --dim: #939dab;
-  --accent: #79c0ff;
-  --cmd: #d2a8ff;
-  --amber: #f0b429;
-  --green: #56d364;
-  --red: #ff7973;
-  --agy: #56d4dd;
-  --codex: #7ee787;
-  --claude: #f4976c;
+  --bg: #111216;
+  --surface: #111216;
+  --surface-2: #1e2027;
+  --user-bg: #1e2027;
+  --border: #2d2f35;
+  --text: #e8e7e2;
+  --bright: #fbfaf5;
+  --muted: #96948d;
+  --dim: #8b8982;
+  --accent: #8fb0ff;
+  --cmd: #c9a3ff;
+  --amber: #ffc04d;
+  --green: #56ee8b;
+  --red: #ff6b61;
+  --agy: #35e0e6;
+  --codex: #56ee8b;
+  --claude: #ff9d47;
 }
 [data-theme="ember"] {
   --bg: #1d1513;
@@ -89,23 +96,23 @@
 [data-theme="daylight"], [data-theme="paper"] {
   color-scheme: light;
   --on-fill: #fff;
-  --bg: #f6f8fa;
-  --surface: #ffffff;
-  --surface-2: #eef1f5;
-  --user-bg: #e5e9f0;
-  --border: #d0d7de;
-  --text: #1f2328;
-  --bright: #030712;
-  --muted: #505b67;
-  --dim: #5e6876;
-  --accent: #1d53c6;
+  --bg: #fbfaf7;
+  --surface: #fbfaf7;
+  --surface-2: #efece3;
+  --user-bg: #efece3;
+  --border: #dedbd3;
+  --text: #17171a;
+  --bright: #0b0b0d;
+  --muted: #67655f;
+  --dim: #6d6b65;
+  --accent: #1f4fbf;
   --cmd: #6d32cf;
-  --amber: #984206;
-  --green: #146a36;
-  --red: #b91c1c;
-  --agy: #0e6881;
-  --codex: #146a36;
-  --claude: #ab370d;
+  --amber: #8a4b00;
+  --green: #177a3e;
+  --red: #c4201d;
+  --agy: #0a7080;
+  --codex: #177a3e;
+  --claude: #b34700;
 }
 [data-theme="paper"] {
   --bg: #faf4e9;

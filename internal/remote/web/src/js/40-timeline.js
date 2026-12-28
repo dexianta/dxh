@@ -195,7 +195,9 @@
       }
 
       closeList();
-      out.push(`<p>${inline(raw)}</p>`);
+      // A paragraph that opens in bold is a run-in heading: it isn't marked as a key phrase.
+      const para = inline(raw);
+      out.push(`<p${para.startsWith('<strong>') ? ' class="lead"' : ''}>${para}</p>`);
     }
     closeAll();
     return out.join('');
@@ -469,13 +471,18 @@
     return turns;
   }
 
+  // Short prompts read as headlines; a pasted page set in bold would not.
+  function longPrompt(text) {
+    return String(text || '').length > 320 ? ' long' : '';
+  }
+
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
     if (turn.user) {
       blocks.push({
         key: 'user',
         sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
-        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble">${formatUserPromptHTML(turn.user.text)}</div>`,
+        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`,
       });
     }
     const items = turn.items;

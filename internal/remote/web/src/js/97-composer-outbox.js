@@ -891,7 +891,7 @@
         : e.status === 'waiting' && !e.everSent ? '<button class="opt-btn" type="button" data-ob="edit">Edit</button>' : '';
       return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div data-bkey="user">` +
         `<div class="msg-head"><span class="who you">You</span><span class="ob-state">${spin}${esc(label)}</span></div>` +
-        `<div class="user-bubble">${formatUserPromptHTML(img + e.text)}</div>` +
+        `<div class="user-bubble${longPrompt(e.text)}">${formatUserPromptHTML(img + e.text)}</div>` +
         (actions ? `<div class="ob-actions">${actions}</div>` : '') + '</div></div></div>';
     }).join('');
     if (follow && mine.length) elTimeline.scrollTop = elTimeline.scrollHeight;
