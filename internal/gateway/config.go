@@ -48,6 +48,7 @@ type Config struct {
 	GoogleClientID, GoogleClientSecret                         string
 	GoogleAuthURL, GoogleTokenURL, GoogleJWKSURL, GoogleIssuer string
 	DevMailLog, TrustProxyHeaders                              bool
+	OpenRelayCoexist                                           bool
 	LogWriter                                                  io.Writer
 	SessionTTL                                                 time.Duration
 	DirectHost                                                 *DirectHostConfig

@@ -172,7 +172,10 @@ function startGateway() {
   $('headerActions').append($('gwAccount'));
   const selectionKey = 'dxh_gateway_host';
   const noticeKey = 'dxh_gateway_notice';
+  const personalModeKey = 'dxh_server_personal_v1';
+  const personalSelKey = 'dxh_server_personal_sel_v1';
   let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
+  let openRelay = false, canEnroll = false;
   let hosts = [];
   let stopWorkspace;
   let notice = '';
@@ -180,6 +183,54 @@ function startGateway() {
 
   const api = gatewayRequest;
   const {screen, banner, signIn} = gatewayCard(api, () => providers, boot, null, () => googleCfg, () => portalTitle);
+
+  function isWorkHost(h) {
+    return !!(h && (h.shared || (Array.isArray(h.harnesses) && h.harnesses.includes('work'))));
+  }
+  function readPersonalHosts() {
+    const names = new Map();
+    try {
+      const ws = JSON.parse(localStorage.getItem(storagePrefix + 'dxh_workspace_v1') || 'null');
+      if (Array.isArray(ws?.labels)) {
+        for (const pair of ws.labels) {
+          if (Array.isArray(pair) && pair[0]) names.set(pair[0], pair[1] || pair[0]);
+        }
+      }
+      const paired = JSON.parse(localStorage.getItem(storagePrefix + 'dxh_remote_hosts_v1') || 'null');
+      if (Array.isArray(paired)) {
+        for (const h of paired) {
+          if (h?.tunnelId) names.set(h.tunnelId, h.hostName || h.tunnelId);
+        }
+      }
+    } catch (_) {}
+    return [...names.entries()];
+  }
+  function enterPersonalMode(sel = {}) {
+    if (leaving || !openRelay) return;
+    leaving = true;
+    clearTimeout(poll);
+    stopWorkspace?.();
+    document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+    try {
+      localStorage.setItem(personalModeKey, '1');
+      sessionStorage.setItem(personalSelKey, JSON.stringify(sel));
+    } catch (_) {}
+    location.replace('/');
+  }
+  function enterAccountMode(hostId = '') {
+    if (leaving) return;
+    leaving = true;
+    clearTimeout(poll);
+    stopWorkspace?.();
+    document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+    try {
+      localStorage.removeItem(personalModeKey);
+      sessionStorage.removeItem(personalSelKey);
+      if (hostId) sessionStorage.setItem(selectionKey, hostId);
+      else sessionStorage.removeItem(selectionKey);
+    } catch (_) {}
+    location.replace('/');
+  }
 
   function remember(id) {
     try {
@@ -223,27 +274,167 @@ function startGateway() {
   });
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
+  function makeHostOption(h, onPick, showWorkBadge = false) {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.className = 'gw-option' + (h.online ? ' online' : '');
+    option.setAttribute('aria-current', String(h.host_id === selected?.host_id));
+    const label = document.createElement('span');
+    label.textContent = h.name;
+    option.append(label);
+    if (showWorkBadge && isWorkHost(h)) {
+      const badge = document.createElement('em');
+      badge.className = 'gw-option-badge';
+      badge.textContent = 'Work';
+      option.append(badge);
+    }
+    const status = document.createElement('small');
+    status.textContent = h.online ? 'Online' : 'Offline';
+    option.append(status);
+    option.onclick = onPick;
+    return option;
+  }
+  function makeGroup(title, subtitle = '') {
+    const el = document.createElement('section');
+    el.className = 'gw-group';
+    const head = document.createElement('div');
+    head.className = 'gw-group-head';
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    if (subtitle) {
+      const sub = document.createElement('small');
+      sub.textContent = subtitle;
+      heading.append(sub);
+    }
+    head.append(heading);
+    el.append(head);
+    return el;
+  }
+  function renderEnrollPanel(container) {
+    const existing = container.querySelector('.gw-enroll-box');
+    if (existing) { existing.remove(); return; }
+    const box = document.createElement('div');
+    box.className = 'gw-enroll-box';
+    box.innerHTML = '<div class="gw-enroll-label">Generating one-time command…</div>';
+    container.append(box);
+    api('hosts/enroll', {}).then(res => {
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      const lbl = document.createElement('div');
+      lbl.className = 'gw-enroll-label';
+      lbl.textContent = 'Run once on your computer (expires in 15 min):';
+      const cmd = document.createElement('code');
+      cmd.className = 'gw-enroll-cmd';
+      cmd.textContent = res.command || '';
+      const actions = document.createElement('div');
+      actions.className = 'gw-enroll-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'gw-btn primary';
+      copyBtn.textContent = 'Copy command';
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(res.command || '');
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy command'; }, 1800);
+        } catch (_) {
+          copyBtn.textContent = 'Select text above';
+        }
+      };
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'gw-btn';
+      refreshBtn.textContent = 'Refresh';
+      refreshBtn.onclick = () => refreshHosts().catch(() => {});
+      actions.append(copyBtn, refreshBtn);
+      box.append(lbl, cmd, actions);
+    }).catch(e => {
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      const err = document.createElement('div');
+      err.className = 'gw-enroll-err';
+      err.textContent = e.status === 429 ? 'Too many requests. Please wait a minute.' : 'Could not create join command. Try again.';
+      box.append(err);
+    });
+  }
   function showHosts() {
     const dialog = $('gwHosts');
-    $('gwOptions').replaceChildren(...hosts.map(h => {
-      const option = document.createElement('button');
-      option.className = 'gw-option' + (h.online ? ' online' : '');
-      option.setAttribute('aria-current', String(h.host_id === selected?.host_id));
-      const label = document.createElement('span');
-      label.textContent = h.name;
-      const status = document.createElement('small');
-      status.textContent = h.online ? 'Online' : 'Offline';
-      option.append(label, status);
-      option.onclick = () => {
-        dialog.close();
-        if (h.host_id !== selected?.host_id) leave({host:h.host_id});
-      };
-      return option;
-    }));
+    const wrap = $('gwOptions');
+    wrap.replaceChildren();
+    const workHosts = hosts.filter(isWorkHost);
+    const codingHosts = hosts.filter(h => !isWorkHost(h));
+    const grouped = workHosts.length > 0 || openRelay;
+    const pickAccountHost = h => {
+      dialog.close();
+      if (h.host_id !== selected?.host_id) leave({host:h.host_id});
+    };
+
+    if (!grouped) {
+      wrap.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
+    } else {
+      if (workHosts.length) {
+        const wg = makeGroup('Work mode');
+        wg.append(...workHosts.map(h => makeHostOption(h, () => pickAccountHost(h), true)));
+        wrap.append(wg);
+      }
+      const cg = makeGroup('Normal mode · Coding machines');
+      if (codingHosts.length) {
+        cg.append(...codingHosts.map(h => makeHostOption(h, () => pickAccountHost(h), false)));
+      }
+      if (canEnroll) {
+        const enrollBtn = document.createElement('button');
+        enrollBtn.type = 'button';
+        enrollBtn.id = 'gwEnrollHost';
+        enrollBtn.className = 'gw-btn';
+        enrollBtn.textContent = '+ Connect a coding machine';
+        enrollBtn.onclick = () => renderEnrollPanel(cg);
+        cg.append(enrollBtn);
+      }
+      if (codingHosts.length || canEnroll) wrap.append(cg);
+    }
+
+    if (!grouped && canEnroll) {
+      const enrollBtn = document.createElement('button');
+      enrollBtn.type = 'button';
+      enrollBtn.id = 'gwEnrollHost';
+      enrollBtn.className = 'gw-btn';
+      enrollBtn.style.marginTop = '10px';
+      enrollBtn.textContent = '+ Connect a coding machine';
+      enrollBtn.onclick = () => renderEnrollPanel(wrap);
+      wrap.append(enrollBtn);
+    }
+
+    if (openRelay) {
+      const pg = makeGroup('Personal computers · QR / LAN');
+      const personal = readPersonalHosts();
+      for (const [id, name] of personal) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'gw-option';
+        const lbl = document.createElement('span');
+        lbl.textContent = name || id;
+        const tag = document.createElement('small');
+        tag.textContent = 'Normal';
+        opt.append(lbl, tag);
+        opt.onclick = () => { dialog.close(); enterPersonalMode({personal: id}); };
+        pg.append(opt);
+      }
+      const scanBtn = document.createElement('button');
+      scanBtn.type = 'button';
+      scanBtn.id = 'gwPersonal';
+      scanBtn.className = 'gw-btn';
+      scanBtn.textContent = personal.length ? 'Scan QR or open Normal mode' : 'Open Normal mode (Scan QR / LAN)';
+      scanBtn.onclick = () => { dialog.close(); enterPersonalMode({pair: !personal.length}); };
+      pg.append(scanBtn);
+      wrap.append(pg);
+    }
+
     if (!dialog.open) dialog.showModal();
   }
   $('gwCancel').onclick = () => $('gwHosts').close();
   $('gwSwitch').onclick = showHosts;
+  $('gwUsePersonal').onclick = () => enterPersonalMode({pair: readPersonalHosts().length === 0});
+  $('gwWaitingPersonal').onclick = () => enterPersonalMode({pair: readPersonalHosts().length === 0});
   async function refreshHosts(verifySession = true) {
     // Another tab may have replaced the session since the last request.
     if (verifySession && !await checkSession()) return;
@@ -283,7 +474,8 @@ function startGateway() {
     $('gwAvatar').textContent = (user.name || user.email).slice(0,1).toUpperCase();
     $('gwName').textContent = user.name || 'Signed in';
     $('gwEmailLabel').textContent = user.email;
-    $('gwSwitch').hidden = hosts.length < 2;
+    $('gwSwitch').hidden = hosts.length < 2 && !canEnroll && !openRelay;
+    $('gwWaitingPersonal').hidden = !openRelay;
   }
   function waiting() {
     const seen = selected?.last_seen_at;
@@ -363,9 +555,74 @@ function startGateway() {
       providers = config.providers;
       googleCfg = { mode: config.google_mode || '', clientId: config.google_client_id || '' };
       portalTitle = config.title || '';
+      openRelay = !!config.open_relay;
+      canEnroll = !!config.self_enroll;
+      $('gwUsePersonal').hidden = !openRelay;
+
+      // On dual-mode servers (`--open-relay`), allow switching seamlessly into full Normal mode
+      // (QR-paired / local LAN / Tailscale coding machines) inside the same installed PWA.
+      let wantPersonal = false;
+      try { wantPersonal = localStorage.getItem(personalModeKey) === '1'; } catch (_) {}
+      const personalLink = location.pathname.startsWith('/r/') || location.hash.startsWith('#workspace=');
+      if (openRelay && !callback && (wantPersonal || personalLink)) {
+        if (personalLink) {
+          try { localStorage.setItem(personalModeKey, '1'); } catch (_) {}
+        }
+        let personalSel = {};
+        try {
+          personalSel = JSON.parse(sessionStorage.getItem(personalSelKey) || '{}') || {};
+          sessionStorage.removeItem(personalSelKey);
+        } catch (_) {}
+        delete root.dataset.gateway;
+        $('gwPortal')?.remove();
+        $('gwAccount')?.remove();
+        const acctBtn = $('btnConnectGateway');
+        if (acctBtn) {
+          acctBtn.textContent = me.authenticated
+            ? ('Work & Account · ' + location.host)
+            : ('Sign in to Work & Account · ' + location.host);
+          acctBtn.onclick = () => enterAccountMode();
+        }
+        const renderAccountGroups = async () => {
+          const box = $('gwGroups');
+          if (!box) return;
+          if (!me.authenticated) {
+            box.replaceChildren();
+            return;
+          }
+          try {
+            const list = await api('hosts');
+            const g = makeGroup('Work & Account · ' + location.host, me.user?.email || '');
+            if (Array.isArray(list) && list.length) {
+              for (const h of list) {
+                g.append(makeHostOption(h, () => enterAccountMode(h.host_id), true));
+              }
+            } else {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'gw-option';
+              btn.textContent = 'Open account portal';
+              btn.onclick = () => enterAccountMode();
+              g.append(btn);
+            }
+            box.replaceChildren(g);
+          } catch (_) {
+            box.replaceChildren();
+          }
+        };
+        startRemote(null, {
+          openLogin: () => enterAccountMode(),
+          refreshGroups: () => { renderAccountGroups(); },
+          selection: personalSel,
+        });
+        renderAccountGroups();
+        return;
+      }
+
       if (!me.authenticated || callback && notice) {
         remember('');
         signIn(notice);
+        $('gwUsePersonal').hidden = !openRelay;
         notice = '';
         return;
       }

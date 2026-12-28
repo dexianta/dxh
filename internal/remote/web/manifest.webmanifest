@@ -1,7 +1,7 @@
 {
-  "name": "DXH remote",
+  "name": "DXH",
   "short_name": "dxh",
-  "description": "Remote control for your local dxh coding-agent sessions",
+  "description": "Remote coding sessions and Work assistant for DXH",
   "id": "/",
   "start_url": "/",
   "scope": "/",

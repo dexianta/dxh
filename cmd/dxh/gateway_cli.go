@@ -407,6 +407,7 @@ func serveGatewayWithLegacy(cfg gateway.Config, legacyAuth map[string]string, ou
 }
 
 func serveGatewayWithLegacyOptions(cfg gateway.Config, legacyOpts legacyRelayOptions, out io.Writer) error {
+	cfg.OpenRelayCoexist = legacyOpts.openRelay
 	s, err := gateway.NewServer(cfg)
 	if err != nil {
 		return err

@@ -634,3 +634,21 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
 #btnEmptyGateway { margin: 12px auto 0; background: transparent; color: var(--accent); border: none; }
 #gwAdd, #gwPersonal { margin-top: 8px; width: 100%; }
 #gwDynamic .gw-btn, #gwDynamic input { max-width: 100%; }
+.gw-mode-alt { margin: 14px auto 0; color: var(--muted); }
+.gw-option-badge {
+  flex: none; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+}
+.gw-enroll-box {
+  margin-top: 8px; padding: 12px; border-radius: 12px; text-align: left;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.gw-enroll-label { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.gw-enroll-cmd {
+  display: block; padding: 9px 10px; border-radius: 8px; background: var(--bg);
+  border: 1px solid var(--border); color: var(--bright);
+  font: 500 12px/1.45 var(--mono); word-break: break-all; user-select: all;
+}
+.gw-enroll-actions { display: flex; gap: 8px; margin-top: 10px; }
+.gw-enroll-actions .gw-btn { min-height: 38px; padding: 6px 12px; font-size: 13px; margin-top: 0; }
+.gw-enroll-err { font-size: 12px; color: var(--red); margin-top: 8px; }

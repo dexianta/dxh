@@ -100,7 +100,11 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		"gateway": true, "public_url": s.cfg.PublicURL,
 		"public_pwa_enabled": len(s.cfg.AllowedOrigins) > 0,
 		"registration_mode":  s.cfg.RegistrationMode,
+		"self_enroll":        s.cfg.DirectHost == nil,
 		"providers":          map[string]bool{"email": s.cfg.emailEnabled(), "google": s.cfg.GoogleClientID != ""},
+	}
+	if s.cfg.OpenRelayCoexist {
+		resp["open_relay"] = true
 	}
 	if s.cfg.GoogleClientID != "" && s.cfg.GoogleClientSecret == "" {
 		resp["google_mode"] = "gsi"

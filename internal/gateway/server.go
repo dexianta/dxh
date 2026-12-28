@@ -43,6 +43,10 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	page = bytes.Replace(page, []byte("<head>"), []byte(`<head><meta name="dxh-gateway" content="1">`), 1)
 	csp := remote.PageCSPForHTML(page, cfg.PublicURL)
+	if cfg.OpenRelayCoexist {
+		// Allow Direct Tailscale MagicDNS WSS/HTTPS probes when personal/normal mode coexists on this server.
+		csp = strings.Replace(csp, "connect-src 'self'", "connect-src 'self' wss://*.ts.net:* wss://*.ts.net https://*.ts.net:* https://*.ts.net", 1)
+	}
 	gsiMode := cfg.GoogleClientID != "" && cfg.GoogleClientSecret == ""
 	if gsiMode {
 		csp = withGoogleGSICSP(csp)
@@ -113,6 +117,7 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/gateway/auth/exchange", s.exchange)
 	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)
 	mux.HandleFunc("POST /api/gateway/hosts/join", s.join)
+	mux.HandleFunc("POST /api/gateway/hosts/enroll", s.enrollOwnHost)
 	mux.HandleFunc("GET /api/gateway/hosts", s.hosts)
 	mux.HandleFunc("GET /api/host/check", s.hostCheck)
 	mux.HandleFunc("GET /ws/host", s.hostWS)
@@ -245,6 +250,52 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, result)
+}
+
+// enrollOwnHost lets an authenticated user mint a short-lived personal coding-machine enrollment
+// token (dxgj_...) strictly bound to their own account so they can connect normal `dxh` machines
+// directly from the unified PWA without admin CLI access.
+func (s *Server) enrollOwnHost(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.DirectHost != nil {
+		reject(w, 404)
+		return
+	}
+	if !s.sameOrigin(r) {
+		reject(w, 403)
+		return
+	}
+	a, err := s.session(r)
+	if err != nil {
+		reject(w, 401)
+		return
+	}
+	if !s.limit.allow("host-enroll:"+a.User.ID, 20) {
+		reject(w, 429)
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	const ttl = 15 * time.Minute
+	raw, err := s.store.EnrollToken(a.User.Email, name, ttl)
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	cmd := fmt.Sprintf("dxh server join %s --token %s", strings.TrimRight(s.cfg.PublicURL, "/"), raw)
+	jsonResponse(w, map[string]any{
+		"ok":         true,
+		"token":      raw,
+		"command":    cmd,
+		"expires_in": int(ttl.Seconds()),
+	})
 }
 
 func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
