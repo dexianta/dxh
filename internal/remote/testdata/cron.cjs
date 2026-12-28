@@ -146,7 +146,7 @@ const {chromium} = require('playwright');
     await row.locator('.cron-toggle').click();
     await row.getByText(prompt).waitFor();
     await row.getByText(/Session · reuse.*Overlap · queue/).waitFor();
-    await row.getByText('No runs yet').waitFor();
+    await row.getByText('No runs yet').first().waitFor(); // the summary and the details both say it
     await row.getByText('Pause', {exact:true}).click();
     await phone.locator('.cron-dot.paused').waitFor();
     await row.getByText('Resume', {exact:true}).click();

@@ -303,7 +303,7 @@
         sEl.innerHTML = statusIcon('running');
         sEl.title = 'Running';
       } else if (effState === 'needs_input') {
-        sEl.textContent = '▲ Needs you';
+        sEl.textContent = '● Needs you';
         sEl.title = '';
       } else if (effState === 'error') {
         sEl.textContent = '✕ error';

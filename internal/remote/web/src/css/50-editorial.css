@@ -1,5 +1,5 @@
-/* The look: a front page set on a terminal. One mono face, thin rules instead of boxes, flat
-   square highlights instead of pills. Colour carries meaning only: folders, agents, what's
+/* The look: calm and editorial. Thin hairlines instead of boxes, soft corners where a
+   background is needed. Colour carries meaning only: folders, agents, what's
    live, and what needs you. Loaded last, so it restyles the components defined above. */
 :root {
   --ic-topics: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M8 2l6 3-6 3-6-3zM2 8.2l6 3 6-3M2 11.2l6 3 6-3'/%3E%3C/svg%3E");
@@ -13,10 +13,14 @@
   --ic-history: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M2 3v3.5h3.5M2.4 6.5a6 6 0 11-.2 3M8 5v3.3l2.2 1.3'/%3E%3C/svg%3E");
   --ic-clear: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M2 4h12M2 8h8M2 12h4'/%3E%3C/svg%3E");
   --ic-new: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E");
+  --ic-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.8v10M3.6 8.6L8 13l4.4-4.4'/%3E%3C/svg%3E");
 }
 html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
-/* Square everywhere, except the things that are round because they're dots or dials. */
-*:not(.host-dot, .spinner, .cron-dot, .ctl-switch, img) { border-radius: 0 !important; }
+/* Rows that are only a line under some text: rounding would bend the line. */
+.composer, .note-card, .hq-topic, #hqPanel .hq-row, .cron-job, .usage-card, .help-cmd-row, .help-tips,
+.hq-history-group, .drawer-tools input, .sess-item:not(.active), .sticky-q, .dock-strip, .steps-strip,
+.prose .md-table-wrap, .err-note, #notesContent .field textarea { border-radius: 0; }
+.pill, .sess-state, .folder-badge, .prose code, .file-link { border-radius: 6px; }
 
 /* Marks: agents get a colour and a shape, so neither has to be told apart by colour alone. */
 .ag, .pill:is(.agy, .codex, .claude), .msg-head .who, .sub-harness, .usage-harness { font-weight: 700; }
@@ -33,17 +37,18 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .sess-folder, .note-tag, .note-tag.here, .folder-row-name, .sess-meta .project {
   color: var(--dir); font-weight: 700; border: 0;
 }
-/* Tinted where a folder stands alone; in the session list, a column of tints is only noise. */
-.sess-folder, .note-tag { background: var(--dir-bg); padding: 0 6px; }
+.sess-folder, .note-tag { background: none; padding: 0; }
 .folder-row-icon path { fill: currentColor; }
 .folder-row-icon, .folder-row[aria-expanded=true] .folder-row-icon { color: var(--dir); }
-.sess-state.needs_input, .pill.needs_input { background: var(--ask); color: var(--on-fill); border: 0; }
+.sess-state.needs_input, .pill.needs_input { background: none; color: var(--ask); border: 0; padding-inline: 0; }
+#sessState { margin-right: 8px; }
+.sess-folder { margin-right: 4px; }
 .px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqWaiting, #hqPanel .hq-wait { color: var(--ask); }
 .badge-dot { background: var(--ask); top: 0; right: -5px; min-width: 15px; height: 15px; font-size: 10px; box-shadow: none; }
 .empty-state p { overflow-wrap: anywhere; }
 
 /* Masthead */
-.topbar { background: var(--bg); border-bottom: 1px solid var(--bright); }
+.topbar { background: var(--bg); border-bottom: 1px solid var(--border); }
 .session-title { font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
 .host-bar-name { font-weight: 500; color: var(--muted); }
 .host-bar .host-dot {
@@ -95,7 +100,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .prose li { margin: 5px 0; }
 /* Marker pen: the first bold phrase inside a paragraph, never labels or headings. */
 .turn .prose > p:not(.lead) > strong:first-of-type, .turn .prose > p.lead > strong:nth-of-type(2) {
-  background: var(--mark); padding: 1px 3px;
+  background: var(--mark); padding: 1px 4px; border-radius: 5px;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
 .prose code { font-size: inherit; background: var(--surface-2); padding: 1px 4px; }
@@ -103,12 +108,12 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   font-size: inherit; line-height: inherit; border: 0; padding: 0 4px;
   background: color-mix(in srgb, var(--fl-color) 13%, var(--bg));
 }
-.code-wrap { background: var(--surface-2); border: 0; margin: 6px 0 14px; }
+.code-wrap { background: var(--surface-2); border: 0; border-radius: 12px; margin: 6px 0 14px; }
 .code-head { background: none; border: 0; padding: 7px 14px 0; }
 .code-wrap pre { padding: 6px 14px 12px; font-size: 13px; line-height: 1.6; }
 .prose blockquote { background: none; border-left: 2px solid var(--border); padding: 0 0 0 14px; }
 .prose hr { border-top-width: 1px; margin: 18px 0; }
-.prose .md-table-wrap { border: 0; border-top: 1px solid var(--bright); background: none; }
+.prose .md-table-wrap { border: 0; border-top: 1px solid var(--border); background: none; }
 .prose table.md-table, .prose table.md-table th { font-size: 12.5px; }
 .prose table.md-table :is(th, td) { border-right: 0; background: none !important; padding: 7px 14px 7px 0; }
 .err-note { border: 0; border-left: 2px solid var(--red); }
@@ -116,7 +121,6 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .tool-group, .think-box { font-size: 12.5px; }
 .think-body, .sys-note { font-style: normal; }
 .working-bar { padding-left: 21px; font-size: 12.5px; }
-.turn.turn-find-hit { border-radius: 0; }
 
 /* Floating controls: flat tabs of paper, no glass. */
 .attn-pill, .attn-back-pill, #hqStrip, .jump-bottom-btn, .toast {
@@ -125,15 +129,24 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .attn-pill { background: var(--ask); color: var(--on-fill); border: 0; font-weight: 700; }
 .attn-pill .px-status { color: inherit; animation: none; }
 .toast { bottom: 118px; }
-.jump-bottom-btn, .toast { border-color: var(--bright); }
-.jump-bottom-btn.has-new { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
+/* Going down is one quiet round arrow; it only speaks up when there's something new. */
+.jump-bottom-btn, .toast, #hqStrip, .attn-back-pill { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
+.toast, #hqStrip, .attn-back-pill, .attn-pill { border-radius: 12px; }
+.jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
+.jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.jump-bottom-btn:not(.has-new)::before {
+  content: ""; width: 17px; height: 17px; background: currentColor;
+  -webkit-mask: var(--ic-down) center / contain no-repeat; mask: var(--ic-down) center / contain no-repeat;
+}
+.jump-bottom-btn:hover { color: var(--bright); }
+.jump-bottom-btn.has-new { border-radius: 12px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); color: var(--accent); }
 .sticky-q, .chat-find-bar { background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: none; }
 .sticky-q-tag, .sticky-q-btn { border: 0; background: none; }
 .sticky-q-text { font-weight: 700; }
 
 /* What needs you is the loudest thing on the page. */
 .input-card {
-  border: 0; border-top: 2px solid var(--ask); background: var(--ask-bg); padding: 13px 16px 14px;
+  border: 0; border-radius: 16px; background: var(--ask-bg); padding: 14px 18px;
 }
 .input-card-title { color: var(--ask); }
 .input-card-details { background: none; padding: 0; font-size: 13.5px; font-weight: 700; color: var(--bright); }
@@ -156,7 +169,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 
 /* The prompt line */
 .composer {
-  position: relative; background: none; border: 0; border-top: 1px solid var(--bright);
+  position: relative; background: none; border: 0; border-top: 1px solid var(--border);
   box-shadow: none; padding: 13px 0 4px; gap: 8px;
 }
 .composer:focus-within { border-color: var(--accent); }
@@ -175,7 +188,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 
 /* Side panel: a column beside the story, not a card on top of it. */
 .hq-tabs button, #hq-work .hq-actions button { text-transform: lowercase; }
-.hq-head { border-bottom: 1px solid var(--bright); margin-bottom: 4px; min-height: 40px; }
+.hq-head { border-bottom: 1px solid var(--border); margin-bottom: 4px; min-height: 40px; }
 .hq-tabs { gap: 16px; }
 .hq-tabs button, #hqClose { flex: none; padding: 0; min-height: 40px; font-size: 12.5px; font-weight: 500; border: 0; }
 .hq-tabs #hqCronTab { margin-left: auto; }
@@ -253,10 +266,10 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .folder-foot { gap: 2px 0; }
 .folder-foot button { font-size: 12px; white-space: nowrap; padding: 0 8px; }
 .folder-badge { padding: 0; background: none; }
-.folder-badge.attention { background: var(--ask); color: var(--on-fill); padding: 0 6px; }
+.folder-badge.attention { background: none; color: var(--ask); }
 .folder-kids { border: 0; padding: 0; margin-left: 0; }
 .sess-item { border: 0; border-bottom: 1px solid var(--border); }
-.sess-item.active { background: var(--surface-2); border-color: transparent; }
+.sess-item.active { background: var(--surface-2); border-color: transparent; border-radius: 12px; }
 .sess-name { font-size: 13.5px; font-weight: 500; }
 .sess-item.active .sess-name { font-weight: 700; }
 .sess-snip { font-size: 12px; }
@@ -270,8 +283,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .seg-btn[data-h="claude"] { color: var(--claude); }
 .seg-btn[data-h].active { border-color: currentColor; }
 
-/* Sheets, menus and forms: one rule around the sheet, none around what's in it. */
-.sheet, dialog, #headerActions, #sessionItemActions, .slash-menu, .turn-jump-pop { border-color: var(--bright); }
+/* Sheets, menus and forms */
+.sheet, dialog, #headerActions, #sessionItemActions, .slash-menu, .turn-jump-pop { border-color: var(--border); }
 .opt-btn, .seg-btn, .queue-btn, .file-act-btn, .sess-menu-list button, #controlsSheet .ctl-actions button { background: none; }
 .opt-btn.primary { background: var(--bright); border-color: var(--bright); color: var(--bg); }
 .opt-btn { font-size: 13px; }
@@ -345,12 +358,11 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .composer-bar:not(.voice-bar) button:enabled:not(.send-btn):hover { background: none; color: var(--bright); }
   .composer-bar.voice-bar button { padding-inline: 12px; }
   .dock-strip, .steps-strip, .input-card { width: calc(100% - 48px); margin-bottom: 14px; }
-  .input-card { border: 0; border-top: 2px solid var(--ask); }
-  .file-sheet { border-color: var(--bright); }
+  .input-card { border: 0; }
 }
 @media (min-width: 980px) {
   #hqRail {
-    margin: 20px 24px 20px 0; border: 0; border-left: 1px solid var(--border);
+    margin: 20px 24px 20px 0; border: 0; border-radius: 0; border-left: 1px solid var(--border);
     background: none; box-shadow: none; max-height: calc(100% - 40px); width: clamp(292px, 24vw, 340px);
   }
   #hqRail > #hqPanel { padding: 0 0 0 20px; }
@@ -360,10 +372,11 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .topbar { padding-inline: 8px; }
   .badge-dot { top: 2px; right: 1px; }
   /* The approval card says it in words; up here the mark leaves room for the agent. */
-  .sess-state.needs_input { display: inline-block !important; width: 17px; padding: 0 4px; overflow: hidden; white-space: nowrap; }
-  #hqStrip { border: 0; padding: 0; background: var(--surface-2); }
+  .sess-state.needs_input { display: inline-block !important; width: 12px; padding: 0; overflow: hidden; white-space: nowrap; }
+  #hqStrip { padding: 0; }
   #hqStrip button { min-height: 34px; padding: 0 6px; font-size: 12px; }
   .timeline { padding: 18px 16px; }
+  .input-card { margin-inline: 12px; }
   .user-bubble { padding: 0 0 0 19px; font-size: 15px; }
   .user-bubble.long { font-size: 13px; }
   .turn-body > :not([data-bkey="user"]), .working-bar { padding-left: 0; }
