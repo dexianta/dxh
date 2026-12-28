@@ -453,10 +453,16 @@ func buildWorkGatewayConfig(cfg work.Config, handleClient func(gateway.DirectCli
 	return gwCfg, nil
 }
 
+type pendingCloseEntry struct {
+	uid  string
+	rt   *workRuntime
+	done chan struct{}
+}
+
 // workUserPool lazily starts and owns one isolated workRuntime (DB + projects/ + Manager + Agent)
-// per authenticated user ID. Membership updates are applied synchronously in arrival order under
-// mu, while runtime teardown and cron DB warmups execute in a single serialized reconciler
-// goroutine that revalidates the active generation before inserting any runtime.
+// per authenticated user ID. Per-user startup and shutdown are strictly serialized via inFlight
+// and closing barriers so at most one Manager/cron scheduler ever touches a tenant's database,
+// and cron is started only after winning ownership and revalidating authorization.
 type workUserPool struct {
 	baseCfg     work.Config
 	reg         *work.Registry
@@ -466,11 +472,13 @@ type workUserPool struct {
 	mu            sync.Mutex
 	closed        bool
 	users         map[string]*workRuntime
+	inFlight      map[string]chan struct{}
+	closing       map[string]chan struct{}
 	authKnown     bool
 	authGen       uint64
 	authorized    map[string]bool
 	lastActiveSig string
-	pendingClose  []*workRuntime
+	pendingClose  []pendingCloseEntry
 	pendingWarm   bool
 	reconcileCh   chan struct{}
 	reconcileDone chan struct{}
@@ -489,6 +497,8 @@ func newWorkUserPoolWithAuth(cfg work.Config, reg *work.Registry, out io.Writer,
 		logOut:        out,
 		requireAuth:   requireAuth,
 		users:         make(map[string]*workRuntime),
+		inFlight:      make(map[string]chan struct{}),
+		closing:       make(map[string]chan struct{}),
 		reconcileCh:   make(chan struct{}, 1),
 		reconcileDone: make(chan struct{}),
 	}
@@ -515,47 +525,137 @@ func (p *workUserPool) AuthorizeUser(userID string) {
 	p.authKnown = true
 }
 
+// IsUserStopped reports true only when userID has no running, initializing, queued-to-close,
+// or actively closing runtime (i.e. rt.Close() and stopCron() have finished).
+func (p *workUserPool) IsUserStopped(userID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.users[userID] != nil || p.inFlight[userID] != nil || p.closing[userID] != nil {
+		return false
+	}
+	for _, pc := range p.pendingClose {
+		if pc.uid == userID {
+			return false
+		}
+	}
+	return true
+}
+
+// Idle reports true only when every user runtime has completely finished shutting down.
+func (p *workUserPool) Idle() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.users) == 0 && len(p.inFlight) == 0 && len(p.closing) == 0 && len(p.pendingClose) == 0
+}
+
 func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil, errors.New("work server is shutting down")
-	}
-	if (p.requireAuth || p.authKnown) && !p.authorized[userID] {
-		p.mu.Unlock()
-		return nil, errors.New("user is not authorized")
-	}
-	if rt := p.users[userID]; rt != nil {
-		p.mu.Unlock()
-		return rt, nil
-	}
-	gen := p.authGen
-	p.mu.Unlock()
+	rt, _, err := p.ensureUserRuntime(userID, false, 0)
+	return rt, err
+}
 
-	userCfg, err := p.baseCfg.ForUser(userID)
-	if err != nil {
-		return nil, err
-	}
-	// Each user gets their own Registry bound strictly to users/<userID>/ for isolated CLI credentials.
-	rt, err := startWorkRuntime(userCfg, nil, true)
-	if err != nil {
-		return nil, err
-	}
+func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expectedGen uint64) (*workRuntime, bool, error) {
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, false, errors.New("work server is shutting down")
+		}
+		if requireGen && p.authGen != expectedGen {
+			p.mu.Unlock()
+			return nil, false, errors.New("stale authorization generation")
+		}
+		if (p.requireAuth || p.authKnown) && !p.authorized[userID] {
+			p.mu.Unlock()
+			return nil, false, errors.New("user is not authorized")
+		}
+		if rt := p.users[userID]; rt != nil {
+			p.mu.Unlock()
+			return rt, false, nil
+		}
+		// Serialize concurrent start/close for this tenant: share in-progress init and never
+		// start a replacement while a previous runtime is still closing.
+		if waitCh := p.inFlight[userID]; waitCh != nil {
+			p.mu.Unlock()
+			<-waitCh
+			continue
+		}
+		if waitCh := p.closing[userID]; waitCh != nil {
+			p.mu.Unlock()
+			<-waitCh
+			continue
+		}
+		gen := p.authGen
+		initDone := make(chan struct{})
+		p.inFlight[userID] = initDone
+		p.mu.Unlock()
 
-	p.mu.Lock()
-	if p.closed || ((p.requireAuth || p.authKnown) && !p.authorized[userID]) || (p.authKnown && p.authGen != gen) {
+		userCfg, err := p.baseCfg.ForUser(userID)
+		var rt *workRuntime
+		if err == nil {
+			// Build without starting cron until ownership + authorization are revalidated.
+			rt, err = buildWorkRuntime(userCfg, nil, true, false)
+		}
+		if err != nil {
+			p.mu.Lock()
+			delete(p.inFlight, userID)
+			close(initDone)
+			p.mu.Unlock()
+			return nil, false, err
+		}
+
+		// Revalidate authorization BEFORE starting cron.
+		p.mu.Lock()
+		stillAllowed := !p.closed &&
+			!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
+			!(p.authKnown && p.authGen != gen) &&
+			!(requireGen && p.authGen != expectedGen)
+		if !stillAllowed {
+			closeDone := make(chan struct{})
+			p.closing[userID] = closeDone
+			delete(p.inFlight, userID)
+			close(initDone)
+			p.mu.Unlock()
+
+			rt.Close()
+
+			p.mu.Lock()
+			delete(p.closing, userID)
+			close(closeDone)
+			p.mu.Unlock()
+			return nil, false, errors.New("user authorization changed")
+		}
 		p.mu.Unlock()
-		rt.Close()
-		return nil, errors.New("user authorization changed")
-	}
-	if existing := p.users[userID]; existing != nil {
+
+		// We hold exclusive inFlight[userID] ownership (no other manager can exist for this tenant)
+		// and authorization is valid: start the cron scheduler now.
+		rt.StartCron()
+
+		p.mu.Lock()
+		stillAllowed = !p.closed &&
+			!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
+			!(p.authKnown && p.authGen != gen) &&
+			!(requireGen && p.authGen != expectedGen)
+		if !stillAllowed {
+			closeDone := make(chan struct{})
+			p.closing[userID] = closeDone
+			delete(p.inFlight, userID)
+			close(initDone)
+			p.mu.Unlock()
+
+			rt.Close()
+
+			p.mu.Lock()
+			delete(p.closing, userID)
+			close(closeDone)
+			p.mu.Unlock()
+			return nil, false, errors.New("user authorization changed")
+		}
+		p.users[userID] = rt
+		delete(p.inFlight, userID)
+		close(initDone)
 		p.mu.Unlock()
-		rt.Close()
-		return existing, nil
+		return rt, true, nil
 	}
-	p.users[userID] = rt
-	p.mu.Unlock()
-	return rt, nil
 }
 
 func (p *workUserPool) HandleClient(dc gateway.DirectClient) {
@@ -599,7 +699,7 @@ func (p *workUserPool) WarmCronUsers(authDBPath string) int {
 	return p.SyncActiveUsers(active)
 }
 
-func (p *workUserPool) applyActiveUsersLocked(activeUIDs []string) (gen uint64, allowed map[string]bool, toClose []*workRuntime, needWarm bool) {
+func (p *workUserPool) applyActiveUsersLocked(activeUIDs []string) (gen uint64, allowed map[string]bool, toClose []pendingCloseEntry, needWarm bool) {
 	if p.closed {
 		return 0, nil, nil, false
 	}
@@ -625,11 +725,25 @@ func (p *workUserPool) applyActiveUsersLocked(activeUIDs []string) (gen uint64, 
 	gen = p.authGen
 	for uid, rt := range p.users {
 		if !allowed[uid] {
-			toClose = append(toClose, rt)
+			closeDone := make(chan struct{})
+			p.closing[uid] = closeDone
+			toClose = append(toClose, pendingCloseEntry{uid: uid, rt: rt, done: closeDone})
 			delete(p.users, uid)
 		}
 	}
 	return gen, allowed, toClose, !unchanged && len(allowed) > 0
+}
+
+func (p *workUserPool) finishCloseEntries(entries []pendingCloseEntry) {
+	for _, entry := range entries {
+		entry.rt.Close()
+		p.mu.Lock()
+		if p.closing[entry.uid] == entry.done {
+			delete(p.closing, entry.uid)
+		}
+		close(entry.done)
+		p.mu.Unlock()
+	}
 }
 
 // SubmitActiveUsers applies authoritative membership immediately in strict arrival order and
@@ -673,9 +787,7 @@ func (p *workUserPool) reconcileLoop() {
 			}
 			p.mu.Unlock()
 
-			for _, rt := range toClose {
-				rt.Close()
-			}
+			p.finishCloseEntries(toClose)
 			if closed {
 				return
 			}
@@ -702,9 +814,7 @@ func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
 	p.mu.Lock()
 	gen, allowed, toClose, needWarm := p.applyActiveUsersLocked(activeUIDs)
 	p.mu.Unlock()
-	for _, rt := range toClose {
-		rt.Close()
-	}
+	p.finishCloseEntries(toClose)
 	if !needWarm {
 		return 0
 	}
@@ -739,7 +849,7 @@ func (p *workUserPool) warmCronUsersForGen(gen uint64, allowed map[string]bool) 
 			continue
 		}
 		p.mu.Lock()
-		skip := p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil
+		skip := p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil || p.inFlight[uid] != nil
 		p.mu.Unlock()
 		if skip {
 			continue
@@ -757,39 +867,11 @@ func (p *workUserPool) warmCronUsersForGen(gen uint64, allowed map[string]bool) 
 		if err != nil || n == 0 {
 			continue
 		}
-		if p.startWarmRuntime(uid, gen) {
+		if _, newlyStarted, err := p.ensureUserRuntime(uid, true, gen); err == nil && newlyStarted {
 			warmed++
 		}
 	}
 	return warmed
-}
-
-func (p *workUserPool) startWarmRuntime(uid string, gen uint64) bool {
-	p.mu.Lock()
-	if p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil {
-		p.mu.Unlock()
-		return false
-	}
-	p.mu.Unlock()
-
-	userCfg, err := p.baseCfg.ForUser(uid)
-	if err != nil {
-		return false
-	}
-	rt, err := startWorkRuntime(userCfg, nil, true)
-	if err != nil {
-		return false
-	}
-
-	p.mu.Lock()
-	if p.closed || p.authGen != gen || !p.authorized[uid] || p.users[uid] != nil {
-		p.mu.Unlock()
-		rt.Close()
-		return false
-	}
-	p.users[uid] = rt
-	p.mu.Unlock()
-	return true
 }
 
 func (p *workUserPool) Close() {
@@ -799,19 +881,41 @@ func (p *workUserPool) Close() {
 		return
 	}
 	p.closed = true
-	rts := make([]*workRuntime, 0, len(p.users)+len(p.pendingClose))
-	for id, rt := range p.users {
-		rts = append(rts, rt)
-		delete(p.users, id)
-	}
-	rts = append(rts, p.pendingClose...)
-	p.pendingClose = nil
 	p.pendingWarm = false
 	close(p.reconcileCh)
 	p.mu.Unlock()
+
+	// Wait for reconcileLoop to drain pendingClose and exit.
 	<-p.reconcileDone
-	for _, rt := range rts {
-		rt.Close()
+
+	// Wait for any concurrent GetOrStart/closing barriers to complete cleanly.
+	for {
+		p.mu.Lock()
+		var waitCh chan struct{}
+		for _, ch := range p.inFlight {
+			waitCh = ch
+			break
+		}
+		if waitCh == nil {
+			for _, ch := range p.closing {
+				waitCh = ch
+				break
+			}
+		}
+		if waitCh == nil {
+			rts := make([]*workRuntime, 0, len(p.users))
+			for id, rt := range p.users {
+				rts = append(rts, rt)
+				delete(p.users, id)
+			}
+			p.mu.Unlock()
+			for _, rt := range rts {
+				rt.Close()
+			}
+			return
+		}
+		p.mu.Unlock()
+		<-waitCh
 	}
 }
 
@@ -951,7 +1055,17 @@ func (rt *workRuntime) Close() {
 	}
 }
 
+func (rt *workRuntime) StartCron() {
+	if rt.mgr != nil {
+		rt.mgr.StartCron()
+	}
+}
+
 func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*workRuntime, error) {
+	return buildWorkRuntime(cfg, reg, directOnly, true)
+}
+
+func buildWorkRuntime(cfg work.Config, reg *work.Registry, directOnly, startCron bool) (*workRuntime, error) {
 	if reg == nil {
 		reg = work.NewRegistry(cfg)
 	}
@@ -987,7 +1101,9 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 	mgr.SetTopicMonitorRunner(func(ctx context.Context, _ core.Harness, prompt string) (string, string, error) {
 		return work.RunBackgroundPrompt(ctx, cfg, prompt)
 	})
-	mgr.StartCron()
+	if startCron {
+		mgr.StartCron()
+	}
 
 	models := workModelOptions(cfg)
 	var agPtr atomic.Pointer[remote.Agent]

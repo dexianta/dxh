@@ -24,6 +24,7 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/gateway"
 	"github.com/dexianta/dxh/internal/remote"
+	"github.com/dexianta/dxh/internal/store"
 	"github.com/dexianta/dxh/internal/work"
 )
 
@@ -285,7 +286,7 @@ func TestWorkMultiUserAuthIsolation(t *testing.T) {
 	if authFrame.Type != "authed" || authFrame.TunnelID != "cf-work" || !authFrame.HostOnline {
 		t.Fatalf("unexpected alice authed frame: %+v", authFrame)
 	}
-	syncFrame := readWSFrame(t, t.Context(), aliceWS)
+	syncFrame := readStateSync(t, t.Context(), aliceWS)
 	if syncFrame.Type != "state_sync" || syncFrame.WorkMode == nil || !syncFrame.WorkMode.Enabled || syncFrame.WorkMode.Title != "CF Work" {
 		t.Fatalf("unexpected alice state_sync: type=%s work=%+v", syncFrame.Type, syncFrame.WorkMode)
 	}
@@ -349,7 +350,7 @@ func TestWorkMultiUserAuthIsolation(t *testing.T) {
 	if bobAuthed.Type != "authed" {
 		t.Fatalf("unexpected bob authed frame: %+v", bobAuthed)
 	}
-	bobSync := readWSFrame(t, t.Context(), bobWS)
+	bobSync := readStateSync(t, t.Context(), bobWS)
 	if bobSync.Type != "state_sync" || bobSync.WorkMode == nil {
 		t.Fatalf("unexpected bob state_sync: %+v", bobSync)
 	}
@@ -719,12 +720,20 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	}
 
 	// 4. Boot `dxh work` connected outbound to `dxh server` via StartWorkRelay.
+	var llmHits atomic.Int32
+	fakeLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer fakeLLM.Close()
+
 	wCfg := work.Config{
 		Title:           "CF Work",
 		DataDir:         workDir,
 		ServerURL:       srvURL,
 		DefaultProjects: []string{"General"},
-		LLM:             work.LLMConfig{BaseURL: "http://127.0.0.1:18080/v1", Model: "company-llm"},
+		LLM:             work.LLMConfig{BaseURL: fakeLLM.URL + "/v1", Model: "company-llm"},
 	}
 	wCfg.ApplyDefaults()
 	if err := wCfg.ResolveServerToken(); err != nil {
@@ -851,7 +860,7 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		if authed.Type != "authed" || !authed.HostOnline {
 			t.Fatalf("unexpected authed (%s): %+v", email, authed)
 		}
-		syncF := readWSFrame(t, t.Context(), ws)
+		syncF := readStateSync(t, t.Context(), ws)
 		if syncF.Type != "state_sync" || syncF.WorkMode == nil || !syncF.WorkMode.Enabled {
 			t.Fatalf("unexpected state_sync (%s): %+v", email, syncF)
 		}
@@ -1012,59 +1021,84 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	}
 
 	// Now Sync() runs AFTER host 2 registered with the post-disable list: host 1 MUST STILL receive
-	// active_users and shut down Alice's runtime!
+	// active_users and shut down Alice's runtime completely (not just remove from map)!
 	gw.Sync()
 	stopDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(stopDeadline) {
-		pool.mu.Lock()
-		_, stillRunning := pool.users[aliceUID]
-		pool.mu.Unlock()
-		if !stillRunning {
-			break
-		}
+	for time.Now().Before(stopDeadline) && !pool.IsUserStopped(aliceUID) {
 		time.Sleep(25 * time.Millisecond)
 	}
-	pool.mu.Lock()
-	_, stillRunning := pool.users[aliceUID]
-	pool.mu.Unlock()
-	if stillRunning {
-		t.Fatal("expected disabled user's background workRuntime to be shut down immediately after gw.Sync(), even after a second shared host registered")
+	if !pool.IsUserStopped(aliceUID) {
+		t.Fatal("expected disabled user's background workRuntime to finish shutting down after gw.Sync(), even after a second shared host registered")
 	}
 	// Disabled user must also be rejected by GetOrStart (cannot be revived while disabled).
 	if _, err := pool.GetOrStart(aliceUID); err == nil {
 		t.Fatal("expected GetOrStart to reject disabled user")
 	}
 
+	// Schedule a real enabled one-shot cron job for Bob due shortly, then revoke the shared host.
+	// Verify shutdown finishes cleanly AND the scheduled job NEVER fires after revocation!
+	bobUID := bobUIDFromStore(t, authDB)
+	bobRT, err := pool.GetOrStart(bobUID)
+	if err != nil {
+		t.Fatalf("pool GetOrStart Bob before revoke: %v", err)
+	}
+	fireAt := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	strPtr := func(s string) *string { return &s }
+	hWork := core.HarnessWork
+	bobJob, err := bobRT.mgr.CronCreate(core.CronJobInput{
+		Name:        strPtr("Post-revocation guard"),
+		Schedule:    strPtr("at " + fireAt.Format(time.RFC3339)),
+		Timezone:    strPtr("UTC"),
+		Harness:     &hWork,
+		ProjectRoot: strPtr(filepath.Join(bobRoot, "Bob-Ops")),
+		Cwd:         strPtr(filepath.Join(bobRoot, "Bob-Ops")),
+		Prompt:      strPtr("Run scheduled check"),
+	})
+	if err != nil {
+		t.Fatalf("CronCreate for Bob: %v", err)
+	}
+	bobDBPath := bobRT.cfg.DBPath()
+
 	// Revoking the shared host itself -> WorkRelayClient hits HTTP 401 within ~50ms and immediately
-	// suspends ALL remaining user runtimes well before the 10s AuthLeaseGrace!
+	// suspends & completely closes ALL remaining user runtimes well before the 10s AuthLeaseGrace!
 	revokeStart := time.Now()
 	if err := gw.RevokeHost(hostID); err != nil {
 		t.Fatalf("RevokeHost: %v", err)
 	}
 	revokeDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(revokeDeadline) {
-		pool.mu.Lock()
-		rem := len(pool.users)
-		pool.mu.Unlock()
-		if rem == 0 {
-			break
-		}
+	for time.Now().Before(revokeDeadline) && !pool.Idle() {
 		time.Sleep(25 * time.Millisecond)
 	}
-	pool.mu.Lock()
-	remUsers := len(pool.users)
-	pool.mu.Unlock()
-	if remUsers != 0 {
-		t.Fatalf("expected all user runtimes to suspend immediately on HTTP 401 host revocation, still running: %d", remUsers)
+	if !pool.Idle() {
+		t.Fatal("expected all user runtimes to finish shutting down immediately on HTTP 401 host revocation")
 	}
 	if time.Since(revokeStart) >= 5*time.Second {
 		t.Fatalf("expected immediate 401 revocation (<5s), took %s", time.Since(revokeStart))
 	}
+	// Wait past the scheduled fireAt timestamp and prove Bob's scheduled job did NOT fire.
+	if rem := time.Until(fireAt) + 350*time.Millisecond; rem > 0 {
+		time.Sleep(rem)
+	}
+	if hits := llmHits.Load(); hits != 0 {
+		t.Fatalf("SECURITY FAILURE: scheduled cron job hit LLM %d time(s) after host revocation", hits)
+	}
+	bobCheckStore, err := store.Open(bobDBPath)
+	if err != nil {
+		t.Fatalf("reopen bob work.db: %v", err)
+	}
+	bobRuns, err := bobCheckStore.ListCronRuns(bobJob.ID, 10)
+	bobCheckStore.Close()
+	if err != nil {
+		t.Fatalf("ListCronRuns: %v", err)
+	}
+	if len(bobRuns) != 0 {
+		t.Fatalf("SECURITY FAILURE: expected 0 cron runs after host revocation, got %+v", bobRuns)
+	}
 
 	// Independently verify network-partition AuthLeaseGrace expiry (without HTTP 401):
 	// Shut down the server while a shared host with a 200ms lease is running Bob's runtime;
-	// Bob's runtime must suspend once the 200ms lease expires.
-	if _, err := pool2.GetOrStart(bobUIDFromStore(t, authDB)); err != nil {
+	// Bob's runtime must completely shut down once the 200ms lease expires.
+	if _, err := pool2.GetOrStart(bobUID); err != nil {
 		t.Fatalf("pool2 GetOrStart Bob: %v", err)
 	}
 	relayCli2.Close()
@@ -1094,28 +1128,122 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	for !relayCli3.Status().Connected && time.Now().Before(dl3) {
 		time.Sleep(25 * time.Millisecond)
 	}
-	if _, err := pool2.GetOrStart(bobUIDFromStore(t, authDB)); err != nil {
+	if _, err := pool2.GetOrStart(bobUID); err != nil {
 		t.Fatalf("pool2 GetOrStart Bob (3): %v", err)
 	}
 	// Simulate complete network partition / server outage (no HTTP 401).
 	ts.Close()
 	gw.Close()
 	leaseDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(leaseDeadline) {
-		pool2.mu.Lock()
-		rem := len(pool2.users)
-		pool2.mu.Unlock()
-		if rem == 0 {
-			break
-		}
+	for time.Now().Before(leaseDeadline) && !pool2.Idle() {
 		time.Sleep(25 * time.Millisecond)
 	}
-	pool2.mu.Lock()
-	remLease := len(pool2.users)
-	pool2.mu.Unlock()
-	if remLease != 0 {
-		t.Fatalf("expected user runtimes to suspend after AuthLeaseGrace expiry on server outage, still running: %d", remLease)
+	if !pool2.Idle() {
+		t.Fatal("expected user runtimes to finish shutting down after AuthLeaseGrace expiry on server outage")
 	}
+}
+
+func TestWorkUserPoolSingleRuntimePerTenant(t *testing.T) {
+	dir := t.TempDir()
+	cfg := work.Config{
+		Title:           "CF Work",
+		DataDir:         dir,
+		DefaultProjects: []string{"General"},
+		LLM:             work.LLMConfig{BaseURL: "http://127.0.0.1:18080/v1", Model: "company-llm"},
+	}
+	cfg.ApplyDefaults()
+
+	const uid = "tenant-concurrent-1"
+	// Seed an enabled cron job on disk so background warmup races directly against interactive GetOrStart.
+	userCfg, err := cfg.ForUser(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := userCfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(userCfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateCronJob(core.CronJob{
+		ID:            "cr-concurrent",
+		Name:          "Seeded",
+		Schedule:      "@daily",
+		Timezone:      "UTC",
+		Harness:       core.HarnessWork,
+		ProjectRoot:   projects[0],
+		Cwd:           projects[0],
+		Prompt:        "noop",
+		SessionMode:   core.CronSessionReuse,
+		OverlapPolicy: core.CronOverlapSkip,
+		Enabled:       true,
+		CreatedAt:     time.Now().UTC(),
+		NextRunAt:     time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	st.Close()
+
+	pool := newWorkUserPoolWithAuth(cfg, work.NewRegistry(cfg), io.Discard, true)
+	defer pool.Close()
+
+	// Kick off SubmitActiveUsers (triggers background cron warmup) concurrently with 8 GetOrStart calls.
+	pool.SubmitActiveUsers([]string{uid})
+	const workers = 8
+	results := make([]*workRuntime, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = pool.GetOrStart(uid)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var first *workRuntime
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d GetOrStart failed: %v", i, errs[i])
+		}
+		if results[i] == nil {
+			t.Fatalf("worker %d got nil runtime", i)
+		}
+		if first == nil {
+			first = results[i]
+		} else if results[i] != first {
+			t.Fatalf("CONCURRENCY FAILURE: worker %d received a distinct workRuntime (%p != %p)", i, results[i], first)
+		}
+	}
+
+	// Revoke and verify complete shutdown before re-enabling starts a clean successor.
+	pool.SubmitActiveUsers(nil)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !pool.IsUserStopped(uid) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !pool.IsUserStopped(uid) {
+		t.Fatal("expected tenant runtime to finish shutting down after revocation")
+	}
+}
+
+func readStateSync(t *testing.T, ctx context.Context, ws *websocket.Conn) remote.ClientEnvelope {
+	t.Helper()
+	var last remote.ClientEnvelope
+	for i := 0; i < 6; i++ {
+		last = readWSFrame(t, ctx, ws)
+		if last.Type == "state_sync" {
+			return last
+		}
+	}
+	return last
 }
 
 func bobUIDFromStore(t *testing.T, authDB string) string {
