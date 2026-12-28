@@ -125,7 +125,6 @@
   .voice-status { font-size: 13px; gap: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .topbar.working::after,
   .px-status, .px-status .walk, .host-dot.connecting, .spinner,
   .shimmer-text, .tool-running, .stream-cursor, .input-card {
     animation: none !important;

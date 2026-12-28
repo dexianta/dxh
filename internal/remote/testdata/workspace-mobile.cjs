@@ -292,27 +292,33 @@ async function check(browser) {
     const ids = await el('.sess-item').evaluateAll(items => items.map(b => b.dataset.skey.split(':')[3]));
     assert.deepEqual(ids.slice(2, 5), ['b', 'c', 'z']);
   }
-  // Exercise 2-deep "Needs you" return stack (start -> Deploy -> backup -> Deploy -> start).
+  // Back and forward: start -> Deploy -> backup -> Deploy -> start -> Deploy.
   const startTitle = await el('#sessTitle').textContent();
   await tap('#btnCloseDrawer');
   await el('#attnPill').waitFor();
   await tap('#attnPill');
   await el('#sessTitle').getByText('Deploy').waitFor();
-  await el('#attnBackGo .attn-back-label').getByText(startTitle).waitFor();
-  assert.equal(await el('#attnBackGo .attn-back-depth').count(), 0);
+  await el(`#btnNavBack[aria-label="Back to ${startTitle}"]`).waitFor();
+  assert.equal(await el('#btnNavForward').isVisible(), false, 'nowhere to go forward yet');
   await el('#attnPill').waitFor();
   await tap('#attnPill');
   await el('#sessTitle').getByText('backup').waitFor();
-  await el('#attnBackGo .attn-back-label').getByText('Deploy').waitFor();
-  await el('#attnBackGo .attn-back-depth').getByText('2').waitFor();
-  const backBox = await el('#attnBackPill').boundingBox();
-  assert.ok(backBox && backBox.x >= 0 && backBox.x + backBox.width <= 391, 'return pill fits viewport');
-  await tap('#attnBackGo');
+  await tap('#btnNavBack[aria-label="Back to Deploy"]');
   await el('#sessTitle').getByText('Deploy').waitFor();
-  await el('#attnBackGo .attn-back-label').getByText(startTitle).waitFor();
-  await tap('#attnBackGo');
+  await el('#btnNavForward[aria-label="Forward to backup"]').waitFor();
+  const titleBox = await el('#sessTitle').boundingBox();
+  assert.ok(titleBox.width >= 60, 'the title keeps its room beside both arrows: ' + titleBox.width);
+  await tap(`#btnNavBack[aria-label="Back to ${startTitle}"]`);
   await el('#sessTitle').getByText(startTitle).waitFor();
-  await el('#attnBackPill').waitFor({state: 'hidden'});
+  await tap('#btnNavForward');
+  await el('#sessTitle').getByText('Deploy').waitFor();
+  // Opening something else from here drops the way forward.
+  await el('#btnNavForward[aria-label="Forward to backup"]').waitFor();
+  await tap('#btnDrawer');
+  await page.locator('.sess-item', {has: page.locator('.sess-name', {hasText: startTitle})}).first().click();
+  await el('#sessTitle').getByText(startTitle).waitFor();
+  await el('#btnNavBack[aria-label="Back to Deploy"]').waitFor();
+  assert.equal(await el('#btnNavForward').isVisible(), false, 'a new visit clears forward');
   await tap('#btnDrawer');
   updateSessions(hosts[0].sessions);
   await el('.sess-name').getByText('Zulu').waitFor({state: 'detached'});
@@ -417,6 +423,13 @@ async function check(browser) {
   assert.equal(await draft.inputValue(), '');
   assert.equal(await el('html').getAttribute('data-theme'), 'ember');
   await page.setViewportSize({width: 320, height: 780});
+  // Back and forward cross computers too, and each keeps its draft.
+  await tap('#btnNavBack[aria-label="Back to MacBook · Build app"]');
+  await el('#sessTitle').getByText('Build app').waitFor();
+  await page.waitForFunction(() => document.getElementById('promptInput').value === 'MacBook draft');
+  await tap('#btnNavForward[aria-label="Forward to Office Mac mini · Review changes"]');
+  await el('#sessTitle').getByText('Review changes').waitFor();
+  assert.equal(await draft.inputValue(), '');
 
   await tap('#btnHeaderActions');
   await tap('#btnNewTop');

@@ -115,82 +115,84 @@
     return h ? machineName(h) : (state.hostName || '');
   }
 
-  function sameStackTarget(a, b) {
-    return !!a && !!b && a.taskId === b.taskId && (a.machine || '') === (b.machine || '');
+  function sameVisit(a, b) {
+    return !!a && !!b && a.taskId === b.taskId && a.machine === b.machine;
   }
 
-  function pushAttnReturn(fromTask) {
-    if (!fromTask?.id) return;
-    const entry = {
-      taskId: fromTask.id,
-      name: fromTask.name || fromTask.id,
-      machine: tunnelId || '',
-      machineName: activeMachineName(),
-    };
-    const top = attnBackStack[attnBackStack.length - 1];
-    if (sameStackTarget(top, entry)) return;
-    attnBackStack.push(entry);
-    if (attnBackStack.length > 20) attnBackStack.shift();
+  // Back and forward, as in a browser: every session shown is a visit, however it was opened.
+  const visits = [];
+  let visitAt = -1;
+  let visitGoal = -1; // where an arrow is heading, until that session is on screen
+
+  function recordVisit(t) {
+    // While a session is closing or a host is connecting, what's on screen isn't a choice.
+    if (!t?.id || (state.selectedTaskId && state.selectedTaskId !== t.id)) return;
+    const here = { taskId: t.id, machine: tunnelId || '', machineName: activeMachineName(), name: t.name || t.id };
+    if (sameVisit(visits[visitAt], here)) { visits[visitAt] = here; return; }
+    if (sameVisit(visits[visitGoal], here)) {
+      visitAt = visitGoal;
+      visits[visitAt] = here;
+    } else {
+      visits.splice(visitAt + 1, Infinity, here);
+      if (visits.length > 50) visits.shift();
+      visitAt = visits.length - 1;
+    }
+    visitGoal = -1;
   }
 
-  function jumpToNeedsYou(target) {
-    if (!target) return;
-    const targetMachine = target.machine || tunnelId || '';
-    const sameAsCurrent = state.task?.id && target.task_id === state.task.id && targetMachine === (tunnelId || '');
-    if (state.task?.id && !sameAsCurrent) pushAttnReturn(state.task);
-    openSessionEntry(target);
-  }
-
-  function popAttnBack() {
-    const current = state.task?.id ? { taskId: state.task.id, machine: tunnelId || '' } : null;
-    while (attnBackStack.length > 0) {
-      const entry = attnBackStack.pop();
-      if (sameStackTarget(entry, current)) continue;
-      if (entry.machine && entry.machine !== tunnelId) {
-        const host = availableHosts().find(h => h.tunnelId === entry.machine);
-        if (!host) continue;
-        const offline = getHostEffectiveStatus(host).status !== 'online';
-        openSessionEntry({
-          task_id: entry.taskId,
-          name: entry.name,
-          machine: entry.machine,
-          machineName: machineName(host) || entry.machineName,
-          hostOffline: offline,
-        });
-        renderHeader();
-        return;
-      }
-      const live = state.sessions.find(s => s.task_id === entry.taskId);
-      if (live) {
-        openSessionEntry(live);
-        renderHeader();
-        return;
-      }
-      // During reconnect state.sessions can be empty; still try selecting the task directly.
-      if (!state.connected || !state.hostOnline || state.sessions.length === 0) {
-        openSessionEntry({ task_id: entry.taskId, name: entry.name });
-        renderHeader();
-        return;
+  // The nearest visit in that direction that can still be opened: skips closed sessions and offline hosts.
+  function findVisit(step) {
+    for (let i = visitAt + step; i >= 0 && i < visits.length; i += step) {
+      const v = visits[i];
+      if (sameVisit(v, visits[visitAt])) continue;
+      if (v.machine !== (tunnelId || '')) {
+        const host = availableHosts().find(h => h.tunnelId === v.machine);
+        if (host && getHostEffectiveStatus(host).status === 'online') return i;
+      } else if (state.connected && state.hostOnline && state.sessions.some(s => s.task_id === v.taskId)) {
+        return i;
       }
     }
-    renderHeader();
-    showToast('Previous session is no longer available');
+    return -1;
   }
 
-  if (elAttnBackGo) elAttnBackGo.onclick = () => popAttnBack();
-  if (elAttnBackClear) {
-    elAttnBackClear.onclick = () => {
-      attnBackStack.length = 0;
-      renderHeader();
-    };
+  function goVisit(step) {
+    const i = findVisit(step);
+    if (i < 0) return;
+    const v = visits[i];
+    visitGoal = i;
+    openSessionEntry(v.machine === (tunnelId || '')
+      ? state.sessions.find(s => s.task_id === v.taskId)
+      : { task_id: v.taskId, name: v.name, machine: v.machine, machineName: v.machineName });
+    // Nothing opened and nothing on its way, such as while a message is still sending.
+    if (visitGoal === i && !workspaceTarget) visitGoal = -1;
+    renderHeader();
   }
+
+  function renderVisitArrows() {
+    for (const [id, step, word] of [['btnNavBack', -1, 'Back'], ['btnNavForward', 1, 'Forward']]) {
+      const v = visits[findVisit(step)];
+      const button = $(id);
+      const name = v && (state.sessions.find(s => v.machine === (tunnelId || '') && s.task_id === v.taskId)?.name || v.name);
+      const label = v ? `${word} to ${v.machine !== (tunnelId || '') && v.machineName ? v.machineName + ' · ' : ''}${name}` : word;
+      button.disabled = !v;
+      if (button.title !== label) { button.title = label; button.setAttribute('aria-label', label); }
+    }
+  }
+
+  $('btnNavBack').onclick = () => goVisit(-1);
+  $('btnNavForward').onclick = () => goVisit(1);
+  document.addEventListener('keydown', ev => {
+    if (!ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey || (ev.key !== '[' && ev.key !== ']')) return;
+    ev.preventDefault();
+    if (!document.querySelector('dialog[open], .sheet.open')) goVisit(ev.key === '[' ? -1 : 1);
+  });
 
   // The pill hangs below the search bar and the pinned question, whichever are there. Called where
   // those change: watching their size instead makes Safari report a layout loop.
   let pillFrame = 0;
   function placeAttnPill() {
     const corner = $('chatFloatCorner');
-    if (pillFrame || !corner || (elAttnPill.hidden && (!elAttnBackPill || elAttnBackPill.hidden) && $('hqStrip').hidden)) return;
+    if (pillFrame || !corner || (elAttnPill.hidden && $('hqStrip').hidden)) return;
     pillFrame = requestAnimationFrame(() => {
       pillFrame = 0;
       const bottom = Math.max(...[$('chatFindBar'), elStickyQ].map(el => el?.offsetHeight ? el.offsetTop + el.offsetHeight : 0));
@@ -200,7 +202,6 @@
 
   function renderHeader() {
     const t = state.task;
-    const topbar = document.querySelector('.topbar');
     const allSessions = workspaceSessions();
     const waitingSessions = allSessions.filter(isYourTurnSession).sort(compareSessionRecency);
     const attnCount = waitingSessions.length;
@@ -211,27 +212,8 @@
     } else {
       badge.style.display = 'none';
     }
-    // Auto-pop stack top if the user manually navigated back to that session.
-    const currentRef = t?.id ? { taskId: t.id, machine: tunnelId || '' } : null;
-    while (attnBackStack.length > 0 && sameStackTarget(attnBackStack[attnBackStack.length - 1], currentRef)) {
-      attnBackStack.pop();
-    }
-    const backTop = state.connected && state.hostOnline && attnBackStack.length > 0
-      ? attnBackStack[attnBackStack.length - 1]
-      : null;
-    if (backTop && elAttnBackGo) {
-      const live = allSessions.find(s => s.task_id === backTop.taskId && (!backTop.machine || !s.machine || s.machine === backTop.machine));
-      if (live?.name) backTop.name = live.name;
-      const crossHost = backTop.machine && backTop.machine !== tunnelId;
-      const prefix = crossHost && backTop.machineName ? backTop.machineName + ' · ' : '';
-      const depth = attnBackStack.length;
-      const titleText = prefix + (backTop.name || 'Back');
-      const depthBadge = depth > 1 ? `<span class="attn-back-depth">${depth}</span>` : '';
-      const html = `<span aria-hidden="true">←</span><span class="attn-back-label">${esc(titleText)}</span>${depthBadge}`;
-      if (elAttnBackGo.innerHTML !== html) elAttnBackGo.innerHTML = html;
-      const aria = `Return to ${titleText}` + (depth > 1 ? ` (${depth} in return stack)` : '');
-      if (elAttnBackGo.getAttribute('aria-label') !== aria) elAttnBackGo.setAttribute('aria-label', aria);
-    }
+    recordVisit(t);
+    renderVisitArrows();
 
     const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
     const first = state.connected && state.hostOnline ? otherWaiting[0] : null;
@@ -241,17 +223,14 @@
       if (!elAttnPill.firstChild) elAttnPill.innerHTML = statusIcon('needs_input') + '<span>Needs you</span>';
       const label = `Needs you: open ${machine}${first.name}` + (more ? `, ${more} more waiting` : '');
       if (elAttnPill.getAttribute('aria-label') !== label) elAttnPill.setAttribute('aria-label', label);
-      elAttnPill.onclick = () => jumpToNeedsYou(first);
+      elAttnPill.onclick = () => openSessionEntry(first);
     }
-    const attnChanged = elAttnPill.hidden === !!first;
-    const backChanged = !!elAttnBackPill && elAttnBackPill.hidden === !!backTop;
-    if (attnChanged || backChanged) {
+    if (elAttnPill.hidden === !!first) {
       // The room above the first message comes and goes with it: keep what is being read in place.
       const atBottom = isTimelineAtBottom();
       const top = elTimeline.scrollTop;
       const height = elTimeline.scrollHeight;
       elAttnPill.hidden = !first;
-      if (elAttnBackPill) elAttnBackPill.hidden = !backTop;
       placeAttnPill();
       if (atBottom) elTimeline.scrollTop = elTimeline.scrollHeight;
       else if (top > 0) elTimeline.scrollTop = top + elTimeline.scrollHeight - height;
@@ -262,7 +241,6 @@
     notesBadge.hidden = totalNotes === 0;
 
     if (!t) {
-      if (topbar) topbar.classList.remove('working');
       if (!tunnelId || (!gateway && !secret)) {
         $('sessTitle').textContent = 'DXH remote';
         $('sessSub').textContent = workspaceKey ? 'Workspace' : 'Scan or paste a dxh link';
@@ -277,13 +255,8 @@
       return;
     }
 
-    const hasBgWork = (Array.isArray(t.subagents) && t.subagents.some(s => s.status === 'running' || s.status === 'in_progress'))
-      || (Array.isArray(t.bg_tasks) && t.bg_tasks.length > 0);
     const curSessSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
     const isYourTurn = t.state === 'needs_input' || !!t.needs_reply || !!(curSessSummary && curSessSummary.needs_input);
-    if (topbar) {
-      topbar.classList.toggle('working', t.state === 'running' || hasBgWork);
-    }
 
     $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 

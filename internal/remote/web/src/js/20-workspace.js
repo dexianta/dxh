@@ -812,10 +812,6 @@ function startRemote(gateway, distributed) {
   const elWorkDetail = $('workDetail');
   const elBanner = $('connBanner');
   const elAttnPill = $('attnPill');
-  const elAttnBackPill = $('attnBackPill');
-  const elAttnBackGo = $('attnBackGo');
-  const elAttnBackClear = $('attnBackClear');
-  const attnBackStack = [];
   const elInput = $('promptInput');
   const elComposerBox = $('composerBox');
   const elCmdHintRow = $('cmdHintRow');

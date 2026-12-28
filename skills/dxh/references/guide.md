@@ -49,7 +49,7 @@ DXH_VERSION=v0.6.21 DXH_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.github
 - **Server Persistence**: The `dxh` server stays running while any cron job is enabled (`dxh server stop` / `restart` still returns immediately when no run is in flight). Missed times during sleep/shutdown are recorded as `missed` in history (not retroactively fired); DST clock changes run fixed-hour jobs once.
 - **Default `reuse` Mode**: Reuses one session across runs so context carries forward (switch to `fresh` for stateless runs). Changing harness, cwd, model, effort, or permission automatically starts a fresh session on the next run.
 
-## 4. Mobile / Tablet PWA (File Reader, Preview Tunnel, Return Stack & Gateway)
+## 4. Mobile / Tablet PWA (File Reader, Preview Tunnel, Back/Forward & Gateway)
 
 The same distributed PWA (hosted on GitHub Pages or served by a `dxh` relay/gateway) supports both **personal relay hosts** and **multi-user Gateway accounts**:
 
@@ -60,9 +60,9 @@ The same distributed PWA (hosted on GitHub Pages or served by a `dxh` relay/gate
 - **Authenticated Localhost Web UI Preview Tunnel**:
   - When an agent prints `http://localhost:<port>` or `127.0.0.1:<port>`, the PWA renders an auto-detected `🌐 Preview :<port>` chip; `/preview` (and the `⋮ → Preview localhost` menu item) also lists listening ports and active tunnels.
   - Proxies full HTTP, SSE, and WebSocket HMR traffic to loopback only, over direct Tailscale TLS (ephemeral TLS port + per-preview `_dxh_pv_<id>` host-only `HttpOnly` cookie), local LAN, or `dxh relay` / `dxh gateway --preview-domain`. Closing a preview or revoking a Gateway host immediately terminates active WebSockets.
-- **Floating Top-Right Widgets & Return Stack**:
+- **Floating Top-Right Widgets & Back/Forward**:
   - **Topics & Agents** and **Needs you** float cleanly over the top-right corner of the chat timeline without eating a full header row.
-  - Tapping **Needs you** pushes your current session (and host, if switching across paired hosts) onto a LIFO **Return Stack** (up to 20 deep) and shows a frosted **`← <session>`** pill (with depth badge when nested and `✕` to clear) so you can triage multiple blocked agents and pop straight back to where you were.
+  - **`←` / `→`** in the header go back and forward through the sessions you opened, like a browser (`⌘[` / `⌘]` on a Mac), however you opened them and across paired hosts. Closed sessions and offline hosts are skipped. On phones an arrow shows only when it leads somewhere.
 - **Offline Camera QR Pairing & Reload**: In-app `📷 Scan QR` (`/scan`), GFM tables, sticky question header, `/` command palette, Notes & Parked, Cron tab, and `⋮ → Reload app` to pull new PWA versions.
 
 ## 5. Multi-User Gateway (`dxh gateway` & `dxh relay --config`)

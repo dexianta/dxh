@@ -179,13 +179,6 @@ html.kb-overlay .composer-wrap {
 html.kb-compact .chat-float-corner { display: none; }
 html.kb-compact .topbar { min-height: 44px; padding-block: 1px; }
 html.kb-compact .composer { padding-block: 4px; }
-.topbar.working::after {
-  content: "";
-  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent) 50% 0 / 45% 100% no-repeat;
-  animation: topbar-glide 1.5s var(--ease-out) infinite;
-  pointer-events: none;
-}
 .icon-btn {
   position: relative;
   display: inline-flex; align-items: center; justify-content: center;
@@ -303,46 +296,9 @@ html.kb-compact .composer { padding-block: 4px; }
 }
 .attn-pill[hidden] { display: none; }
 .attn-pill:active { transform: scale(.97); }
-.attn-back-pill {
-  min-height: 34px;
-  display: inline-flex; align-items: stretch; border-radius: 999px; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, color-mix(in srgb, var(--surface) 88%, transparent));
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  color: var(--accent); font-size: 12.5px; font-weight: 600;
-  max-width: 100%;
-  box-shadow: 0 5px 16px rgb(0 0 0 / 26%);
-}
-.attn-back-pill[hidden] { display: none; }
-.attn-back-go {
-  min-height: 34px; min-width: 0; padding: 0 10px 0 12px;
-  border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 5px;
-  max-width: min(220px, calc(100vw - 74px));
-}
-.attn-back-go:active { opacity: .82; }
-.attn-back-label {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.attn-back-depth {
-  flex-shrink: 0; font-size: 11px; font-weight: 700; line-height: 1;
-  padding: 2px 5px; border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.attn-back-clear {
-  min-width: 30px; min-height: 34px; padding: 0 9px 0 7px;
-  border: 0; border-left: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
-  background: transparent; color: color-mix(in srgb, var(--accent) 76%, var(--muted));
-  font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-}
-.attn-back-clear:active { opacity: .75; }
 /* Room above the first message only when floating top-right widgets are shown. */
 html:not(.kb-compact) .chat-float-corner:has(> :not([hidden])) ~ .timeline { padding-top: 50px; }
-html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnPill:not([hidden])) ~ .timeline,
-html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBackPill:not([hidden])) ~ .timeline,
-html:not(.kb-compact) .chat-float-corner:has(#attnBackPill:not([hidden])):has(#attnPill:not([hidden])) ~ .timeline { padding-top: 90px; }
-html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBackPill:not([hidden])):has(#attnPill:not([hidden])) ~ .timeline { padding-top: 130px; }
+html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnPill:not([hidden])) ~ .timeline { padding-top: 90px; }
 .sess-sec-head {
   font-size: 11px; font-weight: 700;
   letter-spacing: 0.4px; padding: 6px 6px 2px;

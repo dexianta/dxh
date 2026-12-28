@@ -6,7 +6,7 @@ description: >-
   the user asks how to use dxh, its TUI shortcuts, slash commands (/btw, /topics,
   /agents, /cron, /schedule, /spinner, /preview, /clear, /restore, /park, /note,
   /usage, /skills, /diff, /compact, /permission, /model, /fork, /peer, /remote),
-  PWA features (file reader, localhost preview tunnel, Needs you return stack,
+  PWA features (file reader, localhost preview tunnel, back/forward session history,
   gateway login), Catalog/Hosts navigation, data files, or troubleshooting — as well
   as when coordinating parallel agy, codex, and claude sessions, Topics, or
   scheduled jobs via the dxh CLI or MCP bridge.
@@ -30,7 +30,7 @@ When running inside `dxh` (`DXH_TASK_ID` is set), follow these habits:
 
 - **Startup (`dxh`)**: Opens the unified **Session Catalog** (`❯ DXH`, with **Hosts** as the top-level screen when multiple machines are paired via `/peer`), auto-scanning local `agy`, `codex`, and `claude` sessions grouped by project folder tabs (with pinning, archiving into `⊘ Archived`, and live type-to-filter) and a zero-token live Peek pane.
 - **Chat View**: Prose timeline with full-turn left bracket rails (`╭─ You` → `│` thoughts, grouped tool bursts, steps, and reply → `╰─`), relative + local-clock timestamps, clickable OSC 8 links, git `(branch@shortHash*)` footer, live sub-agent/background-task indicators, inline Question/Permission drawers, ephemeral `/btw` card, unified icon/spinner packs (`/spinner`), and an auto-hidden top-right floating panel (**Topics & Agents · Notes · Cron**) navigated spatially with `←`/`→`.
-- **Mobile / Tablet PWA**: One distributed PWA (GitHub Pages or self-hosted) works with both **personal relays** (QR pairing + E2E encryption, direct Tailscale TLS) and **multi-user Gateways** (Google / email OTP / magic link login, multiple hosts). Includes the Repo File Reader (`@file` quick-peek, expandable folder tree, syntax highlighting, full-screen reader, opt-in sandboxed HTML preview), authenticated Localhost Web UI Preview (`🌐 Preview :<port>`), floating top-right **Topics & Agents** / **Needs you** chips, and a LIFO **Return Stack** pill (`← <session>`) after jumping to **Needs you**.
+- **Mobile / Tablet PWA**: One distributed PWA (GitHub Pages or self-hosted) works with both **personal relays** (QR pairing + E2E encryption, direct Tailscale TLS) and **multi-user Gateways** (Google / email OTP / magic link login, multiple hosts). Includes the Repo File Reader (`@file` quick-peek, expandable folder tree, syntax highlighting, full-screen reader, opt-in sandboxed HTML preview), authenticated Localhost Web UI Preview (`🌐 Preview :<port>`), floating top-right **Topics & Agents** / **Needs you** chips, and browser-style **back / forward** arrows (`←` `→`, `⌘[` `⌘]`) through the sessions you opened.
 - **Install**: `curl -fsSL https://raw.githubusercontent.com/dexianta/dxh/main/install.sh | sh` (macOS & Linux, SHA-256 verified; supports `--version` and `--dir`).
 - **Local State**:
   - `~/.dxh/dxh.db` — SQLite store for tasks, normalized events, Topics & FTS5 search ledger, scheduled cron jobs/runs, parked briefs, notes, and pinned sessions/folders.

@@ -167,20 +167,15 @@ const { [engine]: playwright } = require('playwright');
     await closeDrawer(phone);
 
     await phone.fill('#promptInput', 'draft in Main');
-    // Tap "Needs you" to jump from Project chat -> Build, then return via the stack pill.
+    // Tap "Needs you" to jump from Project chat -> Build, then go back and forward as in a browser.
     await phone.locator('#attnPill', {hasText: 'Needs you'}).click();
     await title(phone, 'Build');
-    await phone.locator('#attnBackGo', {hasText: 'Project chat'}).waitFor();
-    await phone.click('#attnBackGo');
+    await phone.getByRole('button', {name: 'Back to Project chat'}).click();
     await title(phone, 'Project chat');
-    await hidden(phone.locator('#attnBackPill'));
     assert.equal(await phone.inputValue('#promptInput'), 'draft in Main');
-    // Jump again and test clearing the return stack with ✕.
-    await phone.locator('#attnPill', {hasText: 'Needs you'}).click();
+    await phone.getByRole('button', {name: 'Forward to Build'}).click();
     await title(phone, 'Build');
-    await phone.locator('#attnBackGo', {hasText: 'Project chat'}).waitFor();
-    await phone.click('#attnBackClear');
-    await hidden(phone.locator('#attnBackPill'));
+    await hidden(phone.locator('#btnNavForward'));
     await phone.click('#hqBack');
     await title(phone, 'Project chat');
 
@@ -258,7 +253,7 @@ const { [engine]: playwright } = require('playwright');
       await closeDrawer(desktop);
       if (narrow) await desktop.click('#hqAgents');
       await showTab(desktop, panel, 'Topics');
-      await checkWidth(desktop, width, ['html', '.topbar', '.main-area', '#promptInput', '#hqStrip', '#hqRail', '#hqDialog', '#hqPanel', '.hq-tabs', '#hqTab', '#hqNotesTab', '#hqList', '#hqMeta', '.hq-actions']);
+      await checkWidth(desktop, width, ['html', '.topbar', '#navArrows', '.main-area', '#promptInput', '#hqStrip', '#hqRail', '#hqDialog', '#hqPanel', '.hq-tabs', '#hqTab', '#hqNotesTab', '#hqList', '#hqMeta', '.hq-actions']);
       if (!narrow) {
         const [top, right, bottom] = await desktop.locator('#hqRail').evaluate(rail => {
           const box = rail.getBoundingClientRect();

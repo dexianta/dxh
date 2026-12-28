@@ -57,6 +57,12 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 }
 .host-bar.has-state { grid-template-columns: 15px minmax(0, 1fr); column-gap: 7px; }
 .icon-btn { border: 0; background: transparent; }
+.nav-arrows { display: flex; flex: none; }
+.nav-arrows button {
+  display: grid; place-items: center; width: 34px; height: 38px; padding: 0; border: 0; border-radius: 10px;
+  background: none; color: var(--text); cursor: pointer;
+}
+.nav-arrows button:disabled { color: var(--dim); opacity: .55; cursor: default; }
 
 /* The conversation: your prompt is the headline, the reply is the story. */
 .main-area { --chat-width: 780px; }
@@ -126,15 +132,15 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .working-bar { padding-left: 21px; font-size: 12.5px; }
 
 /* Floating controls: flat tabs of paper, no glass. */
-.attn-pill, .attn-back-pill, #hqStrip, .jump-bottom-btn, .toast {
+.attn-pill, #hqStrip, .jump-bottom-btn, .toast {
   backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; background: var(--bg);
 }
 .attn-pill { background: var(--ask); color: var(--on-fill); border: 0; font-weight: 700; }
 .attn-pill .px-status { color: inherit; animation: none; }
 .toast { bottom: 118px; }
 /* Going down is one quiet round arrow; it only speaks up when there's something new. */
-.jump-bottom-btn, .toast, #hqStrip, .attn-back-pill { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
-.toast, #hqStrip, .attn-back-pill, .attn-pill { border-radius: 12px; }
+.jump-bottom-btn, .toast, #hqStrip { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
+.toast, #hqStrip, .attn-pill { border-radius: 12px; }
 .jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
 .jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jump-bottom-btn:not(.has-new)::before {
@@ -338,6 +344,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   #themeSheet .theme-label { min-height: 30px; padding-block: 4px; }
 }
 
+@media (hover: hover) and (pointer: fine) { .nav-arrows button:enabled:hover { background: var(--surface-2); } }
+
 @media (min-width: 601px) {
   .topbar { margin: 0 24px; padding-inline: 0; gap: 12px; }
   /* Title on its own line; folder, agent and model are the byline under it. */
@@ -371,6 +379,10 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   #hqRail > #hqPanel { padding: 0 0 0 20px; }
 }
 @media (max-width: 600px) {
+  /* Narrow screens spend the room on the title: an arrow is there only when it leads somewhere. */
+  .nav-arrows button { width: 30px; height: 44px; }
+  .nav-arrows button:disabled { display: none; }
+  .topbar:has(.nav-arrows button:enabled) .host-bar-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .btn-word { display: none; }
   .topbar { padding-inline: 8px; }
   .badge-dot { top: 2px; right: 1px; }
