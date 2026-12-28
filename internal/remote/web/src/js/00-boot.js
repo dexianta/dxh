@@ -2,7 +2,7 @@
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v122';
+const PWA_VERSION = 'v123';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
