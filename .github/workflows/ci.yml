@@ -10,29 +10,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  lint-and-build:
+    name: Lint & Build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
           check-latest: true
           cache: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            gomod-${{ runner.os }}-
-      - uses: actions/cache@v4
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/go-build
-          key: gobuild-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            gobuild-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            gobuild-race-${{ runner.os }}-
+          key: gobuild-linux-amd64-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
       - name: Vet
         run: go vet ./...
       - name: Vulnerability check
@@ -48,65 +47,86 @@ jobs:
             new Function(fs.readFileSync("internal/remote/web/sw.js", "utf8"));
             console.log("PWA JS syntax OK (" + scripts.length + " script blocks + sw.js)");
           '
-      - name: Test (race)
+      - name: Build
+        run: CGO_ENABLED=0 go build -o ./dxh ./cmd/dxh
+
+  test-manager:
+    name: Test Manager (race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-race-mgr-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Test Manager (race, 4 shards)
+        run: bash scripts/go-test-sharded.sh ./internal/manager 4 -test.short
+
+  test-packages:
+    name: Test Packages (race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-race-pkgs-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Test Packages (race)
         run: |
-          pkgs=$(go list ./... | grep -v '/internal/pixel$')
+          pkgs=$(go list ./... | grep -v -E '/internal/(pixel|manager|tui)$')
           go test -race -short -count=1 $pkgs
 
   test-tui:
     name: Test TUI (${{ matrix.backend }}, race)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        backend: [codec, socket]
+        backend: [direct, codec, socket]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
           check-latest: true
           cache: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            gomod-${{ runner.os }}-
-      - uses: actions/cache@v4
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/go-build
-          key: gobuild-race-tui-${{ matrix.backend }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            gobuild-race-tui-${{ matrix.backend }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            gobuild-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            gobuild-race-${{ runner.os }}-
-      - name: Test TUI through ${{ matrix.backend }} (race)
-        run: DXH_TEST_BACKEND=${{ matrix.backend }} go test -race -short -count=1 ./internal/tui/
-
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.x'
-          check-latest: true
-          cache: false
-      - uses: actions/cache@v4
-        with:
-          path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
-          restore-keys: |
-            gomod-${{ runner.os }}-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/go-build
-          key: gobuild-linux-amd64-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            gobuild-linux-amd64-${{ hashFiles('go.sum') }}-
-            gobuild-linux-amd64-
-      - name: Build
-        run: CGO_ENABLED=0 go build -o ./dxh ./cmd/dxh
+          key: gobuild-race-tui-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Test TUI through ${{ matrix.backend }} (race, 4 shards)
+        run: DXH_TEST_BACKEND=${{ matrix.backend }} bash scripts/go-test-sharded.sh ./internal/tui 4 -test.short

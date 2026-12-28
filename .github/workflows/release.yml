@@ -10,100 +10,118 @@ permissions:
 
 jobs:
   test:
+    name: Test (${{ matrix.shard }}, race)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: true
       matrix:
-        shard: [peer, tui, other]
+        include:
+          - shard: tui
+            cache: tui
+          - shard: manager
+            cache: mgr
+          - shard: other
+            cache: pkgs
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
           check-latest: true
           cache: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            gomod-${{ runner.os }}-
-      - uses: actions/cache@v4
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/go-build
-          key: gobuild-race-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            gobuild-race-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            gobuild-race-${{ matrix.shard }}-${{ runner.os }}-
-            gobuild-race-${{ runner.os }}-
+          key: gobuild-race-${{ matrix.cache }}-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
       - name: Vet & Test (race · ${{ matrix.shard }})
         run: |
           case "${{ matrix.shard }}" in
-            peer)
-              go test -race -short -count=1 ./internal/peer
-              ;;
             tui)
-              go test -race -short -count=1 ./internal/tui
+              bash scripts/go-test-sharded.sh ./internal/tui 4 -test.short
+              ;;
+            manager)
+              bash scripts/go-test-sharded.sh ./internal/manager 4 -test.short
               ;;
             other)
               go vet ./...
-              pkgs=$(go list ./... | grep -v -E '/internal/(pixel|peer|tui)$')
+              pkgs=$(go list ./... | grep -v -E '/internal/(pixel|manager|tui)$')
               go test -race -short -count=1 $pkgs
               ;;
           esac
 
   build:
+    name: Build Release Archives
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - id: go
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
           check-latest: true
           cache: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: gomod-v1-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            gomod-${{ runner.os }}-
-      - uses: actions/cache@v4
+            gomod-v1-${{ runner.os }}-
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/go-build
-          key: gobuild-dist-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            gobuild-dist-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            gobuild-dist-${{ runner.os }}-
-      - name: Build darwin & linux archives
+          key: gobuild-dist-v3-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+      - name: Build darwin & linux archives in parallel
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           VERSION="${TAG#v}"
           mkdir -p dist
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+          pids=()
+          targets=(darwin/arm64 darwin/amd64 linux/amd64 linux/arm64)
+          for target in "${targets[@]}"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
-            echo "Building ${GOOS}/${GOARCH}..."
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
-              -ldflags "-s -w -X github.com/dexianta/dxh/internal/core.Version=${VERSION}" \
-              -o dist/dxh ./cmd/dxh
-            tar -czf "dist/dxh_${VERSION}_${GOOS}_${GOARCH}.tar.gz" -C dist dxh
-            rm -f dist/dxh
+            (
+              out_dir="dist/build-${GOOS}-${GOARCH}"
+              mkdir -p "$out_dir"
+              echo "Building ${GOOS}/${GOARCH}..."
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
+                -ldflags "-s -w -X github.com/dexianta/dxh/internal/core.Version=${VERSION}" \
+                -o "${out_dir}/dxh" ./cmd/dxh
+              tar -czf "dist/dxh_${VERSION}_${GOOS}_${GOARCH}.tar.gz" -C "$out_dir" dxh
+              rm -rf "$out_dir"
+            ) &
+            pids+=("$!")
           done
-      - uses: actions/upload-artifact@v4
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
+      - uses: actions/upload-artifact@v6
         with:
           name: dist
           path: dist/*.tar.gz
           retention-days: 1
 
   publish:
+    name: Publish GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [test, build]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: dist
           path: dist
