@@ -54,25 +54,37 @@ function gatewayCard(api, getProviders, verified, destination, getGoogleConfig, 
     $('gwServerForm').hidden = section !== 'server';
     banner();
   }
+  let gsiMountSeq = 0;
   async function mountGoogleGSI(clientId) {
     const slot = $('gwGoogleGSI');
     if (!slot || !clientId) return;
+    const seq = ++gsiMountSeq;
     slot.innerHTML = '';
     try {
-      const gid = await loadGoogleGSI();
+      const [gid, nonceRes] = await Promise.all([
+        loadGoogleGSI(),
+        api('auth/google/nonce', {}),
+      ]);
+      if (seq !== gsiMountSeq) return;
+      const nonce = nonceRes?.nonce || '';
+      if (!nonce) throw new Error('missing nonce');
       gid.initialize({
         client_id: clientId,
+        nonce,
         callback: async resp => {
-          if (!resp?.credential) return;
+          if (seq !== gsiMountSeq || !resp?.credential) return;
           banner();
           try {
             const result = await api('auth/google/token', { credential: resp.credential });
+            if (seq !== gsiMountSeq) return;
             await verified(result);
           } catch (e) {
-            if (e.name === 'AbortError') return;
+            if (e.name === 'AbortError' || seq !== gsiMountSeq) return;
             banner(e.status === 403 ? 'This account is not authorized. Contact your administrator.'
               : e.status === 429 ? 'Too many attempts. Please wait a few minutes and try again.'
               : 'Google sign-in failed. Please try again.');
+            // Refresh single-use nonce so a retry works cleanly.
+            mountGoogleGSI(clientId);
           }
         },
       });
@@ -84,7 +96,8 @@ function gatewayCard(api, getProviders, verified, destination, getGoogleConfig, 
         text: 'continue_with',
         width: 280,
       });
-    } catch (_) {
+    } catch (e) {
+      if (e?.name === 'AbortError' || seq !== gsiMountSeq) return;
       banner('Could not load Google sign-in. Check your connection and try again.');
     }
   }

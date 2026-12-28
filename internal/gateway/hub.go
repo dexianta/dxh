@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/remote"
 )
 
@@ -55,14 +57,19 @@ type liveClient struct {
 	expires  int64
 }
 type socket struct {
-	conn   *websocket.Conn
-	ctx    context.Context
-	cancel context.CancelFunc
-	out    chan []byte
-	queued atomic.Int64
+	conn     *websocket.Conn
+	ctx      context.Context
+	cancel   context.CancelFunc
+	out      chan []byte
+	maxBytes int64
+	queued   atomic.Int64
 }
 
 func (s *Server) accept(w http.ResponseWriter, r *http.Request, limit int64) *socket {
+	return s.acceptWithQueue(w, r, limit, 64, 16<<20)
+}
+
+func (s *Server) acceptWithQueue(w http.ResponseWriter, r *http.Request, limit int64, queueFrames int, maxBytes int64) *socket {
 	// Origin is matched against the configured public origin, never the proxy's Host.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -70,7 +77,7 @@ func (s *Server) accept(w http.ResponseWriter, r *http.Request, limit int64) *so
 	}
 	conn.SetReadLimit(limit)
 	ctx, cancel := context.WithCancel(s.ctx)
-	return &socket{conn: conn, ctx: ctx, cancel: cancel, out: make(chan []byte, 64)}
+	return &socket{conn: conn, ctx: ctx, cancel: cancel, out: make(chan []byte, queueFrames), maxBytes: maxBytes}
 }
 
 func (p *socket) close() { p.cancel(); p.conn.CloseNow() }
@@ -79,13 +86,18 @@ func (p *socket) send(data []byte) {
 	if p.ctx.Err() != nil {
 		return
 	}
-	if p.queued.Add(int64(len(data))) <= 16<<20 {
+	capBytes := p.maxBytes
+	if capBytes <= 0 {
+		capBytes = 16 << 20
+	}
+	if p.queued.Add(int64(len(data))) <= capBytes {
 		select {
 		case p.out <- data:
 			return
 		default:
 		}
 	}
+	p.queued.Add(-int64(len(data)))
 	// Drop the slow socket, never silently discard an ordered command.
 	p.cancel()
 }
@@ -163,7 +175,12 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401)
 		return
 	}
-	p := s.accept(w, r, remote.MaxHostFrameBytes)
+	var p *socket
+	if host.Shared {
+		p = s.acceptWithQueue(w, r, remote.MaxHostFrameBytes, 512, 64<<20)
+	} else {
+		p = s.accept(w, r, remote.MaxHostFrameBytes)
+	}
 	if p == nil {
 		return
 	}
@@ -175,12 +192,29 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(data, &reg) != nil || reg.Type != "register" || reg.Protocol != remote.ProtocolVersion {
 		return
 	}
+	// Shared multi-user credentials MUST only be used by an isolated multi-user Work host,
+	// and personal credentials must never claim shared multi-user capability.
+	if host.Shared {
+		if !reg.MultiUserWork || !slices.Contains(reg.Harnesses, core.HarnessWork) {
+			return
+		}
+	} else if reg.MultiUserWork {
+		return
+	}
 	h := &liveHost{socket: p, id: host.ID, uid: host.UserID, name: host.Name, shared: host.Shared, clients: make(map[string]*liveClient)}
 	harnesses := []byte("[]")
 	if len(reg.Harnesses) > 0 {
 		harnesses, _ = json.Marshal(reg.Harnesses)
 	}
 	s.mu.Lock()
+	var activeUIDs []string
+	if h.shared {
+		activeUIDs, err = s.activeUserIDsLocked()
+		if err != nil {
+			s.mu.Unlock()
+			return
+		}
+	}
 	var (
 		res interface{ RowsAffected() (int64, error) }
 	)
@@ -204,7 +238,10 @@ func (s *Server) hostWS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.online[h.id] = h
 	registered := remote.HostEnvelope{Type: "registered", Protocol: remote.ProtocolVersion, TunnelID: h.id}
-	if s.previews != nil {
+	if h.shared {
+		registered.ActiveUsers = activeUIDs
+	}
+	if s.previews != nil && !h.shared {
 		registered.PreviewDomain, registered.ShareURL = s.cfg.PreviewDomain, s.cfg.PublicURL
 	}
 	h.envelope(registered)
@@ -576,6 +613,46 @@ func (s *Server) dropHost(h *liveHost, reason string) {
 
 // RevokeUser forces a fresh login and drops the user's active transports.
 // As with CLI user revoke, enrolled hosts can reconnect unless disabled.
+func (s *Server) activeUserIDsLocked() ([]string, error) {
+	rows, err := s.store.db.Query("SELECT id FROM gateway_users WHERE status='active' ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Server) broadcastActiveUsersLocked() {
+	hasShared := false
+	for _, h := range s.online {
+		if h.shared {
+			hasShared = true
+			break
+		}
+	}
+	if !hasShared {
+		return
+	}
+	uids, err := s.activeUserIDsLocked()
+	if err != nil {
+		return
+	}
+	msg := remote.HostEnvelope{Type: "active_users", ActiveUsers: uids}
+	for _, h := range s.online {
+		if h.shared {
+			h.envelope(msg)
+		}
+	}
+}
+
 func (s *Server) RevokeUser(uid string) error {
 	err := s.store.changeUser("id", uid, "revoke")
 	s.mu.Lock()
@@ -597,6 +674,7 @@ func (s *Server) RevokeUser(uid string) error {
 			dc.disconnect("User access revoked")
 		}
 	}
+	s.broadcastActiveUsersLocked()
 	return err
 }
 
@@ -690,4 +768,5 @@ func (s *Server) syncChanges(force bool) {
 			dc.disconnect("Session expired or revoked")
 		}
 	}
+	s.broadcastActiveUsersLocked()
 }

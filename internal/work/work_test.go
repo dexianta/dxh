@@ -374,7 +374,7 @@ func TestSecurityHardeningCLIHTTPSkillsAndLifecycle(t *testing.T) {
 	}
 
 	// Flag smuggling before subcommand must fail.
-	if _, _, err := reg.CLIConfirmationCheck("toolcli", []string{"--config", "/etc/passwd", "show"}); err == nil {
+	if _, _, _, err := reg.CLIConfirmationCheck("toolcli", []string{"--config", "/etc/passwd", "show"}); err == nil {
 		t.Fatal("expected leading flag smuggling before subcommand to be rejected")
 	}
 	// CLI runs with isolated HOME = projectDir and redacts TOOL_SECRET.
@@ -515,7 +515,7 @@ func TestMultiWordCLISubcommands(t *testing.T) {
 		{[]string{"delete", "/x.md"}, false, true},
 	}
 	for _, tc := range cases {
-		_, conf, err := reg.CLIConfirmationCheck("markfile", tc.args)
+		_, conf, _, err := reg.CLIConfirmationCheck("markfile", tc.args)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("args=%v: expected error, got nil (confirm=%v)", tc.args, conf)
@@ -545,7 +545,7 @@ func TestMultiWordCLISubcommands(t *testing.T) {
 	}
 	tieCfg.ApplyDefaults()
 	tieReg := NewRegistry(tieCfg)
-	if _, conf, err := tieReg.CLIConfirmationCheck("mf", []string{"sheet", "set", "x"}); err != nil || !conf {
+	if _, conf, _, err := tieReg.CLIConfirmationCheck("mf", []string{"sheet", "set", "x"}); err != nil || !conf {
 		t.Fatalf("expected equal-length tie to require confirmation, got conf=%v err=%v", conf, err)
 	}
 
@@ -736,5 +736,55 @@ cat "$cfg"
 	}
 	if st := regAlice.Statuses()[0]; st.Connected || st.Account != "" {
 		t.Fatalf("expected Alice disconnected after DisconnectIntegration, got %+v", st)
+	}
+
+	// Per-user CLI argument confinement: reject --config, --server, parent traversal, and outside paths.
+	argCfg := baseCfg
+	argCfg.Integrations = []IntegrationConfig{{
+		Name:             "markfile",
+		Type:             "cli",
+		Command:          stubPath,
+		AllowSubcommands: []string{"read", "api GET"},
+		PerUserConfig:    true,
+	}}
+	argCfg.ApplyDefaults()
+	argUser, _ := argCfg.ForUser("alice-uid")
+	argReg := NewRegistry(argUser)
+	defer argReg.Close()
+	for _, badArgs := range [][]string{
+		{"read", "--config=/etc/passwd"},
+		{"read", "--server", "https://evil.test"},
+		{"read", "../u_bob/config/markfile/config.json"},
+		{"read", "/etc/passwd"},
+	} {
+		if _, _, _, err := argReg.CLIConfirmationCheck("markfile", badArgs); err == nil {
+			t.Errorf("expected per-user CLI check to reject %v", badArgs)
+		}
+	}
+	if _, _, matched, err := argReg.CLIConfirmationCheck("markfile", []string{"api", "GET", "/api/v1/folders"}); err != nil || matched != "api GET" {
+		t.Errorf("expected api GET /api/v1/folders allowed, got matched=%q err=%v", matched, err)
+	}
+
+	// Secret env_passthrough must fail Validate when per_user_config is enabled.
+	badEnvCfg := baseCfg
+	badEnvCfg.Integrations = []IntegrationConfig{{
+		Name:             "markfile",
+		Type:             "cli",
+		Command:          stubPath,
+		AllowSubcommands: []string{"whoami"},
+		PerUserConfig:    true,
+		EnvPassthrough:   []string{"MARKFILE_TOKEN"},
+	}}
+	badEnvCfg.ApplyDefaults()
+	if err := badEnvCfg.Validate(); err == nil {
+		t.Fatal("expected Validate to reject shared secret env_passthrough with per_user_config")
+	}
+
+	// Missing server_token when server_url is set must fail closed in Validate.
+	noTokCfg := baseCfg
+	noTokCfg.ServerURL = "https://dxh.example.com"
+	noTokCfg.ApplyDefaults()
+	if err := noTokCfg.Validate(); err == nil {
+		t.Fatal("expected Validate to fail closed when server_url is set without a host credential")
 	}
 }

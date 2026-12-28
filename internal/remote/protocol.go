@@ -71,6 +71,8 @@ type HostEnvelope struct {
 	ClientID         string           `json:"client_id,omitempty"`
 	UserID           string           `json:"user_id,omitempty"`
 	UserEmail        string           `json:"user_email,omitempty"`
+	MultiUserWork    bool             `json:"multi_user_work,omitempty"`
+	ActiveUsers      []string         `json:"active_users,omitempty"`
 	ClientCount      int              `json:"client_count,omitempty"`
 	SessionCount     int              `json:"session_count,omitempty"`
 	RunningCount     int              `json:"running_count,omitempty"`

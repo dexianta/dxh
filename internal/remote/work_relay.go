@@ -24,7 +24,11 @@ type WorkRelayConfig struct {
 	AllowInsecure bool
 	// AgentForUser resolves (lazily creating if needed) the isolated per-user Agent for userID.
 	AgentForUser func(userID string) (*Agent, error)
-	LogWriter    io.Writer
+	// OnActiveUsers is invoked whenever `dxh server` sends the authoritative list of active user IDs
+	// (on registration and whenever accounts are enabled/disabled/removed), enabling fail-closed
+	// cron startup and immediate shutdown of revoked/disabled user runtimes.
+	OnActiveUsers func(activeUserIDs []string)
+	LogWriter     io.Writer
 }
 
 // WorkRelayStatus summarizes the live connection between `dxh work` and `dxh server`.
@@ -150,12 +154,14 @@ func (c *WorkRelayClient) runOnce() (bool, error) {
 	conn.SetReadLimit(MaxHostFrameBytes)
 
 	reg := HostEnvelope{
-		Type:       "register",
-		Protocol:   ProtocolVersion,
-		HostName:   c.cfg.HostName,
-		DXHVersion: core.Version,
-		Harnesses:  []core.Harness{core.HarnessWork},
+		Type:          "register",
+		Protocol:      ProtocolVersion,
+		HostName:      c.cfg.HostName,
+		DXHVersion:    core.Version,
+		Harnesses:     []core.Harness{core.HarnessWork},
+		MultiUserWork: true,
 	}
+	var initialActive []string
 	regCtx, regCancel := context.WithTimeout(c.ctx, 10*time.Second)
 	err = writeWSJSON(regCtx, conn, reg)
 	if err == nil {
@@ -167,12 +173,16 @@ func (c *WorkRelayClient) runOnce() (bool, error) {
 				err = errors.New("unexpected register reply from dxh server")
 			} else {
 				c.setStatus(true, reply.TunnelID, "")
+				initialActive = reply.ActiveUsers
 			}
 		}
 	}
 	regCancel()
 	if err != nil {
 		return false, err
+	}
+	if c.cfg.OnActiveUsers != nil {
+		c.cfg.OnActiveUsers(initialActive)
 	}
 
 	connCtx, connCancel := context.WithCancel(c.ctx)
@@ -262,12 +272,24 @@ func (c *WorkRelayClient) runOnce() (bool, error) {
 					ClientID: cid,
 					Payload:  raw,
 				}, "")
+			}, func() {
+				clientsMu.Lock()
+				if clients[cid] == ag {
+					delete(clients, cid)
+				}
+				clientsMu.Unlock()
+				_ = sendQ.PushJSON(HostEnvelope{Type: "revoke_client", ClientID: cid}, "")
 			})
 			if !attached {
 				clientsMu.Lock()
 				delete(clients, cid)
 				clientsMu.Unlock()
 				_ = sendQ.PushJSON(HostEnvelope{Type: "revoke_client", ClientID: cid}, "")
+			}
+
+		case "active_users":
+			if c.cfg.OnActiveUsers != nil {
+				c.cfg.OnActiveUsers(env.ActiveUsers)
 			}
 
 		case "relay":

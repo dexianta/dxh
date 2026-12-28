@@ -121,7 +121,12 @@ func runWorkJoin(args []string, out io.Writer) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", serverURL, err)
@@ -137,9 +142,18 @@ func runWorkJoin(args []string, out io.Writer) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create work data dir: %w", err)
 	}
+	savedBytes, err := json.Marshal(work.SavedServerCredential{
+		ServerURL:  serverURL,
+		HostID:     enr.HostID,
+		HostSecret: enr.HostSecret,
+	})
+	if err != nil {
+		return err
+	}
+	savedBytes = append(savedBytes, '\n')
 	tokPath := cfg.ServerTokenPath()
 	tmpPath := tokPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(enr.HostSecret+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmpPath, savedBytes, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, tokPath); err != nil {
@@ -147,7 +161,7 @@ func runWorkJoin(args []string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Enrolled shared work host %q (%s) with %s\n", enr.HostName, enr.HostID, serverURL)
-	fmt.Fprintf(out, "Saved host credential to %s (mode 0600)\n", tokPath)
+	fmt.Fprintf(out, "Saved origin-bound host credential to %s (mode 0600)\n", tokPath)
 	return nil
 }
 
@@ -278,6 +292,9 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	})
 
 	cfg.ApplyDefaults()
+	if err := cfg.ResolveServerToken(); err != nil {
+		return work.Config{}, false, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return work.Config{}, false, err
 	}
@@ -304,12 +321,17 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 		}
 		return serveWorkAuth(cfg, reg, out)
 	}
-	if cfg.ServerURL != "" && strings.HasPrefix(cfg.ServerToken, "dxgs_") {
+	if cfg.ServerURL != "" {
+		if !strings.HasPrefix(cfg.ServerToken, "dxgs_") && !strings.HasPrefix(cfg.ServerToken, "dxgh_") {
+			return fmt.Errorf("server_url %q requires a valid dxgs_ or dxgh_ host credential", cfg.ServerURL)
+		}
 		if checkOnly {
 			printWorkCheck(cfg, reg, out)
 			return nil
 		}
-		return serveWorkConnected(cfg, reg, out)
+		if strings.HasPrefix(cfg.ServerToken, "dxgs_") {
+			return serveWorkConnected(cfg, reg, out)
+		}
 	}
 	if checkOnly {
 		printWorkCheck(cfg, reg, out)
@@ -489,25 +511,64 @@ func (p *workUserPool) HandleClient(dc gateway.DirectClient) {
 	rt.agent.ServeDirectConn(dc.Ctx, dc.Conn, dc.RevokeCh)
 }
 
-// WarmCronUsers wakes up any active user's workspace that has enabled scheduled jobs so their
-// schedules continue running across server restarts even before the user signs back in.
+// WarmCronUsers wakes up active users' workspaces that have enabled scheduled jobs so their
+// schedules continue running across restarts. Fails closed if authDBPath is unreadable or empty.
 func (p *workUserPool) WarmCronUsers(authDBPath string) int {
-	entries, err := os.ReadDir(p.baseCfg.UsersRoot())
+	if strings.TrimSpace(authDBPath) == "" {
+		return 0
+	}
+	authStore, err := gateway.OpenStore(authDBPath)
 	if err != nil {
 		return 0
 	}
-	activeUsers := map[string]bool{}
-	if authDBPath != "" {
-		if authStore, err := gateway.OpenStore(authDBPath); err == nil {
-			if users, err := authStore.Users(); err == nil {
-				for _, u := range users {
-					if u.Status == "active" {
-						activeUsers[u.ID] = true
-					}
-				}
-			}
-			_ = authStore.Close()
+	users, err := authStore.Users()
+	_ = authStore.Close()
+	if err != nil {
+		return 0
+	}
+	var active []string
+	for _, u := range users {
+		if u.Status == "active" {
+			active = append(active, u.ID)
 		}
+	}
+	return p.SyncActiveUsers(active)
+}
+
+// SyncActiveUsers reconciles running per-user runtimes against the server's authoritative active
+// user list: immediately stops any disabled/removed user's runtime (including cron jobs) and
+// warms only active users who have enabled scheduled jobs.
+func (p *workUserPool) SyncActiveUsers(activeUIDs []string) int {
+	allowed := make(map[string]bool, len(activeUIDs))
+	for _, id := range activeUIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			allowed[id] = true
+		}
+	}
+
+	// 1. Immediately shut down any running user runtime that is no longer active.
+	var toClose []*workRuntime
+	p.mu.Lock()
+	for uid, rt := range p.users {
+		if !allowed[uid] {
+			toClose = append(toClose, rt)
+			delete(p.users, uid)
+		}
+	}
+	p.mu.Unlock()
+	for _, rt := range toClose {
+		rt.Close()
+	}
+
+	if len(allowed) == 0 {
+		return 0
+	}
+
+	// 2. Warm only active users who already have enabled cron jobs on disk.
+	entries, err := os.ReadDir(p.baseCfg.UsersRoot())
+	if err != nil {
+		return 0
 	}
 	warmed := 0
 	for _, e := range entries {
@@ -516,10 +577,13 @@ func (p *workUserPool) WarmCronUsers(authDBPath string) int {
 		}
 		dirName := e.Name()
 		uid, ok := strings.CutPrefix(dirName, "u_")
-		if !ok || uid == "" {
+		if !ok || !allowed[uid] {
 			continue
 		}
-		if len(activeUsers) > 0 && !activeUsers[uid] {
+		p.mu.Lock()
+		alreadyRunning := p.users[uid] != nil
+		p.mu.Unlock()
+		if alreadyRunning {
 			continue
 		}
 		dbPath := filepath.Join(p.baseCfg.UsersRoot(), dirName, "work.db")
@@ -562,7 +626,9 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 	pool := newWorkUserPool(cfg, reg, out)
 	defer pool.Close()
 
-	warmed := pool.WarmCronUsers("")
+	// Fail closed on startup: wait for central `dxh server` to deliver the authoritative active
+	// user list on registration before warming any user's scheduled jobs.
+	var warmed atomic.Int32
 	relayClient, err := remote.StartWorkRelay(remote.WorkRelayConfig{
 		ServerURL:     cfg.ServerURL,
 		HostToken:     cfg.ServerToken,
@@ -574,6 +640,11 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 				return nil, err
 			}
 			return rt.agent, nil
+		},
+		OnActiveUsers: func(activeUIDs []string) {
+			if n := pool.SyncActiveUsers(activeUIDs); n > 0 {
+				warmed.Add(int32(n))
+			}
 		},
 		LogWriter: out,
 	})
@@ -596,8 +667,8 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 	}
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
-	if warmed > 0 {
-		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", warmed)
+	if w := warmed.Load(); w > 0 {
+		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", w)
 	}
 	fmt.Fprintln(out)
 	printWorkIntegrationsAndSkills(reg, out)
@@ -758,9 +829,14 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 
 	if directOnly {
 		// Authenticated WebSockets are attached directly via ServeDirectConn.
-	} else if cfg.GatewayURL != "" {
-		agentCfg.ServerURL = cfg.GatewayURL
-		agentCfg.HostToken = cfg.GatewayToken
+	} else if cfg.ServerURL != "" {
+		if !strings.HasPrefix(cfg.ServerToken, "dxgh_") {
+			mgr.Close()
+			_ = st.Close()
+			return nil, fmt.Errorf("server_url %q requires a personal dxgh_ or shared dxgs_ credential", cfg.ServerURL)
+		}
+		agentCfg.ServerURL = cfg.ServerURL
+		agentCfg.HostToken = cfg.ServerToken
 		agentCfg.GatewayMode = true
 		agentCfg.AllowInsecure = cfg.AllowInsecure
 	} else {

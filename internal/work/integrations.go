@@ -3,6 +3,8 @@ package work
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +66,7 @@ type Registry struct {
 	order       []string
 	httpClient  *http.Client
 	mu          sync.Mutex
+	gen         map[string]uint64
 	pending     map[string]*pendingDeviceAuth
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
@@ -77,6 +80,7 @@ func NewRegistry(cfg Config) *Registry {
 		cfg:         cfg,
 		skills:      LoadSkills(cfg),
 		byName:      make(map[string]IntegrationConfig, len(cfg.Integrations)),
+		gen:         make(map[string]uint64),
 		pending:     make(map[string]*pendingDeviceAuth),
 		closeCtx:    cctx,
 		closeCancel: ccancel,
@@ -187,38 +191,114 @@ func (r *Registry) Statuses() []IntegrationStatus {
 }
 
 // CLIConfirmationCheck validates an integration + argv list before execution and reports
-// whether user confirmation is required (for confirm_subcommands).
+// whether user confirmation is required (for confirm_subcommands) and the exact matched pattern.
 // Leading tokens must match an allowlisted/confirm-gated single- or multi-word subcommand
 // prefix (no leading flag smuggling). When both allow and confirm patterns match, the more
 // specific (longer) prefix wins; equal-length ties require confirmation.
-func (r *Registry) CLIConfirmationCheck(name string, args []string) (IntegrationConfig, bool, error) {
+func (r *Registry) CLIConfirmationCheck(name string, args []string) (IntegrationConfig, bool, string, error) {
 	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
 	if !ok || ig.Type != "cli" {
-		return IntegrationConfig{}, false, fmt.Errorf("unknown CLI integration %q", name)
+		return IntegrationConfig{}, false, "", fmt.Errorf("unknown CLI integration %q", name)
 	}
 	for _, a := range args {
 		if strings.ContainsRune(a, 0) {
-			return IntegrationConfig{}, false, errors.New("invalid NUL byte in CLI argument")
+			return IntegrationConfig{}, false, "", errors.New("invalid NUL byte in CLI argument")
 		}
 	}
 	// Fail closed: CLI integrations must explicitly allow or confirm-gate subcommands.
 	if len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
-		return IntegrationConfig{}, false, fmt.Errorf("integration %q has no allowed subcommands configured", ig.Name)
+		return IntegrationConfig{}, false, "", fmt.Errorf("integration %q has no allowed subcommands configured", ig.Name)
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "--version") {
-		return ig, false, nil
+		return ig, false, args[0], nil
 	}
-	_, allowLen := matchSubcommandPrefix(args, ig.AllowSubcommands)
-	_, confLen := matchSubcommandPrefix(args, ig.ConfirmSubcommands)
+	allowPat, allowLen := matchSubcommandPrefix(args, ig.AllowSubcommands)
+	confPat, confLen := matchSubcommandPrefix(args, ig.ConfirmSubcommands)
+	matched := ""
+	needConfirm := false
 	if confLen > 0 && confLen >= allowLen {
-		return ig, true, nil
+		matched = confPat
+		needConfirm = true
+	} else if allowLen > 0 {
+		matched = allowPat
+	} else {
+		sub := firstSubcommand(args)
+		allowed := append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
+		return IntegrationConfig{}, false, "", fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
 	}
-	if allowLen > 0 {
-		return ig, false, nil
+	if ig.PerUserConfig {
+		if err := validatePerUserCLIArgs(matched, args, r.cfg.ProjectsRoot()); err != nil {
+			return IntegrationConfig{}, false, "", err
+		}
 	}
-	sub := firstSubcommand(args)
-	allowed := append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
-	return IntegrationConfig{}, false, fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
+	return ig, needConfirm, matched, nil
+}
+
+// validatePerUserCLIArgs blocks config/server override flags and out-of-workspace path traversal
+// arguments on multi-user shared hosts where per-user CLIs share an OS account.
+func validatePerUserCLIArgs(matchedSub string, args []string, projectsRoot string) error {
+	isAPICall := strings.HasPrefix(matchedSub, "api ")
+	subTokens := len(strings.Fields(matchedSub))
+	for i := subTokens; i < len(args); i++ {
+		raw := strings.TrimSpace(args[i])
+		if raw == "" {
+			continue
+		}
+		low := strings.ToLower(raw)
+		if low == "--config" || low == "-c" || low == "--server" ||
+			strings.HasPrefix(low, "--config=") || strings.HasPrefix(low, "--server=") {
+			return fmt.Errorf("flag %q is not allowed in multi-user CLI mode", raw)
+		}
+		val := raw
+		if strings.HasPrefix(raw, "-") {
+			if _, after, ok := strings.Cut(raw, "="); ok {
+				val = strings.TrimSpace(after)
+			} else {
+				continue
+			}
+		}
+		if hasParentPathSegment(val) {
+			return fmt.Errorf("parent directory traversal in argument %q is not allowed", raw)
+		}
+		if strings.HasPrefix(val, "/") || strings.HasPrefix(val, "~") {
+			if isAPICall && i == subTokens && strings.HasPrefix(val, "/api/") {
+				continue
+			}
+			// Allow absolute paths only when strictly inside this user's own projects root.
+			if projectsRoot == "" || !pathWithinRoot(projectsRoot, val) {
+				return fmt.Errorf("path argument %q must stay inside your project workspace", raw)
+			}
+		}
+	}
+	return nil
+}
+
+func hasParentPathSegment(s string) bool {
+	if s == ".." {
+		return true
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func pathWithinRoot(root, cand string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil && realRoot != "" {
+		absRoot = realRoot
+	}
+	cleanCand := filepath.Clean(cand)
+	if !filepath.IsAbs(cleanCand) {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, cleanCand)
+	return err == nil && rel != "" && filepath.IsLocal(rel)
 }
 
 func validSubcommandPattern(raw string) bool {
@@ -283,7 +363,7 @@ func firstSubcommand(args []string) string {
 // RunCLI executes an allowlisted CLI integration directly via exec.CommandContext (never a shell),
 // locked to projectDir with a minimal isolated environment + explicit env_passthrough keys.
 func (r *Registry) RunCLI(ctx context.Context, name string, args []string, projectDir string) (string, error) {
-	ig, _, err := r.CLIConfirmationCheck(name, args)
+	ig, _, _, err := r.CLIConfirmationCheck(name, args)
 	if err != nil {
 		return "", err
 	}
@@ -474,8 +554,10 @@ func (r *Registry) saveUserDeviceConfig(ig IntegrationConfig, server, token, ema
 		return err
 	}
 	payload = append(payload, '\n')
-	tmpRel := rel + ".tmp"
-	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	var randBuf [8]byte
+	_, _ = rand.Read(randBuf[:])
+	tmpRel := rel + ".tmp." + hex.EncodeToString(randBuf[:])
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("write config temp file: %w", err)
 	}
@@ -525,6 +607,15 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
 		return DeviceAuthSession{}, fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
+	r.mu.Lock()
+	r.gen[ig.Name]++
+	gen := r.gen[ig.Name]
+	if prev := r.pending[ig.Name]; prev != nil {
+		prev.cancel()
+		delete(r.pending, ig.Name)
+	}
+	r.mu.Unlock()
+
 	da := ig.DeviceAuth
 	startURL := da.ServerURL + da.StartPath
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -581,8 +672,10 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 	}
 
 	r.mu.Lock()
-	if prev := r.pending[ig.Name]; prev != nil {
-		prev.cancel()
+	if r.gen[ig.Name] != gen {
+		r.mu.Unlock()
+		pollCancel()
+		return DeviceAuthSession{}, errors.New("sign-in was cancelled")
 	}
 	r.pending[ig.Name] = entry
 	r.mu.Unlock()
@@ -647,7 +740,13 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 						email = strings.TrimSpace(approved.Email)
 					}
 					if email != "" {
-						_ = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
+						// Guard against concurrent DisconnectIntegration invalidating this generation.
+						r.mu.Lock()
+						stillCurrent := r.gen[ig.Name] == gen
+						if stillCurrent {
+							_ = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
+						}
+						r.mu.Unlock()
 						return
 					}
 				}
@@ -677,23 +776,33 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 		return fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
 	r.mu.Lock()
+	r.gen[ig.Name]++
 	if prev := r.pending[ig.Name]; prev != nil {
 		prev.cancel()
 		delete(r.pending, ig.Name)
 	}
 	r.mu.Unlock()
 
+	var logoutErr error
 	// Best-effort server-side token revocation via the CLI's logout command (e.g. `markfile logout`).
 	if ig.DeviceAuth.LogoutCommand != "" {
 		if binPath, err := exec.LookPath(ig.Command); err == nil {
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			cmd := exec.CommandContext(runCtx, binPath, strings.Fields(ig.DeviceAuth.LogoutCommand)...)
 			cmd.Env, _ = r.buildCLIEnv(ig, "")
-			_ = cmd.Run()
+			if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(strings.ToLower(string(out)), "not signed in") {
+				logoutErr = fmt.Errorf("remote logout failed (local credentials removed): %w", err)
+			}
 			cancel()
 		}
 	}
-	return r.removeUserDeviceConfig(ig)
+	r.mu.Lock()
+	rmErr := r.removeUserDeviceConfig(ig)
+	r.mu.Unlock()
+	if rmErr != nil {
+		return rmErr
+	}
+	return logoutErr
 }
 
 func buildIntegrationEnv(passthrough []string, projectDir string) ([]string, []string) {

@@ -797,7 +797,8 @@ func (a *Agent) ServeDirectConn(parentCtx context.Context, conn *websocket.Conn,
 // AttachVirtualClient attaches a multiplexed remote client (for example from WorkRelayClient
 // routing one user's browser session over a shared `dxh work` -> `dxh server` WebSocket) directly
 // into this Agent's send/receive pipeline, returning false if the agent is stopping or at capacity.
-func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) bool) bool {
+// If onDrop is non-nil, it is invoked once when the virtual client's writer exits abnormally.
+func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) bool, onDrop func()) bool {
 	if strings.TrimSpace(clientID) == "" || sendFn == nil {
 		return false
 	}
@@ -847,6 +848,7 @@ func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) boo
 	go func() {
 		defer a.wg.Done()
 		defer dc.sendQ.Close()
+		dropped := false
 		defer func() {
 			a.connMu.Lock()
 			if a.directClients[virtID] == dc {
@@ -855,9 +857,12 @@ func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) boo
 				rem := a.directClientCount.Add(-1)
 				a.connMu.Unlock()
 				a.updateClientCount(int(rem), false, 0)
-				return
+			} else {
+				a.connMu.Unlock()
 			}
-			a.connMu.Unlock()
+			if dropped && onDrop != nil {
+				onDrop()
+			}
 		}()
 		for {
 			select {
@@ -865,11 +870,13 @@ func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) boo
 				if len(revPayload) > 0 {
 					_ = sendFn(revPayload)
 				}
+				dropped = true
 				return
 			default:
 			}
 			if payload, ok := dc.sendQ.Pop(); ok {
 				if !sendFn(payload) {
+					dropped = true
 					return
 				}
 				continue
@@ -879,6 +886,7 @@ func (a *Agent) AttachVirtualClient(clientID string, sendFn func(raw []byte) boo
 				if len(revPayload) > 0 {
 					_ = sendFn(revPayload)
 				}
+				dropped = true
 				return
 			case <-cctx.Done():
 				return

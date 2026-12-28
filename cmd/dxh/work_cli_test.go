@@ -727,12 +727,46 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		LLM:             work.LLMConfig{BaseURL: "http://127.0.0.1:18080/v1", Model: "company-llm"},
 	}
 	wCfg.ApplyDefaults()
+	if err := wCfg.ResolveServerToken(); err != nil {
+		t.Fatalf("ResolveServerToken: %v", err)
+	}
 	if err := wCfg.Validate(); err != nil {
 		t.Fatalf("work Validate: %v", err)
 	}
 	if !strings.HasPrefix(wCfg.ServerToken, "dxgs_") {
 		t.Fatalf("expected dxgs_ ServerToken loaded from disk, got %q", wCfg.ServerToken)
 	}
+	// Origin-bound credential must fail closed if server_url changes!
+	mismatchCfg := wCfg
+	mismatchCfg.ServerURL = "https://other.example.com"
+	mismatchCfg.ServerToken = ""
+	if err := mismatchCfg.ResolveServerToken(); err == nil {
+		t.Fatal("expected ResolveServerToken to reject origin-mismatched server_token")
+	}
+
+	// Incompatible host registration: an ordinary agent (MultiUserWork=false) using dxgs_ MUST be rejected!
+	{
+		wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/ws/host"
+		badConn, _, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": {"Bearer " + wCfg.ServerToken}},
+		})
+		if err != nil {
+			t.Fatalf("dial incompatible host test: %v", err)
+		}
+		badReg, _ := json.Marshal(remote.HostEnvelope{
+			Type: "register", Protocol: remote.ProtocolVersion, HostName: "Ordinary Laptop",
+			Harnesses: []core.Harness{core.HarnessClaude}, MultiUserWork: false,
+		})
+		_ = badConn.Write(t.Context(), websocket.MessageText, badReg)
+		rctx, rcancel := context.WithTimeout(t.Context(), 2*time.Second)
+		_, _, readErr := badConn.Read(rctx)
+		rcancel()
+		badConn.CloseNow()
+		if readErr == nil {
+			t.Fatal("SECURITY FAILURE: server accepted ordinary host registration with shared dxgs_ credential")
+		}
+	}
+
 	pool := newWorkUserPool(wCfg, work.NewRegistry(wCfg), logBuf)
 	defer pool.Close()
 
@@ -746,6 +780,9 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 				return nil, err
 			}
 			return rt.agent, nil
+		},
+		OnActiveUsers: func(activeUIDs []string) {
+			pool.SyncActiveUsers(activeUIDs)
 		},
 		LogWriter: logBuf,
 	})
@@ -905,5 +942,33 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 	}
 	if !bobOK {
 		t.Fatal("Bob's live connection on shared work host should stay working after revoking Alice")
+	}
+
+	// Disabling Alice on dxh server -> Sync propagates active_users -> Alice's runtime (including cron) is shut down!
+	st2, err := gateway.OpenStore(authDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.ChangeUser("alice@causalfoundry.ai", "disable"); err != nil {
+		st2.Close()
+		t.Fatal(err)
+	}
+	st2.Close()
+	gw.Sync()
+	stopDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		pool.mu.Lock()
+		_, stillRunning := pool.users[aliceUID]
+		pool.mu.Unlock()
+		if !stillRunning {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	pool.mu.Lock()
+	_, stillRunning := pool.users[aliceUID]
+	pool.mu.Unlock()
+	if stillRunning {
+		t.Fatal("expected disabled user's background workRuntime to be shut down immediately after gw.Sync()")
 	}
 }

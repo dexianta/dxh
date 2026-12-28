@@ -223,11 +223,8 @@ func (c *Config) ApplyDefaults() {
 	if c.ServerToken == "" && c.GatewayToken != "" {
 		c.ServerToken = c.GatewayToken
 	}
-	if c.ServerToken == "" && c.ServerURL != "" {
-		if raw, err := os.ReadFile(c.ServerTokenPath()); err == nil {
-			c.ServerToken = strings.TrimSpace(string(raw))
-		}
-	}
+	// Note: origin-bound disk credentials (<DataDir>/server_token) are resolved via
+	// ResolveServerToken() after all env/CLI flag overrides are applied.
 	if c.Auth != nil {
 		a := c.Auth
 		a.PublicURL = strings.TrimRight(strings.TrimSpace(a.PublicURL), "/")
@@ -362,10 +359,15 @@ func (c Config) Validate() error {
 	if c.GatewayTokenEnv != "" && !envVarNameRe.MatchString(c.GatewayTokenEnv) {
 		return fmt.Errorf("gateway_token_env must be a valid environment variable name, got %q", c.GatewayTokenEnv)
 	}
-	if c.Auth != nil {
-		if strings.TrimSpace(c.ServerURL) != "" {
+	if c.ServerURL != "" {
+		if c.Auth != nil {
 			return errors.New("auth cannot be combined with server_url; connect to `dxh server` via server_url instead")
 		}
+		if err := c.validateServerCredential(); err != nil {
+			return err
+		}
+	}
+	if c.Auth != nil {
 		if c.Auth.PublicURL == "" {
 			return errors.New("auth.public_url is required")
 		}
@@ -416,6 +418,9 @@ func (c Config) Validate() error {
 			for _, envName := range ig.EnvPassthrough {
 				if !envVarNameRe.MatchString(envName) {
 					return fmt.Errorf("integration %q: invalid env_passthrough name %q", ig.Name, envName)
+				}
+				if ig.PerUserConfig && isSecretEnvName(envName) {
+					return fmt.Errorf("integration %q: shared secret env_passthrough %q is forbidden when per_user_config is enabled", ig.Name, envName)
 				}
 			}
 			if ig.DeviceAuth != nil {
@@ -688,6 +693,83 @@ func (c Config) ListProjects() []string {
 	return dirs
 }
 
+// SavedServerCredential binds a `dxh work join` host secret to its exact canonical server origin.
+type SavedServerCredential struct {
+	ServerURL  string `json:"server_url"`
+	HostID     string `json:"host_id,omitempty"`
+	HostSecret string `json:"host_secret"`
+}
+
+func canonicalServerOrigin(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" || u.RawQuery != "" {
+		return "", fmt.Errorf("invalid server URL %q", raw)
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+}
+
+// ResolveServerToken loads the origin-bound credential from <DataDir>/server_token when ServerURL
+// is set and no explicit env token was supplied. Must be called after all flag/env overrides.
+func (c *Config) ResolveServerToken() error {
+	c.ServerURL = strings.TrimRight(strings.TrimSpace(c.ServerURL), "/")
+	if c.ServerURL == "" || c.ServerToken != "" {
+		return nil
+	}
+	raw, err := os.ReadFile(c.ServerTokenPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read server_token: %w", err)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return nil
+	}
+	if strings.HasPrefix(text, "{") {
+		var saved SavedServerCredential
+		if err := json.Unmarshal([]byte(text), &saved); err != nil {
+			return fmt.Errorf("parse server_token: %w", err)
+		}
+		wantOrig, err := canonicalServerOrigin(c.ServerURL)
+		if err != nil {
+			return err
+		}
+		savedOrig, err := canonicalServerOrigin(saved.ServerURL)
+		if err != nil || savedOrig != wantOrig {
+			return fmt.Errorf("server_token is bound to %q, not configured server_url %q (re-run `dxh work join`)", saved.ServerURL, c.ServerURL)
+		}
+		c.ServerToken = strings.TrimSpace(saved.HostSecret)
+		return nil
+	}
+	c.ServerToken = text
+	return nil
+}
+
+func (c Config) validateServerCredential() error {
+	if _, err := canonicalServerOrigin(c.ServerURL); err != nil {
+		return err
+	}
+	tok := strings.TrimSpace(c.ServerToken)
+	if tok == "" {
+		return fmt.Errorf("server_url %q is configured, but no host credential is present (run `dxh work join %s --token <dxgw_...>` first)", c.ServerURL, c.ServerURL)
+	}
+	if !strings.HasPrefix(tok, "dxgs_") && !strings.HasPrefix(tok, "dxgh_") {
+		return errors.New("server host credential must start with dxgs_ (shared work host) or dxgh_ (personal host)")
+	}
+	return nil
+}
+
+func isSecretEnvName(name string) bool {
+	up := strings.ToUpper(strings.TrimSpace(name))
+	for _, suf := range []string{"_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PASS", "_AUTH", "_COOKIE"} {
+		if strings.HasSuffix(up, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExampleConfigJSON returns a secret-free starter configuration for `dxh work init`.
 func ExampleConfigJSON() string {
 	return `{
@@ -709,13 +791,18 @@ func ExampleConfigJSON() string {
     {
       "name": "markfile",
       "label": "Markfile",
-      "description": "Query and export Markfile records",
+      "description": "Query and update Markfile records with each user's own account",
       "type": "cli",
       "command": "markfile",
       "skill": "~/dxh-work/skills/markfile/SKILL.md",
-      "allow_subcommands": ["search", "list", "get", "export"],
-      "confirm_subcommands": ["update", "delete"],
-      "env_passthrough": ["MARKFILE_URL", "MARKFILE_TOKEN"]
+      "per_user_config": true,
+      "device_auth": {
+        "server_url": "https://markfile.example.com",
+        "config_rel_path": "markfile/config.json",
+        "logout_command": "logout"
+      },
+      "allow_subcommands": ["folders", "tags", "list", "read"],
+      "confirm_subcommands": ["create", "append", "replace", "archive"]
     }
   ]
 }

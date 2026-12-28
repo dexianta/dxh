@@ -1201,14 +1201,14 @@ func (a *Agent) executeToolCall(ctx context.Context, callID, name, rawArgs strin
 		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
 			return "", fmt.Errorf("invalid arguments for run_cli: %v", err)
 		}
-		ig, needConfirm, err := a.reg.CLIConfirmationCheck(args.Integration, args.Args)
+		ig, needConfirm, matchedSub, err := a.reg.CLIConfirmationCheck(args.Integration, args.Args)
 		if err != nil {
 			emitTool(args.Integration, strings.Join(args.Args, " "), core.ToolFailed)
 			return "", err
 		}
 		info := strings.Join(args.Args, " ")
 		if needConfirm || permMode == core.PermAsk {
-			ok, err := a.requestApproval(ctx, "cli:"+ig.Name+":"+firstSubcommand(args.Args),
+			ok, err := a.requestApproval(ctx, "cli:"+ig.Name+":"+matchedSub,
 				fmt.Sprintf("Allow %s action?", ig.Label),
 				fmt.Sprintf("%s %s", ig.Name, info),
 				needConfirm)

@@ -38,9 +38,10 @@ hashes = " ".join(
     for script in scripts
 )
 policy = (
-    f"default-src 'none'; script-src 'self' {hashes}; style-src 'self' 'unsafe-inline'; "
+    f"default-src 'none'; script-src 'self' {hashes} https://accounts.google.com/gsi/client; "
+    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; "
     "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; "
-    "frame-src 'self' blob:; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
+    "frame-src 'self' blob: https://accounts.google.com/gsi/; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
 )
 headers = f'<meta name="referrer" content="no-referrer">\n<meta http-equiv="Content-Security-Policy" content="{policy}">'
 index.write_text(html.replace('<head>', '<head>\n' + headers, 1))

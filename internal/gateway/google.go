@@ -27,12 +27,53 @@ type pendingOAuth struct {
 	returnTo, origin string
 }
 
+type pendingNonce struct {
+	expires int64
+	origin  string
+}
+
 type googleAuth struct {
 	mu      sync.Mutex
 	pending map[string]pendingOAuth
+	nonces  map[string]pendingNonce
 	keyMu   sync.Mutex
 	keys    map[string]*rsa.PublicKey
 	expires time.Time
+}
+
+func (g *googleAuth) issueNonce(origin string) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.nonces == nil {
+		g.nonces = make(map[string]pendingNonce)
+	}
+	t := now()
+	for k, n := range g.nonces {
+		if n.expires <= t {
+			delete(g.nonces, k)
+		}
+	}
+	if len(g.nonces) >= 4096 {
+		return "", false
+	}
+	raw := token()
+	g.nonces[hash(raw)] = pendingNonce{expires: t + 300, origin: origin}
+	return raw, true
+}
+
+func (g *googleAuth) consumeNonce(raw, origin string) bool {
+	if raw == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := hash(raw)
+	n, ok := g.nonces[key]
+	if !ok {
+		return false
+	}
+	delete(g.nonces, key)
+	return n.expires > now() && n.origin == origin
 }
 
 func (g *googleAuth) remember(value string, pending pendingOAuth) bool {
@@ -262,10 +303,33 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 	tokenResponse(w, raw, u)
 }
 
+// googleNonce issues a short-lived, single-use, origin-bound nonce for GIS sign-in so
+// Google ID tokens cannot be replayed across requests or origins.
+func (s *Server) googleNonce(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret != "" {
+		reject(w, 404)
+		return
+	}
+	if !s.limit.allow("oidc:"+s.ip(r), 60) {
+		reject(w, 429)
+		return
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		origin = s.cfg.PublicURL
+	}
+	raw, ok := s.google.issueNonce(origin)
+	if !ok {
+		reject(w, 429)
+		return
+	}
+	jsonResponse(w, map[string]string{"nonce": raw})
+}
+
 // googleToken verifies a Google Identity Services (GIS) RS256 ID token when running in
 // client-ID-only mode (no client secret required) and issues a gateway session.
 func (s *Server) googleToken(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.GoogleClientID == "" {
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret != "" {
 		reject(w, 404)
 		return
 	}
@@ -282,6 +346,14 @@ func (s *Server) googleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, err := s.verifyJWT(r.Context(), in.Credential, "", false)
 	if err != nil {
+		reject(w, 401)
+		return
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		origin = s.cfg.PublicURL
+	}
+	if !s.google.consumeNonce(claims.Nonce, origin) {
 		reject(w, 401)
 		return
 	}
@@ -333,6 +405,7 @@ func withGoogleGSICSP(csp string) string {
 
 type googleClaims struct {
 	Iss, Aud, Sub, Nonce, Email, Name string
+	HD                                string `json:"hd"`
 	Exp, Nbf                          int64
 	Verified                          bool `json:"email_verified"`
 }
@@ -363,9 +436,26 @@ func (s *Server) verifyJWT(ctx context.Context, raw, nonce string, requireNonce 
 		return claims, errDenied
 	}
 	validIssuer := claims.Iss == s.cfg.GoogleIssuer || (s.cfg.GoogleIssuer == "https://accounts.google.com" && claims.Iss == "accounts.google.com")
+	email := emailAddress(claims.Email)
 	if !validIssuer || claims.Aud != s.cfg.GoogleClientID ||
-		claims.Exp <= now() || claims.Nbf > now()+30 || (requireNonce && claims.Nonce != nonce) || !claims.Verified || claims.Sub == "" || emailAddress(claims.Email) == "" {
+		claims.Exp <= now() || claims.Nbf > now()+30 || (requireNonce && claims.Nonce != nonce) || !claims.Verified || claims.Sub == "" || email == "" {
 		return claims, errDenied
+	}
+	// In domain registration mode, require Google's authoritative Workspace `hd` claim matching
+	// both the email's domain and an allowed domain (per Google ID token verification guidance).
+	if s.cfg.RegistrationMode == "domain" {
+		_, emailDom, _ := strings.Cut(email, "@")
+		hd := strings.ToLower(strings.TrimSpace(claims.HD))
+		hdAllowed := false
+		for _, d := range s.cfg.AllowedDomains {
+			if strings.EqualFold(strings.TrimSpace(d), hd) {
+				hdAllowed = true
+				break
+			}
+		}
+		if hd == "" || !hdAllowed || !strings.EqualFold(hd, emailDom) {
+			return claims, errDenied
+		}
 	}
 	return claims, nil
 }

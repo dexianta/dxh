@@ -108,6 +108,7 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/gateway/auth/magic", s.magic)
 	mux.HandleFunc("GET /api/gateway/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET "+callbackPath, s.googleCallback)
+	mux.HandleFunc("POST /api/gateway/auth/google/nonce", s.googleNonce)
 	mux.HandleFunc("POST /api/gateway/auth/google/token", s.googleToken)
 	mux.HandleFunc("POST /api/gateway/auth/exchange", s.exchange)
 	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)

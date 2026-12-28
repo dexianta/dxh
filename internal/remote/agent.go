@@ -232,6 +232,9 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 		return nil, err
 	}
 	cfg.HostToken = host
+	if strings.HasPrefix(host, "dxgs_") {
+		return nil, errors.New("shared dxgs_ credentials can only be used by `dxh work`")
+	}
 	if cfg.GatewayMode || strings.HasPrefix(host, "dxgh_") {
 		if err := CheckGatewayURL(cfg.ServerURL, cfg.AllowInsecure); err != nil {
 			return nil, err

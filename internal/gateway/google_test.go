@@ -316,9 +316,25 @@ func TestGoogleGSITokenLogin(t *testing.T) {
 	// Secret-based OAuth redirect flow must be disabled in client-ID-only mode.
 	p.check("/api/gateway/auth/google/start", "", nil, 404)
 
-	// Valid same-origin GIS login sets session cookie.
+	fetchNonce := func(origin string) string {
+		var w *httptest.ResponseRecorder
+		if origin == "" {
+			w = p.check("/api/gateway/auth/google/nonce", `{}`, nil, 200)
+		} else {
+			w = p.cross("POST", "/api/gateway/auth/google/nonce", `{}`, "", nil, 200)
+		}
+		var out struct{ Nonce string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Nonce == "" {
+			t.Fatalf("missing nonce: %s", w.Body.String())
+		}
+		return out.Nonce
+	}
+
+	// Valid same-origin GIS login (with Workspace hd + fresh single-use nonce) sets session cookie.
+	n1 := fetchNonce("")
 	goodTok := sign(map[string]any{
 		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-alice",
+		"nonce": n1, "hd": "example.org",
 		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
 	})
 	w := p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), nil, 200)
@@ -331,24 +347,50 @@ func TestGoogleGSITokenLogin(t *testing.T) {
 	if sessCookie == nil || !strings.Contains(p.request(mePath, "", sessCookie).Body.String(), alice) {
 		t.Fatalf("same-origin GIS login failed: body=%s", w.Body.String())
 	}
+	// Replay of the exact same GIS ID token MUST be rejected (single-use nonce consumed).
+	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), nil, 401)
 
-	// Cross-origin distributed PWA GIS login returns bearer token.
-	raw := checkBearer(t, p.cross("POST", "/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), "", nil, 200), alice)
+	// Missing Workspace `hd` claim in domain mode MUST be rejected (even with matching email suffix).
+	nNoHD := fetchNonce("")
+	noHDTok := sign(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-alice",
+		"nonce": nNoHD,
+		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
+	})
+	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, noHDTok), nil, 401)
+
+	// Cross-origin distributed PWA GIS login with origin-bound nonce returns bearer token.
+	nCross := fetchNonce(pwaOrigin)
+	crossTok := sign(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-alice",
+		"nonce": nCross, "hd": "example.org",
+		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
+	})
+	raw := checkBearer(t, p.cross("POST", "/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, crossTok), "", nil, 200), alice)
 	if w := p.cross("GET", mePath, "", raw, nil, 200); !strings.Contains(w.Body.String(), alice) {
 		t.Fatalf("cross-origin GIS login failed: %s", w.Body.String())
 	}
 
-	// Wrong domain -> 403.
+	// Wrong domain (and wrong hd) -> 401.
+	nOut := fetchNonce("")
 	outsideTok := sign(map[string]any{
 		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-outsider",
+		"nonce": nOut, "hd": "gmail.com",
 		"email_verified": true, "email": "outsider@gmail.com", "name": "Outsider", "exp": now() + 60, "nbf": now() - 1,
 	})
-	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, outsideTok), nil, 403)
+	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, outsideTok), nil, 401)
 
 	// Wrong audience -> 401.
+	nAud := fetchNonce("")
 	badAudTok := sign(map[string]any{
 		"iss": "https://accounts.google.com", "aud": "other-client", "sub": "sub-alice",
+		"nonce": nAud, "hd": "example.org",
 		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
 	})
 	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, badAudTok), nil, 401)
+
+	// When a client secret IS configured, GIS endpoints must return 404.
+	pSecret := setup(t, Config{GoogleClientID: "oauth-client", GoogleClientSecret: "secret"})
+	pSecret.check("/api/gateway/auth/google/nonce", `{}`, nil, 404)
+	pSecret.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), nil, 404)
 }
