@@ -149,6 +149,16 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	if v := workEnv("GATEWAY_TOKEN"); v != "" {
 		cfg.GatewayToken = v
 	}
+	if cfg.Auth != nil {
+		cfg.Auth.GoogleClientID = cmp.Or(workEnv("GOOGLE_CLIENT_ID"), strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")), cfg.Auth.GoogleClientID)
+		if v := cmp.Or(workEnv("GOOGLE_CLIENT_SECRET"), strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET"))); v != "" {
+			cfg.Auth.GoogleClientSecret = v
+		}
+		cfg.Auth.ResendFrom = cmp.Or(workEnv("RESEND_FROM"), strings.TrimSpace(os.Getenv("RESEND_FROM")), cfg.Auth.ResendFrom)
+		if v := cmp.Or(workEnv("RESEND_API_KEY"), strings.TrimSpace(os.Getenv("RESEND_API_KEY"))); v != "" {
+			cfg.Auth.ResendAPIKey = v
+		}
+	}
 
 	// Explicit CLI flags win over both file and env.
 	fs.Visit(func(f *flag.Flag) {
