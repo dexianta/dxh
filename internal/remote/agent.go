@@ -3259,9 +3259,27 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 	for _, it := range s.Timeline {
 		kind := it.Kind
 		txt := it.Text
+		var attViews []AttachmentView
 		if kind == "user" {
 			txt = discover.CleanUserPrompt(txt)
-			if txt == "" {
+			for _, att := range it.Attachments {
+				if _, parsedName, ok := core.ParseArtifactLink(att.Ref); ok {
+					name := strings.TrimSpace(att.Name)
+					if name == "" {
+						name = parsedName
+					}
+					attViews = append(attViews, AttachmentView{
+						Ref:      att.Ref,
+						Name:     name,
+						MimeType: att.MimeType,
+						Size:     att.Size,
+					})
+					if len(attViews) >= 8 {
+						break
+					}
+				}
+			}
+			if txt == "" && len(attViews) == 0 {
 				continue
 			}
 		} else if kind == "side" && it.Side != nil {
@@ -3296,11 +3314,12 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 			}
 		}
 		items = append(items, TimelineItemView{
-			Kind:      kind,
-			Harness:   it.Harness,
-			Text:      capText(txt, maxTimelineTextBytes),
-			Tool:      tv,
-			Timestamp: it.Timestamp,
+			Kind:        kind,
+			Harness:     it.Harness,
+			Text:        capText(txt, maxTimelineTextBytes),
+			Attachments: attViews,
+			Tool:        tv,
+			Timestamp:   it.Timestamp,
 		})
 	}
 	var runSince *time.Time

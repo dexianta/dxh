@@ -114,3 +114,88 @@ func TestComposerImagePasteChipsAndRemoval(t *testing.T) {
 		t.Fatalf("expected backspace on empty input to remove attachment, got %d", len(m.attachments))
 	}
 }
+
+func TestSentAttachmentChipsClickableAndListedInF6(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	task, err := mgr.CreateTask("sent-img-test", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	imgDir := t.TempDir()
+	imgPath := filepath.Join(imgDir, "ui-shot.png")
+	var pngBuf strings.Builder
+	_ = pngBuf
+	// Write a tiny valid 1x1 PNG.
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(imgPath, tinyPNG, 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	if err := mgr.SendPromptWithAttachments(task.ID, "inspect this layout", []core.Attachment{
+		{Path: imgPath, MimeType: "image/png", Name: "ui-shot.png", Size: int64(len(tinyPNG))},
+	}); err != nil {
+		t.Fatalf("SendPromptWithAttachments: %v", err)
+	}
+
+	m := newTestModel(mgr)
+	defer m.Close()
+	m.width = 110
+	m.height = 28
+	m.mode = modeChat
+	m.activeTaskID = task.ID
+
+	view := m.View()
+	plain := stripANSI(view)
+	if !strings.Contains(plain, "📎 ui-shot.png") {
+		t.Fatalf("expected clickable sent attachment chip '📎 ui-shot.png' in chat view:\n%s", plain)
+	}
+	if strings.Contains(plain, "1 image(s)") {
+		t.Fatalf("expected redundant '1 image(s)' badge replaced by attachment chip:\n%s", plain)
+	}
+
+	// Verify the rendered chip carries a clickable OSC 8 dxh-attach:// link.
+	foundURL := ""
+	for _, rawLine := range m.lastFrameLines {
+		pl := stripANSI(rawLine)
+		col := strings.Index(pl, "ui-shot.png")
+		if col < 0 {
+			continue
+		}
+		// Compute visual column before "ui-shot.png".
+		visCol := len([]rune(pl[:col])) + 2
+		if u, ok := extractOSC8LinkAt(rawLine, visCol); ok {
+			foundURL = u
+			break
+		}
+	}
+	if !strings.HasPrefix(foundURL, sentAttachmentLinkPrefix) {
+		t.Fatalf("expected OSC 8 %s link on sent chip, got %q", sentAttachmentLinkPrefix, foundURL)
+	}
+
+	// Verify F6 lists the sent image in Session images.
+	m.Update(tea.KeyMsg{Type: tea.KeyF6})
+	if m.artifacts == nil || len(m.artifacts.refs) != 1 || !strings.HasSuffix(m.artifacts.refs[0], "/ui-shot.png") {
+		t.Fatalf("expected F6 to list sent image, got artifacts=%+v", m.artifacts)
+	}
+}

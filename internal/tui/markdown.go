@@ -1284,6 +1284,16 @@ func openLinkTarget(rawURL string) (string, error) {
 	return label, nil
 }
 
+// canOpenImageNatively reports whether openSavedImage can launch a native viewer
+// (desktop GUI or kitten icat over SSH) rather than needing the terminal fallback panel.
+func canOpenImageNatively() bool {
+	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
+		return true
+	}
+	_, err := exec.LookPath("kitten")
+	return err == nil
+}
+
 // openSavedImage opens a local viewer on the viewing device. In an SSH window,
 // stream the bytes to the user's terminal instead of launching a GUI on the host.
 func openSavedImage(filename string, done func(error) tea.Msg) tea.Cmd {

@@ -158,6 +158,39 @@ func TestCleanUserPrompt(t *testing.T) {
 	}
 }
 
+func TestStripUserImageBadgeAndNativeUserImageExtraction(t *testing.T) {
+	if got := StripUserImageBadge("▸ 📎 1 image(s) (63 KB)\ncheck this"); got != "check this" {
+		t.Fatalf("StripUserImageBadge with text = %q", got)
+	}
+	if got := StripUserImageBadge("▸ 📎 2 image(s)"); got != "" {
+		t.Fatalf("StripUserImageBadge image-only = %q", got)
+	}
+	if got := StripUserImageBadge("regular text"); got != "regular text" {
+		t.Fatalf("StripUserImageBadge plain = %q", got)
+	}
+
+	// AGY USER_INPUT metadata paths.
+	agyLine := `{"type":"USER_INPUT","created_at":"2026-12-28T15:55:40Z","content":"<USER_REQUEST>\nsee screenshot\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 2 image(s):\n- /tmp/a.jpg\n- /tmp/b.png\nYou can embed this image.\n</ADDITIONAL_METADATA>"}`
+	agyMsgs := agyHistoryItems([]byte(agyLine))
+	if len(agyMsgs) != 1 || len(agyMsgs[0].Images) != 2 || agyMsgs[0].Images[0].Path != "/tmp/a.jpg" || agyMsgs[0].Images[1].Path != "/tmp/b.png" {
+		t.Fatalf("unexpected agy user images: %+v", agyMsgs)
+	}
+
+	// Claude inline base64 image (image-only prompt must not be dropped!).
+	claudeImgOnly := `{"type":"user","timestamp":"2026-12-28T15:55:40Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`
+	claudeMsgs := claudeHistoryItems([]byte(claudeImgOnly))
+	if len(claudeMsgs) != 1 || claudeMsgs[0].Text != "▸ 📎 1 image(s)" || len(claudeMsgs[0].Images) != 1 || claudeMsgs[0].Images[0].MimeType != "image/png" {
+		t.Fatalf("unexpected claude image-only item: %+v", claudeMsgs)
+	}
+
+	// Codex localImage + data URI image.
+	codexRaw := []byte(`[{"type":"localImage","path":"/tmp/shot.png"},{"type":"image","url":"data:image/jpeg;base64,/9j/4AAQ"},{"type":"text","text":"look here"}]`)
+	cTxt, cImgs := extractCodexUserContent(codexRaw)
+	if cTxt != "look here" || len(cImgs) != 2 || cImgs[0].Path != "/tmp/shot.png" || cImgs[1].MimeType != "image/jpeg" || len(cImgs[1].Data) == 0 {
+		t.Fatalf("unexpected codex user content: txt=%q imgs=%+v", cTxt, cImgs)
+	}
+}
+
 func TestDiscoverAndProbeAgySubagents(t *testing.T) {
 	dir := t.TempDir()
 	child1Path := filepath.Join(dir, "child1.jsonl")

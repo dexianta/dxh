@@ -204,7 +204,7 @@ func computeTurnMarginalia(snap manager.TaskSnapshot, now time.Time, gutterW int
 	}
 	var starts []int
 	for i := range items {
-		if items[i].Kind == "user" && discover.CleanUserPrompt(items[i].Text) != "" {
+		if items[i].Kind == "user" && (discover.CleanUserPrompt(items[i].Text) != "" || len(items[i].Attachments) > 0) {
 			starts = append(starts, i)
 		}
 	}
@@ -495,7 +495,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 	// accent rail while all completed earlier turns stay calm in styleDivider.
 	lastUserIdx := -1
 	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Kind == "user" && discover.CleanUserPrompt(items[i].Text) != "" {
+		if items[i].Kind == "user" && (discover.CleanUserPrompt(items[i].Text) != "" || len(items[i].Attachments) > 0) {
 			lastUserIdx = i
 			break
 		}
@@ -667,7 +667,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 		switch item.Kind {
 		case "user":
 			userText := discover.CleanUserPrompt(item.Text)
-			if userText == "" {
+			if userText == "" && len(item.Attachments) == 0 {
 				continue
 			}
 			// A message another session sent here ("[Message from X]: …") is drawn as its own
@@ -711,6 +711,9 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 			}
 			lines = append(lines, userHeader)
 			spanPrompt := userText
+			if spanPrompt == "" && len(item.Attachments) > 0 {
+				spanPrompt = fmt.Sprintf("▸ 📎 %d image(s)", len(item.Attachments))
+			}
 			var wrapped []string
 			var wrapJoins []selJoin
 			if isAgentMsg {
@@ -732,6 +735,15 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 						setSel(len(lines), selLine{start: gutterW + 5 + md.indent - (len(ln) - len(trimmed)), join: md.join, skip: md.skip})
 					}
 					lines = append(lines, gutterBlank+railBlank+" "+styleAgentMsgBar.Render("▎")+" "+trimmed)
+				}
+			} else if len(item.Attachments) > 0 {
+				for _, row := range renderSentAttachmentRows(item.Attachments, proseWidth) {
+					setSel(len(lines), selLine{skip: true})
+					lines = append(lines, gutterBlank+railBlank+" "+row)
+				}
+				bodyText := discover.StripUserImageBadge(userText)
+				if bodyText != "" {
+					wrapped, wrapJoins = wrapPlainJoins(bodyText, proseWidth)
 				}
 			} else {
 				wrapped, wrapJoins = wrapPlainJoins(userText, proseWidth)

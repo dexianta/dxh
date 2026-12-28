@@ -443,12 +443,16 @@
     }).join('');
     strip.querySelectorAll('.attach-chip-preview').forEach(btn => {
       btn.onclick = () => {
-        const img = state.pendingAttachments[Number(btn.dataset.idx)];
-        if (!img) return;
-        $('attachmentPreviewTitle').textContent = img.name;
-        elAttachmentImage.src = img.previewUrl;
-        elAttachmentImage.alt = img.name;
-        elAttachmentPreview.showModal();
+        const idx = Number(btn.dataset.idx);
+        const imgs = [];
+        let targetIdx = 0;
+        state.pendingAttachments.forEach((item, i) => {
+          if (item.file) return;
+          if (i === idx) targetIdx = imgs.length;
+          imgs.push({ name: item.name, size: item.bytes, src: item.previewUrl });
+        });
+        if (!imgs.length) return;
+        openAttachmentLightbox(imgs, targetIdx);
       };
     });
     strip.querySelectorAll('.attach-chip-del').forEach(btn => {
@@ -699,11 +703,15 @@
   function countShown(t, e) {
     const want = flatText(e.text);
     let n = 0;
-    const shown = (t.timeline || []).filter(it => it.kind === 'user').map(it => it.text).concat(t.queued_prompts || []);
-    for (const raw of shown) {
-      let got = flatText(raw);
-      if (e.imageCount && got.startsWith('▸ 📎')) {
-        if (got.endsWith(want)) n++;
+    const shown = (t.timeline || []).filter(it => it.kind === 'user').map(it => ({
+      text: it.text || '',
+      hasAtts: Array.isArray(it.attachments) && it.attachments.length > 0,
+    })).concat((t.queued_prompts || []).map(text => ({ text, hasAtts: false })));
+    for (const item of shown) {
+      let got = flatText(item.text);
+      if (e.imageCount && (item.hasAtts || got.startsWith('▸ 📎'))) {
+        const stripped = flatText(stripUserImageBadge(item.text));
+        if (stripped === want || got.endsWith(want)) n++;
         continue;
       }
       const cut = '…(truncated)';
@@ -715,6 +723,31 @@
     return n;
   }
 
+  // Pre-seed the sent thumbnail cache by content SHA-256 so images sent from this tab
+  // appear instantly in the committed timeline without an extra round-trip.
+  function seedSentImageCache(taskId, images) {
+    if (!taskId || !Array.isArray(images) || !images.length || typeof crypto === 'undefined' || !crypto.subtle) return;
+    const hostTid = tunnelId;
+    for (const img of images) {
+      if (!img || !img.data || !img.previewUrl) continue;
+      try {
+        const bin = atob(img.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        crypto.subtle.digest('SHA-256', bytes).then(buf => {
+          const hex = Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+          const key = `${hostTid}|${taskId}|${hex}`;
+          cacheSentImage(key, {
+            src: img.previewUrl,
+            name: img.name || 'image.jpg',
+            mime: img.mime_type || 'image/jpeg',
+            size: img.bytes || bytes.length,
+          });
+        }).catch(() => {});
+      } catch (_) {}
+    }
+  }
+
   // How many like e are accounted for without it: shown already, or on their way before it.
   function baselineFor(t, e) {
     const earlier = state.outbox.slice(0, state.outbox.indexOf(e))
@@ -724,6 +757,7 @@
 
   function queueMessage(text, images) {
     const t = state.task;
+    if (images && images.length) seedSentImageCache(t.id, images);
     const e = {
       id: newMessageId(), tid: tunnelId, taskId: t.id, text, images, imageCount: images.length,
       at: Date.now(), status: 'waiting', error: '', everSent: false, boot: '',
@@ -774,6 +808,7 @@
   // just received doesn't have it.
   function flushOutbox(synced) {
     if (!state.connected || !state.hostOnline) return;
+    pumpSentImages();
     for (const e of state.outbox) {
       if (e.tid !== tunnelId || e.status !== 'waiting') continue;
       if (Date.now() - e.at > OUTBOX_MAX_WAIT) { // the timer stands still while the phone sleeps
@@ -885,13 +920,18 @@
         : e.status === 'accepted' ? 'Sent'
           : e.status === 'waiting' ? 'Waiting for connection…' : 'Sending…';
       const spin = failed || e.status === 'accepted' ? '' : '<span class="spinner" aria-hidden="true"></span>';
-      const img = e.imageCount ? `▸ 📎 ${e.imageCount} image(s)${e.text ? '\n' : ''}` : '';
+      const hasImgThumbs = Array.isArray(e.images) && e.images.length > 0;
+      const attHtml = hasImgThumbs ? renderSentAttachmentsHTML(e.taskId, e.images, e.id) : '';
+      const imgBadge = !hasImgThumbs && e.imageCount ? `▸ 📎 ${e.imageCount} image(s)${e.text ? '\n' : ''}` : '';
+      const bubbleHtml = e.text || imgBadge
+        ? `<div class="user-bubble${longPrompt(e.text)}">${formatUserPromptHTML(imgBadge + e.text)}</div>${attHtml}`
+        : `<div class="user-bubble img-only">${attHtml}</div>`;
       const actions = failed
         ? '<button class="opt-btn primary" type="button" data-ob="retry">Retry</button><button class="opt-btn" type="button" data-ob="edit">Edit</button><button class="opt-btn" type="button" data-ob="drop">Discard</button>'
         : e.status === 'waiting' && !e.everSent ? '<button class="opt-btn" type="button" data-ob="edit">Edit</button>' : '';
       return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div data-bkey="user">` +
         `<div class="msg-head"><span class="who you">You</span><span class="ob-state">${spin}${esc(label)}</span></div>` +
-        `<div class="user-bubble${longPrompt(e.text)}">${formatUserPromptHTML(img + e.text)}</div>` +
+        bubbleHtml +
         (actions ? `<div class="ob-actions">${actions}</div>` : '') + '</div></div></div>';
     }).join('');
     if (follow && mine.length) elTimeline.scrollTop = elTimeline.scrollHeight;
@@ -1326,7 +1366,49 @@
     showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
   };
 
+  function handleSentAttachmentClick(card) {
+    if (!card) return;
+    const obId = card.dataset.obId;
+    if (obId) {
+      const e = state.outbox.find(o => o.id === obId);
+      if (!e || !Array.isArray(e.images) || !e.images.length) return;
+      openAttachmentLightbox(
+        e.images.map(img => ({ name: img.name, size: img.bytes, src: img.previewUrl })),
+        Number(card.dataset.attIdx) || 0,
+      );
+      return;
+    }
+    const container = card.closest('.sent-atts');
+    const cards = container ? Array.from(container.querySelectorAll('.sent-att-card[data-att-ref]')) : [card];
+    const items = cards.map(c => {
+      const taskId = c.dataset.attTask || '';
+      const ref = c.dataset.attRef || '';
+      const cached = sentImgCache.get(sentImgKey(taskId, ref));
+      return {
+        taskId,
+        ref,
+        name: c.dataset.attName || cached?.name || 'image',
+        size: Number(c.dataset.attSize) || cached?.size || 0,
+        src: cached?.src || '',
+      };
+    });
+    const idx = Math.max(0, cards.indexOf(card));
+    if (card.classList.contains('failed')) {
+      card.classList.remove('failed');
+      card.classList.add('loading');
+      const sub = card.querySelector('.sent-att-ph-sub');
+      if (sub) sub.textContent = card.dataset.attSize ? fmtBytes(Number(card.dataset.attSize)) : '';
+      enqueueSentImage(card.dataset.attTask, card.dataset.attRef, card.dataset.attName, card.dataset.attSize, true);
+    }
+    openAttachmentLightbox(items, idx);
+  }
+
   elTimeline.addEventListener('click', ev => {
+    const attCard = ev.target && ev.target.closest ? ev.target.closest('.sent-att-card') : null;
+    if (attCard) {
+      handleSentAttachmentClick(attCard);
+      return;
+    }
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
     if (!fl) return;
     const fpath = fl.dataset.fpath || '';

@@ -1305,6 +1305,39 @@ func TestRemoteReadFilePreview(t *testing.T) {
 	}
 }
 
+func TestSnapshotToTaskViewExposesSentAttachmentsWithoutPaths(t *testing.T) {
+	ref := core.ArtifactLink(strings.Repeat("b", 64), "screen.png")
+	snap := manager.TaskSnapshot{
+		Task: core.Task{ID: "t1", Name: "demo", Cwd: "/repo/demo", ActiveHarness: core.HarnessClaude},
+		Timeline: []manager.TimelineItem{
+			{
+				Kind:    "user",
+				Harness: core.HarnessClaude,
+				Text:    "▸ 📎 1 image(s) (12 KB)\ncheck layout",
+				Attachments: []core.Attachment{
+					{Path: "/Users/secret/.dxh/attachments/pasted-1.png", Name: "screen.png", MimeType: "image/png", Size: 12345, Ref: ref},
+					{Path: "/Users/secret/.ssh/id_rsa", Name: "bad", MimeType: "image/png", Size: 99, Ref: "not-an-artifact"},
+				},
+			},
+		},
+	}
+	tv := snapshotToTaskView(snap)
+	if len(tv.Timeline) != 1 || len(tv.Timeline[0].Attachments) != 1 {
+		t.Fatalf("expected 1 valid AttachmentView, got %+v", tv.Timeline)
+	}
+	att := tv.Timeline[0].Attachments[0]
+	if att.Ref != ref || att.Name != "screen.png" || att.MimeType != "image/png" || att.Size != 12345 {
+		t.Fatalf("unexpected AttachmentView: %+v", att)
+	}
+	raw, err := json.Marshal(tv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "/Users/secret/") {
+		t.Fatalf("TaskView JSON leaked host attachment path: %s", string(raw))
+	}
+}
+
 func TestMobileHTMLPreviewSandboxAndCSP(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	req := httptest.NewRequest(http.MethodGet, "https://dxh.example.com/r/demo", nil)

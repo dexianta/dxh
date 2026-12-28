@@ -7,6 +7,9 @@ const playwright = require('playwright');
 
 const artifact = 'dxh-artifact://' + 'a'.repeat(64) + '/phone.png';
 const artifactData = require('node:fs').readFileSync(path.join(__dirname, '../web/icons/icon-180.png')).toString('base64');
+const sentArt1 = 'dxh-artifact://' + 'b'.repeat(64) + '/sent-one.png';
+const sentArt2 = 'dxh-artifact://' + 'c'.repeat(64) + '/sent-two.png';
+const sentData2 = require('node:fs').readFileSync(path.join(__dirname, '../web/icons/icon-192.png')).toString('base64');
 const pages = process.argv.includes('--pages');
 const app = 'https://pages.test/dxh/';
 const pagesDir = path.resolve(__dirname, '../../../dist/pages');
@@ -168,9 +171,26 @@ async function check(browser) {
     }
     const buildStateSync = task => ({
       type: 'state_sync', sessions: host.sessions, default_task_id: task.id, models: sampleModels,
-      task: {...task, timeline: Array.from({length: 24}, (_, i) => ({
-        kind: i % 2 ? 'assistant' : 'user', text: i === 23 ? '[Phone mockup](' + artifact + ')' : 'Message ' + i,
-      }))},
+      task: {...task, timeline: Array.from({length: 24}, (_, i) => {
+        if (i === 20) {
+          return {
+            kind: 'user', text: '▸ 📎 1 image(s) (10 KB)',
+            attachments: [{ref: sentArt1, name: 'sent-one.png', mime_type: 'image/png', size: 10240}],
+          };
+        }
+        if (i === 22) {
+          return {
+            kind: 'user', text: '▸ 📎 2 image(s) (22 KB)\nMessage 22',
+            attachments: [
+              {ref: sentArt1, name: 'sent-one.png', mime_type: 'image/png', size: 10240},
+              {ref: sentArt2, name: 'sent-two.png', mime_type: 'image/png', size: 12288},
+            ],
+          };
+        }
+        return {
+          kind: i % 2 ? 'assistant' : 'user', text: i === 23 ? '[Phone mockup](' + artifact + ')' : 'Message ' + i,
+        };
+      })},
     });
     ws.onMessage(data => {
       const msg = JSON.parse(data);
@@ -181,6 +201,16 @@ async function check(browser) {
         assert.equal(msg.task_id, 'a');
         ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
           name: 'phone.png', path: artifact, image_data: artifactData, mime_type: 'image/png',
+        }}));
+      } else if (msg.type === 'read_file' && (msg.path === sentArt1 || msg.path === sentArt2)) {
+        assert.equal(msg.task_id, 'a');
+        const isTwo = msg.path === sentArt2;
+        ws.send(JSON.stringify({type: 'file_content', req_id: msg.req_id, ok: true, file: {
+          name: isTwo ? 'sent-two.png' : 'sent-one.png',
+          path: msg.path,
+          image_data: isTwo ? sentData2 : artifactData,
+          mime_type: 'image/png',
+          size: isTwo ? 12288 : 10240,
         }}));
       } else if (msg.type === 'get_models') {
         ws.send(JSON.stringify({type: 'models_data', req_id: msg.req_id, models: sampleModels, loading: false}));
@@ -302,6 +332,27 @@ async function check(browser) {
   ]);
   assert.equal(require('node:fs').readFileSync(await download.path()).toString('base64'), artifactData);
   await tap('#btnCloseFile');
+  // Verify sent user image thumbnails loaded lazily via read_file and open in the lightbox.
+  await page.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll('.sent-att-card.loaded img')];
+    return imgs.length >= 2 && imgs.some(i => i.naturalWidth === 180) && imgs.some(i => i.naturalWidth === 192);
+  });
+  assert.equal(await el('#timelineInner').evaluate(node => node.textContent.includes('▸ 📎 2 image(s)')), false, 'redundant badge should be hidden when sent thumbnails render');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no horizontal overflow with sent image thumbnails');
+  const sentMultiFirst = page.locator('.sent-atts.multi .sent-att-card').first();
+  await sentMultiFirst.tap();
+  await el('#attachmentPreview[open]').getByText('sent-one.png', {exact: true}).waitFor();
+  await page.waitForFunction(() => document.getElementById('attachmentPreviewImage').naturalWidth === 180);
+  await el('#attachmentPreviewCount').getByText('1 / 2', {exact: true}).waitFor();
+  await tap('#btnAttPrevNext');
+  await el('#attachmentPreview[open]').getByText('sent-two.png', {exact: true}).waitFor();
+  await page.waitForFunction(() => document.getElementById('attachmentPreviewImage').naturalWidth === 192);
+  await el('#attachmentPreviewCount').getByText('2 / 2', {exact: true}).waitFor();
+  await tap('#btnAttPrevZoom');
+  assert.equal(await el('#attachmentPreviewStage.actual-size').count(), 1);
+  assert.equal(await el('#btnAttPrevSave').getAttribute('download'), 'sent-two.png');
+  await el('#attachmentPreview').getByRole('button', {name: 'Done'}).tap();
+  assert.equal(await el('#attachmentPreview').isVisible(), false);
   await checkComposer(page);
   await draft.fill('MacBook draft');
   await el('#imgFileInput').setInputFiles(['icon-180.png', 'icon-192.png'].map(name =>
@@ -311,7 +362,13 @@ async function check(browser) {
   await el('#attachmentPreview[open]').getByText('icon-192.jpg', {exact: true}).waitFor();
   await page.waitForFunction(() => document.getElementById('attachmentPreviewImage').naturalWidth === 192);
   assert.equal(await el('#attachmentPreviewImage').getAttribute('src'), await secondPreview.locator('img').getAttribute('src'));
-  await tap('#attachmentPreview button');
+  // Navigate to previous pending image via ‹ button, then back to 2/2.
+  await el('#attachmentPreviewCount').getByText('2 / 2', {exact: true}).waitFor();
+  await tap('#btnAttPrevPrev');
+  await el('#attachmentPreview[open]').getByText('icon-180.jpg', {exact: true}).waitFor();
+  await tap('#btnAttPrevNext');
+  await el('#attachmentPreview[open]').getByText('icon-192.jpg', {exact: true}).waitFor();
+  await el('#attachmentPreview').getByRole('button', {name: 'Done'}).tap();
   assert.equal(await el('#attachmentPreview').isVisible(), false);
   assert.equal(await draft.inputValue(), 'MacBook draft');
   assert.equal(await el('.attach-chip').count(), 2);

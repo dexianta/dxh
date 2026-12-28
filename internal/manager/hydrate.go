@@ -42,6 +42,10 @@ func historySignature(hist []discover.HistoryMessage) uint64 {
 			str(st.Title)
 			str(st.Status)
 		}
+		for _, att := range m.Attachments {
+			str(att.Ref)
+			str(att.Name)
+		}
 	}
 	return h.Sum64() | 1 // never 0, so a zero mark never matches
 }

@@ -128,6 +128,12 @@ func hashTimelineItems(items []manager.TimelineItem) uint64 {
 			_, _ = h.Write([]byte(it.Tool.Status))
 			_, _ = h.Write([]byte(it.Tool.Info))
 		}
+		for _, att := range it.Attachments {
+			_, _ = h.Write([]byte(att.Ref))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(att.Name))
+			_, _ = h.Write(strconv.AppendInt(buf[:0], att.Size, 16))
+		}
 		if it.Side != nil {
 			_, _ = h.Write([]byte(it.Side.ChildTaskID))
 			_, _ = h.Write([]byte{0})

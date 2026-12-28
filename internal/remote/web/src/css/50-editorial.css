@@ -71,6 +71,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 [data-bkey="user"] .who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .outbox .turn-body > [data-bkey="user"] { grid-template-columns: minmax(0, 1fr); }
 [data-bkey="user"] .ob-state, .outbox .ob-actions { margin: 4px 0 0 21px; }
+[data-bkey="user"]:has(> .user-bubble.img-only) { align-items: start; }
+[data-bkey="user"] > .sent-atts { grid-column: 1 / -1; order: 3; padding-left: 21px; }
+.outbox [data-bkey="user"] > .sent-atts { order: 1; }
 .outbox .ob-actions { order: 3; }
 .user-bubble {
   position: relative; width: auto; margin: 0; padding: 0 0 0 21px; background: none;
@@ -379,6 +382,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .input-card { margin-inline: 12px; }
   .user-bubble { padding: 0 0 0 19px; font-size: 15px; }
   .user-bubble.long { font-size: 13px; }
+  [data-bkey="user"] > .sent-atts { padding-left: 19px; }
   .turn-body > :not([data-bkey="user"]), .working-bar { padding-left: 0; }
   .prose { font-size: 13.5px; }
   .code-wrap pre { font-size: 12px; }

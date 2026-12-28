@@ -124,6 +124,13 @@ func (s *Store) migrate() error {
             name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
             PRIMARY KEY(task_id,id,name)
         );`,
+		`CREATE TABLE IF NOT EXISTS user_attachments (
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            prompt_hash BLOB NOT NULL,
+            created_ms INTEGER NOT NULL,
+            attachments TEXT NOT NULL,
+            PRIMARY KEY(task_id, prompt_hash, created_ms)
+        );`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

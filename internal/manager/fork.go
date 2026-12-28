@@ -2071,6 +2071,13 @@ func deepCopyTimeline(src []TimelineItem) []TimelineItem {
 			cp := *item.Tool
 			item.Tool = &cp
 		}
+		if item.Side != nil {
+			cp := *item.Side
+			item.Side = &cp
+		}
+		if len(item.Attachments) > 0 {
+			item.Attachments = append([]core.Attachment(nil), item.Attachments...)
+		}
 		out[i] = item
 	}
 	return out

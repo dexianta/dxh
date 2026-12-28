@@ -15,7 +15,26 @@
     };
   }
   elAttachmentPreview.addEventListener('close', () => {
-    if (!elAttachmentPreview.open) elAttachmentImage.removeAttribute('src');
+    if (!elAttachmentPreview.open) {
+      elAttachmentImage.removeAttribute('src');
+      setLightboxZoom(false);
+      attLightbox = { items: [], idx: 0, waitingKey: '' };
+    }
+  });
+  $('btnAttPrevPrev')?.addEventListener('click', () => stepAttachmentLightbox(-1));
+  $('btnAttPrevNext')?.addEventListener('click', () => stepAttachmentLightbox(1));
+  $('btnAttPrevZoom')?.addEventListener('click', () => {
+    const stage = $('attachmentPreviewStage');
+    setLightboxZoom(!(stage && stage.classList.contains('actual-size')));
+  });
+  elAttachmentImage.addEventListener('click', () => {
+    if (!elAttachmentImage.getAttribute('src')) return;
+    const stage = $('attachmentPreviewStage');
+    setLightboxZoom(!(stage && stage.classList.contains('actual-size')));
+  });
+  elAttachmentPreview.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepAttachmentLightbox(-1); }
+    else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepAttachmentLightbox(1); }
   });
   elInput.addEventListener('paste', ev => {
     if (!ev.clipboardData?.files.length) return;

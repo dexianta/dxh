@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dexianta/dxh/internal/core"
 )
@@ -41,6 +42,15 @@ type artifactResult struct {
 	err   error
 }
 
+type sentAttachReadyMsg struct {
+	taskID string
+	ref    string
+	art    core.Artifact
+	err    error
+}
+
+const sentAttachmentLinkPrefix = "dxh-attach://"
+
 var artifactMarkdownRef = regexp.MustCompile(`\]\((dxh-artifact://[^ )\n]+)\)`)
 
 func (m *Model) listArtifacts() {
@@ -52,6 +62,13 @@ func (m *Model) listArtifacts() {
 	p.taskID = snap.Task.ID
 	seen := map[string]bool{}
 	for i := len(snap.Timeline) - 1; i >= 0; i-- {
+		for j := len(snap.Timeline[i].Attachments) - 1; j >= 0; j-- {
+			ref := snap.Timeline[i].Attachments[j].Ref
+			if _, _, ok := core.ParseArtifactLink(ref); ok && !seen[ref] {
+				p.refs = append(p.refs, ref)
+				seen[ref] = true
+			}
+		}
 		for _, link := range artifactMarkdownRef.FindAllStringSubmatch(snap.Timeline[i].Text, -1) {
 			ref := link[1]
 			if _, _, ok := core.ParseArtifactLink(ref); ok && !seen[ref] {
@@ -65,6 +82,180 @@ func (m *Model) listArtifacts() {
 		return
 	}
 	m.artifacts = &p
+}
+
+func sentAttachmentURL(att core.Attachment) string {
+	if rest, ok := strings.CutPrefix(att.Ref, core.ArtifactPrefix); ok && rest != "" {
+		return sentAttachmentLinkPrefix + rest
+	}
+	if att.Path != "" {
+		return fileURIForAbsPath(att.Path)
+	}
+	return ""
+}
+
+// renderSentAttachmentRows renders clickable OSC 8 attachment chips on the muted user-prompt
+// bar so sent images can be hovered and clicked to open right from the conversation timeline.
+func renderSentAttachmentRows(atts []core.Attachment, proseWidth int) []string {
+	if len(atts) == 0 || proseWidth <= 0 {
+		return nil
+	}
+	type chipSpec struct {
+		text string
+		url  string
+	}
+	chips := make([]chipSpec, 0, len(atts))
+	for i, att := range atts {
+		label := attachmentLabel(att, i)
+		if len(atts) == 1 {
+			if sz := formatByteSize(att.Size); sz != "" {
+				label += " (" + sz + ")"
+			}
+			label = truncateDisplay(label, max(8, proseWidth-6))
+		} else {
+			if sz := formatByteSize(att.Size); sz != "" {
+				label = truncateDisplay(label, 22) + " (" + sz + ")"
+			} else {
+				label = truncateDisplay(label, 26)
+			}
+		}
+		chips = append(chips, chipSpec{
+			text: "📎 " + label,
+			url:  sanitizeOSC8URL(sentAttachmentURL(att)),
+		})
+	}
+
+	var rows []string
+	var row strings.Builder
+	rowW := 0
+	flush := func() {
+		if rowW == 0 {
+			return
+		}
+		pad := proseWidth - rowW
+		if pad < 0 {
+			pad = 0
+		}
+		row.WriteString(styleUserPromptMutedBg.Render(strings.Repeat(" ", pad) + " "))
+		rows = append(rows, row.String())
+		row.Reset()
+		rowW = 0
+	}
+	startRow := func(prefix string) {
+		row.WriteString(styleUserPromptMutedBg.Render(" " + prefix))
+		rowW = lipgloss.Width(prefix)
+	}
+	for i, c := range chips {
+		cw := lipgloss.Width(c.text)
+		if rowW == 0 {
+			if i == 0 {
+				startRow("▸ ")
+			} else {
+				startRow("  ")
+			}
+		} else {
+			sep := "  "
+			if rowW+len(sep)+cw > proseWidth {
+				flush()
+				startRow("  ")
+			} else {
+				row.WriteString(styleUserPromptMutedBg.Render(sep))
+				rowW += len(sep)
+			}
+		}
+		styled := styleUserPromptMutedBg.Render(c.text)
+		if c.url != "" {
+			row.WriteString("\x1b]8;;" + c.url + "\x1b\\" + styled + "\x1b]8;;\x1b\\")
+		} else {
+			row.WriteString(styled)
+		}
+		rowW += cw
+	}
+	flush()
+	return rows
+}
+
+func (m *Model) openSentAttachment(taskID, linkURL string) tea.Cmd {
+	rest, ok := strings.CutPrefix(linkURL, sentAttachmentLinkPrefix)
+	if !ok || rest == "" {
+		return nil
+	}
+	ref := core.ArtifactPrefix + rest
+	if _, _, ok := core.ParseArtifactLink(ref); !ok {
+		m.setErrorToast("Invalid attachment link")
+		return nil
+	}
+	// On the local host, prefer the original full-resolution file if it still exists on disk.
+	if !m.onRemoteHost() {
+		if snap, ok := m.mgr.Snapshot(taskID); ok {
+			for i := len(snap.Timeline) - 1; i >= 0; i-- {
+				for j, att := range snap.Timeline[i].Attachments {
+					if att.Ref != ref || att.Path == "" {
+						continue
+					}
+					if st, err := os.Stat(att.Path); err == nil && st.Mode().IsRegular() {
+						label := attachmentLabel(att, j)
+						if cmd := openSSHImageCmd(att.Path, label); cmd != nil {
+							return cmd
+						}
+						return m.openClickedLinkCmd(fileURIForAbsPath(att.Path), snap.Task.Cwd)
+					}
+				}
+			}
+		}
+	}
+	mgr := m.mgr
+	return func() tea.Msg {
+		art, err := mgr.ReadArtifact(taskID, ref)
+		return sentAttachReadyMsg{taskID: taskID, ref: ref, art: art, err: err}
+	}
+}
+
+func (m *Model) handleSentAttachReady(v sentAttachReadyMsg) tea.Cmd {
+	if v.err != nil {
+		m.setErrorToast("Could not open image: " + v.err.Error())
+		return nil
+	}
+	if !canOpenImageNatively() {
+		p := &artifactPanel{taskID: v.taskID, ref: v.ref}
+		p.load(v.art, nil)
+		m.artifacts = p
+		return nil
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(v.art.Name)), ".")
+	if _, format, err := image.DecodeConfig(bytes.NewReader(v.art.Data)); err == nil && format != "" {
+		ext = format
+	}
+	if ext == "" {
+		ext = "png"
+	}
+	_, name, _ := core.ParseArtifactLink(v.ref)
+	if name == "" {
+		name = v.art.Name
+	}
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if stem == "" {
+		stem = "image"
+	}
+	file, err := os.CreateTemp(os.TempDir(), strings.ReplaceAll(stem, "*", "-")+"-*."+ext)
+	if err != nil {
+		m.setErrorToast("Could not open image: " + err.Error())
+		return nil
+	}
+	if _, err = file.Write(v.art.Data); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		m.setErrorToast("Could not open image: " + err.Error())
+		return nil
+	}
+	if err = file.Close(); err != nil {
+		_ = os.Remove(file.Name())
+		m.setErrorToast("Could not open image: " + err.Error())
+		return nil
+	}
+	return openSavedImage(file.Name(), func(err error) tea.Msg {
+		return linkOpenedMsg{label: name, err: err}
+	})
 }
 
 func (m *Model) openArtifact(id, ref string) tea.Cmd {

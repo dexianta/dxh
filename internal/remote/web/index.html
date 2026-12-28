@@ -1152,6 +1152,62 @@ html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBa
   cursor: pointer; padding: 0;
 }
 .attach-chip-del:active { color: var(--red); transform: scale(0.92); }
+.sent-atts {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px;
+  margin-top: 8px;
+}
+.user-bubble.img-only .sent-atts { margin-top: 0; }
+.sent-att-card {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-2); color: var(--muted);
+  overflow: hidden; cursor: zoom-in; text-align: left;
+  font: 500 11.5px var(--mono);
+  transition: transform 160ms var(--ease-out), border-color 160ms ease;
+}
+.sent-att-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.sent-att-card:active { transform: scale(0.97); }
+.sent-att-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sent-att-card.single { width: 176px; height: 112px; max-width: min(260px, 100%); }
+.sent-att-card.single.loaded { width: auto; height: auto; min-width: 64px; min-height: 48px; }
+.sent-att-card.multi { width: 92px; height: 92px; flex-shrink: 0; }
+.sent-att-card.failed {
+  width: auto; height: auto; max-width: min(260px, 100%);
+  padding: 7px 10px; cursor: pointer;
+}
+.sent-att-img {
+  display: block; opacity: 0; transition: opacity 180ms var(--ease-out);
+}
+.sent-att-card.single .sent-att-img {
+  width: auto; height: auto; max-width: min(260px, 100%); max-height: 180px;
+  object-fit: contain;
+}
+.sent-att-card.multi .sent-att-img {
+  width: 100%; height: 100%; object-fit: cover;
+}
+.sent-att-card.loaded .sent-att-img { opacity: 1; }
+.sent-att-card:not(.loaded) .sent-att-img { display: none; }
+.sent-att-ph {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 8px; max-width: 100%; text-align: center;
+}
+.sent-att-card.loaded .sent-att-ph { display: none; }
+.sent-att-ph-name {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text); font-size: 11.5px;
+}
+.sent-att-ph-sub { font-size: 10.5px; color: var(--muted); }
+.sent-att-card.loading .sent-att-ph { animation: attPulse 1.3s ease-in-out infinite; }
+@keyframes attPulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .sent-att-card.loading .sent-att-ph { animation: none; }
+  .sent-att-img, .sent-att-card { transition: none; }
+}
+@media (max-width: 600px) {
+  .sent-att-card.single { width: 156px; height: 104px; max-width: min(220px, 100%); }
+  .sent-att-card.single .sent-att-img { max-width: min(220px, 100%); max-height: 160px; }
+  .sent-att-card.multi { width: 82px; height: 82px; }
+}
 .help-grid {
   display: flex; flex-direction: column; gap: 6px;
   max-height: 44dvh; overflow-y: auto;
@@ -1420,14 +1476,44 @@ html:not(.kb-compact) .chat-float-corner:has(#hqStrip:not([hidden])):has(#attnBa
   box-shadow: 0 16px 54px #0004; overscroll-behavior: contain;
 }
 #installSheet::backdrop, #themeSheet::backdrop, #attachmentPreview::backdrop { background: rgb(8 7 11 / 55%); }
-#attachmentPreview { width: min(840px, calc(100vw - 24px)); padding: 12px; }
-#attachmentPreview .theme-head { margin: -4px -4px 4px 0; gap: 8px; }
-#attachmentPreviewTitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; }
+#attachmentPreview { width: min(880px, calc(100vw - 24px)); padding: 12px; }
+#attachmentPreview .theme-head { margin: -2px -2px 8px 4px; gap: 8px; flex-wrap: nowrap; }
+.att-prev-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+#attachmentPreviewTitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14.5px; }
+.att-prev-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-prev-stage {
+  display: flex; align-items: center; justify-content: center;
+  max-height: max(80px, calc(var(--view-h, 100dvh) - 156px));
+  overflow: auto; border-radius: 8px;
+}
+.att-prev-stage.actual-size { display: block; }
 #attachmentPreviewImage {
   display: block; width: auto; height: auto; max-width: 100%;
-  max-height: max(80px, calc(var(--view-h, 100dvh) - 108px));
-  margin: 0 auto; object-fit: contain; border-radius: 8px;
+  max-height: max(80px, calc(var(--view-h, 100dvh) - 156px));
+  margin: 0 auto; object-fit: contain; border-radius: 8px; cursor: zoom-in;
 }
+.att-prev-stage.actual-size #attachmentPreviewImage {
+  max-width: none; max-height: none; cursor: zoom-out;
+}
+.att-prev-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border);
+}
+.att-prev-foot[hidden] { display: none; }
+.att-prev-nav, .att-prev-actions { display: flex; align-items: center; gap: 4px; }
+.att-prev-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding: 0 2px; }
+.att-prev-nav .att-nav-btn {
+  min-width: 36px; min-height: 36px; padding: 0 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); font-size: 20px; line-height: 1; cursor: pointer;
+}
+.att-prev-nav .att-nav-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--bright); }
+.att-prev-nav .att-nav-btn:disabled { opacity: .3; cursor: default; }
+.att-prev-actions .att-act-btn {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 500; color: var(--muted); text-decoration: none;
+  background: transparent; border: 0; cursor: pointer; white-space: nowrap;
+}
+.att-prev-actions .att-act-btn:hover { background: var(--surface-2); color: var(--bright); }
 .theme-head {
   display: flex; align-items: center; justify-content: space-between;
   margin: -8px -8px -8px 0;
@@ -2893,6 +2979,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 [data-bkey="user"] .who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .outbox .turn-body > [data-bkey="user"] { grid-template-columns: minmax(0, 1fr); }
 [data-bkey="user"] .ob-state, .outbox .ob-actions { margin: 4px 0 0 21px; }
+[data-bkey="user"]:has(> .user-bubble.img-only) { align-items: start; }
+[data-bkey="user"] > .sent-atts { grid-column: 1 / -1; order: 3; padding-left: 21px; }
+.outbox [data-bkey="user"] > .sent-atts { order: 1; }
 .outbox .ob-actions { order: 3; }
 .user-bubble {
   position: relative; width: auto; margin: 0; padding: 0 0 0 21px; background: none;
@@ -3201,6 +3290,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .input-card { margin-inline: 12px; }
   .user-bubble { padding: 0 0 0 19px; font-size: 15px; }
   .user-bubble.long { font-size: 13px; }
+  [data-bkey="user"] > .sent-atts { padding-left: 19px; }
   .turn-body > :not([data-bkey="user"]), .working-bar { padding-left: 0; }
   .prose { font-size: 13.5px; }
   .code-wrap pre { font-size: 12px; }
@@ -3224,7 +3314,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v121';
+const PWA_VERSION = 'v122';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -3871,10 +3961,26 @@ const readingFont = (() => {
 
 <dialog id="attachmentPreview" aria-labelledby="attachmentPreviewTitle">
   <form method="dialog" class="theme-head">
-    <h2 id="attachmentPreviewTitle">Image preview</h2>
+    <div class="att-prev-meta">
+      <h2 id="attachmentPreviewTitle">Image preview</h2>
+      <span id="attachmentPreviewSub" class="att-prev-sub" hidden></span>
+    </div>
     <button>Done</button>
   </form>
-  <img id="attachmentPreviewImage" alt="">
+  <div id="attachmentPreviewStage" class="att-prev-stage">
+    <img id="attachmentPreviewImage" alt="">
+  </div>
+  <div id="attachmentPreviewFoot" class="att-prev-foot" hidden>
+    <div class="att-prev-nav">
+      <button type="button" id="btnAttPrevPrev" class="att-nav-btn" aria-label="Previous image" hidden>‹</button>
+      <span id="attachmentPreviewCount" class="att-prev-count" hidden></span>
+      <button type="button" id="btnAttPrevNext" class="att-nav-btn" aria-label="Next image" hidden>›</button>
+    </div>
+    <div class="att-prev-actions">
+      <button type="button" id="btnAttPrevZoom" class="att-act-btn" hidden>Actual size</button>
+      <a id="btnAttPrevSave" class="att-act-btn" hidden download>Save</a>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="themeSheet" aria-labelledby="themeTitle">
@@ -5999,6 +6105,7 @@ function startRemote(gateway, distributed) {
     state.connRoute = '';
     state.wsDialStartedAt = 0;
     resetPreviews();
+    resetSentImageRequests();
     outboxDisconnected();
     if (wasConnected && !o.quiet) {
       state.pendingNoteSave = null;
@@ -6457,6 +6564,7 @@ function startRemote(gateway, distributed) {
     state.renderedSignature = '';
     state.renderedTaskId = '';
     state.renderedTurnSigs = [];
+    clearSentImageCache();
     state.renderedInputKey = '';
     state.renderedSessionsSig = '';
     state.renderedDrawerMode = '';
@@ -6526,6 +6634,7 @@ function startRemote(gateway, distributed) {
       closeVoice('Connection lost. Dictation stopped.');
       clearRelayConnectTimer();
       stopHeartbeat();
+      resetSentImageRequests();
       outboxDisconnected();
       state.pendingNoteSave = null;
       if (state.pendingCreateTask) {
@@ -7215,7 +7324,7 @@ function startRemote(gateway, distributed) {
         break;
 
       case 'file_content':
-        if (!receiveTreeFolder(msg)) handleFileContent(msg);
+        if (!receiveSentImage(msg) && !receiveTreeFolder(msg)) handleFileContent(msg);
         break;
 
       case 'diff_result':
@@ -7754,13 +7863,317 @@ function startRemote(gateway, distributed) {
     return String(text || '').length > 320 ? ' long' : '';
   }
 
+  function stripUserImageBadge(text) {
+    return String(text || '').replace(/^▸ 📎 \d+ image\(s\)(?: \([^)]*\))?(?:\r?\n|$)/, '').trim();
+  }
+
+  // Sent-image thumbnail cache & lazy WS loader (keyed by host + task + content hash).
+  const SENT_IMG_CACHE_MAX = 64;
+  const SENT_IMG_CONCURRENCY = 3;
+  const sentImgCache = new Map();
+  const sentImgPending = new Map(); // reqId -> { key, taskId, ref, name, size }
+  const sentImgActiveKeys = new Set();
+  const sentImgQueued = [];
+  let attLightbox = { items: [], idx: 0, waitingKey: '' };
+
+  function sentImgId(ref) {
+    const m = String(ref || '').match(/^dxh-artifact:\/\/([0-9a-f]{64})\//);
+    return m ? m[1] : String(ref || '');
+  }
+
+  function sentImgKey(taskId, ref) {
+    return `${tunnelId}|${taskId || ''}|${sentImgId(ref)}`;
+  }
+
+  function cacheSentImage(key, entry) {
+    if (!key || !entry || !entry.src) return;
+    if (sentImgCache.has(key)) sentImgCache.delete(key);
+    sentImgCache.set(key, entry);
+    while (sentImgCache.size > SENT_IMG_CACHE_MAX) {
+      const oldest = sentImgCache.keys().next().value;
+      sentImgCache.delete(oldest);
+    }
+  }
+
+  function clearSentImageCache() {
+    sentImgCache.clear();
+    resetSentImageRequests();
+  }
+
+  function resetSentImageRequests() {
+    sentImgPending.clear();
+    sentImgActiveKeys.clear();
+    sentImgQueued.length = 0;
+  }
+
+  function applySentImageToDOM(taskId, ref, entry, failed) {
+    const wantKey = sentImgKey(taskId, ref);
+    document.querySelectorAll('.sent-att-card[data-att-ref]').forEach(btn => {
+      if (sentImgKey(btn.dataset.attTask, btn.dataset.attRef) !== wantKey) return;
+      if (entry && entry.src) {
+        let img = btn.querySelector('img.sent-att-img');
+        if (!img) {
+          img = document.createElement('img');
+          img.className = 'sent-att-img';
+          img.decoding = 'async';
+          btn.prepend(img);
+        }
+        if (img.getAttribute('src') !== entry.src) img.src = entry.src;
+        img.alt = btn.dataset.attName || entry.name || 'image';
+        btn.classList.remove('loading', 'failed');
+        btn.classList.add('loaded');
+        btn.dataset.loaded = '1';
+      } else if (failed) {
+        btn.classList.remove('loading', 'loaded');
+        btn.classList.add('failed');
+        const sub = btn.querySelector('.sent-att-ph-sub');
+        if (sub) sub.textContent = 'Tap to retry';
+      }
+    });
+    if (elAttachmentPreview && elAttachmentPreview.open && attLightbox.waitingKey === wantKey) {
+      const cur = attLightbox.items[attLightbox.idx];
+      if (cur && entry && entry.src) {
+        cur.src = entry.src;
+        renderAttachmentLightboxItem();
+      } else if (failed) {
+        const sub = $('attachmentPreviewSub');
+        if (sub) { sub.textContent = 'Could not load image'; sub.hidden = false; }
+      }
+    }
+  }
+
+  function enqueueSentImage(taskId, ref, name, size, prioritize) {
+    if (!taskId || !ref || !ref.startsWith('dxh-artifact://')) return;
+    const key = sentImgKey(taskId, ref);
+    const cached = sentImgCache.get(key);
+    if (cached) {
+      applySentImageToDOM(taskId, ref, cached, false);
+      return;
+    }
+    if (sentImgActiveKeys.has(key)) return;
+    const idx = sentImgQueued.findIndex(q => q.key === key);
+    if (idx >= 0) {
+      if (prioritize && idx > 0) {
+        const [item] = sentImgQueued.splice(idx, 1);
+        sentImgQueued.unshift(item);
+      }
+    } else {
+      const job = { key, taskId, ref, name: name || 'image', size: Number(size) || 0 };
+      if (prioritize) sentImgQueued.unshift(job);
+      else sentImgQueued.push(job);
+    }
+    pumpSentImages();
+  }
+
+  function pumpSentImages() {
+    if (!state.connected || !state.hostOnline) return;
+    // Re-queue visible unloaded cards after a reconnect.
+    if (sentImgQueued.length === 0 && sentImgPending.size === 0) {
+      document.querySelectorAll('.sent-att-card[data-att-ref]:not(.loaded):not(.failed)').forEach(btn => {
+        const taskId = btn.dataset.attTask || '';
+        const ref = btn.dataset.attRef || '';
+        if (!taskId || !ref) return;
+        const key = sentImgKey(taskId, ref);
+        if (sentImgCache.has(key)) {
+          applySentImageToDOM(taskId, ref, sentImgCache.get(key), false);
+        } else if (!sentImgActiveKeys.has(key) && !sentImgQueued.some(q => q.key === key)) {
+          sentImgQueued.push({ key, taskId, ref, name: btn.dataset.attName || 'image', size: Number(btn.dataset.attSize) || 0 });
+        }
+      });
+    }
+    while (sentImgPending.size < SENT_IMG_CONCURRENCY && sentImgQueued.length > 0) {
+      const job = sentImgQueued.shift();
+      if (sentImgCache.has(job.key)) {
+        applySentImageToDOM(job.taskId, job.ref, sentImgCache.get(job.key), false);
+        continue;
+      }
+      if (sentImgActiveKeys.has(job.key)) continue;
+      const reqId = nextReqId();
+      if (!sendWS({ type: 'read_file', req_id: reqId, task_id: job.taskId, path: job.ref })) {
+        sentImgQueued.unshift(job);
+        break;
+      }
+      sentImgPending.set(reqId, job);
+      sentImgActiveKeys.add(job.key);
+    }
+  }
+
+  function receiveSentImage(msg) {
+    if (!msg || !msg.req_id || !sentImgPending.has(msg.req_id)) return false;
+    const job = sentImgPending.get(msg.req_id);
+    sentImgPending.delete(msg.req_id);
+    sentImgActiveKeys.delete(job.key);
+    const f = msg.ok && msg.file;
+    if (f && f.image_data && /^image\/(png|jpeg|gif|webp)$/i.test(f.mime_type || '')) {
+      const entry = {
+        src: `data:${f.mime_type};base64,${f.image_data}`,
+        name: f.name || job.name,
+        mime: f.mime_type,
+        size: f.size || job.size,
+      };
+      cacheSentImage(job.key, entry);
+      applySentImageToDOM(job.taskId, job.ref, entry, false);
+    } else {
+      applySentImageToDOM(job.taskId, job.ref, null, true);
+    }
+    pumpSentImages();
+    return true;
+  }
+
+  const sentImgObserver = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(entries => {
+        for (const ent of entries) {
+          if (!ent.isIntersecting) continue;
+          const btn = ent.target;
+          sentImgObserver.unobserve(btn);
+          if (btn.classList.contains('loaded')) continue;
+          enqueueSentImage(btn.dataset.attTask, btn.dataset.attRef, btn.dataset.attName, btn.dataset.attSize, false);
+        }
+      }, { root: elTimeline, rootMargin: '240px 0px' })
+    : null;
+
+  function observeSentImages(root) {
+    if (!root) return;
+    root.querySelectorAll('.sent-att-card[data-att-ref]:not(.loaded)').forEach(btn => {
+      const taskId = btn.dataset.attTask || '';
+      const ref = btn.dataset.attRef || '';
+      if (!taskId || !ref) return;
+      const cached = sentImgCache.get(sentImgKey(taskId, ref));
+      if (cached) {
+        applySentImageToDOM(taskId, ref, cached, false);
+        return;
+      }
+      if (sentImgObserver) sentImgObserver.observe(btn);
+      else enqueueSentImage(taskId, ref, btn.dataset.attName, btn.dataset.attSize, false);
+    });
+  }
+
+  function renderSentAttachmentsHTML(taskId, atts, outboxId) {
+    if (!Array.isArray(atts) || atts.length === 0) return '';
+    const multi = atts.length > 1;
+    const modeCls = multi ? 'multi' : 'single';
+    const cards = atts.map((att, idx) => {
+      const name = att.name || `image-${idx + 1}`;
+      const size = Number(att.size || att.bytes || 0);
+      const sizeTxt = size ? fmtBytes(size) : '';
+      let src = att.previewUrl || '';
+      const ref = att.ref || '';
+      if (!src && ref) {
+        const cached = sentImgCache.get(sentImgKey(taskId, ref));
+        if (cached) src = cached.src;
+      }
+      const stateCls = src ? 'loaded' : 'loading';
+      const attrs = outboxId
+        ? `data-ob-id="${esc(outboxId)}" data-att-idx="${idx}"`
+        : `data-att-task="${esc(taskId)}" data-att-ref="${esc(ref)}" data-att-idx="${idx}"`;
+      const imgTag = src
+        ? `<img class="sent-att-img" src="${esc(src)}" alt="${esc(name)}" decoding="async">`
+        : `<img class="sent-att-img" alt="${esc(name)}" decoding="async">`;
+      return `<button type="button" class="sent-att-card ${modeCls} ${stateCls}" ${attrs} data-att-name="${esc(name)}" data-att-size="${size}" aria-label="Preview ${esc(name)}" aria-haspopup="dialog" aria-controls="attachmentPreview">${imgTag}<span class="sent-att-ph"><span class="sent-att-ph-name">📎 ${esc(name)}</span>${sizeTxt ? `<span class="sent-att-ph-sub">${esc(sizeTxt)}</span>` : ''}</span></button>`;
+    }).join('');
+    return `<div class="sent-atts ${modeCls}">${cards}</div>`;
+  }
+
+  function setLightboxZoom(full) {
+    const stage = $('attachmentPreviewStage');
+    const btn = $('btnAttPrevZoom');
+    if (stage) stage.classList.toggle('actual-size', !!full);
+    if (btn) btn.textContent = full ? 'Fit' : 'Actual size';
+  }
+
+  function renderAttachmentLightboxItem() {
+    const items = attLightbox.items || [];
+    const item = items[attLightbox.idx];
+    if (!item) return;
+    setLightboxZoom(false);
+    $('attachmentPreviewTitle').textContent = item.name || 'Image preview';
+    const subEl = $('attachmentPreviewSub');
+    const footEl = $('attachmentPreviewFoot');
+    const countEl = $('attachmentPreviewCount');
+    const prevBtn = $('btnAttPrevPrev');
+    const nextBtn = $('btnAttPrevNext');
+    const zoomBtn = $('btnAttPrevZoom');
+    const saveLink = $('btnAttPrevSave');
+    const multi = items.length > 1;
+    if (prevBtn) { prevBtn.hidden = !multi; prevBtn.disabled = attLightbox.idx <= 0; }
+    if (nextBtn) { nextBtn.hidden = !multi; nextBtn.disabled = attLightbox.idx >= items.length - 1; }
+    if (countEl) {
+      countEl.textContent = multi ? `${attLightbox.idx + 1} / ${items.length}` : '';
+      countEl.hidden = !multi;
+    }
+
+    let src = item.src || '';
+    if (!src && item.taskId && item.ref) {
+      const cached = sentImgCache.get(sentImgKey(item.taskId, item.ref));
+      if (cached) { src = cached.src; item.src = src; }
+    }
+    if (src) {
+      attLightbox.waitingKey = '';
+      elAttachmentImage.src = src;
+      elAttachmentImage.alt = item.name || 'Image preview';
+      if (zoomBtn) zoomBtn.hidden = false;
+      if (saveLink) {
+        saveLink.href = src;
+        saveLink.download = item.name || 'image.jpg';
+        saveLink.hidden = false;
+      }
+      if (subEl) {
+        subEl.textContent = item.size ? fmtBytes(item.size) : '';
+        subEl.hidden = !item.size;
+      }
+      if (footEl) footEl.hidden = false;
+    } else {
+      attLightbox.waitingKey = item.taskId && item.ref ? sentImgKey(item.taskId, item.ref) : '';
+      elAttachmentImage.removeAttribute('src');
+      elAttachmentImage.alt = item.name || 'Loading image';
+      if (zoomBtn) zoomBtn.hidden = true;
+      if (saveLink) saveLink.hidden = true;
+      if (subEl) {
+        subEl.textContent = item.size ? `${fmtBytes(item.size)} · Loading…` : 'Loading…';
+        subEl.hidden = false;
+      }
+      if (footEl) footEl.hidden = !multi;
+      if (item.taskId && item.ref) {
+        enqueueSentImage(item.taskId, item.ref, item.name, item.size, true);
+      }
+    }
+  }
+
+  function openAttachmentLightbox(items, startIdx) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    attLightbox = {
+      items: items.map(it => Object.assign({}, it)),
+      idx: Math.max(0, Math.min(items.length - 1, Number(startIdx) || 0)),
+      waitingKey: '',
+    };
+    renderAttachmentLightboxItem();
+    if (!elAttachmentPreview.open) elAttachmentPreview.showModal();
+  }
+
+  function stepAttachmentLightbox(delta) {
+    if (!elAttachmentPreview.open || !attLightbox.items || attLightbox.items.length <= 1) return;
+    const next = attLightbox.idx + delta;
+    if (next < 0 || next >= attLightbox.items.length) return;
+    attLightbox.idx = next;
+    renderAttachmentLightboxItem();
+  }
+
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
     if (turn.user) {
+      const atts = Array.isArray(turn.user.attachments) ? turn.user.attachments : [];
+      const bodyText = atts.length ? stripUserImageBadge(turn.user.text) : (turn.user.text || '');
+      const attSig = atts.map(a => a.ref || a.name || '').join(',');
+      const attHtml = atts.length ? renderSentAttachmentsHTML(t.id, atts, '') : '';
+      const bubbleHtml = bodyText
+        ? `<div class="user-bubble${longPrompt(bodyText)}">${formatUserPromptHTML(bodyText)}</div>${attHtml}`
+        : (attHtml
+            ? `<div class="user-bubble img-only">${attHtml}</div>`
+            : `<div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`);
       blocks.push({
         key: 'user',
-        sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
-        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`,
+        sig: JSON.stringify([turn.user.timestamp, turn.user.text, attSig]),
+        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div>${bubbleHtml}`,
       });
     }
     const items = turn.items;
@@ -7894,10 +8307,12 @@ function startRemote(gateway, distributed) {
         node.dataset.bsig = b.sig;
         node.innerHTML = b.html;
         bindCodeCopyButtons(node);
+        observeSentImages(node);
       } else if (node.dataset.bsig !== b.sig) {
         node.dataset.bsig = b.sig;
         node.innerHTML = b.html;
         bindCodeCopyButtons(node);
+        observeSentImages(node);
       }
       const curAtIdx = bodyEl.children[idx];
       if (curAtIdx !== node) {
@@ -7992,6 +8407,9 @@ function startRemote(gateway, distributed) {
       if (it.side) {
         const res = typeof it.side.result === 'string' ? it.side.result : '';
         extra += '|s:' + (it.side.child_task_id || '') + ':' + (it.side.status || '') + ':' + res.length + ':' + res.slice(-24);
+      }
+      if (Array.isArray(it.attachments) && it.attachments.length) {
+        extra += '|a:' + it.attachments.map(a => a.ref || a.name || '').join(',');
       }
       parts.push((it.kind || '') + ':' + (it.harness || '') + ':' + (it.ts || '') + ':' + tl + ':' + head + extra);
     }
@@ -8227,7 +8645,7 @@ function startRemote(gateway, distributed) {
     let userTurnNum = 0;
     for (let hi = 0; hi < hiddenCount; hi++) {
       const ht = turns[hi];
-      if (ht.user && ht.user.text && ht.user.text.trim()) userTurnNum++;
+      if (ht.user && ((ht.user.text && ht.user.text.trim()) || (ht.user.attachments && ht.user.attachments.length))) userTurnNum++;
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
@@ -8251,9 +8669,14 @@ function startRemote(gateway, distributed) {
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
-      if (turn.user && turn.user.text && turn.user.text.trim()) {
+      if (turn.user && ((turn.user.text && turn.user.text.trim()) || (turn.user.attachments && turn.user.attachments.length))) {
         userTurnNum++;
-        turnEl.dataset.prompt = displayPrompt(turn.user.text).trim();
+        const attCount = Array.isArray(turn.user.attachments) ? turn.user.attachments.length : 0;
+        const cleanBody = attCount ? stripUserImageBadge(displayPrompt(turn.user.text)) : displayPrompt(turn.user.text).trim();
+        const promptLabel = attCount
+          ? (cleanBody ? `📎${attCount > 1 ? attCount : ''} ${cleanBody}` : `📎 ${attCount} image${attCount === 1 ? '' : 's'}`)
+          : cleanBody;
+        turnEl.dataset.prompt = promptLabel;
         turnEl.dataset.tnum = String(userTurnNum);
         nextPromptEls.push(turnEl);
       } else {
@@ -14380,12 +14803,16 @@ function startRemote(gateway, distributed) {
     }).join('');
     strip.querySelectorAll('.attach-chip-preview').forEach(btn => {
       btn.onclick = () => {
-        const img = state.pendingAttachments[Number(btn.dataset.idx)];
-        if (!img) return;
-        $('attachmentPreviewTitle').textContent = img.name;
-        elAttachmentImage.src = img.previewUrl;
-        elAttachmentImage.alt = img.name;
-        elAttachmentPreview.showModal();
+        const idx = Number(btn.dataset.idx);
+        const imgs = [];
+        let targetIdx = 0;
+        state.pendingAttachments.forEach((item, i) => {
+          if (item.file) return;
+          if (i === idx) targetIdx = imgs.length;
+          imgs.push({ name: item.name, size: item.bytes, src: item.previewUrl });
+        });
+        if (!imgs.length) return;
+        openAttachmentLightbox(imgs, targetIdx);
       };
     });
     strip.querySelectorAll('.attach-chip-del').forEach(btn => {
@@ -14636,11 +15063,15 @@ function startRemote(gateway, distributed) {
   function countShown(t, e) {
     const want = flatText(e.text);
     let n = 0;
-    const shown = (t.timeline || []).filter(it => it.kind === 'user').map(it => it.text).concat(t.queued_prompts || []);
-    for (const raw of shown) {
-      let got = flatText(raw);
-      if (e.imageCount && got.startsWith('▸ 📎')) {
-        if (got.endsWith(want)) n++;
+    const shown = (t.timeline || []).filter(it => it.kind === 'user').map(it => ({
+      text: it.text || '',
+      hasAtts: Array.isArray(it.attachments) && it.attachments.length > 0,
+    })).concat((t.queued_prompts || []).map(text => ({ text, hasAtts: false })));
+    for (const item of shown) {
+      let got = flatText(item.text);
+      if (e.imageCount && (item.hasAtts || got.startsWith('▸ 📎'))) {
+        const stripped = flatText(stripUserImageBadge(item.text));
+        if (stripped === want || got.endsWith(want)) n++;
         continue;
       }
       const cut = '…(truncated)';
@@ -14652,6 +15083,31 @@ function startRemote(gateway, distributed) {
     return n;
   }
 
+  // Pre-seed the sent thumbnail cache by content SHA-256 so images sent from this tab
+  // appear instantly in the committed timeline without an extra round-trip.
+  function seedSentImageCache(taskId, images) {
+    if (!taskId || !Array.isArray(images) || !images.length || typeof crypto === 'undefined' || !crypto.subtle) return;
+    const hostTid = tunnelId;
+    for (const img of images) {
+      if (!img || !img.data || !img.previewUrl) continue;
+      try {
+        const bin = atob(img.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        crypto.subtle.digest('SHA-256', bytes).then(buf => {
+          const hex = Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+          const key = `${hostTid}|${taskId}|${hex}`;
+          cacheSentImage(key, {
+            src: img.previewUrl,
+            name: img.name || 'image.jpg',
+            mime: img.mime_type || 'image/jpeg',
+            size: img.bytes || bytes.length,
+          });
+        }).catch(() => {});
+      } catch (_) {}
+    }
+  }
+
   // How many like e are accounted for without it: shown already, or on their way before it.
   function baselineFor(t, e) {
     const earlier = state.outbox.slice(0, state.outbox.indexOf(e))
@@ -14661,6 +15117,7 @@ function startRemote(gateway, distributed) {
 
   function queueMessage(text, images) {
     const t = state.task;
+    if (images && images.length) seedSentImageCache(t.id, images);
     const e = {
       id: newMessageId(), tid: tunnelId, taskId: t.id, text, images, imageCount: images.length,
       at: Date.now(), status: 'waiting', error: '', everSent: false, boot: '',
@@ -14711,6 +15168,7 @@ function startRemote(gateway, distributed) {
   // just received doesn't have it.
   function flushOutbox(synced) {
     if (!state.connected || !state.hostOnline) return;
+    pumpSentImages();
     for (const e of state.outbox) {
       if (e.tid !== tunnelId || e.status !== 'waiting') continue;
       if (Date.now() - e.at > OUTBOX_MAX_WAIT) { // the timer stands still while the phone sleeps
@@ -14822,13 +15280,18 @@ function startRemote(gateway, distributed) {
         : e.status === 'accepted' ? 'Sent'
           : e.status === 'waiting' ? 'Waiting for connection…' : 'Sending…';
       const spin = failed || e.status === 'accepted' ? '' : '<span class="spinner" aria-hidden="true"></span>';
-      const img = e.imageCount ? `▸ 📎 ${e.imageCount} image(s)${e.text ? '\n' : ''}` : '';
+      const hasImgThumbs = Array.isArray(e.images) && e.images.length > 0;
+      const attHtml = hasImgThumbs ? renderSentAttachmentsHTML(e.taskId, e.images, e.id) : '';
+      const imgBadge = !hasImgThumbs && e.imageCount ? `▸ 📎 ${e.imageCount} image(s)${e.text ? '\n' : ''}` : '';
+      const bubbleHtml = e.text || imgBadge
+        ? `<div class="user-bubble${longPrompt(e.text)}">${formatUserPromptHTML(imgBadge + e.text)}</div>${attHtml}`
+        : `<div class="user-bubble img-only">${attHtml}</div>`;
       const actions = failed
         ? '<button class="opt-btn primary" type="button" data-ob="retry">Retry</button><button class="opt-btn" type="button" data-ob="edit">Edit</button><button class="opt-btn" type="button" data-ob="drop">Discard</button>'
         : e.status === 'waiting' && !e.everSent ? '<button class="opt-btn" type="button" data-ob="edit">Edit</button>' : '';
       return `<div class="turn${failed ? ' failed' : ''}" data-id="${esc(e.id)}"><div class="turn-body"><div data-bkey="user">` +
         `<div class="msg-head"><span class="who you">You</span><span class="ob-state">${spin}${esc(label)}</span></div>` +
-        `<div class="user-bubble${longPrompt(e.text)}">${formatUserPromptHTML(img + e.text)}</div>` +
+        bubbleHtml +
         (actions ? `<div class="ob-actions">${actions}</div>` : '') + '</div></div></div>';
     }).join('');
     if (follow && mine.length) elTimeline.scrollTop = elTimeline.scrollHeight;
@@ -15263,7 +15726,49 @@ function startRemote(gateway, distributed) {
     showToast(state.stickyPromptOn ? 'Sticky question enabled' : 'Sticky question hidden');
   };
 
+  function handleSentAttachmentClick(card) {
+    if (!card) return;
+    const obId = card.dataset.obId;
+    if (obId) {
+      const e = state.outbox.find(o => o.id === obId);
+      if (!e || !Array.isArray(e.images) || !e.images.length) return;
+      openAttachmentLightbox(
+        e.images.map(img => ({ name: img.name, size: img.bytes, src: img.previewUrl })),
+        Number(card.dataset.attIdx) || 0,
+      );
+      return;
+    }
+    const container = card.closest('.sent-atts');
+    const cards = container ? Array.from(container.querySelectorAll('.sent-att-card[data-att-ref]')) : [card];
+    const items = cards.map(c => {
+      const taskId = c.dataset.attTask || '';
+      const ref = c.dataset.attRef || '';
+      const cached = sentImgCache.get(sentImgKey(taskId, ref));
+      return {
+        taskId,
+        ref,
+        name: c.dataset.attName || cached?.name || 'image',
+        size: Number(c.dataset.attSize) || cached?.size || 0,
+        src: cached?.src || '',
+      };
+    });
+    const idx = Math.max(0, cards.indexOf(card));
+    if (card.classList.contains('failed')) {
+      card.classList.remove('failed');
+      card.classList.add('loading');
+      const sub = card.querySelector('.sent-att-ph-sub');
+      if (sub) sub.textContent = card.dataset.attSize ? fmtBytes(Number(card.dataset.attSize)) : '';
+      enqueueSentImage(card.dataset.attTask, card.dataset.attRef, card.dataset.attName, card.dataset.attSize, true);
+    }
+    openAttachmentLightbox(items, idx);
+  }
+
   elTimeline.addEventListener('click', ev => {
+    const attCard = ev.target && ev.target.closest ? ev.target.closest('.sent-att-card') : null;
+    if (attCard) {
+      handleSentAttachmentClick(attCard);
+      return;
+    }
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
     if (!fl) return;
     const fpath = fl.dataset.fpath || '';
@@ -15347,7 +15852,26 @@ function startRemote(gateway, distributed) {
     };
   }
   elAttachmentPreview.addEventListener('close', () => {
-    if (!elAttachmentPreview.open) elAttachmentImage.removeAttribute('src');
+    if (!elAttachmentPreview.open) {
+      elAttachmentImage.removeAttribute('src');
+      setLightboxZoom(false);
+      attLightbox = { items: [], idx: 0, waitingKey: '' };
+    }
+  });
+  $('btnAttPrevPrev')?.addEventListener('click', () => stepAttachmentLightbox(-1));
+  $('btnAttPrevNext')?.addEventListener('click', () => stepAttachmentLightbox(1));
+  $('btnAttPrevZoom')?.addEventListener('click', () => {
+    const stage = $('attachmentPreviewStage');
+    setLightboxZoom(!(stage && stage.classList.contains('actual-size')));
+  });
+  elAttachmentImage.addEventListener('click', () => {
+    if (!elAttachmentImage.getAttribute('src')) return;
+    const stage = $('attachmentPreviewStage');
+    setLightboxZoom(!(stage && stage.classList.contains('actual-size')));
+  });
+  elAttachmentPreview.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepAttachmentLightbox(-1); }
+    else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepAttachmentLightbox(1); }
   });
   elInput.addEventListener('paste', ev => {
     if (!ev.clipboardData?.files.length) return;

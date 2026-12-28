@@ -3005,8 +3005,9 @@ func TestTimelineItemEqualSeesEveryField(t *testing.T) {
 	base := func() TimelineItem {
 		return TimelineItem{
 			Kind: "tool", Harness: core.HarnessClaude, Text: "t", Timestamp: time.Unix(100, 0),
-			Tool: &ToolEntry{ID: "1", Name: "n", Info: "i", Status: core.ToolRunning},
-			Side: &core.SideSubagentUpdate{ChildTaskID: "c", Name: "n", Harness: core.HarnessCodex, Prompt: "p", Status: "running", Result: "r"},
+			Attachments: []core.Attachment{{Path: "/tmp/a.png", MimeType: "image/png", Name: "a.png", Size: 42, Ref: "dxh-artifact://" + strings.Repeat("a", 64) + "/a.png"}},
+			Tool:        &ToolEntry{ID: "1", Name: "n", Info: "i", Status: core.ToolRunning},
+			Side:        &core.SideSubagentUpdate{ChildTaskID: "c", Name: "n", Harness: core.HarnessCodex, Prompt: "p", Status: "running", Result: "r"},
 		}
 	}
 	if a, b := base(), base(); !a.Equal(b) {
@@ -3031,6 +3032,20 @@ func TestTimelineItemEqualSeesEveryField(t *testing.T) {
 				mutate(name, func(x *TimelineItem) {
 					setDifferent(reflect.ValueOf(x).Elem().Field(i).Elem().Field(idx))
 				})
+			}
+			mutate(f.Name+" (nil)", func(x *TimelineItem) {
+				reflect.ValueOf(x).Elem().Field(i).Set(reflect.Zero(f.Type))
+			})
+		case reflect.Slice:
+			et := f.Type.Elem()
+			if et.Kind() == reflect.Struct {
+				for j := 0; j < et.NumField(); j++ {
+					name := f.Name + "[0]." + et.Field(j).Name
+					idx := j
+					mutate(name, func(x *TimelineItem) {
+						setDifferent(reflect.ValueOf(x).Elem().Field(i).Index(0).Field(idx))
+					})
+				}
 			}
 			mutate(f.Name+" (nil)", func(x *TimelineItem) {
 				reflect.ValueOf(x).Elem().Field(i).Set(reflect.Zero(f.Type))

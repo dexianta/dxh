@@ -40,12 +40,13 @@ type ToolEntry struct {
 
 // TimelineItem is a clean, render-ready item for the prose-first chat view.
 type TimelineItem struct {
-	Kind      string // "user", "assistant", "thinking", "tool", "system", "error", "side"
-	Harness   core.Harness
-	Text      string
-	Tool      *ToolEntry
-	Side      *core.SideSubagentUpdate
-	Timestamp time.Time
+	Kind        string // "user", "assistant", "thinking", "tool", "system", "error", "side"
+	Harness     core.Harness
+	Text        string
+	Attachments []core.Attachment `json:",omitempty"`
+	Tool        *ToolEntry
+	Side        *core.SideSubagentUpdate
+	Timestamp   time.Time
 
 	// Earlier marks what came before the session's current thread: the conversation a fork
 	// carried over, or the threads before a /compact. Only the current thread is ever rebuilt
@@ -56,6 +57,9 @@ type TimelineItem struct {
 // Equal reports whether it and o show the same thing.
 func (it TimelineItem) Equal(o TimelineItem) bool {
 	if it.Kind != o.Kind || it.Harness != o.Harness || it.Text != o.Text || !it.Timestamp.Equal(o.Timestamp) || it.Earlier != o.Earlier {
+		return false
+	}
+	if !slices.Equal(it.Attachments, o.Attachments) {
 		return false
 	}
 	if (it.Tool == nil) != (o.Tool == nil) || it.Tool != nil && *it.Tool != *o.Tool {
@@ -1373,10 +1377,11 @@ func (mt *managedTask) applyHistoricalEvent(ev core.Event) {
 		mt.steps = nil
 		mt.latestThought = ""
 		mt.appendTimelineLocked(TimelineItem{
-			Kind:      "user",
-			Harness:   ev.Harness,
-			Text:      ev.Text,
-			Timestamp: ev.Timestamp,
+			Kind:        "user",
+			Harness:     ev.Harness,
+			Text:        ev.Text,
+			Attachments: append([]core.Attachment(nil), ev.Attachments...),
+			Timestamp:   ev.Timestamp,
 		})
 	case core.EventTextDelta:
 		if mt.streamTextIdx >= 0 && mt.streamTextIdx < len(mt.timeline) && mt.timeline[mt.streamTextIdx].Kind == "assistant" {
@@ -1934,7 +1939,7 @@ func (m *Manager) ImportSession(ctx context.Context, s discover.Session, customN
 		}
 	}
 
-	m.hydrateArtifactLinks(taskID, cwd, hist)
+	m.hydrateArtifactLinksForSession(taskID, cwd, s.SessionID, hist)
 	appendHydratedItems(m.store, mt, taskID, runID, s.Harness, hist, lastMsgAt)
 	if s.Harness == core.HarnessAgy && tPath != "" {
 		mt.subagents = discover.DiscoverAgySubagents(tPath)
@@ -2057,7 +2062,7 @@ func (m *Manager) SyncHistory(ctx context.Context, taskID string, force bool) (i
 		Transcript: trPath,
 	}, minTurns, maxItems)
 	hist := hRes.Messages
-	m.hydrateArtifactLinks(taskID, cwd, hist)
+	m.hydrateArtifactLinksForSession(taskID, cwd, nativeID, hist)
 	if len(hist) == 0 && len(subs) == 0 && len(bgs) == 0 && ctxProbe.UsedTokens == 0 {
 		return 0, nil
 	}
@@ -2256,7 +2261,7 @@ func (m *Manager) LoadOlderHistory(ctx context.Context, taskID string) (added in
 		Cwd:        cwd,
 		Transcript: trPath,
 	}, nextTurns, nextMaxItems)
-	m.hydrateArtifactLinks(taskID, cwd, hRes.Messages)
+	m.hydrateArtifactLinksForSession(taskID, cwd, nativeID, hRes.Messages)
 
 	m.mu.Lock()
 	mt, ok = m.tasks[taskID]
@@ -2339,15 +2344,17 @@ func applyHydratedItems(mt *managedTask, taskID, runID string, harness core.Harn
 		case "user":
 			mt.steps = nil
 			mt.latestThought = ""
+			atts := append([]core.Attachment(nil), h.Attachments...)
 			ev := core.Event{
-				TaskID:    taskID,
-				RunID:     runID,
-				Harness:   harness,
-				Type:      core.EventUserMessage,
-				Text:      h.Text,
-				Timestamp: ts,
+				TaskID:      taskID,
+				RunID:       runID,
+				Harness:     harness,
+				Type:        core.EventUserMessage,
+				Text:        h.Text,
+				Attachments: atts,
+				Timestamp:   ts,
 			}
-			mt.appendTimelineLocked(TimelineItem{Kind: "user", Harness: harness, Text: h.Text, Timestamp: ts})
+			mt.appendTimelineLocked(TimelineItem{Kind: "user", Harness: harness, Text: h.Text, Attachments: atts, Timestamp: ts})
 			evs = append(evs, ev)
 		case "tool":
 			tid := fmt.Sprintf("hist-%d", i)
@@ -2921,7 +2928,7 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 	if text == "" && len(attachments) == 0 {
 		return m.SendQueuedNow(taskID)
 	}
-	attsCopy := append([]core.Attachment(nil), attachments...)
+	attsCopy := m.captureUserAttachments(taskID, attachments)
 
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
@@ -3087,21 +3094,24 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
 			m.beginDeliveryLocked(mt, qp.delivery)
+			attsCopy := append([]core.Attachment(nil), qp.attachments...)
 			if !qp.shown {
 				mt.appendTimelineLocked(TimelineItem{
-					Kind:      "user",
-					Harness:   harness,
-					Text:      displayText,
-					Timestamp: now,
+					Kind:        "user",
+					Harness:     harness,
+					Text:        displayText,
+					Attachments: attsCopy,
+					Timestamp:   now,
 				})
 			}
 			userEv := core.Event{
-				TaskID:    taskID,
-				RunID:     runID,
-				Harness:   harness,
-				Type:      core.EventUserMessage,
-				Text:      displayText,
-				Timestamp: now,
+				TaskID:      taskID,
+				RunID:       runID,
+				Harness:     harness,
+				Type:        core.EventUserMessage,
+				Text:        displayText,
+				Attachments: attsCopy,
+				Timestamp:   now,
 			}
 			tCopy := mt.task
 			m.writeStatusFileLocked()
@@ -3112,6 +3122,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 				m.saveLatestTask(tCopy)
 				if !shownAlready {
 					_, _ = m.store.AppendEvent(userEv)
+					m.rememberUserAttachments(taskID, qp.text, attsCopy, now)
 				}
 			})
 			m.notify(taskID, "event")
@@ -3413,7 +3424,7 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	if text == "" && len(attachments) == 0 {
 		return nil
 	}
-	attsCopy := append([]core.Attachment(nil), attachments...)
+	attsCopy := m.captureUserAttachments(taskID, attachments)
 
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
@@ -3533,19 +3544,21 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	displayText := formatUserDisplayText(text, attsCopy)
 	m.beginDeliveryLocked(mt, delivery)
 	userEv := core.Event{
-		TaskID:    taskID,
-		RunID:     runID,
-		Harness:   harness,
-		Type:      core.EventUserMessage,
-		Text:      displayText,
-		Timestamp: now,
+		TaskID:      taskID,
+		RunID:       runID,
+		Harness:     harness,
+		Type:        core.EventUserMessage,
+		Text:        displayText,
+		Attachments: attsCopy,
+		Timestamp:   now,
 	}
 	if !shown {
 		mt.appendTimelineLocked(TimelineItem{
-			Kind:      "user",
-			Harness:   harness,
-			Text:      displayText,
-			Timestamp: now,
+			Kind:        "user",
+			Harness:     harness,
+			Text:        displayText,
+			Attachments: attsCopy,
+			Timestamp:   now,
 		})
 	}
 	t := mt.task
@@ -3556,6 +3569,7 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 		m.saveLatestTask(t)
 		if !shown {
 			_, _ = m.store.AppendEvent(userEv)
+			m.rememberUserAttachments(taskID, text, attsCopy, now)
 		}
 	})
 	m.mu.Unlock()
@@ -4676,21 +4690,24 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qNow := time.Now()
 				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
 				m.beginDeliveryLocked(mt, nextQueued.delivery)
+				qAtts := append([]core.Attachment(nil), nextQueued.attachments...)
 				if !nextQueued.shown {
 					mt.appendTimelineLocked(TimelineItem{
-						Kind:      "user",
-						Harness:   harness,
-						Text:      qDisplay,
-						Timestamp: qNow,
+						Kind:        "user",
+						Harness:     harness,
+						Text:        qDisplay,
+						Attachments: qAtts,
+						Timestamp:   qNow,
 					})
 				}
 				qUserEv := core.Event{
-					TaskID:    taskID,
-					RunID:     runID,
-					Harness:   harness,
-					Type:      core.EventUserMessage,
-					Text:      qDisplay,
-					Timestamp: qNow,
+					TaskID:      taskID,
+					RunID:       runID,
+					Harness:     harness,
+					Type:        core.EventUserMessage,
+					Text:        qDisplay,
+					Attachments: qAtts,
+					Timestamp:   qNow,
 				}
 				qCwd := mt.task.Cwd
 				qModel := mt.task.Model
@@ -4728,6 +4745,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					if !qShown {
 						m.enqueuePersist(func() {
 							_, _ = m.store.AppendEvent(qUserEv)
+							m.rememberUserAttachments(taskID, qp.text, qAtts, qNow)
 						})
 					}
 					if staleAd != nil {
@@ -6103,6 +6121,9 @@ func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byPare
 				sCopy := *item.Side
 				item.Side = &sCopy
 			}
+			if len(item.Attachments) > 0 {
+				item.Attachments = append([]core.Attachment(nil), item.Attachments...)
+			}
 			snap.Timeline[i] = item
 		}
 	}
@@ -6719,7 +6740,7 @@ func (m *Manager) pollExternalOnce() {
 				cancel()
 			}
 			autoHist := autoRes.Messages
-			m.hydrateArtifactLinks(tg.taskID, tg.cwd, autoHist)
+			m.hydrateArtifactLinksForSession(tg.taskID, tg.cwd, tg.nativeID, autoHist)
 			var autoReply discover.Reply
 			if autoWakeup && tg.harness != core.HarnessAgy {
 				autoReply = discover.ProbeLastReply(tg.harness, p)
@@ -6910,7 +6931,7 @@ func (m *Manager) pollExternalOnce() {
 			cancel()
 		}
 		newHist := newRes.Messages
-		m.hydrateArtifactLinks(tg.taskID, tg.cwd, newHist)
+		m.hydrateArtifactLinksForSession(tg.taskID, tg.cwd, tg.nativeID, newHist)
 
 		var reply discover.Reply
 		if fileChanged {

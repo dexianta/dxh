@@ -376,13 +376,23 @@ type ToolView struct {
 	Status core.ToolStatus `json:"status"`
 }
 
+// AttachmentView is the JSON metadata for one image attached to a sent user prompt.
+// Raw host paths are omitted; clients load image bytes on demand via read_file on Ref.
+type AttachmentView struct {
+	Ref      string `json:"ref"`
+	Name     string `json:"name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
 // TimelineItemView is the JSON representation of one chat timeline entry.
 type TimelineItemView struct {
-	Kind      string       `json:"kind"` // "user", "assistant", "thinking", "tool", "system", "error"
-	Harness   core.Harness `json:"harness,omitempty"`
-	Text      string       `json:"text,omitempty"`
-	Tool      *ToolView    `json:"tool,omitempty"`
-	Timestamp time.Time    `json:"timestamp"`
+	Kind        string           `json:"kind"` // "user", "assistant", "thinking", "tool", "system", "error"
+	Harness     core.Harness     `json:"harness,omitempty"`
+	Text        string           `json:"text,omitempty"`
+	Attachments []AttachmentView `json:"attachments,omitempty"`
+	Tool        *ToolView        `json:"tool,omitempty"`
+	Timestamp   time.Time        `json:"timestamp"`
 }
 
 // SubagentView identifies each sub-agent and its source.

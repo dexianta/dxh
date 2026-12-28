@@ -574,10 +574,26 @@
 
 <dialog id="attachmentPreview" aria-labelledby="attachmentPreviewTitle">
   <form method="dialog" class="theme-head">
-    <h2 id="attachmentPreviewTitle">Image preview</h2>
+    <div class="att-prev-meta">
+      <h2 id="attachmentPreviewTitle">Image preview</h2>
+      <span id="attachmentPreviewSub" class="att-prev-sub" hidden></span>
+    </div>
     <button>Done</button>
   </form>
-  <img id="attachmentPreviewImage" alt="">
+  <div id="attachmentPreviewStage" class="att-prev-stage">
+    <img id="attachmentPreviewImage" alt="">
+  </div>
+  <div id="attachmentPreviewFoot" class="att-prev-foot" hidden>
+    <div class="att-prev-nav">
+      <button type="button" id="btnAttPrevPrev" class="att-nav-btn" aria-label="Previous image" hidden>‹</button>
+      <span id="attachmentPreviewCount" class="att-prev-count" hidden></span>
+      <button type="button" id="btnAttPrevNext" class="att-nav-btn" aria-label="Next image" hidden>›</button>
+    </div>
+    <div class="att-prev-actions">
+      <button type="button" id="btnAttPrevZoom" class="att-act-btn" hidden>Actual size</button>
+      <a id="btnAttPrevSave" class="att-act-btn" hidden download>Save</a>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="themeSheet" aria-labelledby="themeTitle">

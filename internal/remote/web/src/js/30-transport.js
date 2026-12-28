@@ -190,6 +190,7 @@
     state.connRoute = '';
     state.wsDialStartedAt = 0;
     resetPreviews();
+    resetSentImageRequests();
     outboxDisconnected();
     if (wasConnected && !o.quiet) {
       state.pendingNoteSave = null;
@@ -648,6 +649,7 @@
     state.renderedSignature = '';
     state.renderedTaskId = '';
     state.renderedTurnSigs = [];
+    clearSentImageCache();
     state.renderedInputKey = '';
     state.renderedSessionsSig = '';
     state.renderedDrawerMode = '';
@@ -717,6 +719,7 @@
       closeVoice('Connection lost. Dictation stopped.');
       clearRelayConnectTimer();
       stopHeartbeat();
+      resetSentImageRequests();
       outboxDisconnected();
       state.pendingNoteSave = null;
       if (state.pendingCreateTask) {
@@ -1406,7 +1409,7 @@
         break;
 
       case 'file_content':
-        if (!receiveTreeFolder(msg)) handleFileContent(msg);
+        if (!receiveSentImage(msg) && !receiveTreeFolder(msg)) handleFileContent(msg);
         break;
 
       case 'diff_result':

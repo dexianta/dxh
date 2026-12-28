@@ -476,13 +476,317 @@
     return String(text || '').length > 320 ? ' long' : '';
   }
 
+  function stripUserImageBadge(text) {
+    return String(text || '').replace(/^▸ 📎 \d+ image\(s\)(?: \([^)]*\))?(?:\r?\n|$)/, '').trim();
+  }
+
+  // Sent-image thumbnail cache & lazy WS loader (keyed by host + task + content hash).
+  const SENT_IMG_CACHE_MAX = 64;
+  const SENT_IMG_CONCURRENCY = 3;
+  const sentImgCache = new Map();
+  const sentImgPending = new Map(); // reqId -> { key, taskId, ref, name, size }
+  const sentImgActiveKeys = new Set();
+  const sentImgQueued = [];
+  let attLightbox = { items: [], idx: 0, waitingKey: '' };
+
+  function sentImgId(ref) {
+    const m = String(ref || '').match(/^dxh-artifact:\/\/([0-9a-f]{64})\//);
+    return m ? m[1] : String(ref || '');
+  }
+
+  function sentImgKey(taskId, ref) {
+    return `${tunnelId}|${taskId || ''}|${sentImgId(ref)}`;
+  }
+
+  function cacheSentImage(key, entry) {
+    if (!key || !entry || !entry.src) return;
+    if (sentImgCache.has(key)) sentImgCache.delete(key);
+    sentImgCache.set(key, entry);
+    while (sentImgCache.size > SENT_IMG_CACHE_MAX) {
+      const oldest = sentImgCache.keys().next().value;
+      sentImgCache.delete(oldest);
+    }
+  }
+
+  function clearSentImageCache() {
+    sentImgCache.clear();
+    resetSentImageRequests();
+  }
+
+  function resetSentImageRequests() {
+    sentImgPending.clear();
+    sentImgActiveKeys.clear();
+    sentImgQueued.length = 0;
+  }
+
+  function applySentImageToDOM(taskId, ref, entry, failed) {
+    const wantKey = sentImgKey(taskId, ref);
+    document.querySelectorAll('.sent-att-card[data-att-ref]').forEach(btn => {
+      if (sentImgKey(btn.dataset.attTask, btn.dataset.attRef) !== wantKey) return;
+      if (entry && entry.src) {
+        let img = btn.querySelector('img.sent-att-img');
+        if (!img) {
+          img = document.createElement('img');
+          img.className = 'sent-att-img';
+          img.decoding = 'async';
+          btn.prepend(img);
+        }
+        if (img.getAttribute('src') !== entry.src) img.src = entry.src;
+        img.alt = btn.dataset.attName || entry.name || 'image';
+        btn.classList.remove('loading', 'failed');
+        btn.classList.add('loaded');
+        btn.dataset.loaded = '1';
+      } else if (failed) {
+        btn.classList.remove('loading', 'loaded');
+        btn.classList.add('failed');
+        const sub = btn.querySelector('.sent-att-ph-sub');
+        if (sub) sub.textContent = 'Tap to retry';
+      }
+    });
+    if (elAttachmentPreview && elAttachmentPreview.open && attLightbox.waitingKey === wantKey) {
+      const cur = attLightbox.items[attLightbox.idx];
+      if (cur && entry && entry.src) {
+        cur.src = entry.src;
+        renderAttachmentLightboxItem();
+      } else if (failed) {
+        const sub = $('attachmentPreviewSub');
+        if (sub) { sub.textContent = 'Could not load image'; sub.hidden = false; }
+      }
+    }
+  }
+
+  function enqueueSentImage(taskId, ref, name, size, prioritize) {
+    if (!taskId || !ref || !ref.startsWith('dxh-artifact://')) return;
+    const key = sentImgKey(taskId, ref);
+    const cached = sentImgCache.get(key);
+    if (cached) {
+      applySentImageToDOM(taskId, ref, cached, false);
+      return;
+    }
+    if (sentImgActiveKeys.has(key)) return;
+    const idx = sentImgQueued.findIndex(q => q.key === key);
+    if (idx >= 0) {
+      if (prioritize && idx > 0) {
+        const [item] = sentImgQueued.splice(idx, 1);
+        sentImgQueued.unshift(item);
+      }
+    } else {
+      const job = { key, taskId, ref, name: name || 'image', size: Number(size) || 0 };
+      if (prioritize) sentImgQueued.unshift(job);
+      else sentImgQueued.push(job);
+    }
+    pumpSentImages();
+  }
+
+  function pumpSentImages() {
+    if (!state.connected || !state.hostOnline) return;
+    // Re-queue visible unloaded cards after a reconnect.
+    if (sentImgQueued.length === 0 && sentImgPending.size === 0) {
+      document.querySelectorAll('.sent-att-card[data-att-ref]:not(.loaded):not(.failed)').forEach(btn => {
+        const taskId = btn.dataset.attTask || '';
+        const ref = btn.dataset.attRef || '';
+        if (!taskId || !ref) return;
+        const key = sentImgKey(taskId, ref);
+        if (sentImgCache.has(key)) {
+          applySentImageToDOM(taskId, ref, sentImgCache.get(key), false);
+        } else if (!sentImgActiveKeys.has(key) && !sentImgQueued.some(q => q.key === key)) {
+          sentImgQueued.push({ key, taskId, ref, name: btn.dataset.attName || 'image', size: Number(btn.dataset.attSize) || 0 });
+        }
+      });
+    }
+    while (sentImgPending.size < SENT_IMG_CONCURRENCY && sentImgQueued.length > 0) {
+      const job = sentImgQueued.shift();
+      if (sentImgCache.has(job.key)) {
+        applySentImageToDOM(job.taskId, job.ref, sentImgCache.get(job.key), false);
+        continue;
+      }
+      if (sentImgActiveKeys.has(job.key)) continue;
+      const reqId = nextReqId();
+      if (!sendWS({ type: 'read_file', req_id: reqId, task_id: job.taskId, path: job.ref })) {
+        sentImgQueued.unshift(job);
+        break;
+      }
+      sentImgPending.set(reqId, job);
+      sentImgActiveKeys.add(job.key);
+    }
+  }
+
+  function receiveSentImage(msg) {
+    if (!msg || !msg.req_id || !sentImgPending.has(msg.req_id)) return false;
+    const job = sentImgPending.get(msg.req_id);
+    sentImgPending.delete(msg.req_id);
+    sentImgActiveKeys.delete(job.key);
+    const f = msg.ok && msg.file;
+    if (f && f.image_data && /^image\/(png|jpeg|gif|webp)$/i.test(f.mime_type || '')) {
+      const entry = {
+        src: `data:${f.mime_type};base64,${f.image_data}`,
+        name: f.name || job.name,
+        mime: f.mime_type,
+        size: f.size || job.size,
+      };
+      cacheSentImage(job.key, entry);
+      applySentImageToDOM(job.taskId, job.ref, entry, false);
+    } else {
+      applySentImageToDOM(job.taskId, job.ref, null, true);
+    }
+    pumpSentImages();
+    return true;
+  }
+
+  const sentImgObserver = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(entries => {
+        for (const ent of entries) {
+          if (!ent.isIntersecting) continue;
+          const btn = ent.target;
+          sentImgObserver.unobserve(btn);
+          if (btn.classList.contains('loaded')) continue;
+          enqueueSentImage(btn.dataset.attTask, btn.dataset.attRef, btn.dataset.attName, btn.dataset.attSize, false);
+        }
+      }, { root: elTimeline, rootMargin: '240px 0px' })
+    : null;
+
+  function observeSentImages(root) {
+    if (!root) return;
+    root.querySelectorAll('.sent-att-card[data-att-ref]:not(.loaded)').forEach(btn => {
+      const taskId = btn.dataset.attTask || '';
+      const ref = btn.dataset.attRef || '';
+      if (!taskId || !ref) return;
+      const cached = sentImgCache.get(sentImgKey(taskId, ref));
+      if (cached) {
+        applySentImageToDOM(taskId, ref, cached, false);
+        return;
+      }
+      if (sentImgObserver) sentImgObserver.observe(btn);
+      else enqueueSentImage(taskId, ref, btn.dataset.attName, btn.dataset.attSize, false);
+    });
+  }
+
+  function renderSentAttachmentsHTML(taskId, atts, outboxId) {
+    if (!Array.isArray(atts) || atts.length === 0) return '';
+    const multi = atts.length > 1;
+    const modeCls = multi ? 'multi' : 'single';
+    const cards = atts.map((att, idx) => {
+      const name = att.name || `image-${idx + 1}`;
+      const size = Number(att.size || att.bytes || 0);
+      const sizeTxt = size ? fmtBytes(size) : '';
+      let src = att.previewUrl || '';
+      const ref = att.ref || '';
+      if (!src && ref) {
+        const cached = sentImgCache.get(sentImgKey(taskId, ref));
+        if (cached) src = cached.src;
+      }
+      const stateCls = src ? 'loaded' : 'loading';
+      const attrs = outboxId
+        ? `data-ob-id="${esc(outboxId)}" data-att-idx="${idx}"`
+        : `data-att-task="${esc(taskId)}" data-att-ref="${esc(ref)}" data-att-idx="${idx}"`;
+      const imgTag = src
+        ? `<img class="sent-att-img" src="${esc(src)}" alt="${esc(name)}" decoding="async">`
+        : `<img class="sent-att-img" alt="${esc(name)}" decoding="async">`;
+      return `<button type="button" class="sent-att-card ${modeCls} ${stateCls}" ${attrs} data-att-name="${esc(name)}" data-att-size="${size}" aria-label="Preview ${esc(name)}" aria-haspopup="dialog" aria-controls="attachmentPreview">${imgTag}<span class="sent-att-ph"><span class="sent-att-ph-name">📎 ${esc(name)}</span>${sizeTxt ? `<span class="sent-att-ph-sub">${esc(sizeTxt)}</span>` : ''}</span></button>`;
+    }).join('');
+    return `<div class="sent-atts ${modeCls}">${cards}</div>`;
+  }
+
+  function setLightboxZoom(full) {
+    const stage = $('attachmentPreviewStage');
+    const btn = $('btnAttPrevZoom');
+    if (stage) stage.classList.toggle('actual-size', !!full);
+    if (btn) btn.textContent = full ? 'Fit' : 'Actual size';
+  }
+
+  function renderAttachmentLightboxItem() {
+    const items = attLightbox.items || [];
+    const item = items[attLightbox.idx];
+    if (!item) return;
+    setLightboxZoom(false);
+    $('attachmentPreviewTitle').textContent = item.name || 'Image preview';
+    const subEl = $('attachmentPreviewSub');
+    const footEl = $('attachmentPreviewFoot');
+    const countEl = $('attachmentPreviewCount');
+    const prevBtn = $('btnAttPrevPrev');
+    const nextBtn = $('btnAttPrevNext');
+    const zoomBtn = $('btnAttPrevZoom');
+    const saveLink = $('btnAttPrevSave');
+    const multi = items.length > 1;
+    if (prevBtn) { prevBtn.hidden = !multi; prevBtn.disabled = attLightbox.idx <= 0; }
+    if (nextBtn) { nextBtn.hidden = !multi; nextBtn.disabled = attLightbox.idx >= items.length - 1; }
+    if (countEl) {
+      countEl.textContent = multi ? `${attLightbox.idx + 1} / ${items.length}` : '';
+      countEl.hidden = !multi;
+    }
+
+    let src = item.src || '';
+    if (!src && item.taskId && item.ref) {
+      const cached = sentImgCache.get(sentImgKey(item.taskId, item.ref));
+      if (cached) { src = cached.src; item.src = src; }
+    }
+    if (src) {
+      attLightbox.waitingKey = '';
+      elAttachmentImage.src = src;
+      elAttachmentImage.alt = item.name || 'Image preview';
+      if (zoomBtn) zoomBtn.hidden = false;
+      if (saveLink) {
+        saveLink.href = src;
+        saveLink.download = item.name || 'image.jpg';
+        saveLink.hidden = false;
+      }
+      if (subEl) {
+        subEl.textContent = item.size ? fmtBytes(item.size) : '';
+        subEl.hidden = !item.size;
+      }
+      if (footEl) footEl.hidden = false;
+    } else {
+      attLightbox.waitingKey = item.taskId && item.ref ? sentImgKey(item.taskId, item.ref) : '';
+      elAttachmentImage.removeAttribute('src');
+      elAttachmentImage.alt = item.name || 'Loading image';
+      if (zoomBtn) zoomBtn.hidden = true;
+      if (saveLink) saveLink.hidden = true;
+      if (subEl) {
+        subEl.textContent = item.size ? `${fmtBytes(item.size)} · Loading…` : 'Loading…';
+        subEl.hidden = false;
+      }
+      if (footEl) footEl.hidden = !multi;
+      if (item.taskId && item.ref) {
+        enqueueSentImage(item.taskId, item.ref, item.name, item.size, true);
+      }
+    }
+  }
+
+  function openAttachmentLightbox(items, startIdx) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    attLightbox = {
+      items: items.map(it => Object.assign({}, it)),
+      idx: Math.max(0, Math.min(items.length - 1, Number(startIdx) || 0)),
+      waitingKey: '',
+    };
+    renderAttachmentLightboxItem();
+    if (!elAttachmentPreview.open) elAttachmentPreview.showModal();
+  }
+
+  function stepAttachmentLightbox(delta) {
+    if (!elAttachmentPreview.open || !attLightbox.items || attLightbox.items.length <= 1) return;
+    const next = attLightbox.idx + delta;
+    if (next < 0 || next >= attLightbox.items.length) return;
+    attLightbox.idx = next;
+    renderAttachmentLightboxItem();
+  }
+
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
     if (turn.user) {
+      const atts = Array.isArray(turn.user.attachments) ? turn.user.attachments : [];
+      const bodyText = atts.length ? stripUserImageBadge(turn.user.text) : (turn.user.text || '');
+      const attSig = atts.map(a => a.ref || a.name || '').join(',');
+      const attHtml = atts.length ? renderSentAttachmentsHTML(t.id, atts, '') : '';
+      const bubbleHtml = bodyText
+        ? `<div class="user-bubble${longPrompt(bodyText)}">${formatUserPromptHTML(bodyText)}</div>${attHtml}`
+        : (attHtml
+            ? `<div class="user-bubble img-only">${attHtml}</div>`
+            : `<div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`);
       blocks.push({
         key: 'user',
-        sig: JSON.stringify([turn.user.timestamp, turn.user.text]),
-        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div><div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`,
+        sig: JSON.stringify([turn.user.timestamp, turn.user.text, attSig]),
+        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div>${bubbleHtml}`,
       });
     }
     const items = turn.items;
@@ -616,10 +920,12 @@
         node.dataset.bsig = b.sig;
         node.innerHTML = b.html;
         bindCodeCopyButtons(node);
+        observeSentImages(node);
       } else if (node.dataset.bsig !== b.sig) {
         node.dataset.bsig = b.sig;
         node.innerHTML = b.html;
         bindCodeCopyButtons(node);
+        observeSentImages(node);
       }
       const curAtIdx = bodyEl.children[idx];
       if (curAtIdx !== node) {
@@ -714,6 +1020,9 @@
       if (it.side) {
         const res = typeof it.side.result === 'string' ? it.side.result : '';
         extra += '|s:' + (it.side.child_task_id || '') + ':' + (it.side.status || '') + ':' + res.length + ':' + res.slice(-24);
+      }
+      if (Array.isArray(it.attachments) && it.attachments.length) {
+        extra += '|a:' + it.attachments.map(a => a.ref || a.name || '').join(',');
       }
       parts.push((it.kind || '') + ':' + (it.harness || '') + ':' + (it.ts || '') + ':' + tl + ':' + head + extra);
     }
@@ -949,7 +1258,7 @@
     let userTurnNum = 0;
     for (let hi = 0; hi < hiddenCount; hi++) {
       const ht = turns[hi];
-      if (ht.user && ht.user.text && ht.user.text.trim()) userTurnNum++;
+      if (ht.user && ((ht.user.text && ht.user.text.trim()) || (ht.user.attachments && ht.user.attachments.length))) userTurnNum++;
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
@@ -973,9 +1282,14 @@
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
-      if (turn.user && turn.user.text && turn.user.text.trim()) {
+      if (turn.user && ((turn.user.text && turn.user.text.trim()) || (turn.user.attachments && turn.user.attachments.length))) {
         userTurnNum++;
-        turnEl.dataset.prompt = displayPrompt(turn.user.text).trim();
+        const attCount = Array.isArray(turn.user.attachments) ? turn.user.attachments.length : 0;
+        const cleanBody = attCount ? stripUserImageBadge(displayPrompt(turn.user.text)) : displayPrompt(turn.user.text).trim();
+        const promptLabel = attCount
+          ? (cleanBody ? `📎${attCount > 1 ? attCount : ''} ${cleanBody}` : `📎 ${attCount} image${attCount === 1 ? '' : 's'}`)
+          : cleanBody;
+        turnEl.dataset.prompt = promptLabel;
         turnEl.dataset.tnum = String(userTurnNum);
         nextPromptEls.push(turnEl);
       } else {

@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current dxh release version (overridable via -ldflags "-X github.com/dexianta/dxh/internal/core.Version=...").
-var Version = "0.6.34"
+var Version = "0.6.35"
 
 // Harness identifies one of the supported coding-agent CLI backends.
 type Harness string
@@ -236,10 +236,13 @@ type BgTaskInfo struct {
 
 // Attachment represents a local media file (e.g. pasted screenshot) attached to a user prompt.
 type Attachment struct {
-	Path     string `json:"path"`
-	MimeType string `json:"mime_type"`
+	Path     string `json:"path,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Size     int64  `json:"size,omitempty"`
+	// Ref is an immutable session artifact link ("dxh-artifact://<sha256>/<name>") captured
+	// when the prompt is sent or hydrated so sent images stay viewable across devices and restarts.
+	Ref string `json:"ref,omitempty"`
 }
 
 // EventType is the normalized event vocabulary produced by all adapters.
@@ -324,8 +327,9 @@ type Event struct {
 	Model     string         `json:"model,omitempty"`
 	Effort    string         `json:"effort,omitempty"`
 	State     TaskState      `json:"state,omitempty"`
-	Text      string         `json:"text,omitempty"` // EventTurnDone may carry a notice to show in chat.
-	ToolID    string         `json:"tool_id,omitempty"`
+	Text         string              `json:"text,omitempty"` // EventTurnDone may carry a notice to show in chat.
+	Attachments  []Attachment        `json:"attachments,omitempty"`
+	ToolID       string              `json:"tool_id,omitempty"`
 	ToolName  string         `json:"tool_name,omitempty"`
 	ToolInfo  string         `json:"tool_info,omitempty"`
 	ToolState ToolStatus     `json:"tool_state,omitempty"`

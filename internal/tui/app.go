@@ -1038,6 +1038,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			v.panel.load(v.art, v.err)
 		}
 		return m, nil
+	case sentAttachReadyMsg:
+		return m, m.handleSentAttachReady(v)
 	case tea.KeyMsg:
 		if m.artifacts != nil && v.String() != "ctrl+q" {
 			return m, m.artifactKey(v.String())
@@ -2148,6 +2150,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cwd := m.activeTaskCwd()
 					if _, _, flat := m.buildCatalog(); m.catalogCursor >= 0 && m.catalogCursor < len(flat) && flat[m.catalogCursor].Cwd != "" {
 						cwd = flat[m.catalogCursor].Cwd
+						if strings.HasPrefix(linkURL, sentAttachmentLinkPrefix) {
+							return m, m.openSentAttachment(flat[m.catalogCursor].TaskID, linkURL)
+						}
 						if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
 							return m, m.openArtifact(flat[m.catalogCursor].TaskID, linkURL)
 						}
@@ -2300,6 +2305,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Direct single-click on any Markdown link (dxh-artifact://, https://, file paths) opens it!
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y >= 0 && msg.Y < len(m.lastFrameLines) {
 				if linkURL, ok := extractOSC8LinkAt(m.lastFrameLines[msg.Y], msg.X); ok {
+					if strings.HasPrefix(linkURL, sentAttachmentLinkPrefix) {
+						return m, m.openSentAttachment(m.activeTaskID, linkURL)
+					}
 					if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
 						return m, m.openArtifact(m.activeTaskID, linkURL)
 					}
@@ -8182,6 +8190,9 @@ type linkOpenedMsg struct {
 // openClickedLinkCmd opens web URLs and direct stat hits synchronously (zero lag) and
 // runs slow repo WalkDir fallback asynchronously so Bubble Tea's UI loop never freezes.
 func (m *Model) openClickedLinkCmd(linkURL, cwd string) tea.Cmd {
+	if strings.HasPrefix(linkURL, sentAttachmentLinkPrefix) {
+		return m.openSentAttachment(m.activeTaskID, linkURL)
+	}
 	if strings.HasPrefix(linkURL, core.ArtifactPrefix) {
 		return m.openArtifact(m.activeTaskID, linkURL)
 	}

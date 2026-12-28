@@ -3,6 +3,7 @@ package discover
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,15 +164,26 @@ type Result struct {
 	Errors   map[core.Harness]string `json:"errors,omitempty"`
 }
 
+// HistoryImage is a raw image reference or inline payload extracted from a native user turn
+// during transcript hydration, later imported into session_artifacts by the manager.
+type HistoryImage struct {
+	Path     string
+	Name     string
+	MimeType string
+	Data     []byte
+}
+
 // HistoryMessage is a lightweight turn, tool, thinking, or plan item extracted when hydrating a session.
 type HistoryMessage struct {
-	Role      string // "user" | "assistant" | "tool" | "thinking" | "plan"
-	Text      string
-	ToolName  string
-	ToolInfo  string
-	ToolState core.ToolStatus
-	Steps     []core.StepItem
-	Timestamp time.Time
+	Role        string // "user" | "assistant" | "tool" | "thinking" | "plan"
+	Text        string
+	Images      []HistoryImage
+	Attachments []core.Attachment
+	ToolName    string
+	ToolInfo    string
+	ToolState   core.ToolStatus
+	Steps       []core.StepItem
+	Timestamp   time.Time
 }
 
 // One discovers sessions for a single provider harness.
@@ -983,8 +995,18 @@ func claudeHistoryItems(line []byte) []HistoryMessage {
 	ts, _ := time.Parse(time.RFC3339, row.Timestamp)
 	switch row.Type {
 	case "user":
-		if txt := CleanUserPrompt(extractClaudeMessageText(row.Message)); txt != "" {
-			return []HistoryMessage{{Role: "user", Text: txt, Timestamp: ts}}
+		rawTxt, imgs := extractClaudeUserContent(row.Message)
+		txt := CleanUserPrompt(rawTxt)
+		if len(imgs) > 0 {
+			badge := fmt.Sprintf("▸ 📎 %d image(s)", len(imgs))
+			if txt == "" {
+				txt = badge
+			} else if !strings.HasPrefix(txt, "▸ 📎") {
+				txt = badge + "\n" + txt
+			}
+		}
+		if txt != "" {
+			return []HistoryMessage{{Role: "user", Text: txt, Images: imgs, Timestamp: ts}}
 		}
 	case "assistant":
 		return extractClaudeAssistantItems(row.Message, ts)
@@ -1123,11 +1145,24 @@ func fetchCodexHistory(ctx context.Context, s Session) []HistoryMessage {
 			switch item.Type {
 			case "userMessage":
 				txt := item.Text
-				if txt == "" {
-					txt = extractTextArray(item.Content)
+				var imgs []HistoryImage
+				if len(item.Content) > 0 {
+					cTxt, cImgs := extractCodexUserContent(item.Content)
+					if txt == "" {
+						txt = cTxt
+					}
+					imgs = cImgs
+				}
+				if len(imgs) > 0 {
+					badge := fmt.Sprintf("▸ 📎 %d image(s)", len(imgs))
+					if strings.TrimSpace(txt) == "" {
+						txt = badge
+					} else if !strings.HasPrefix(strings.TrimSpace(txt), "▸ 📎") {
+						txt = badge + "\n" + strings.TrimSpace(txt)
+					}
 				}
 				if txt != "" {
-					msgs = append(msgs, HistoryMessage{Role: "user", Text: txt})
+					msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Images: imgs})
 				}
 			case "agentMessage":
 				txt := item.Text
@@ -1332,7 +1367,12 @@ func agyHistoryItems(line []byte) []HistoryMessage {
 	switch row.Type {
 	case "USER_INPUT":
 		if txt := CleanUserPrompt(row.Content); txt != "" {
-			msgs = append(msgs, HistoryMessage{Role: "user", Text: txt, Timestamp: ts})
+			msgs = append(msgs, HistoryMessage{
+				Role:      "user",
+				Text:      txt,
+				Images:    extractUploadedImagePaths(row.Content),
+				Timestamp: ts,
+			})
 		}
 	case "PLANNER_RESPONSE":
 		if th := strings.TrimSpace(row.Thinking); th != "" {
@@ -1548,6 +1588,200 @@ func extractUploadedImageNote(raw string) string {
 		return ""
 	}
 	return fmt.Sprintf("▸ 📎 %s image(s)", count)
+}
+
+const (
+	maxHistoryImagesPerMsg = 8
+	maxHistoryImageBytes   = 20 << 20
+)
+
+// StripUserImageBadge removes a leading "▸ 📎 N image(s)..." badge line from a user prompt so
+// callers rendering visual thumbnails/chips or matching normalized prompt keys don't duplicate it.
+func StripUserImageBadge(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "▸ 📎 ") {
+		return s
+	}
+	first, rest, hasNL := strings.Cut(s, "\n")
+	if !strings.Contains(first, "image(s)") {
+		return s
+	}
+	if !hasNL {
+		return ""
+	}
+	return strings.TrimSpace(rest)
+}
+
+// extractUploadedImagePaths extracts file paths listed under agy's
+// "The user has uploaded N image(s):\n- /path/..." metadata section.
+func extractUploadedImagePaths(raw string) []HistoryImage {
+	const marker = "The user has uploaded "
+	idx := strings.Index(raw, marker)
+	if idx < 0 {
+		return nil
+	}
+	rest := raw[idx+len(marker):]
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		return nil
+	}
+	rest = rest[nl+1:]
+	var imgs []HistoryImage
+	for _, line := range strings.Split(rest, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- ") {
+			break
+		}
+		p := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+		if p == "" {
+			continue
+		}
+		imgs = append(imgs, HistoryImage{Path: p, Name: filepath.Base(p)})
+		if len(imgs) >= maxHistoryImagesPerMsg {
+			break
+		}
+	}
+	return imgs
+}
+
+func decodeDataURIImage(raw string, idx int) (HistoryImage, bool) {
+	if !strings.HasPrefix(raw, "data:image/") {
+		return HistoryImage{}, false
+	}
+	meta, b64, ok := strings.Cut(raw, ",")
+	if !ok || !strings.HasSuffix(meta, ";base64") {
+		return HistoryImage{}, false
+	}
+	mime := strings.TrimSuffix(strings.TrimPrefix(meta, "data:"), ";base64")
+	if len(b64) > (maxHistoryImageBytes*4)/3+16 {
+		return HistoryImage{}, false
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil || len(data) == 0 || len(data) > maxHistoryImageBytes {
+		return HistoryImage{}, false
+	}
+	ext := extForImageMime(mime)
+	return HistoryImage{
+		Name:     fmt.Sprintf("image-%d%s", idx+1, ext),
+		MimeType: mime,
+		Data:     data,
+	}, true
+}
+
+func extForImageMime(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ".png"
+	}
+}
+
+func extractClaudeUserContent(raw json.RawMessage) (string, []HistoryImage) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &m) != nil || len(m.Content) == 0 {
+		return "", nil
+	}
+	var str string
+	if json.Unmarshal(m.Content, &str) == nil {
+		str = strings.TrimSpace(str)
+		if strings.HasPrefix(str, "<command-") || strings.HasPrefix(str, "<local-command") {
+			return "", nil
+		}
+		return str, nil
+	}
+	var arr []struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		Source *struct {
+			Type      string `json:"type"`
+			MediaType string `json:"media_type"`
+			Data      string `json:"data"`
+		} `json:"source"`
+	}
+	if json.Unmarshal(m.Content, &arr) != nil {
+		return "", nil
+	}
+	var parts []string
+	var imgs []HistoryImage
+	for _, it := range arr {
+		switch it.Type {
+		case "", "text", "input_text", "output_text":
+			if txt := strings.TrimSpace(it.Text); txt != "" {
+				parts = append(parts, txt)
+			}
+		case "image":
+			if len(imgs) >= maxHistoryImagesPerMsg || it.Source == nil || it.Source.Type != "base64" {
+				continue
+			}
+			b64 := strings.TrimSpace(it.Source.Data)
+			if len(b64) == 0 || len(b64) > (maxHistoryImageBytes*4)/3+16 {
+				continue
+			}
+			data, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil || len(data) == 0 || len(data) > maxHistoryImageBytes {
+				continue
+			}
+			mime := strings.TrimSpace(it.Source.MediaType)
+			imgs = append(imgs, HistoryImage{
+				Name:     fmt.Sprintf("image-%d%s", len(imgs)+1, extForImageMime(mime)),
+				MimeType: mime,
+				Data:     data,
+			})
+		}
+	}
+	return strings.Join(parts, "\n"), imgs
+}
+
+func extractCodexUserContent(raw json.RawMessage) (string, []HistoryImage) {
+	var arr []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Path     string `json:"path"`
+		URL      string `json:"url"`
+		ImageURL string `json:"image_url"`
+	}
+	if json.Unmarshal(raw, &arr) != nil {
+		return "", nil
+	}
+	var parts []string
+	var imgs []HistoryImage
+	for _, it := range arr {
+		switch it.Type {
+		case "", "text", "input_text", "output_text":
+			if txt := strings.TrimSpace(it.Text); txt != "" {
+				parts = append(parts, txt)
+			}
+		case "localImage", "local_image":
+			if len(imgs) < maxHistoryImagesPerMsg && strings.TrimSpace(it.Path) != "" {
+				p := strings.TrimSpace(it.Path)
+				imgs = append(imgs, HistoryImage{Path: p, Name: filepath.Base(p)})
+			}
+		case "image", "input_image":
+			if len(imgs) >= maxHistoryImagesPerMsg {
+				continue
+			}
+			u := strings.TrimSpace(it.URL)
+			if u == "" {
+				u = strings.TrimSpace(it.ImageURL)
+			}
+			if img, ok := decodeDataURIImage(u, len(imgs)); ok {
+				imgs = append(imgs, img)
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), imgs
 }
 
 func summarizeToolArgs(raw json.RawMessage) string {
