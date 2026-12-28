@@ -96,12 +96,20 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	jsonResponse(w, map[string]any{
+	resp := map[string]any{
 		"gateway": true, "public_url": s.cfg.PublicURL,
 		"public_pwa_enabled": len(s.cfg.AllowedOrigins) > 0,
 		"registration_mode":  s.cfg.RegistrationMode,
 		"providers":          map[string]bool{"email": s.cfg.emailEnabled(), "google": s.cfg.GoogleClientID != ""},
-	})
+	}
+	if s.cfg.GoogleClientID != "" && s.cfg.GoogleClientSecret == "" {
+		resp["google_mode"] = "gsi"
+		resp["google_client_id"] = s.cfg.GoogleClientID
+	}
+	if s.cfg.DirectHost != nil && s.cfg.DirectHost.Name != "" {
+		resp["title"] = s.cfg.DirectHost.Name
+	}
+	jsonResponse(w, resp)
 }
 
 type session struct {

@@ -313,6 +313,12 @@
   margin-left: auto;
   color: var(--muted);
 }
+.gw-gsi {
+  display: flex;
+  justify-content: center;
+  min-height: 44px;
+}
+.gw-gsi[hidden] { display: none; }
 .work-dot.skill {
   width: auto;
   height: auto;

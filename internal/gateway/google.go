@@ -64,7 +64,7 @@ func (g *googleAuth) take(value string) (pendingOAuth, bool) {
 }
 
 func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.GoogleClientID == "" {
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret == "" {
 		reject(w, 404)
 		return
 	}
@@ -120,7 +120,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target, http.StatusSeeOther)
 	}
 	failed := func() { fail("signin_failed") }
-	if s.cfg.GoogleClientID == "" {
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret == "" {
 		failed()
 		return
 	}
@@ -174,7 +174,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		failed()
 		return
 	}
-	claims, err := s.verifyJWT(r.Context(), reply.IDToken, parts[1])
+	claims, err := s.verifyJWT(r.Context(), reply.IDToken, parts[1], true)
 	if err != nil {
 		failed()
 		return
@@ -262,13 +262,82 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 	tokenResponse(w, raw, u)
 }
 
+// googleToken verifies a Google Identity Services (GIS) RS256 ID token when running in
+// client-ID-only mode (no client secret required) and issues a gateway session.
+func (s *Server) googleToken(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.GoogleClientID == "" {
+		reject(w, 404)
+		return
+	}
+	if !s.limit.allow("oidc:"+s.ip(r), 60) {
+		reject(w, 429)
+		return
+	}
+	var in struct {
+		Credential string `json:"credential"`
+	}
+	if !decode(w, r, &in) || len(in.Credential) < 20 {
+		reject(w, 400)
+		return
+	}
+	claims, err := s.verifyJWT(r.Context(), in.Credential, "", false)
+	if err != nil {
+		reject(w, 401)
+		return
+	}
+	tx, err := s.store.db.Begin()
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	defer tx.Rollback()
+	u, err := s.loginUser(tx, emailAddress(claims.Email), claims.Name, claims.Sub)
+	if errors.Is(err, errDenied) {
+		reject(w, 403)
+		return
+	}
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	raw, err := s.issueSession(tx, r, u.ID)
+	if err != nil {
+		reject(w, 500)
+		return
+	}
+	if s.allowedCrossOrigin(r) {
+		tokenResponse(w, raw, u)
+		return
+	}
+	http.SetCookie(w, s.cookie("session", raw, s.cfg.SessionTTL))
+	jsonResponse(w, map[string]any{"ok": true, "user": sessionUser(u)})
+}
+
+func withGoogleGSICSP(csp string) string {
+	parts := strings.Split(csp, ";")
+	for i, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(trimmed, "script-src "):
+			parts[i] = " " + trimmed + " https://accounts.google.com/gsi/client"
+		case strings.HasPrefix(trimmed, "style-src "):
+			parts[i] = " " + trimmed + " https://accounts.google.com/gsi/style"
+		case strings.HasPrefix(trimmed, "frame-src "):
+			parts[i] = " " + trimmed + " https://accounts.google.com/gsi/"
+		case strings.HasPrefix(trimmed, "connect-src "):
+			parts[i] = " " + trimmed + " https://accounts.google.com/gsi/"
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, ";"))
+}
+
 type googleClaims struct {
 	Iss, Aud, Sub, Nonce, Email, Name string
 	Exp, Nbf                          int64
 	Verified                          bool `json:"email_verified"`
 }
 
-func (s *Server) verifyJWT(ctx context.Context, raw, nonce string) (googleClaims, error) {
+func (s *Server) verifyJWT(ctx context.Context, raw, nonce string, requireNonce bool) (googleClaims, error) {
 	var claims googleClaims
 	var header struct{ Alg, Kid string }
 	parts := strings.Split(raw, ".")
@@ -295,7 +364,7 @@ func (s *Server) verifyJWT(ctx context.Context, raw, nonce string) (googleClaims
 	}
 	validIssuer := claims.Iss == s.cfg.GoogleIssuer || (s.cfg.GoogleIssuer == "https://accounts.google.com" && claims.Iss == "accounts.google.com")
 	if !validIssuer || claims.Aud != s.cfg.GoogleClientID ||
-		claims.Exp <= now() || claims.Nbf > now()+30 || claims.Nonce != nonce || !claims.Verified || claims.Sub == "" || emailAddress(claims.Email) == "" {
+		claims.Exp <= now() || claims.Nbf > now()+30 || (requireNonce && claims.Nonce != nonce) || !claims.Verified || claims.Sub == "" || emailAddress(claims.Email) == "" {
 		return claims, errDenied
 	}
 	return claims, nil

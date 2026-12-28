@@ -43,6 +43,10 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	page = bytes.Replace(page, []byte("<head>"), []byte(`<head><meta name="dxh-gateway" content="1">`), 1)
 	csp := remote.PageCSPForHTML(page, cfg.PublicURL)
+	gsiMode := cfg.GoogleClientID != "" && cfg.GoogleClientSecret == ""
+	if gsiMode {
+		csp = withGoogleGSICSP(csp)
+	}
 	store, err := OpenStore(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -65,6 +69,9 @@ func NewServer(cfg Config) (*Server, error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		if gsiMode {
+			w.Header().Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		}
 		_, _ = w.Write(page)
 	})
 	asset := func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +108,7 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/gateway/auth/magic", s.magic)
 	mux.HandleFunc("GET /api/gateway/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET "+callbackPath, s.googleCallback)
+	mux.HandleFunc("POST /api/gateway/auth/google/token", s.googleToken)
 	mux.HandleFunc("POST /api/gateway/auth/exchange", s.exchange)
 	mux.HandleFunc("POST /api/gateway/auth/logout", s.logout)
 	mux.HandleFunc("POST /api/gateway/hosts/join", s.join)

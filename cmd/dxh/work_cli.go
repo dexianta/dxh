@@ -747,7 +747,7 @@ func workAuthProvidersSummary(a *work.AuthConfig) string {
 		if a.GoogleClientSecret != "" {
 			parts = append(parts, "Google OAuth (ready)")
 		} else {
-			parts = append(parts, fmt.Sprintf("Google OAuth (missing %s)", a.GoogleClientSecretEnv))
+			parts = append(parts, "Google Sign-In (GIS / client ID)")
 		}
 	}
 	if a.ResendAPIKey != "" || a.DevMailLog {

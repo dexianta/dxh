@@ -19,7 +19,23 @@ async function gatewayRequest(path, body, origin = '', token = '') {
   } finally { clearTimeout(timeout); }
 }
 
-function gatewayCard(api, getProviders, verified, destination) {
+let googleGSIPromise = null;
+function loadGoogleGSI() {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+  if (googleGSIPromise) return googleGSIPromise;
+  googleGSIPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.defer = true;
+    s.onload = () => window.google?.accounts?.id ? resolve(window.google.accounts.id) : reject(new Error('Google sign-in unavailable'));
+    s.onerror = () => { googleGSIPromise = null; reject(new Error('Could not load Google sign-in')); };
+    document.head.appendChild(s);
+  });
+  return googleGSIPromise;
+}
+
+function gatewayCard(api, getProviders, verified, destination, getGoogleConfig, getTitle) {
   const $ = id => document.getElementById(id);
   function banner(text = '', error = true) {
     $('gwBanner').hidden = !text;
@@ -27,7 +43,8 @@ function gatewayCard(api, getProviders, verified, destination) {
     $('gwBanner').classList.toggle('error', error);
   }
   function screen(title, description = '', section = '') {
-    document.title = title + ' · DXH';
+    const brand = getTitle?.() || 'DXH';
+    document.title = title + ' · ' + brand;
     $('gwTitle').textContent = title;
     $('gwDescription').textContent = description;
     $('gwStatus').hidden = section !== 'waiting';
@@ -37,13 +54,54 @@ function gatewayCard(api, getProviders, verified, destination) {
     $('gwServerForm').hidden = section !== 'server';
     banner();
   }
+  async function mountGoogleGSI(clientId) {
+    const slot = $('gwGoogleGSI');
+    if (!slot || !clientId) return;
+    slot.innerHTML = '';
+    try {
+      const gid = await loadGoogleGSI();
+      gid.initialize({
+        client_id: clientId,
+        callback: async resp => {
+          if (!resp?.credential) return;
+          banner();
+          try {
+            const result = await api('auth/google/token', { credential: resp.credential });
+            await verified(result);
+          } catch (e) {
+            if (e.name === 'AbortError') return;
+            banner(e.status === 403 ? 'This account is not authorized. Contact your administrator.'
+              : e.status === 429 ? 'Too many attempts. Please wait a few minutes and try again.'
+              : 'Google sign-in failed. Please try again.');
+          }
+        },
+      });
+      const dark = document.documentElement.dataset.theme !== 'light';
+      gid.renderButton(slot, {
+        theme: dark ? 'filled_black' : 'outline',
+        size: 'large',
+        shape: 'pill',
+        text: 'continue_with',
+        width: 280,
+      });
+    } catch (_) {
+      banner('Could not load Google sign-in. Check your connection and try again.');
+    }
+  }
   function signIn(message = '', code = false) {
     const providers = getProviders();
+    const gcfg = getGoogleConfig?.() || {};
+    const useGSI = !!(providers.google && gcfg.mode === 'gsi' && gcfg.clientId);
     const enabled = providers.google || providers.email;
-    screen(code ? 'Check your email' : 'Sign in to DXH', code
+    const brand = getTitle?.() || 'DXH';
+    screen(code ? 'Check your email' : 'Sign in to ' + brand, code
       ? 'Enter the code sent to ' + $('gwEmail').value.trim() + '. It expires in 10 minutes.'
       : enabled ? (destination?.() || 'Access your sessions from this device.') : 'Sign-in is unavailable. Ask your administrator to enable a sign-in method.', 'signin');
-    $('gwGoogle').hidden = code || !providers.google;
+    $('gwGoogle').hidden = code || !providers.google || useGSI;
+    if ($('gwGoogleGSI')) {
+      $('gwGoogleGSI').hidden = code || !useGSI;
+      if (!code && useGSI) mountGoogleGSI(gcfg.clientId);
+    }
     $('gwDivider').hidden = code || !providers.google || !providers.email;
     $('gwEmailForm').hidden = code || !providers.email;
     $('gwCodeForm').hidden = !code;
@@ -101,14 +159,14 @@ function startGateway() {
   $('headerActions').append($('gwAccount'));
   const selectionKey = 'dxh_gateway_host';
   const noticeKey = 'dxh_gateway_notice';
-  let providers, user, selected, poll, checking = false, leaving = false;
+  let providers, googleCfg = {}, portalTitle = '', user, selected, poll, checking = false, leaving = false;
   let hosts = [];
   let stopWorkspace;
   let notice = '';
   try { notice = sessionStorage.getItem(noticeKey) || ''; sessionStorage.removeItem(noticeKey); } catch (_) {}
 
   const api = gatewayRequest;
-  const {screen, banner, signIn} = gatewayCard(api, () => providers, boot);
+  const {screen, banner, signIn} = gatewayCard(api, () => providers, boot, null, () => googleCfg, () => portalTitle);
 
   function remember(id) {
     try {
@@ -290,6 +348,8 @@ function startGateway() {
     try {
       const [config, me] = await Promise.all([api('config'), api('auth/me')]);
       providers = config.providers;
+      googleCfg = { mode: config.google_mode || '', clientId: config.google_client_id || '' };
+      portalTitle = config.title || '';
       if (!me.authenticated || callback && notice) {
         remember('');
         signIn(notice);
@@ -346,7 +406,7 @@ function startDistributed() {
   const personalLink = location.hash.startsWith('#workspace=') || location.pathname.startsWith('/r/');
   const active = !callback && !personalLink && accounts().find(a => a.url === selection.url && a.token);
   let stopWorkspace, poll, leaving = false, checking = false, selected;
-  let target = '', providers, revision = 0;
+  let target = '', providers, googleCfg = {}, portalTitle = '', revision = 0;
   const hostLists = new Map();
   const template = $('gatewayTemplate').content.cloneNode(true);
   const dialog = document.createElement('dialog');
@@ -355,7 +415,7 @@ function startDistributed() {
   dialog.append(template.querySelector('.gw-card'));
   const chooser = template.querySelector('#gwHosts');
   document.body.append(dialog, chooser);
-  const {screen, banner, signIn} = gatewayCard(loginRequest, () => providers, authenticated, () => new URL(target).host);
+  const {screen, banner, signIn} = gatewayCard(loginRequest, () => providers, authenticated, () => new URL(target).host, () => googleCfg, () => portalTitle);
 
   // Reload across trust boundaries. No drafts, pending requests, callbacks or
   // account-specific session data from the old workspace survive a switch.
@@ -439,6 +499,8 @@ function startDistributed() {
       if (!config?.gateway || !config.providers) return banner('This server is not a DXH gateway.');
       if (!config.public_pwa_enabled) return banner('This gateway does not allow sign-in from the public app.');
       providers = config.providers;
+      googleCfg = { mode: config.google_mode || '', clientId: config.google_client_id || '' };
+      portalTitle = config.title || '';
       const google = new URL('/api/gateway/auth/google/start', target);
       google.searchParams.set('return_to', location.origin + appBase);
       $('gwGoogle').href = google.href;

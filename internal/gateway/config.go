@@ -220,8 +220,8 @@ func (c *Config) defaults() error {
 	if c.ResendAPIKey != "" && c.ResendFrom == "" {
 		return errors.New("RESEND_FROM required with RESEND_API_KEY")
 	}
-	if (c.GoogleClientID == "") != (c.GoogleClientSecret == "") {
-		return errors.New("Google login requires both client ID and secret")
+	if c.GoogleClientID == "" && c.GoogleClientSecret != "" {
+		return errors.New("Google login requires client ID with client secret")
 	}
 	if c.GoogleAuthURL == "" {
 		c.GoogleAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"

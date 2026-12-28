@@ -269,3 +269,86 @@ func TestGoogleExchange(t *testing.T) {
 	}
 	p.cross("POST", exchangePath, body, "", nil, 401)
 }
+
+func TestGoogleGSITokenLogin(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, map[string]any{"keys": []any{map[string]string{"kid": "k1", "kty": "RSA", "alg": "RS256", "n": enc(key.N.Bytes()), "e": "AQAB"}}})
+	}))
+	defer jwks.Close()
+
+	sign := func(claims map[string]any) string {
+		h, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "k1"})
+		p, _ := json.Marshal(claims)
+		raw := enc(h) + "." + enc(p)
+		sum := sha256.Sum256([]byte(raw))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw + "." + enc(sig)
+	}
+
+	p := setup(t, Config{
+		RegistrationMode: "domain",
+		AllowedDomains:   []string{"example.org"},
+		AllowedOrigins:   []string{pwaOrigin},
+		GoogleClientID:   "gsi-client-only",
+		GoogleJWKSURL:    jwks.URL,
+	})
+
+	// /api/gateway/config advertises GIS mode + client ID, and / returns GIS-safe CSP + COOP.
+	cfgRes := p.check("/api/gateway/config", "", nil, 200)
+	if !strings.Contains(cfgRes.Body.String(), `"google_mode":"gsi"`) || !strings.Contains(cfgRes.Body.String(), `"google_client_id":"gsi-client-only"`) {
+		t.Fatalf("expected GIS config fields, got %s", cfgRes.Body.String())
+	}
+	home := p.check("/", "", nil, 200)
+	if !strings.Contains(home.Header().Get("Content-Security-Policy"), "https://accounts.google.com/gsi/client") {
+		t.Fatalf("missing GSI CSP on home page: %s", home.Header().Get("Content-Security-Policy"))
+	}
+	if home.Header().Get("Cross-Origin-Opener-Policy") != "same-origin-allow-popups" {
+		t.Fatalf("missing COOP header: %q", home.Header().Get("Cross-Origin-Opener-Policy"))
+	}
+	// Secret-based OAuth redirect flow must be disabled in client-ID-only mode.
+	p.check("/api/gateway/auth/google/start", "", nil, 404)
+
+	// Valid same-origin GIS login sets session cookie.
+	goodTok := sign(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-alice",
+		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
+	})
+	w := p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), nil, 200)
+	var sessCookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "dxh-gw-session" {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil || !strings.Contains(p.request(mePath, "", sessCookie).Body.String(), alice) {
+		t.Fatalf("same-origin GIS login failed: body=%s", w.Body.String())
+	}
+
+	// Cross-origin distributed PWA GIS login returns bearer token.
+	raw := checkBearer(t, p.cross("POST", "/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, goodTok), "", nil, 200), alice)
+	if w := p.cross("GET", mePath, "", raw, nil, 200); !strings.Contains(w.Body.String(), alice) {
+		t.Fatalf("cross-origin GIS login failed: %s", w.Body.String())
+	}
+
+	// Wrong domain -> 403.
+	outsideTok := sign(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "gsi-client-only", "sub": "sub-outsider",
+		"email_verified": true, "email": "outsider@gmail.com", "name": "Outsider", "exp": now() + 60, "nbf": now() - 1,
+	})
+	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, outsideTok), nil, 403)
+
+	// Wrong audience -> 401.
+	badAudTok := sign(map[string]any{
+		"iss": "https://accounts.google.com", "aud": "other-client", "sub": "sub-alice",
+		"email_verified": true, "email": alice, "name": "Alice", "exp": now() + 60, "nbf": now() - 1,
+	})
+	p.check("/api/gateway/auth/google/token", fmt.Sprintf(`{"credential":%q}`, badAudTok), nil, 401)
+}
