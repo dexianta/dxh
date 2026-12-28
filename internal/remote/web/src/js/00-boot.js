@@ -53,3 +53,20 @@ const mobileTheme = (() => {
     },
   };
 })();
+// The face for headlines and reading text. Code, labels and controls are always mono.
+const readingFont = (() => {
+  const key = storagePrefix + 'dxh_mobile_font_v1';
+  const names = new Map([['mono', 'Mono'], ['serif', 'Serif']]);
+  const root = document.documentElement;
+  const apply = value => { root.dataset.font = names.has(value) ? value : 'mono'; };
+  let saved;
+  try { saved = localStorage.getItem(key); } catch (_) {}
+  apply(saved);
+  return {
+    names, get choice() { return root.dataset.font; },
+    select(value) {
+      apply(value);
+      try { localStorage.setItem(key, root.dataset.font); } catch (_) {}
+    },
+  };
+})();

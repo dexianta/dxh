@@ -36,10 +36,15 @@ async function check(engine, device) {
       await expectTheme(name.toLowerCase());
       assert.equal(await options.locator('input:checked').inputValue(), name.toLowerCase());
     }
+    const face = () => page.evaluate(() => ['.session-title', '#promptInput'].map(s => getComputedStyle(document.querySelector(s)).fontFamily.split(',')[0]));
+    assert.deepEqual(await face(), ['ui-monospace', 'ui-monospace']);
+    await el('#fontOptions').getByText('Serif', {exact: true}).tap();
+    assert.deepEqual(await face(), ['ui-serif', 'ui-monospace'], 'serif is for reading; the prompt stays mono');
     await el('#themeSheet button').tap();
     await page.emulateMedia({colorScheme: 'dark'});
     await page.reload();
     await expectTheme('paper');
+    assert.deepEqual(await face(), ['ui-serif', 'ui-monospace'], 'the font is remembered');
     await command('/theme ember');
     await expectTheme('ember');
     await command('/theme');

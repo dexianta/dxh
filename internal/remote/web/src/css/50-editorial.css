@@ -285,6 +285,43 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .cron-job { border: 0; border-bottom: 1px solid var(--border); margin: 0; }
 .cron-toggle { padding: 12px 0; }
 
+/* Reading font. Serif sets the words you read; the prompt line, labels and code stay on the terminal. */
+#fontOptions { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#fontOptions .theme-option { grid-column: auto; }
+#fontOptions .theme-label { min-height: 44px; }
+#fontOptions + #themeOptions { margin-top: 10px; }
+.font-sample { font-size: 19px; line-height: 1; font-weight: 500; }
+.font-sample.mono { font-family: var(--mono); }
+.font-sample.serif { font-family: var(--serif); }
+[data-font="serif"] { --read: var(--serif); }
+.prose, .user-bubble, .session-title, .sticky-q-text, .sess-name, .hq-topic-head strong, .hq-title strong,
+.hq-summary, .note-card-title, .note-card-text { font-family: var(--read); }
+[data-font="serif"] :is(.prose, .user-bubble, .session-title, .sticky-q-text, .sess-name, .hq-topic-head strong,
+  .hq-title strong, .hq-summary, .note-card-title, .note-card-text) { letter-spacing: 0; }
+[data-font="serif"] .prose { font-size: 16.5px; line-height: 1.62; }
+[data-font="serif"] .prose :is(h1, h2, h3, h4, h5, h6) { letter-spacing: -.005em; }
+[data-font="serif"] .prose h1 { font-size: 22px; }
+[data-font="serif"] .prose h2 { font-size: 20px; }
+[data-font="serif"] .prose h3 { font-size: 18px; }
+[data-font="serif"] .prose :is(h4, h5, h6) { font-size: 16.5px; }
+[data-font="serif"] .prose :is(code, .file-link) { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; }
+[data-font="serif"] .prose pre code { font-size: inherit; }
+[data-font="serif"] .prose table.md-table { font-size: 15px; }
+[data-font="serif"] .prose table.md-table th { font-family: var(--mono); font-size: 12px; }
+[data-font="serif"] .user-bubble { font-size: 19px; line-height: 1.35; }
+[data-font="serif"] .user-bubble.long { font-size: 16.5px; line-height: 1.55; }
+[data-font="serif"] .user-bubble::before { font-family: var(--mono); font-size: 15.5px; line-height: 1.65; }
+[data-font="serif"] .session-title { font-size: 18.5px; }
+[data-font="serif"] .sticky-q-text { font-size: 15px; }
+[data-font="serif"] .sess-name { font-size: 15.5px; font-weight: 600; }
+[data-font="serif"] :is(.hq-topic-head strong, .hq-title strong, .note-card-title) { font-size: 16px; }
+[data-font="serif"] :is(.hq-summary, #hqPanel .hq-summary, .note-card-text) { font-size: 14px; }
+@media (max-height: 590px) { #fontOptions { gap: 8px; } #fontOptions + #themeOptions { margin-top: 8px; } }
+@media (min-width: 500px) and (max-height: 480px) {
+  #fontOptions { margin-top: 6px; }
+  #themeSheet .theme-label { min-height: 30px; padding-block: 4px; }
+}
+
 @media (min-width: 601px) {
   .topbar { margin: 0 24px; padding-inline: 0; gap: 12px; }
   /* Title on its own line; folder, agent and model are the byline under it. */

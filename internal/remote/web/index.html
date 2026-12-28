@@ -18,7 +18,9 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: var(--mono); /* one typeface: the page is set like a newspaper, in mono */
+  --serif: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, Cambria, serif;
+  --sans: var(--mono); /* the interface is set like a newspaper, in mono */
+  --read: var(--mono); /* headlines and reading text: mono, or serif if chosen */
 }
 /* The picker previews use the same palettes as the page. */
 [data-theme] {
@@ -3105,6 +3107,43 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .cron-job { border: 0; border-bottom: 1px solid var(--border); margin: 0; }
 .cron-toggle { padding: 12px 0; }
 
+/* Reading font. Serif sets the words you read; the prompt line, labels and code stay on the terminal. */
+#fontOptions { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#fontOptions .theme-option { grid-column: auto; }
+#fontOptions .theme-label { min-height: 44px; }
+#fontOptions + #themeOptions { margin-top: 10px; }
+.font-sample { font-size: 19px; line-height: 1; font-weight: 500; }
+.font-sample.mono { font-family: var(--mono); }
+.font-sample.serif { font-family: var(--serif); }
+[data-font="serif"] { --read: var(--serif); }
+.prose, .user-bubble, .session-title, .sticky-q-text, .sess-name, .hq-topic-head strong, .hq-title strong,
+.hq-summary, .note-card-title, .note-card-text { font-family: var(--read); }
+[data-font="serif"] :is(.prose, .user-bubble, .session-title, .sticky-q-text, .sess-name, .hq-topic-head strong,
+  .hq-title strong, .hq-summary, .note-card-title, .note-card-text) { letter-spacing: 0; }
+[data-font="serif"] .prose { font-size: 16.5px; line-height: 1.62; }
+[data-font="serif"] .prose :is(h1, h2, h3, h4, h5, h6) { letter-spacing: -.005em; }
+[data-font="serif"] .prose h1 { font-size: 22px; }
+[data-font="serif"] .prose h2 { font-size: 20px; }
+[data-font="serif"] .prose h3 { font-size: 18px; }
+[data-font="serif"] .prose :is(h4, h5, h6) { font-size: 16.5px; }
+[data-font="serif"] .prose :is(code, .file-link) { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; }
+[data-font="serif"] .prose pre code { font-size: inherit; }
+[data-font="serif"] .prose table.md-table { font-size: 15px; }
+[data-font="serif"] .prose table.md-table th { font-family: var(--mono); font-size: 12px; }
+[data-font="serif"] .user-bubble { font-size: 19px; line-height: 1.35; }
+[data-font="serif"] .user-bubble.long { font-size: 16.5px; line-height: 1.55; }
+[data-font="serif"] .user-bubble::before { font-family: var(--mono); font-size: 15.5px; line-height: 1.65; }
+[data-font="serif"] .session-title { font-size: 18.5px; }
+[data-font="serif"] .sticky-q-text { font-size: 15px; }
+[data-font="serif"] .sess-name { font-size: 15.5px; font-weight: 600; }
+[data-font="serif"] :is(.hq-topic-head strong, .hq-title strong, .note-card-title) { font-size: 16px; }
+[data-font="serif"] :is(.hq-summary, #hqPanel .hq-summary, .note-card-text) { font-size: 14px; }
+@media (max-height: 590px) { #fontOptions { gap: 8px; } #fontOptions + #themeOptions { margin-top: 8px; } }
+@media (min-width: 500px) and (max-height: 480px) {
+  #fontOptions { margin-top: 6px; }
+  #themeSheet .theme-label { min-height: 30px; padding-block: 4px; }
+}
+
 @media (min-width: 601px) {
   .topbar { margin: 0 24px; padding-inline: 0; gap: 12px; }
   /* Title on its own line; folder, agent and model are the byline under it. */
@@ -3220,6 +3259,23 @@ const mobileTheme = (() => {
     select(value) {
       apply(value);
       try { localStorage.setItem(key, choice); } catch (_) {}
+    },
+  };
+})();
+// The face for headlines and reading text. Code, labels and controls are always mono.
+const readingFont = (() => {
+  const key = storagePrefix + 'dxh_mobile_font_v1';
+  const names = new Map([['mono', 'Mono'], ['serif', 'Serif']]);
+  const root = document.documentElement;
+  const apply = value => { root.dataset.font = names.has(value) ? value : 'mono'; };
+  let saved;
+  try { saved = localStorage.getItem(key); } catch (_) {}
+  apply(saved);
+  return {
+    names, get choice() { return root.dataset.font; },
+    select(value) {
+      apply(value);
+      try { localStorage.setItem(key, root.dataset.font); } catch (_) {}
     },
   };
 })();
@@ -3810,6 +3866,7 @@ const mobileTheme = (() => {
 
 <dialog id="themeSheet" aria-labelledby="themeTitle">
   <form method="dialog" class="theme-head"><h2 id="themeTitle">Theme</h2><button>Done</button></form>
+  <div id="fontOptions" role="radiogroup" aria-label="Reading font"></div>
   <div id="themeOptions" role="radiogroup" aria-labelledby="themeTitle"></div>
   <template id="themePreview">
     <svg class="theme-preview" viewBox="0 0 128 64" aria-hidden="true">
@@ -15602,7 +15659,13 @@ function startRemote(gateway, distributed) {
     }
     themeOptions.append(label);
   }
+  const fontOptions = $('fontOptions');
+  fontOptions.innerHTML = [...readingFont.names].map(([value, name]) => `<label class="theme-option">
+    <input type="radio" name="reading-font" value="${value}">
+    <span class="theme-tile"><span class="theme-label"><span class="font-sample ${value}" aria-hidden="true">Aa</span><span>${name}</span></span></span></label>`).join('');
+  fontOptions.onchange = event => readingFont.select(event.target.value);
   function openThemePicker() {
+    fontOptions.querySelector(`input[value="${readingFont.choice}"]`).checked = true;
     const selected = themeOptions.querySelector(`input[value="${mobileTheme.choice}"]`);
     selected.checked = true;
     showTool($('themeSheet'));

@@ -340,7 +340,13 @@
     }
     themeOptions.append(label);
   }
+  const fontOptions = $('fontOptions');
+  fontOptions.innerHTML = [...readingFont.names].map(([value, name]) => `<label class="theme-option">
+    <input type="radio" name="reading-font" value="${value}">
+    <span class="theme-tile"><span class="theme-label"><span class="font-sample ${value}" aria-hidden="true">Aa</span><span>${name}</span></span></span></label>`).join('');
+  fontOptions.onchange = event => readingFont.select(event.target.value);
   function openThemePicker() {
+    fontOptions.querySelector(`input[value="${readingFont.choice}"]`).checked = true;
     const selected = themeOptions.querySelector(`input[value="${mobileTheme.choice}"]`);
     selected.checked = true;
     showTool($('themeSheet'));

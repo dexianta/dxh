@@ -3,7 +3,9 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: var(--mono); /* one typeface: the page is set like a newspaper, in mono */
+  --serif: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, Cambria, serif;
+  --sans: var(--mono); /* the interface is set like a newspaper, in mono */
+  --read: var(--mono); /* headlines and reading text: mono, or serif if chosen */
 }
 /* The picker previews use the same palettes as the page. */
 [data-theme] {
