@@ -532,12 +532,12 @@
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
     return `<button type="button" class="hq-row" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small><span class="hq-${style}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small><span class="hq-${style}">${style === 'live' ? statusIcon('running') : ''}${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
-  function hqPill(text, style = '') {
-    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${esc(text)}</span>`;
+  function hqPill(text, style = '', icon = '') {
+    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${icon}${esc(text)}</span>`;
   }
 
   function renderHQMeta(topics, agents, native) {
@@ -553,7 +553,7 @@
     const done = topics.filter(t => t.status === 'done').length;
     const rollup = [
       topics.length > done ? hqPill(`${topics.length - done} open`) : '',
-      live ? hqPill(`${live} live`, 'hq-live') : '',
+      live ? hqPill(`${live} live`, 'hq-live', statusIcon('running')) : '',
       blocked ? hqPill(`▲${blocked} blocked`, 'hq-wait') : '',
       done ? hqPill(`✓${done} done`) : '',
     ].filter(Boolean);
@@ -573,7 +573,7 @@
       : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
     return `<div class="hq-row hq-native">
       <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
-      <small class="hq-${style}">${esc(status)}</small>${hqPill('native')}
+      <small class="hq-${style}">${style === 'live' ? statusIcon('running') : ''}${esc(status)}</small>${hqPill('native')}
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
@@ -593,7 +593,7 @@
     ].filter(Boolean).join('  ·  ');
     const pills = [
       blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
-      working.length ? hqPill(`●${working.length} working`, 'hq-live') : '',
+      working.length ? hqPill(`${working.length} working`, 'hq-live', statusIcon('running')) : '',
       unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
       agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),

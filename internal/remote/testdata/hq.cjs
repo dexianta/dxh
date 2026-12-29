@@ -60,6 +60,10 @@ const { [engine]: playwright } = require('playwright');
     await native(p).getByText('Reviewing deployment paths', {exact: true}).waitFor();
     await native(p).getByText('Working', {exact: true}).waitFor();
     await native(p).getByText('native', {exact: true}).waitFor();
+    // Whatever is working has the walking light, and nothing else does.
+    await native(p).locator('.hq-live .px-status.running').waitFor();
+    assert.equal(await p.locator('#hqList .px-status').count(), await p.locator('#hqList .hq-live .px-status.running').count());
+    assert.equal(await agent(p, 'Build').locator('.px-status').count(), 0, 'an agent that waits for you is not working');
     assert.equal(await p.locator('#hqList .hq-native').count(), 1);
     assert.equal(await p.locator('#hqList [data-hq]').count(), 3);
     await release(p).locator('[data-hq]', {hasText: 'Build'}).waitFor();
@@ -150,8 +154,11 @@ const { [engine]: playwright } = require('playwright');
 
     await desktop.locator('#hqRail').waitFor();
     await checkAgents(desktop);
-    await desktop.locator('#hqMeta', {hasText: '2 live'}).waitFor();
+    await desktop.locator('#hqMeta', {hasText: '2 live'}).locator('.px-status.running').waitFor();
     await desktop.locator('#hqNotesTab', {hasText: 'Notes (2)'}).waitFor();
+    // The three tabs sit together; only Done is off to the side.
+    const [notesTab, cronTab] = await Promise.all(['#hqNotesTab', '#hqCronTab'].map(id => desktop.locator(id).boundingBox()));
+    assert.ok(cronTab.x - notesTab.x - notesTab.width < 30, 'Cron follows Notes');
     await shot(desktop, 'desktop');
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);

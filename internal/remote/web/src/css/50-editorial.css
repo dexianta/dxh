@@ -200,7 +200,6 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .hq-head { border-bottom: 1px solid var(--border); margin-bottom: 4px; min-height: 40px; }
 .hq-tabs { gap: 16px; }
 .hq-tabs button, #hqClose { flex: none; padding: 0; min-height: 40px; font-size: 12.5px; font-weight: 500; border: 0; }
-.hq-tabs #hqCronTab { margin-left: auto; }
 .hq-tabs button[aria-selected="true"] { font-weight: 700; }
 .hq-tabs button::before, .hq-actions button::before {
   content: ""; display: inline-block; width: 1.12em; height: 1.12em; margin-right: .45em; vertical-align: -.18em;
@@ -219,6 +218,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .hq-topic { border: 0; border-bottom: 1px solid var(--border); margin: 0; padding: 8px 0 10px; }
 .hq-topic-card { padding: 0; }
 .hq-topic-head strong, .hq-title strong { font-size: 14px; letter-spacing: -.025em; color: var(--bright); }
+/* The same walking light as the session list, beside whatever is working. */
+#hqPanel .hq-live .px-status { display: inline-block; margin-right: 6px; vertical-align: -2px; color: inherit; }
 #hqPanel .hq-row { padding: 9px 0; border-bottom: 1px solid var(--border); }
 #hqPanel .hq-row[aria-current="true"] { background: var(--surface-2); box-shadow: none; padding-inline: 8px; }
 .hq-topic-agents { margin: 4px 0 0; padding-left: 12px; }
