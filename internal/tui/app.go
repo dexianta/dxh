@@ -7846,12 +7846,12 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 			belowComposerLines = renderSlashDropdown(prefix, matches, cur, string(snap.Task.ActiveHarness), paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden && len(argOpts) > 0 {
 			cur := min(m.slashCursor, len(argOpts)-1)
-			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth)
+			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth, m.spinnerIdx+spinnerLap*len(spinnerFrames))
 		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
 			cur := min(m.mentionCursor, max(0, len(mMatches)-1))
 			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden {
-			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth)
+			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth, m.spinnerIdx+spinnerLap*len(spinnerFrames))
 		} else if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible && (st.Focused || m.lastBelowCard != "btw" || !m.btwCardOpen()) {
 			availBelow := m.height - aboveComposerRows - 4
 			maxShellBody := max(2, min(m.shellBodyRows(), availBelow-1))

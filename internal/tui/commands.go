@@ -610,7 +610,7 @@ func renderSlashDropdown(prefix string, matches []slashCommand, cursor int, harn
 	return rows
 }
 
-func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOption, cursor int, width int) []string {
+func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOption, cursor int, width int, spinTick int) []string {
 	const maxVisible = 6
 	var rows []string
 
@@ -646,6 +646,8 @@ func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOp
 			}
 		}
 
+		isSpinnerCmd := cmd.Name == "spinner" || cmd.Name == "icon"
+
 		for i := start; i < end; i++ {
 			opt := opts[i]
 			selected := i == cursor
@@ -678,10 +680,26 @@ func renderSlashArgDropdown(cmd slashCommand, argQuery string, opts []slashArgOp
 				val = "…"
 			}
 			valStr := padRightDisplay(val, valW)
-			left := sp(1) + bar + sp(1) + bg(valStyle).Render(valStr)
-			descAvail := width - lipgloss.Width(left) - 4
+			left := sp(1) + bar + sp(1)
+			mark := ""
+			if isSpinnerCmd {
+				if st, ok := spinnerByID(opt.Value); ok {
+					left += st.render(spinTick, "", spinnerSelectBg(selected)) + sp(2)
+					if st.ID == activeSpinner.ID {
+						mark = sp(2) + bg(styleToolOK).Render("✓")
+					}
+				} else {
+					left += sp(pixelSpinWidth + 2)
+				}
+			}
+			left += bg(valStyle).Render(valStr)
+			markW := lipgloss.Width(mark)
+			descAvail := width - lipgloss.Width(left) - markW - 4
 			if descAvail >= 8 {
 				left += sp(2) + bg(descStyle).Render(truncateDisplay(opt.Desc, descAvail))
+			}
+			if mark != "" && lipgloss.Width(left)+markW <= width {
+				left += mark
 			}
 			if rem := width - lipgloss.Width(left); rem > 0 {
 				left += sp(rem)
