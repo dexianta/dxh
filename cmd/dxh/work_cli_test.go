@@ -601,7 +601,6 @@ async function signIn(browser, email) {
   const browser = await chromium.launch();
   try {
     const alice = await signIn(browser, 'alice@causalfoundry.ai');
-    await alice.page.click('#btnDrawer');
     await alice.page.waitForSelector('#drawer.open');
     await alice.page.click('#btnWorkNewProj');
     await alice.page.fill('#workNewProjInput', 'Alice Board');
@@ -620,7 +619,6 @@ async function signIn(browser, email) {
     await alice.page.locator('#workToolsBody .work-tool-acct', { hasText: 'alice@causalfoundry.ai' }).waitFor({ timeout: 10000 });
 
     const bob = await signIn(browser, 'bob@causalfoundry.ai');
-    await bob.page.click('#btnDrawer');
     await bob.page.waitForSelector('#drawer.open');
     await bob.page.waitForTimeout(300);
     assert.strictEqual(await bob.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).count(), 0, 'Bob must not see Alice project');

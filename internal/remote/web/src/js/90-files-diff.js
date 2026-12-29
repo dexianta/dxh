@@ -113,8 +113,10 @@
     if (elHeaderActions.open) elHeaderActions.close();
     if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
     if (elAttachmentPreview.open) elAttachmentPreview.close();
-    elDrawer.classList.remove('open', 'searching');
-    state.drawerFolderOrder = null;
+    elDrawer.classList.remove('searching');
+    if (!sideDocked()) elDrawer.classList.remove('open');
+    // Beside the chat, folders may move up again, but never under the pointer.
+    if (!sideDocked() || !elDrawer.matches(':hover')) state.drawerFolderOrder = null;
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
@@ -134,6 +136,7 @@
     if (ftb) ftb.classList.remove('active');
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
+    if (!sideDocked()) $('btnDrawer').setAttribute('aria-expanded', 'false');
     scheduleMarkSeen();
   }
 

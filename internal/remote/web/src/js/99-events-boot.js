@@ -1,5 +1,6 @@
   // Event wiring
-  $('btnDrawer').onclick = openDrawer;
+  $('btnDrawer').onclick = toggleSidebar;
+  if (sideWide.matches) dockSidebar();
   const elImgInput = $('imgFileInput');
   const btnAttachImg = $('btnAttachImage');
   if (btnAttachImg && elImgInput) {

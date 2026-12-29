@@ -3,7 +3,9 @@
     state.drawerFolderOrder = null;
     state.foldersClosed = false;
     elDrawer.classList.add('open');
-    elBackdrop.classList.add('open');
+    if (sideWide.matches) document.documentElement.classList.add('side-docked');
+    else elBackdrop.classList.add('open');
+    $('btnDrawer').setAttribute('aria-expanded', 'true');
     renderSessions();
     updateHostUI();
     refreshDirectory();
@@ -13,6 +15,43 @@
       probeSavedHosts();
     }
   }
+
+  function hideSidebar() {
+    document.documentElement.classList.remove('side-docked');
+    closeOverlays();
+  }
+
+  function toggleSidebar() {
+    if (!sideWide.matches) { openDrawer(); return; }
+    sideOpen = !sideDocked();
+    try { localStorage.setItem('dxh_sidebar', sideOpen ? 'shown' : 'hidden'); } catch (_) {}
+    if (sideOpen) openDrawer();
+    else hideSidebar();
+  }
+
+  // Resizing moves only the list: an open file, preview or dialog stays as it is.
+  function dockSidebar() {
+    const covered = drawerCovers();
+    if (!covered && !sideOpen) return;
+    document.documentElement.classList.add('side-docked');
+    elDrawer.classList.add('open');
+    if (covered) elBackdrop.classList.remove('open');
+    $('btnDrawer').setAttribute('aria-expanded', 'true');
+    renderSessions();
+    updateHostUI();
+  }
+
+  function undockSidebar() {
+    if (!sideDocked()) return;
+    while (drawerPages.length) backFromTool();
+    document.documentElement.classList.remove('side-docked');
+    elDrawer.classList.remove('open', 'searching');
+    state.drawerFolderOrder = null;
+    $('btnDrawer').setAttribute('aria-expanded', 'false');
+    scheduleMarkSeen();
+  }
+
+  sideWide.addEventListener('change', () => { if (sideWide.matches) dockSidebar(); else undockSidebar(); });
 
   const DEFAULT_PROVIDER_MODELS = {
     agy: {
@@ -61,6 +100,7 @@
     if (elControls.classList.contains('open')) {
       syncControlsModelPickers();
     }
+    syncModelPicker();
   }
 
   function splitModelEffort(model, effort) {

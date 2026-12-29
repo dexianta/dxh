@@ -73,7 +73,10 @@ async function check(browser, width) {
   };
   await page.goto('https://dxh.test/r/mobiletest#' + 'x'.repeat(43));
   await el('.user-bubble').first().waitFor({state: 'attached'});
-  if (await el('#drawer.open').count()) await tap('#btnCloseDrawer');
+  // Wide screens keep the list beside the chat; ☰ hides and shows it.
+  const docked = width >= 1100;
+  const hide = () => tap(docked ? '#btnDrawer' : '#btnCloseDrawer');
+  if (await el('#drawer.open').count()) await hide();
   await el('#promptInput').fill('Keep this draft');
   await tap('#btnDrawer');
   await el('#sessFilter').fill('Report');
@@ -155,11 +158,14 @@ async function check(browser, width) {
     }, {once: true});
   });
   await tap('#btnCancelConnect');
-  assert.equal(await page.evaluate(() => window.drawnAfterClose), false);
-  await el('#drawer.open').waitFor({state: 'detached'});
-  await tap('#btnDrawer');
+  assert.equal(await page.evaluate(() => window.drawnAfterClose), docked);
+  if (!docked) {
+    await el('#drawer.open').waitFor({state: 'detached'});
+    await tap('#btnDrawer');
+  }
   await catalog();
-  await tap('#btnCloseDrawer');
+  await hide();
+  await el('#drawer.open').waitFor({state: 'detached'});
   // Opening the same tools from the chat must still work outside the drawer.
   await tap('#btnHeaderActions');
   await tap('#btnNotesTop');

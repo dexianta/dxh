@@ -415,3 +415,16 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .note-card-actions .queue-btn, #btnSaveNoteQuick, #notesTabSeg .seg-btn { min-height: 44px; }
   .input-card .opt-btn { min-height: 44px; }
 }
+
+/* With room for it, the session list is a column beside the chat instead of sliding over it. */
+@media (min-width: 1100px) {
+  html.side-docked { --side-w: clamp(272px, 22vw, 330px); }
+  .side-docked .app { left: var(--side-w); z-index: 1; }
+  .side-docked .drawer { width: var(--side-w); z-index: 0; background: var(--bg); transition: none; }
+  .side-docked #btnCloseDrawer { display: none; }
+  .side-docked .toast { left: calc(50% + var(--side-w) / 2); }
+}
+/* A file beside the chat leaves the message bar less room: icons say it alone. */
+@media (min-width: 980px) and (max-width: 1500px) {
+  .chat-layout:has(> #workPane > .file-sheet.open:not(.pane-list, .download-only), > #workPane > .admin-editing) :is(.btn-word, .pwa-ver-main) { display: none; }
+}

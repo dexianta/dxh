@@ -16,7 +16,7 @@
     const t = state.task;
     if (!t || !state.connected || !state.hostOnline) return;
     if (document.visibilityState !== 'visible') return;
-    if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+    if (drawerCovers() || elControls.classList.contains('open')) return;
     if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
     if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
     const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
@@ -29,7 +29,7 @@
       markSeenTimer = null;
       if (!state.task || state.task.id !== t.id || !state.connected || !state.hostOnline) return;
       if (document.visibilityState !== 'visible') return;
-      if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+      if (drawerCovers() || elControls.classList.contains('open')) return;
       if (state.manualUnreadTaskId === t.id) return;
       state.lastSentSeenKey = seenKey;
       sendWS({ type: 'mark_seen', task_id: t.id });

@@ -29,7 +29,6 @@ async function checkNoOverflow(page, label) {
     assert.strictEqual(await page.title(), 'Acme Work');
 
     // Open left sidebar drawer and verify Hybrid Projects + Recent layout + Tools icon.
-    await page.click('#btnDrawer');
     await page.waitForSelector('#drawer.open');
     await page.waitForTimeout(320);
 
@@ -51,7 +50,6 @@ async function checkNoOverflow(page, label) {
     // 1-tap New session creates a quick session immediately under Recent (zero modal friction).
     assert.ok((await page.locator('#btnWorkQuickTask').textContent()).includes('New session'));
     await page.click('#btnWorkQuickTask');
-    await page.waitForFunction(() => !document.getElementById('drawer').classList.contains('open'), { timeout: 10000 });
     await page.locator('#sessFolderName', { hasText: 'Quick session' }).waitFor({ timeout: 10000 });
     // Inherited upper-right panel shows Topics | Notes | Schedules right rail on desktop!
     assert.ok(await page.locator('#hqRail').isVisible(), 'Upper-right Topics/Notes/Schedules rail visible in Work Mode');
@@ -78,7 +76,6 @@ async function checkNoOverflow(page, label) {
     await page.fill('#promptInput', '');
 
     // Open drawer, create a named project Finance-2026, and verify Hybrid layout.
-    await page.click('#btnDrawer');
     await page.waitForSelector('#drawer.open');
     await page.waitForTimeout(250);
     assert.ok(await page.locator('.work-recent-sec .sess-item', { hasText: 'Quick note check' }).isVisible(), 'Quick task appears flat under Recent');
@@ -127,6 +124,34 @@ async function checkNoOverflow(page, label) {
     await page.keyboard.press('Escape');
 
     await page.screenshot({ path: path.join(shotDir, 'desktop-chat.png') });
+
+    // The model is chosen by the message box; the header does not repeat it.
+    const modelBtn = page.locator('#btnModel');
+    assert.strictEqual((await modelBtn.textContent()).trim(), 'DeepSeek V4.1 Flash');
+    assert.ok(!(await page.locator('#sessSub .sub-model').isVisible()), 'model said once');
+    assert.ok(await page.locator('#modelName').evaluate(n => n.scrollWidth <= n.clientWidth), 'the full model name fits');
+    await page.fill('#promptInput', 'Half-written');
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('toast')).opacity === '0');
+    await modelBtn.click();
+    const rows = page.locator('#modelMenu [role=menuitemradio]');
+    assert.deepStrictEqual((await rows.allTextContents()).map(s => s.trim()), ['DeepSeek V4.1 Flash', 'GLM 5.4', 'Kimi K3.1 Pro', 'DeepSeek V4.1 Flash (Fast) local', 'Qwen 3.6 35B local']);
+    await page.screenshot({ path: path.join(shotDir, 'desktop-models.png') });
+    await page.keyboard.press('Escape');
+    assert.ok(!(await page.locator('#modelMenu').isVisible()), 'Escape closes the list');
+    assert.deepStrictEqual(await rows.locator('.model-mark').evaluateAll(marks => marks.map(m => m.classList[1])), ['deepseek', 'glm', 'kimi', 'deepseek', 'qwen']);
+    await modelBtn.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.locator('#modelName', { hasText: 'DeepSeek V4.1 Flash (Fast) local' }).waitFor();
+    assert.strictEqual(await page.locator('#promptInput').inputValue(), 'Half-written');
+    await page.click('#btnModel');
+    await page.click('#timeline', { position: { x: 5, y: 5 } });
+    assert.ok(!(await page.locator('#modelMenu').isVisible()), 'a click elsewhere closes the list');
+    await page.reload();
+    await page.locator('#modelName', { hasText: 'DeepSeek V4.1 Flash (Fast) local' }).waitFor();
+    await page.fill('#promptInput', '');
 
     // Open generated file via header Files button.
     await page.click('#btnHeaderFiles');
@@ -189,6 +214,17 @@ async function checkNoOverflow(page, label) {
     assert.strictEqual(await phone.locator('#hqCount').textContent(), 'topics');
     await checkNoOverflow(phone, 'phone-390-chat');
     await phone.screenshot({ path: path.join(shotDir, 'phone-chat.png') });
+    await phone.locator('#btnModel').tap();
+    await phone.locator('#modelMenu').waitFor();
+    await checkNoOverflow(phone, 'phone-390-models');
+    await phone.screenshot({ path: path.join(shotDir, 'phone-models.png') });
+    await phone.locator('#modelMenu [data-model="company-reasoner"]').tap();
+    await phone.locator('#modelName', { hasText: 'GLM 5.4' }).waitFor();
+    assert.ok(!(await phone.locator('#toast').textContent()).includes('Model'), 'no message for what the button shows');
+    await phone.screenshot({ path: path.join(shotDir, 'phone-chat.png') });
+    await phone.setViewportSize({ width: 320, height: 640 });
+    await checkNoOverflow(phone, 'phone-320-models');
+    await phone.screenshot({ path: path.join(shotDir, 'phone-320.png') });
 
     assert.strictEqual(errors.length, 0, 'Unexpected page errors: ' + errors.join('; '));
     console.log('DXH Work browser E2E passed! Screenshots saved to ' + shotDir);

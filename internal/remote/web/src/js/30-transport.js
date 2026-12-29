@@ -1368,6 +1368,7 @@
             handleWorkAdminDeleteResult(msg, bgAct);
             break;
           }
+          if (bgAct.kind === 'pick_model' && msg.ok) break; // the button shows the new model
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {

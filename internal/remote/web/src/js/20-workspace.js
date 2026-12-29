@@ -482,10 +482,14 @@ function startRemote(gateway, distributed) {
       });
     }
     else if (workspaceKey) refreshDirectory();
+    let sideReadAt = 0;
     function refreshVisibleHosts() {
       if (document.hidden || state.netOffline) return;
       refreshDirectory();
-      if (elDrawer.classList.contains('open') || elConnect.classList.contains('open') || queuedEnrollments.size) refreshSavedCatalog();
+      // A list that is always in view reads the other computers once a minute, not every tick.
+      const listDue = sideDocked() && Date.now() - sideReadAt >= 60000;
+      if (listDue) sideReadAt = Date.now();
+      if (listDue || drawerCovers() || elConnect.classList.contains('open') || queuedEnrollments.size) refreshSavedCatalog();
       const interval = elConnect.classList.contains('open') ? 8000 : 30000;
       if (!state.hostProbeInFlight && Date.now() - state.hostProbeAt >= interval && hasOtherSavedHosts()) {
         probeSavedHosts();
@@ -832,6 +836,13 @@ function startRemote(gateway, distributed) {
   const elSteps = $('stepsStrip');
   const elQueue = $('queueStrip');
   const elDrawer = $('drawer');
+  // With room for it the session list is a column beside the chat, shown or hidden with ☰.
+  // Narrower screens slide it over the chat instead.
+  const sideWide = matchMedia('(min-width: 1100px)');
+  let sideOpen = true;
+  try { sideOpen = localStorage.getItem('dxh_sidebar') !== 'hidden'; } catch (_) {}
+  const sideDocked = () => document.documentElement.classList.contains('side-docked');
+  const drawerCovers = () => elDrawer.classList.contains('open') && !sideDocked();
   const elBackdrop = $('backdrop');
   const elHeaderActions = $('headerActions');
   const elSessionItemActions = $('sessionItemActions');

@@ -24,13 +24,48 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
 
     await page.goto(process.env.DXH_TEST_LINK);
     await page.waitForFunction(() => document.documentElement.dataset.workMode === '1', null, {timeout: 15000});
-    await page.click('#btnDrawer');
+    // On a wide screen the session list is a column of its own: nothing slides over the chat.
+    const box = s => el(s).boundingBox();
+    const beside = async why => {
+      const [side, main] = [await box('#drawer'), await box('.app')];
+      assert.ok(side.width >= 272 && Math.abs(side.x) < 1 && Math.abs(main.x - side.width) <= 1, why + ' ' + JSON.stringify([side, main]));
+      assert.strictEqual(await page.locator('.backdrop.open').count(), 0, why);
+    };
+    const away = async why => {
+      assert.strictEqual((await box('.app')).x, 0, why);
+      assert.ok(!(await el('#drawer.open').count()), why);
+    };
+    await beside('shown at first');
+    assert.strictEqual(await el('#btnDrawer').getAttribute('aria-expanded'), 'true');
     await page.click('#btnWorkQuickTask');
     await el('#sessFolderName', {hasText: 'Quick session'}).waitFor();
     await page.fill('#promptInput', 'hello');
     await page.click('#btnSend');
     await page.locator('.prose', {hasText: 'All done.'}).waitFor({timeout: 15000});
     await page.waitForTimeout(300);
+
+    await beside('stays after opening a session');
+    await page.click('#btnDrawer');
+    await away('hidden with the button');
+    await page.reload();
+    await page.locator('.prose', {hasText: 'All done.'}).waitFor({timeout: 15000});
+    await away('and stays hidden');
+    assert.strictEqual(await el('#btnDrawer').getAttribute('aria-expanded'), 'false');
+    await page.click('#btnDrawer');
+    await beside('back again');
+    await page.setViewportSize({width: 1000, height: 800});
+    await page.waitForFunction(() => !document.querySelector('#drawer.open'));
+    await page.click('#btnDrawer');
+    assert.strictEqual(await page.locator('.backdrop.open').count(), 1, 'no room: slides over');
+    assert.strictEqual((await box('.app')).x, 0);
+    await page.setViewportSize({width: 1280, height: 800});
+    await page.waitForFunction(() => document.documentElement.classList.contains('side-docked'));
+    await beside('room again');
+    await page.click('#btnDrawerTheme');
+    await el('#drawerPage #themeSheet').waitFor();
+    await beside('its tools open in the column');
+    await page.click('#btnDrawerBack');
+    assert.ok(await el('#sessList').isVisible());
 
     // Files take the place of Topics, and the chat stays usable.
     assert.ok(await el('#hqRail').isVisible());
@@ -96,7 +131,7 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.click('#btnHeaderActions');
     await page.keyboard.press('Escape');
     await page.click('#btnDrawer');
-    await page.click('#btnCloseDrawer');
+    await page.click('#btnDrawer');
     assert.ok(await page.locator('#fileViewerBody', {hasText: 'Quarterly report'}).isVisible(), 'file stays open');
     await back();
     await row('new-report.md').waitFor({timeout: 10000}); // appears by itself when the reply ends
@@ -132,14 +167,12 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await row('report.md').first().waitFor();
 
     // The pane follows the session to another project.
-    await page.click('#btnDrawer');
     await page.locator('.folder-row', {hasText: 'Q2-Ops'}).click();
     await page.locator('#sessList section', {hasText: 'Q2-Ops'}).locator('.folder-new').click();
     await page.waitForSelector('#newSheet.open');
     await page.click('#btnCreateNew');
     await row('ops.md').waitFor({timeout: 10000});
     assert.strictEqual(await row('report.md').count(), 0, 'only this project');
-    await page.click('#btnDrawer');
     await page.click('#btnDrawerSchedules');
     assert.ok(await el('#hq-cron').isVisible(), 'schedules bring the panel back');
 
@@ -171,7 +204,6 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
 
     // Nothing there yet.
     await page.setViewportSize({width: 1280, height: 800});
-    await page.click('#btnDrawer');
     await page.click('#btnWorkNewProj');
     await page.fill('#workNewProjInput', 'Empty');
     await page.click('#btnWorkNewProjSave');
@@ -179,7 +211,7 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.waitForSelector('#newSheet.open');
     await page.click('#btnCreateNew');
     await el('#sessFolderName', {hasText: 'Empty'}).waitFor();
-    await page.waitForFunction(() => !document.getElementById('drawer').classList.contains('open') && document.getElementById('sessFolderName').textContent === 'Empty');
+    await page.waitForFunction(() => !document.querySelector('#newSheet.open') && document.getElementById('sessFolderName').textContent === 'Empty');
     await page.click('#btnHeaderFiles');
     await page.locator('#fileRows', {hasText: 'No files yet.'}).waitFor();
     assert.ok(!(await el('#fileFilter').isVisible()), 'no search over nothing');

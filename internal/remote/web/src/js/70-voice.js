@@ -401,5 +401,6 @@
       : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
         : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
+    syncModelPicker();
   }
 

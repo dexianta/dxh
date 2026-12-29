@@ -71,7 +71,7 @@
 </template>
 <div class="app">
   <header class="topbar">
-    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
+    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions" aria-controls="drawer" aria-expanded="false">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h13M3 18h18"/></svg>
       <span class="badge-dot" id="attnBadge" style="display:none">0</span>
     </button>
@@ -186,6 +186,7 @@
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">
+        <div class="model-menu" id="modelMenu" role="menu" aria-label="Model" hidden></div>
         <div class="composer-bar">
           <div class="composer-left">
             <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Attach files" aria-label="Attach files">
@@ -200,6 +201,7 @@
           </div>
           <span class="pwa-ver pwa-ver-main" id="pwaVersionMain" title="DXH PWA version"></span>
           <div class="composer-right">
+            <button class="model-btn" id="btnModel" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelMenu" hidden><span class="model-name" id="modelName"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
             <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
             <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
               <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg><span class="btn-word">voice</span>

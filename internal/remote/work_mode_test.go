@@ -88,8 +88,11 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(
 			Model:   "company-llm-v3",
 		},
 		Models: []work.ModelSpec{
-			{ID: "company-llm-v3", Label: "Company LLM v3"},
-			{ID: "company-reasoner", Label: "Company Reasoner"},
+			{ID: "company-llm-v3", Label: "DeepSeek V4.1 Flash"},
+			{ID: "company-reasoner", Label: "GLM 5.4"},
+			{ID: "kimi", Label: "Kimi K3.1 Pro"},
+			{ID: "office-flash", Label: "DeepSeek V4.1 Flash (Fast) · local"},
+			{ID: "office-qwen", Label: "Qwen 3.6 35B · local"},
 		},
 		Integrations: []work.IntegrationConfig{
 			{
@@ -216,7 +219,7 @@ func TestWorkModeRemoteProtocol(t *testing.T) {
 
 	// Verify Work Mode models list returns only configured Work models.
 	models := ag.buildRemoteModelsList()
-	if len(models) != 1 || models[0].Harness != core.HarnessWork || len(models[0].Models) != 2 {
+	if len(models) != 1 || models[0].Harness != core.HarnessWork || len(models[0].Models) != 5 {
 		t.Fatalf("unexpected work models: %+v", models)
 	}
 

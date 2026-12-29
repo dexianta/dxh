@@ -3489,6 +3489,19 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .note-card-actions .queue-btn, #btnSaveNoteQuick, #notesTabSeg .seg-btn { min-height: 44px; }
   .input-card .opt-btn { min-height: 44px; }
 }
+
+/* With room for it, the session list is a column beside the chat instead of sliding over it. */
+@media (min-width: 1100px) {
+  html.side-docked { --side-w: clamp(272px, 22vw, 330px); }
+  .side-docked .app { left: var(--side-w); z-index: 1; }
+  .side-docked .drawer { width: var(--side-w); z-index: 0; background: var(--bg); transition: none; }
+  .side-docked #btnCloseDrawer { display: none; }
+  .side-docked .toast { left: calc(50% + var(--side-w) / 2); }
+}
+/* A file beside the chat leaves the message bar less room: icons say it alone. */
+@media (min-width: 980px) and (max-width: 1500px) {
+  .chat-layout:has(> #workPane > .file-sheet.open:not(.pane-list, .download-only), > #workPane > .admin-editing) :is(.btn-word, .pwa-ver-main) { display: none; }
+}
 /* DXH Work mode: calm editorial workspace with Hybrid Projects + Recent sidebar
    and Files and Skills beside the chat (zero coding-agent chrome). */
 .work-only { display: none; }
@@ -3527,6 +3540,45 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   margin-right: .45em;
   border-radius: 50%;
   background: currentColor;
+}
+
+/* The model, chosen beside voice and send. The header need not say it again. */
+.model-picker .sub-model.work { display: none; }
+#composerBox { position: relative; }
+.composer-right { min-width: 0; }
+.composer-bar .model-btn { flex: 0 1 auto; min-width: 0; max-width: 300px; gap: 5px; }
+.composer-bar .model-btn > svg { flex: none; width: 12px; height: 12px; }
+.composer-bar .model-btn .model-mark, .model-mark { width: 14px; height: 14px; margin-right: 7px; vertical-align: -2px; color: var(--text); }
+.composer-bar .model-btn .model-mark.deepseek, .model-mark.deepseek { color: #4d6bfe; }
+.composer-bar .model-btn .model-mark.qwen, .model-mark.qwen { color: #7a72f5; }
+.model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-name small, .model-menu small { font-size: inherit; font-weight: 400; color: var(--muted); }
+.model-menu {
+  position: absolute; right: 0; bottom: 46px; z-index: 6;
+  min-width: 250px; max-width: 100%; max-height: min(320px, 50dvh); overflow-y: auto; padding: 5px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+}
+.model-menu[hidden] { display: none; }
+.model-menu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 8px;
+  background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+}
+.model-menu button:hover, .model-menu button:focus-visible { background: var(--surface-2); color: var(--bright); outline: none; }
+.model-menu [aria-checked="true"] { color: var(--bright); font-weight: 700; }
+.model-menu [aria-checked="true"]::after { content: "✓"; color: var(--accent); }
+/* The list beside the chat names the version, and icons leave room for the model's full name. */
+.model-picker .pwa-ver-main { display: none; }
+@media (min-width: 601px) and (max-width: 1500px) {
+  .model-picker .composer-left .btn-word { display: none; }
+}
+@media (max-width: 600px) {
+  .model-picker :is(#btnHelpSheet, .pwa-ver-main, .save-note-btn .action-label) { display: none; }
+  .composer-left { flex: none; }
+  .composer-bar .model-btn { padding-inline: 4px; }
+  .model-menu { bottom: 52px; }
+  .model-menu button { min-height: 44px; font-size: 14px; }
 }
 
 /* 1-tap New task button at the top of the Work sidebar. */
@@ -3674,7 +3726,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
     flex: none; width: clamp(320px, 26vw, 380px); margin: 20px 24px 20px 0; padding-left: 20px;
     border-left: 1px solid var(--border);
   }
-  #workPane:has(> .file-sheet.open:not(.pane-list, .download-only)), #workPane:has(> .admin-editing) { width: clamp(440px, 46vw, 760px); }
+  #workPane:has(> .file-sheet.open:not(.pane-list, .download-only)), #workPane:has(> .admin-editing) { width: clamp(400px, (100vw - var(--side-w, 0px)) * .46, 760px); }
   .chat-layout:has(> #workPane:not([hidden])) > #hqRail { display: none; }
 }
 @media (max-width: 979px) {
@@ -4262,7 +4314,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v137';
+const PWA_VERSION = 'v138';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4406,7 +4458,7 @@ const readingFont = (() => {
 </template>
 <div class="app">
   <header class="topbar">
-    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions">
+    <button class="icon-btn" id="btnDrawer" title="Sessions" aria-label="Sessions" aria-controls="drawer" aria-expanded="false">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h13M3 18h18"/></svg>
       <span class="badge-dot" id="attnBadge" style="display:none">0</span>
     </button>
@@ -4521,6 +4573,7 @@ const readingFont = (() => {
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">
+        <div class="model-menu" id="modelMenu" role="menu" aria-label="Model" hidden></div>
         <div class="composer-bar">
           <div class="composer-left">
             <button class="tool-pill-btn" id="btnAttachImage" type="button" title="Attach files" aria-label="Attach files">
@@ -4535,6 +4588,7 @@ const readingFont = (() => {
           </div>
           <span class="pwa-ver pwa-ver-main" id="pwaVersionMain" title="DXH PWA version"></span>
           <div class="composer-right">
+            <button class="model-btn" id="btnModel" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelMenu" hidden><span class="model-name" id="modelName"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
             <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
             <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
               <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></svg><span class="btn-word">voice</span>
@@ -6794,10 +6848,14 @@ function startRemote(gateway, distributed) {
       });
     }
     else if (workspaceKey) refreshDirectory();
+    let sideReadAt = 0;
     function refreshVisibleHosts() {
       if (document.hidden || state.netOffline) return;
       refreshDirectory();
-      if (elDrawer.classList.contains('open') || elConnect.classList.contains('open') || queuedEnrollments.size) refreshSavedCatalog();
+      // A list that is always in view reads the other computers once a minute, not every tick.
+      const listDue = sideDocked() && Date.now() - sideReadAt >= 60000;
+      if (listDue) sideReadAt = Date.now();
+      if (listDue || drawerCovers() || elConnect.classList.contains('open') || queuedEnrollments.size) refreshSavedCatalog();
       const interval = elConnect.classList.contains('open') ? 8000 : 30000;
       if (!state.hostProbeInFlight && Date.now() - state.hostProbeAt >= interval && hasOtherSavedHosts()) {
         probeSavedHosts();
@@ -7144,6 +7202,13 @@ function startRemote(gateway, distributed) {
   const elSteps = $('stepsStrip');
   const elQueue = $('queueStrip');
   const elDrawer = $('drawer');
+  // With room for it the session list is a column beside the chat, shown or hidden with ☰.
+  // Narrower screens slide it over the chat instead.
+  const sideWide = matchMedia('(min-width: 1100px)');
+  let sideOpen = true;
+  try { sideOpen = localStorage.getItem('dxh_sidebar') !== 'hidden'; } catch (_) {}
+  const sideDocked = () => document.documentElement.classList.contains('side-docked');
+  const drawerCovers = () => elDrawer.classList.contains('open') && !sideDocked();
   const elBackdrop = $('backdrop');
   const elHeaderActions = $('headerActions');
   const elSessionItemActions = $('sessionItemActions');
@@ -8762,6 +8827,7 @@ function startRemote(gateway, distributed) {
             handleWorkAdminDeleteResult(msg, bgAct);
             break;
           }
+          if (bgAct.kind === 'pick_model' && msg.ok) break; // the button shows the new model
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {
@@ -10320,7 +10386,7 @@ function startRemote(gateway, distributed) {
     const t = state.task;
     if (!t || !state.connected || !state.hostOnline) return;
     if (document.visibilityState !== 'visible') return;
-    if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+    if (drawerCovers() || elControls.classList.contains('open')) return;
     if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
     if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
     const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
@@ -10333,7 +10399,7 @@ function startRemote(gateway, distributed) {
       markSeenTimer = null;
       if (!state.task || state.task.id !== t.id || !state.connected || !state.hostOnline) return;
       if (document.visibilityState !== 'visible') return;
-      if (elDrawer.classList.contains('open') || elControls.classList.contains('open')) return;
+      if (drawerCovers() || elControls.classList.contains('open')) return;
       if (state.manualUnreadTaskId === t.id) return;
       state.lastSentSeenKey = seenKey;
       sendWS({ type: 'mark_seen', task_id: t.id });
@@ -12297,6 +12363,96 @@ function startRemote(gateway, distributed) {
     return !!(state.workMode && state.workMode.enabled);
   }
 
+  // The model picker sits by the message box, where the choice is made.
+  const btnModel = $('btnModel'), modelMenu = $('modelMenu');
+  let modelKey = '';
+
+  function workModels() {
+    if (!isWorkMode() || !state.task) return null;
+    return buildModelPickerData('work', state.task.model || state.workMode.default_model, state.task.effort);
+  }
+
+  // Makers' marks from Lobe Icons (MIT, github.com/lobehub/lobe-icons).
+  const MODEL_MARKS = [
+    ['deepseek', /deepseek/i, 'M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z'],
+    ['glm', /\bglm|zai-org|z\.ai/i, 'M12.105 2L9.927 4.953H.653L2.83 2h9.276zM23.254 19.048L21.078 22h-9.242l2.174-2.952h9.244zM24 2L9.264 22H0L14.736 2H24z'],
+    ['qwen', /qwen/i, 'M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z'],
+    ['kimi', /kimi|moonshot/i, 'M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0zM11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z'],
+  ];
+  const PLAIN_MARK = 'M12 2l8.7 5v10L12 22l-8.7-5V7zm0 2.3L6.3 7.6 12 10.9l5.7-3.3zM5.3 9.3v6.5l5.7 3.3v-6.5zm13.4 0L13 12.6v6.5l5.7-3.3z';
+
+  function modelMarkHTML(o) {
+    const [maker, , path] = MODEL_MARKS.find(([, re]) => re.test(o.id + ' ' + o.label)) || ['', null, PLAIN_MARK];
+    return `<svg class="model-mark ${maker}" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="${path}"/></svg>`;
+  }
+
+  // "GLM 5.3 · local": the part after the dot is said more quietly.
+  function modelLabelHTML(o) {
+    const [name, ...rest] = String(o.label).split(' · ');
+    return modelMarkHTML(o) + esc(name) + (rest.length ? ` <small>${esc(rest.join(' · '))}</small>` : '');
+  }
+
+  function syncModelPicker() {
+    const data = workModels();
+    const pick = !!data && data.options.length > 1;
+    btnModel.hidden = !pick;
+    btnModel.disabled = !(state.connected && state.hostOnline);
+    document.documentElement.classList.toggle('model-picker', pick);
+    if (!pick || btnModel.disabled) closeModelMenu();
+    if (!pick) { modelKey = ''; return; }
+    const current = data.selectedOpt;
+    const key = JSON.stringify([current.id, data.options.map(o => [o.id, o.label])]);
+    if (key === modelKey) return;
+    modelKey = key;
+    $('modelName').innerHTML = modelLabelHTML(current);
+    btnModel.title = 'Model: ' + current.label;
+    btnModel.setAttribute('aria-label', 'Model: ' + current.label);
+    modelMenu.innerHTML = data.options.map(o =>
+      `<button type="button" role="menuitemradio" tabindex="-1" data-model="${esc(o.id)}" aria-checked="${o.id === current.id}"><span>${modelLabelHTML(o)}</span></button>`).join('');
+  }
+
+  function openModelMenu() {
+    modelMenu.hidden = false;
+    btnModel.setAttribute('aria-expanded', 'true');
+    modelMenu.querySelector('[aria-checked="true"]')?.focus();
+  }
+
+  function closeModelMenu() {
+    if (modelMenu.hidden) return;
+    modelMenu.hidden = true;
+    btnModel.setAttribute('aria-expanded', 'false');
+  }
+
+  btnModel.onclick = () => { if (modelMenu.hidden) openModelMenu(); else closeModelMenu(); };
+  modelMenu.onclick = ev => {
+    const row = ev.target.closest('[data-model]');
+    if (!row) return;
+    closeModelMenu();
+    // Back to writing, except where that would raise the on-screen keyboard.
+    (matchMedia('(hover: hover)').matches ? elInput : btnModel).focus({preventScroll: true});
+    if (row.getAttribute('aria-checked') === 'true' || !state.task) return;
+    const opt = workModels().options.find(o => o.id === row.dataset.model);
+    if (!opt) return;
+    const reqId = nextReqId();
+    state.bgActionReqIds.set(reqId, {kind: 'pick_model'});
+    sendWS({type: 'set_model', req_id: reqId, task_id: state.task.id, ...resolveModelEffort(opt, opt.default_effort)});
+  };
+  modelMenu.onkeydown = ev => {
+    const rows = [...modelMenu.children], at = rows.indexOf(document.activeElement);
+    const next = {ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1}[ev.key];
+    if (next !== undefined) { ev.preventDefault(); rows.at(next % rows.length)?.focus(); }
+    else if (ev.key === 'Tab') closeModelMenu();
+  };
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || modelMenu.hidden) return;
+    ev.preventDefault(); ev.stopPropagation();
+    closeModelMenu();
+    btnModel.focus({preventScroll: true});
+  }, true);
+  document.addEventListener('pointerdown', ev => {
+    if (!modelMenu.hidden && !modelMenu.contains(ev.target) && !btnModel.contains(ev.target)) closeModelMenu();
+  }, true);
+
   function workDefaultProject() {
     if (!isWorkMode()) return '';
     return projectRootForCwd(state.workMode.default_project || '');
@@ -13122,8 +13278,8 @@ function startRemote(gateway, distributed) {
           actionsHtml = `<div class="work-tool-actions"><button type="button" class="opt-btn primary" data-tool-connect="${esc(ig.name)}">Connect ${esc(ig.label || ig.name)}</button></div>`;
         }
         const capLabel = linked.length
-          ? `${subs.length} allowed actions · ${linked.length === 1 ? 'guide' : linked.length + ' guides'} included`
-          : `${subs.length} allowed actions`;
+          ? `${subs.length} allowed action${subs.length === 1 ? '' : 's'} · ${linked.length === 1 ? 'guide' : linked.length + ' guides'} included`
+          : `${subs.length} allowed action${subs.length === 1 ? '' : 's'}`;
         const capsHtml = (!needsAuth && subs.length)
           ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
               `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
@@ -13781,6 +13937,7 @@ function startRemote(gateway, distributed) {
       : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
         : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
+    syncModelPicker();
   }
 
   // Topics and agents follow the selected thread. Clear cutoffs are local to this window.
@@ -14826,8 +14983,10 @@ function startRemote(gateway, distributed) {
     if (elHeaderActions.open) elHeaderActions.close();
     if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
     if (elAttachmentPreview.open) elAttachmentPreview.close();
-    elDrawer.classList.remove('open', 'searching');
-    state.drawerFolderOrder = null;
+    elDrawer.classList.remove('searching');
+    if (!sideDocked()) elDrawer.classList.remove('open');
+    // Beside the chat, folders may move up again, but never under the pointer.
+    if (!sideDocked() || !elDrawer.matches(':hover')) state.drawerFolderOrder = null;
     elControls.classList.remove('open');
     elNew.classList.remove('open');
     elConnect.classList.remove('open');
@@ -14847,6 +15006,7 @@ function startRemote(gateway, distributed) {
     if (ftb) ftb.classList.remove('active');
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
+    if (!sideDocked()) $('btnDrawer').setAttribute('aria-expanded', 'false');
     scheduleMarkSeen();
   }
 
@@ -17234,7 +17394,9 @@ function startRemote(gateway, distributed) {
     state.drawerFolderOrder = null;
     state.foldersClosed = false;
     elDrawer.classList.add('open');
-    elBackdrop.classList.add('open');
+    if (sideWide.matches) document.documentElement.classList.add('side-docked');
+    else elBackdrop.classList.add('open');
+    $('btnDrawer').setAttribute('aria-expanded', 'true');
     renderSessions();
     updateHostUI();
     refreshDirectory();
@@ -17244,6 +17406,43 @@ function startRemote(gateway, distributed) {
       probeSavedHosts();
     }
   }
+
+  function hideSidebar() {
+    document.documentElement.classList.remove('side-docked');
+    closeOverlays();
+  }
+
+  function toggleSidebar() {
+    if (!sideWide.matches) { openDrawer(); return; }
+    sideOpen = !sideDocked();
+    try { localStorage.setItem('dxh_sidebar', sideOpen ? 'shown' : 'hidden'); } catch (_) {}
+    if (sideOpen) openDrawer();
+    else hideSidebar();
+  }
+
+  // Resizing moves only the list: an open file, preview or dialog stays as it is.
+  function dockSidebar() {
+    const covered = drawerCovers();
+    if (!covered && !sideOpen) return;
+    document.documentElement.classList.add('side-docked');
+    elDrawer.classList.add('open');
+    if (covered) elBackdrop.classList.remove('open');
+    $('btnDrawer').setAttribute('aria-expanded', 'true');
+    renderSessions();
+    updateHostUI();
+  }
+
+  function undockSidebar() {
+    if (!sideDocked()) return;
+    while (drawerPages.length) backFromTool();
+    document.documentElement.classList.remove('side-docked');
+    elDrawer.classList.remove('open', 'searching');
+    state.drawerFolderOrder = null;
+    $('btnDrawer').setAttribute('aria-expanded', 'false');
+    scheduleMarkSeen();
+  }
+
+  sideWide.addEventListener('change', () => { if (sideWide.matches) dockSidebar(); else undockSidebar(); });
 
   const DEFAULT_PROVIDER_MODELS = {
     agy: {
@@ -17292,6 +17491,7 @@ function startRemote(gateway, distributed) {
     if (elControls.classList.contains('open')) {
       syncControlsModelPickers();
     }
+    syncModelPicker();
   }
 
   function splitModelEffort(model, effort) {
@@ -18711,7 +18911,8 @@ function startRemote(gateway, distributed) {
   };
 
   // Event wiring
-  $('btnDrawer').onclick = openDrawer;
+  $('btnDrawer').onclick = toggleSidebar;
+  if (sideWide.matches) dockSidebar();
   const elImgInput = $('imgFileInput');
   const btnAttachImg = $('btnAttachImage');
   if (btnAttachImg && elImgInput) {

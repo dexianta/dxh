@@ -235,7 +235,6 @@ const {chromium} = require('playwright');
     await remove(desktop, other.locator('.cron-job'));
     // The run session still owns the topic. The original chat has no linked content.
     await desktop.locator('#hqRail').waitFor();
-    await desktop.click('#btnDrawer');
     await desktop.locator('#sessList .sess-item',{hasText:'Project chat'}).click();
     await desktop.locator('#sessTitle', {hasText:'Project chat'}).waitFor();
     await hide(desktop.locator('#hqRail'));

@@ -24,7 +24,7 @@ const { [engine]: playwright } = require('playwright');
     await p.click('#btnSend');
   };
   const openSession = async (p, name) => {
-    await p.click('#btnDrawer');
+    if (!(await p.locator('#drawer.open').count())) await p.click('#btnDrawer'); // on desktop it is beside the chat
     await session(p, name).click();
     await title(p, name);
   };
@@ -156,7 +156,7 @@ const { [engine]: playwright } = require('playwright');
     await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v137');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v138');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -244,13 +244,14 @@ const { [engine]: playwright } = require('playwright');
       const panel = narrow ? '#hqDialog[open]' : '#hqRail';
       await desktop.locator(narrow ? '#hqStrip' : '#hqRail').waitFor();
       await hidden(desktop.locator(narrow ? '#hqRail' : '#hqStrip'));
-      await desktop.click('#btnDrawer');
+      const docked = width >= 1100;
+      if (!docked) await desktop.click('#btnDrawer');
       await session(desktop, 'Project chat').waitFor();
       await desktop.locator('#drawer').evaluate(async el => {
         await Promise.all(el.getAnimations().map(animation => animation.finished));
       });
       await checkWidth(desktop, width, ['html', '#drawer', '#sessList', '.sess-item']);
-      await closeDrawer(desktop);
+      if (!docked) await closeDrawer(desktop);
       if (narrow) await desktop.click('#hqAgents');
       await showTab(desktop, panel, 'Topics');
       await checkWidth(desktop, width, ['html', '.topbar', '#navArrows', '.main-area', '#promptInput', '#hqStrip', '#hqRail', '#hqDialog', '#hqPanel', '.hq-tabs', '#hqTab', '#hqNotesTab', '#hqList', '#hqMeta', '.hq-actions']);
