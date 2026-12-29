@@ -88,7 +88,7 @@ func (a *termAttach) Run() error {
 	signal.Notify(winch, syscall.SIGWINCH)
 	defer signal.Stop(winch)
 
-	_, _ = io.WriteString(a.out, "\x1b[?1049h")
+	_, _ = io.WriteString(a.out, "\x1b[?1049h\x1b[?7h") // dxh draws without line wrapping; a shell needs it
 	a.ls.attach(a.out)
 	defer func() {
 		a.ls.detach()

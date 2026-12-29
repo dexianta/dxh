@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -57,8 +58,8 @@ func TestReloadOutputKeepsAltScreenAcrossExec(t *testing.T) {
 	// Fallback restore (e.g. exec error) exits alt-screen & restores cursor exactly once.
 	buf.Reset()
 	out.RestoreMainScreen()
-	if buf.String() != seqExitAltScreen+seqShowCursor {
-		t.Fatalf("expected restore to emit exit-alt+show-cursor, got %q", buf.String())
+	if buf.String() != seqExitAltScreen+seqWrapOn+seqShowCursor {
+		t.Fatalf("expected restore to emit exit-alt+wrap-on+show-cursor, got %q", buf.String())
 	}
 	buf.Reset()
 	out.RestoreMainScreen()
@@ -138,4 +139,30 @@ func TestEnvWithReloadAltSetsAndClearsAltScreenFlag(t *testing.T) {
 			t.Fatalf("expected %s to be stripped when keepAltScreen=false, got %v", tui.EnvReloadAltScreen, withoutAlt)
 		}
 	}
+}
+
+func TestReloadOutputWrapsLinesOnlyOutsideItsOwnScreen(t *testing.T) {
+	var buf bytes.Buffer
+	out := &reloadOutput{out: &buf}
+	step := func(in, want string) {
+		t.Helper()
+		buf.Reset()
+		if n, err := io.WriteString(out, in); err != nil || n != len(in) {
+			t.Fatalf("write %q = %d, %v", in, n, err)
+		}
+		if buf.String() != want {
+			t.Fatalf("write %q sent %q, want %q", in, buf.String(), want)
+		}
+	}
+	step(seqEnterAltScreen, seqEnterAltScreen+seqWrapOff)
+	step("a frame", "a frame")
+	step(seqExitAltScreen, seqExitAltScreen+seqWrapOn)
+
+	// A reload keeps the screen, so the next dxh, whatever its version, starts from plain wrapping.
+	out.KeepAltScreenOnExit()
+	step(seqExitAltScreen, seqWrapOn)
+	next := &reloadOutput{out: &buf}
+	next.suppressEnterAlt.Store(true)
+	out = next
+	step(seqEnterAltScreen, seqWrapOff)
 }
