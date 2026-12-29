@@ -16198,7 +16198,7 @@ function startRemote(gateway, distributed) {
     $('superviseForm').innerHTML =
       `<div class="sup-title">${SUPERVISE_EYE} ${on ? 'Change who supervises this session' : 'Supervise this session'}</div>` +
       `<div class="sup-what">${superviseForm.instruction ? '“' + esc(superviseForm.instruction) + '”' : 'It sees that your last request gets done. To say more: /supervise &lt;instruction&gt;'}</div>` +
-      `<div class="sup-row"><span id="supAgentLabel">Agent</span><div class="sup-seg" role="group" aria-labelledby="supAgentLabel">${agents.map(h => `<button type="button" class="ag ${h}" data-sup-agent="${h}">${h}</button>`).join('')}</div></div>` +
+      `<div class="sup-row"><span id="supAgentLabel">Agent</span><div class="sup-seg" role="group" aria-labelledby="supAgentLabel">${agents.map(h => `<button type="button" class="ag ${esc(h)}" data-sup-agent="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>` +
       '<div class="sup-row"><label for="supModel">Model</label><select id="supModel"></select></div>' +
       `<div class="sup-foot"><button type="submit" class="sup-go">${on ? 'Change' : 'Start'}</button><button type="button" class="sup-link" data-sup-cancel>Cancel</button></div>`;
     superviseModels();
@@ -16275,7 +16275,7 @@ function startRemote(gateway, distributed) {
       `<span class="sup-name"><span class="sup-word">supervised by </span><button type="button" class="${esc(s.harness)}" data-sup-open title="Open the supervisor's session">${esc(s.harness)}</button></span>` +
       (needs
         ? `<span class="sup-needs">· needs you${s.note ? ': ' + esc(s.note) : ''}</span>`
-        : `${s.model ? `<span class="sup-wide">· ${esc(s.model)}</span>` : ''}<span class="sup-round">· <span class="sup-word">round </span>${Math.max(s.round || 0, 1)} of ${s.max_rounds}${doing ? `<span class="sup-wide"> · ${esc(doing)}</span>` : ''}</span>`) +
+        : `${s.model ? `<span class="sup-wide">· ${esc(s.model)}</span>` : ''}<span class="sup-round">· <span class="sup-word">round </span>${Math.max(s.round || 0, 1)} of ${Number(s.max_rounds) || 0}${doing ? `<span class="sup-wide"> · ${esc(doing)}</span>` : ''}</span>`) +
       '<button type="button" class="sup-link" data-sup-off>turn off</button>';
     if (el._html !== html) { el._html = html; el.innerHTML = html; }
   }

@@ -414,30 +414,300 @@ func TestSupervisorHasTheUsualPermissions(t *testing.T) {
 }
 
 func TestSuperviseSurvivesARestart(t *testing.T) {
-	for _, reload := range []bool{true, false} {
+	for _, how := range []string{"reload", "server restart", "quit"} {
 		w := newSupWorld(t)
 		w.supervise(core.SuperviseRequest{})
 		w.say("go")
 		w.prompted(claudeH, 1)
 		w.answers(claudeH, "did it")
 		w.prompted(codexH, 1)
-		w.mgr.SetResumeAfterRestart(reload)
+		switch how {
+		case "reload":
+			w.mgr.SetResumeAfterRestart(true)
+		case "server restart": // the graceful one: what runs finishes, and nothing new starts
+			w.mgr.Drain(DrainRestarting)
+			w.answers(codexH, "ok\nVERDICT: DONE")
+			waitCond(t, 5*time.Second, func() bool { return w.mgr.BusyReason() == "" }, "the drain to finish")
+		}
 		w.mgr.Close()
 		w.mu.Lock()
 		w.checks = nil
 		w.mu.Unlock()
 		w.open()
-		if !reload {
+		if how == "quit" {
 			w.needsYou("dxh was stopped before the check")
 			w.still()
 			continue
 		}
 		if p := w.prompted(codexH, 1); !strings.Contains(p, "check 1 of at most 10") || !strings.Contains(p, "did it") {
-			t.Fatalf("after a reload: %q", p)
+			t.Fatalf("after a %s: %q", how, p)
 		}
 		w.answers(codexH, "ok\nVERDICT: DONE")
 		w.posted("done after 1 round", "ok")
 		w.still()
+	}
+}
+
+// waitingForCheck is a world whose session has finished a turn, with superviseGrace so long that
+// the check stays due until the test says so.
+func waitingForCheck(t *testing.T) *supWorld {
+	w := newSupWorld(t)
+	superviseGrace = time.Hour
+	w.supervise(core.SuperviseRequest{})
+	w.say("go")
+	w.prompted(claudeH, 1)
+	w.answers(claudeH, "did it")
+	w.locked(func(mt *managedTask) { mt.sup.quietSince = time.Time{} })
+	waitCond(t, 5*time.Second, func() (due bool) {
+		w.locked(func(mt *managedTask) { due = mt.sup.Due && mt.task.State == core.StateIdle })
+		return due
+	}, "the check to be due")
+	return w
+}
+
+func (w *supWorld) locked(f func(worker *managedTask)) {
+	w.mgr.mu.Lock()
+	defer w.mgr.mu.Unlock()
+	f(w.mgr.tasks[w.worker.ID])
+}
+
+func (w *supWorld) checkCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.checks)
+}
+
+func TestSuperviseWaitsForABusySupervisor(t *testing.T) {
+	w := newSupWorld(t)
+	w.supervise(core.SuperviseRequest{})
+	w.say("one")
+	w.prompted(claudeH, 1)
+	w.answers(claudeH, "did one")
+	w.prompted(codexH, 1)
+	w.answers(codexH, "ok\nVERDICT: NEEDS_YOU — next?")
+	w.needsYou("next?")
+	sup := w.view().SupervisorID
+	if err := w.mgr.SendPrompt(sup, "what did you look at?"); err != nil { // the user asks it something
+		t.Fatal(err)
+	}
+	w.prompted(codexH, 2)
+	w.live[codexH].emit(core.Event{Type: core.EventInputRequest, InputReq: &core.InputRequest{
+		ID: "q", Kind: core.InputKindPermission, Title: "Approve command", Details: "git push --force origin main"}})
+	waitCond(t, 5*time.Second, func() bool { s, _ := w.mgr.Snapshot(sup); return s.PendingInput != nil }, "its question")
+
+	w.say("two")
+	w.prompted(claudeH, 2)
+	w.answers(claudeH, "did two")
+	w.until("say what it waits for", func(s *core.Supervision) bool {
+		return s.Phase == core.SuperviseWaiting && s.Note == "waiting for codex, which is busy"
+	})
+	w.still()
+	if s, _ := w.mgr.Snapshot(sup); len(s.QueuedPrompts) != 0 {
+		t.Fatal("the check was queued behind the user's own conversation")
+	}
+	// Nor when the user got there first, just before the check is sent.
+	var send func()
+	w.locked(func(mt *managedTask) {
+		mt.sup.Phase, mt.sup.Due, mt.sup.Round = core.SuperviseChecking, false, 1
+		send = w.mgr.checkLocked(mt, "check it")
+	})
+	send()
+	w.locked(func(mt *managedTask) {
+		if n := len(w.mgr.tasks[sup].queuedPrompts); n != 0 || mt.sup.Phase != core.SuperviseWaiting || !mt.sup.Due || mt.sup.Round != 0 {
+			t.Fatalf("%d queued, supervision = %+v", n, mt.sup.Supervision)
+		}
+	})
+	_ = w.mgr.CancelTurn(sup)
+	if p := w.prompted(codexH, 3); !strings.Contains(p, "did two") {
+		t.Fatalf("check prompt:\n%s", p)
+	}
+}
+
+// A check the agent put back in its queue ("busy") must not wait there for good once that queue
+// is paused, nor run after it was called off.
+func TestSuperviseCheckInAQueue(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		w := newSupWorld(t)
+		w.supervise(core.SuperviseRequest{})
+		w.say("go")
+		w.prompted(claudeH, 1)
+		w.answers(claudeH, "did it")
+		w.prompted(codexH, 1)
+		var sup *managedTask
+		w.locked(func(mt *managedTask) {
+			sup = w.mgr.tasks[mt.sup.SupervisorID]
+			d := sup.activeDeliveries[0]
+			sup.activeDeliveries, sup.task.State, sup.queuePaused = nil, core.StateIdle, !off
+			sup.queuedPrompts = []queuedPrompt{{id: "q1", text: d.text, delivery: d}}
+		})
+		if off {
+			if err := w.mgr.StopSupervise(w.worker.ID); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			w.needsYou("the check was stopped")
+		}
+		w.locked(func(*managedTask) {
+			if len(sup.queuedPrompts) != 0 {
+				t.Errorf("off=%v: the check is still queued", off)
+			}
+		})
+	}
+}
+
+func TestSuperviseKeepsTheServerUp(t *testing.T) {
+	w := waitingForCheck(t)
+	if why := w.mgr.DrainIfIdle(); !strings.Contains(why, "being supervised") {
+		t.Fatalf("left with a check due: %q", why)
+	}
+	w.mgr.Drain(DrainRestarting) // but a restart that was asked for doesn't wait for it
+	if why := w.mgr.BusyReason(); why != "" {
+		t.Fatalf("a restart waits for %q", why)
+	}
+	w.mgr.Undrain()
+	superviseGrace = 0
+	w.prompted(codexH, 1)
+	w.answers(codexH, "ok\nVERDICT: DONE")
+	w.until("off", func(s *core.Supervision) bool { return !s.On() })
+	waitCond(t, 5*time.Second, func() bool { return w.mgr.BusyReason() == "" }, "nothing left to do")
+}
+
+// Between the decision to send something and the sending, anything may happen.
+func TestSuperviseLastMoment(t *testing.T) {
+	meanwhile := map[string]func(*supWorld){
+		"turned off": func(w *supWorld) { _ = w.mgr.StopSupervise(w.worker.ID) },
+		"user spoke": func(w *supWorld) { w.say("wait, not that"); w.prompted(claudeH, 2) },
+		"draining":   func(w *supWorld) { w.mgr.Drain(DrainRestarting) },
+		"busy again": func(w *supWorld) {
+			if err := w.mgr.sendPromptCore(w.worker.ID, "from another agent", nil, false, false); err != nil {
+				w.t.Fatal(err)
+			}
+			w.prompted(claudeH, 2)
+		},
+	}
+	after := func(w *supWorld, what string, works int) {
+		w.t.Helper()
+		w.mu.Lock()
+		got := len(w.works)
+		w.mu.Unlock()
+		if got != works {
+			w.t.Errorf("%d prompts to the session, want %d", got, works)
+		}
+		w.locked(func(mt *managedTask) {
+			s := mt.sup
+			if len(mt.queuedPrompts) != 0 {
+				w.t.Error("a message was queued")
+			}
+			switch what {
+			case "turned off":
+				if s.On() {
+					w.t.Errorf("on again: %+v", s.Supervision)
+				}
+			case "user spoke":
+				if s.Phase != core.SuperviseWaiting || s.Due || s.Round != 0 {
+					w.t.Errorf("supervision = %+v", s.Supervision)
+				}
+			default: // checked again later, as the same round
+				if s.Phase != core.SuperviseWaiting || !s.Due || s.Round != 0 || s.sending != 0 {
+					w.t.Errorf("supervision = %+v sending %d", s.Supervision, s.sending)
+				}
+			}
+		})
+	}
+	for what, happen := range meanwhile {
+		works := map[bool]int{true: 2, false: 1}[what == "user spoke" || what == "busy again"]
+		t.Run("continue/"+what, func(t *testing.T) {
+			w := waitingForCheck(t)
+			var send func()
+			w.locked(func(mt *managedTask) {
+				mt.sup.Phase, mt.sup.Due, mt.sup.Round, mt.sup.turnEnds = core.SuperviseChecking, false, 1, mt.turnEnds
+				mt.sup.result = &checkResult{texts: []string{"more\nVERDICT: CONTINUE"}, end: deliveryEnd{kind: endFinished}}
+				send = w.mgr.takeVerdictLocked(mt, time.Now())
+			})
+			happen(w)
+			send()
+			after(w, what, works)
+		})
+		if what == "busy again" {
+			continue // the check still goes, and what it says is found out of date
+		}
+		t.Run("check/"+what, func(t *testing.T) {
+			w := waitingForCheck(t)
+			var send func()
+			w.locked(func(mt *managedTask) {
+				mt.sup.Phase, mt.sup.Due, mt.sup.Round = core.SuperviseChecking, false, 1
+				send = w.mgr.checkLocked(mt, "check it")
+			})
+			happen(w)
+			send()
+			after(w, what, works)
+			if n := w.checkCount(); n != 0 {
+				t.Errorf("%d checks were sent", n)
+			}
+		})
+	}
+}
+
+func TestSuperviseOnlyAPromptThatGoesCounts(t *testing.T) {
+	w := newSupWorld(t)
+	w.supervise(core.SuperviseRequest{})
+	w.say("go")
+	w.prompted(claudeH, 1)
+	w.answers(claudeH, "did it")
+	w.prompted(codexH, 1)
+	w.mgr.Drain(DrainStopping)
+	if err := w.mgr.SendPrompt(w.worker.ID, "more"); err != ErrDraining {
+		t.Fatalf("err = %v", err)
+	}
+	w.mgr.Undrain()
+	_ = w.mgr.SendPrompt(w.worker.ID, "  ")
+	if s := w.view(); s.Phase != core.SuperviseChecking || s.Round != 1 {
+		t.Fatalf("a prompt that was refused called the check off: %+v", s)
+	}
+
+	// The session is working again (another agent wrote to it) when the user steps in: the check
+	// under way is stopped all the same.
+	if err := w.mgr.sendPromptCore(w.worker.ID, "from another agent", nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	w.prompted(claudeH, 2)
+	sup := w.view().SupervisorID
+	if err := w.mgr.SendPromptNowWithAttachments(w.worker.ID, "stop, do this", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, 5*time.Second, func() bool { s, _ := w.mgr.Snapshot(sup); return s.Task.State == core.StateIdle }, "the check to be cancelled")
+	if s := w.view(); s.Phase != core.SuperviseWaiting || s.Round != 0 {
+		t.Fatalf("supervision = %+v", s)
+	}
+}
+
+func TestSuperviseWaitsForSubAgents(t *testing.T) {
+	w := waitingForCheck(t)
+	child, err := w.mgr.SpawnSession(SpawnRequest{CallerTaskID: w.worker.ID, ParentTaskID: w.worker.ID, Name: "helper", Harness: core.HarnessAgy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := func(set func(*managedTask)) (ok bool) {
+		w.locked(func(mt *managedTask) {
+			c := w.mgr.tasks[child.ID]
+			set(c)
+			ok, _ = w.mgr.superviseHoldsLocked(mt, time.Now())
+			c.launching, c.queuedPrompts, c.queuePaused = false, nil, false
+		})
+		return ok
+	}
+	q := []queuedPrompt{{id: "q", text: "x"}}
+	if !holds(func(*managedTask) {}) {
+		t.Error("an idle sub-agent holds it up")
+	}
+	if holds(func(c *managedTask) { c.launching = true }) {
+		t.Error("checked while a sub-agent starts")
+	}
+	if holds(func(c *managedTask) { c.queuedPrompts = q }) {
+		t.Error("checked while a sub-agent has a message queued")
+	}
+	if !holds(func(c *managedTask) { c.queuedPrompts, c.queuePaused = q, true }) {
+		t.Error("a paused sub-agent holds it up for good")
 	}
 }
 

@@ -166,8 +166,8 @@ type catalogEntry struct {
 
 	// Set for a sub-agent: a dxh task another live session started (its ParentTaskID). It
 	// lives in its parent's folder tab, in the SUB-AGENTS section, labelled "for <parent>".
-	SupervisedBy core.Harness // the agent checking this session's turns ("" = none)
-	Supervised   bool         // it is doing so now, or about to
+	SupervisedBy  core.Harness // the agent checking this session's turns ("" = none)
+	Supervised    bool         // it is doing so now, or about to
 	ParentTaskID  string
 	ParentName    string // the session that started it
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
@@ -1284,7 +1284,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // a failed refetch never downgrades a confirmed list
 		}
 		// Keep an open picker on the same choice while its list changes underneath.
-		newSel, panelSel := "", ""
+		newSel, panelSel, supSel, supEff := "", "", "", ""
 		newHere := m.mode == modeNewTask && allHarnesses[m.newHarnessIdx] == h
 		panelHere := m.mode == modeSelectModel && m.modelHarness == h
 		if newHere {
@@ -1295,7 +1295,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				panelSel = opts[m.modelOptIdx].ID
 			}
 		}
+		supHere := m.mode == modeSupervise && m.supervise != nil && m.supervise.harnesses[m.supervise.harness] == h
+		if supHere {
+			if opts := m.modelOptionsForHarness(h); m.supervise.model < len(opts) {
+				supSel, supEff = opts[m.supervise.model].ID, opts[m.supervise.model].DefaultEffort
+			}
+		}
 		m.providerModels[h] = msg.models
+		if supHere {
+			if supSel == "" {
+				m.resetSuperviseModel()
+			} else {
+				m.supervise.model, _ = discover.ProfileFor(h).MatchOption(m.modelOptionsForHarness(h), supSel, supEff)
+			}
+		}
 		if newHere {
 			if newSel == "" {
 				m.resetNewModelSelection()

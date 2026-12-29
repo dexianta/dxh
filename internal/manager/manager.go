@@ -2951,16 +2951,18 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 		// Adapter is mid-launch; prepend so this prompt runs immediately after startup turn.
 		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
 		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
-		m.superviseUserSpokeLocked(mt, text)
+		stop := m.superviseUserSpokeLocked(mt, text)
 		m.mu.Unlock()
+		m.superviseStop(stop)
 		m.notify(taskID, "event")
 		return nil
 	}
 	if harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning {
 		// Prepend so this prompt runs next immediately upon cancellation.
 		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
-		m.superviseUserSpokeLocked(mt, text) // it is mid-turn, so no check is under way
+		stop := m.superviseUserSpokeLocked(mt, text)
 		m.mu.Unlock()
+		m.superviseStop(stop)
 		return m.SendQueuedNow(taskID)
 	}
 	m.mu.Unlock()
@@ -3413,8 +3415,13 @@ func formatUserDisplayText(text string, attachments []core.Attachment) string {
 // sendPromptInternal sends a new prompt from outside the manager (a window, the phone, a peer,
 // the bridge): refused while draining, unlike a queued prompt being dispatched.
 func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Attachment, force bool) error {
-	m.superviseUserSpoke(taskID, text)
-	return m.sendPrompt(taskID, text, attachments, force, false, nil, true)
+	stop := ""
+	err := m.sendPromptIf(taskID, text, attachments, force, false, nil, true, func(mt *managedTask) error {
+		stop = m.superviseUserSpokeLocked(mt, text)
+		return nil
+	})
+	m.superviseStop(stop)
+	return err
 }
 
 // sendPromptCore sends (or queues) a prompt. shown marks a prompt that is already in the
@@ -3430,6 +3437,12 @@ func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []
 // sendPrompt sends (or queues) a prompt. fresh marks a new prompt from outside, which the drain
 // gate refuses (drain.go); prompts already queued still go, so a drain finishes the queues.
 func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool) error {
+	return m.sendPromptIf(taskID, text, attachments, force, shown, delivery, fresh, nil)
+}
+
+// sendPromptIf is sendPrompt with a last word: once nothing else refuses the prompt, admit is
+// called with m.mu held, and its error refuses it. Nothing comes between admit and the turn.
+func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool, admit func(*managedTask) error) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
 		return nil
@@ -3453,6 +3466,12 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	if !force && mt.liveAdapter == nil && mt.nativeID != "" && isExternallyActive(mt.task.ActiveHarness, mt.nativeID) {
 		m.mu.Unlock()
 		return ErrExternalSessionActive
+	}
+	if admit != nil {
+		if err := admit(mt); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
 
 	// Legacy clients may still send their own Topics prefix. The manager owns it

@@ -106,3 +106,38 @@ func TestSupervisorMessageRendersUnderItsName(t *testing.T) {
 		}
 	}
 }
+
+// The list of models can arrive while the form is open: the choice stays the same model.
+func TestSuperviseFormKeepsItsModel(t *testing.T) {
+	installed := discover.HarnessInstalledFn
+	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
+	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	f, _ := newCronFixture(t)
+	m := f.m
+	_ = m.View()
+	m.mode = modeChat
+	snap, _ := m.mgr.SnapshotMeta(f.regularID)
+	models := func(ids ...string) discover.ProviderModels {
+		pm := discover.ProviderModels{Harness: core.HarnessCodex}
+		for _, id := range ids {
+			pm.Models = append(pm.Models, discover.ModelOption{ID: id, Label: id})
+		}
+		return pm
+	}
+	m.providerModels[core.HarnessCodex] = models("one", "two", "three")
+	m.handleSuperviseCommand(snap, "")
+	for m.supervise.harnesses[m.supervise.harness] != core.HarnessCodex {
+		pressSpecial(m, tea.KeyRight)
+	}
+	chosen := func() string { return m.modelOptionsForHarness(core.HarnessCodex)[m.supervise.model].ID }
+	pressSpecial(m, tea.KeyDown)
+	for chosen() != "two" {
+		pressSpecial(m, tea.KeyRight)
+	}
+	live := models("new", "newer", "one", "two", "three")
+	live.Live = true
+	m.Update(providerModelsMsg{models: live, hostSeq: m.hostSwitchSeq})
+	if chosen() != "two" {
+		t.Fatalf("the choice changed to %q", chosen())
+	}
+}

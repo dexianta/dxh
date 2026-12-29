@@ -51,6 +51,8 @@ type supervision struct {
 	Held        bool                    `json:"held,omitempty"`        // dxh was stopped on purpose with a check to do
 
 	check      uint64       // the check under way (0: none)
+	begun      bool         // its turn started
+	sending    uint64       // the CONTINUE on its way to the session (0: none); Due until it is there
 	turnEnds   int          // the session's turnEnds when that began
 	askedAgain bool         // it was told once that its verdict was missing
 	result     *checkResult // how the check went, until the next tick takes it
@@ -97,7 +99,7 @@ func (m *Manager) saveSupervisionLocked(mt *managedTask) {
 
 // closeSupervisionLocked notes, as dxh stops, whether checks carry on at the next start.
 func (m *Manager) closeSupervisionLocked() {
-	if !m.journalOwner || m.resumeAfterRestart || m.drain == DrainLeaving {
+	if !m.journalOwner || m.resumeAfterRestart || m.drain == DrainLeaving || m.drain == DrainRestarting {
 		return
 	}
 	for _, mt := range m.tasks {
@@ -109,6 +111,21 @@ func (m *Manager) closeSupervisionLocked() {
 }
 
 func (s *supervision) on() bool { return s != nil && s.On() }
+
+// superviseBusyLocked reports whether mt's supervision has something to do that an idle exit
+// would cut off. Not once a drain began: a check left to do is saved, and done after the restart.
+func (m *Manager) superviseBusyLocked(mt *managedTask) bool {
+	s := mt.sup
+	return s.on() && m.journalOwner && m.drain == "" &&
+		(s.Phase == core.SuperviseChecking || s.Phase == core.SuperviseWaiting && s.Due && !mt.externalActive)
+}
+
+// superviseStop cancels the check a supervisor was called off from ("" for none).
+func (m *Manager) superviseStop(supervisorID string) {
+	if supervisorID != "" {
+		go func() { _ = m.CancelTurn(supervisorID) }()
+	}
+}
 
 // supervisedByLocked returns the session taskID is a supervisor of (nil if it is none).
 func (m *Manager) supervisedByLocked(taskID string) *managedTask {
@@ -181,7 +198,7 @@ func (m *Manager) Supervise(taskID string, req core.SuperviseRequest) error {
 	stop := ""
 	if mt.sup != nil {
 		s.Supervisors = mt.sup.Supervisors
-		stop = mt.sup.callOffLocked()
+		stop = m.callOffLocked(mt.sup)
 	}
 	s.Supervision = core.Supervision{
 		Phase: core.SuperviseWaiting, Harness: req.Harness, Model: req.Model, Effort: req.Effort,
@@ -196,9 +213,7 @@ func (m *Manager) Supervise(taskID string, req core.SuperviseRequest) error {
 	mt.sup = s
 	m.saveSupervisionLocked(mt)
 	m.mu.Unlock()
-	if stop != "" {
-		go func() { _ = m.CancelTurn(stop) }()
-	}
+	m.superviseStop(stop)
 	m.notify(taskID, "state")
 	return nil
 }
@@ -216,13 +231,11 @@ func (m *Manager) StopSupervise(taskID string) error {
 		return nil
 	}
 	note := superviseOffNote(mt.sup.Supervision)
-	stop := mt.sup.callOffLocked()
+	stop := m.callOffLocked(mt.sup)
 	mt.sup.Phase, mt.sup.Due, mt.sup.Note = core.SuperviseOff, false, ""
 	m.saveSupervisionLocked(mt)
 	m.mu.Unlock()
-	if stop != "" {
-		go func() { _ = m.CancelTurn(stop) }()
-	}
+	m.superviseStop(stop)
 	m.appendSystemNote(taskID, note)
 	m.notify(taskID, "state")
 	return nil
@@ -240,13 +253,27 @@ func superviseOffNote(s core.Supervision) string {
 }
 
 // callOffLocked drops the check under way and returns the supervisor to stop ("" if none).
-func (s *supervision) callOffLocked() string {
-	running := s.check != 0
-	s.check, s.result, s.askedAgain = 0, nil, false
-	if running && s.Phase == core.SuperviseChecking {
+func (m *Manager) callOffLocked(s *supervision) string {
+	running := s.check != 0 && s.begun && !m.unqueueCheckLocked(s) && s.Phase == core.SuperviseChecking
+	s.check, s.sending, s.result, s.askedAgain = 0, 0, nil, false
+	if running {
 		return s.SupervisorID
 	}
 	return ""
+}
+
+// unqueueCheckLocked takes s's check out of its supervisor's queue, where it is when the agent
+// was busy after all, and reports whether it was there.
+func (m *Manager) unqueueCheckLocked(s *supervision) bool {
+	sup := m.tasks[s.SupervisorID]
+	if sup == nil || s.check == 0 {
+		return false
+	}
+	n := len(sup.queuedPrompts)
+	sup.queuedPrompts = slices.DeleteFunc(sup.queuedPrompts, func(q queuedPrompt) bool {
+		return q.delivery != nil && q.delivery.id == s.check
+	})
+	return len(sup.queuedPrompts) < n
 }
 
 func superviseAsk(text string) string {
@@ -283,7 +310,7 @@ func (m *Manager) superviseUserSpokeLocked(mt *managedTask, text string) string 
 	if !s.on() || strings.HasPrefix(text, resumePromptHeader) {
 		return ""
 	}
-	stop := s.callOffLocked()
+	stop := m.callOffLocked(s)
 	if ask := superviseAsk(text); ask != "" {
 		s.Asks = append(s.Asks, ask)
 		if n := len(s.Asks); n > superviseMaxAsks {
@@ -293,19 +320,6 @@ func (m *Manager) superviseUserSpokeLocked(mt *managedTask, text string) string 
 	s.Phase, s.Round, s.Note, s.Due = core.SuperviseWaiting, 0, "", false
 	m.saveSupervisionLocked(mt)
 	return stop
-}
-
-// superviseUserSpoke is superviseUserSpokeLocked for a caller that doesn't hold m.mu.
-func (m *Manager) superviseUserSpoke(taskID, text string) {
-	m.mu.Lock()
-	stop := ""
-	if mt := m.tasks[taskID]; mt != nil {
-		stop = m.superviseUserSpokeLocked(mt, text)
-	}
-	m.mu.Unlock()
-	if stop != "" {
-		go func() { _ = m.CancelTurn(stop) }()
-	}
 }
 
 // superviseTurnEndedLocked: one of mt's turns ended.
@@ -330,7 +344,7 @@ func (m *Manager) superviseTurnEndedLocked(mt *managedTask, end deliveryEnd) {
 
 func (m *Manager) superviseNeedsYouLocked(mt *managedTask, why string) {
 	s := mt.sup
-	s.check, s.result, s.askedAgain = 0, nil, false
+	s.check, s.sending, s.result, s.askedAgain = 0, 0, nil, false
 	s.Phase, s.Due = core.SuperviseNeedsYou, false
 	s.Note = truncateRunesEllipsis(core.OneLine(redactSecrets(why), superviseMaxNoteRunes+1), superviseMaxNoteRunes)
 	m.saveSupervisionLocked(mt)
@@ -339,7 +353,7 @@ func (m *Manager) superviseNeedsYouLocked(mt *managedTask, why string) {
 // superviseClosedLocked: mt was closed. Returns what to do once m.mu is released.
 func (m *Manager) superviseClosedLocked(mt *managedTask) func() {
 	if mt.sup.on() {
-		stop := mt.sup.callOffLocked()
+		stop := m.callOffLocked(mt.sup)
 		mt.sup.Phase = core.SuperviseOff
 		m.saveSupervisionLocked(mt)
 		if stop != "" {
@@ -357,7 +371,7 @@ func (m *Manager) superviseClosedLocked(mt *managedTask) func() {
 		return func() {}
 	}
 	wasOn, note := s.on(), superviseOffNote(s.Supervision)+": its session was closed"
-	s.callOffLocked()
+	m.callOffLocked(s)
 	s.SupervisorID, s.Phase, s.Due, s.Note = "", core.SuperviseOff, false, ""
 	m.saveSupervisionLocked(worker)
 	if !wasOn {
@@ -389,11 +403,28 @@ func (m *Manager) superviseHoldsLocked(mt *managedTask, now time.Time) (ok bool,
 		}
 	}
 	for _, child := range m.tasks {
-		if child.task.ParentTaskID == id && child.task.State == core.StateRunning && m.supervisedByLocked(child.task.ID) == nil {
+		if child.task.ParentTaskID == id && (child.task.State == core.StateRunning || !takesPromptLocked(child) && !child.queuePaused) &&
+			m.supervisedByLocked(child.task.ID) == nil {
 			return false, "waiting for its sub-agents"
 		}
 	}
 	return true, ""
+}
+
+// takesPromptLocked reports whether a prompt sent to mt now starts a turn, rather than wait
+// behind another.
+func takesPromptLocked(mt *managedTask) bool {
+	return mt.task.State != core.StateRunning && !mt.launching && !mt.dispatchingQueued && !mt.interruptingForQueue &&
+		!mt.fallingBack && mt.pendingInput == nil && len(mt.queuedPrompts) == 0
+}
+
+// checkAgainLocked puts off what mt's supervision was about to do: it is checked again, as the
+// same round, once it is quiet.
+func (m *Manager) checkAgainLocked(mt *managedTask) {
+	s := mt.sup
+	s.check, s.sending, s.result, s.askedAgain, s.quietSince = 0, 0, nil, false, time.Time{}
+	s.Phase, s.Due, s.Round = core.SuperviseWaiting, true, max(s.Round-1, 0)
+	m.saveSupervisionLocked(mt)
 }
 
 // tendSupervision runs on the watchdog's tick, and whenever a check ends.
@@ -413,18 +444,20 @@ func (m *Manager) tendSupervision(now time.Time) {
 		}
 		switch s.Phase {
 		case core.SuperviseChecking:
+			if sup := m.tasks[s.SupervisorID]; s.result == nil && sup != nil && sup.queuePaused && m.unqueueCheckLocked(s) {
+				s.result = &checkResult{end: stoppedCancelled} // it would wait there for good
+			}
 			if s.result != nil {
 				work = append(work, m.takeVerdictLocked(mt, now))
 				changed = append(changed, id)
 			}
 		case core.SuperviseWaiting:
-			if !s.Due {
+			if !s.Due || s.sending != 0 {
 				continue
 			}
 			quiet, why := m.superviseHoldsLocked(mt, now)
-			if sup := m.tasks[s.SupervisorID]; quiet && sup != nil &&
-				(sup.task.State == core.StateRunning || sup.launching || len(sup.queuedPrompts) > 0) {
-				quiet = false // still stopping, or the user is talking to it
+			if sup := m.tasks[s.SupervisorID]; quiet && sup != nil && !takesPromptLocked(sup) {
+				quiet, why = false, "waiting for "+string(s.Harness)+", which is busy" // the user is talking to it
 			}
 			if why != s.Note {
 				s.Note = why
@@ -459,7 +492,7 @@ func (m *Manager) tendSupervision(now time.Time) {
 // checkLocked returns what sends prompt to mt's supervisor, starting its session if needed.
 func (m *Manager) checkLocked(mt *managedTask, prompt string) func() {
 	s, id, check := mt.sup, mt.task.ID, m.deliverySeq.Add(1)
-	s.check, s.turnEnds, s.result = check, mt.turnEnds, nil
+	s.check, s.begun, s.turnEnds, s.result = check, false, mt.turnEnds, nil
 	// current reports whether this check is still the one wanted. m.mu must be held.
 	current := func() bool { return m.tasks[id] == mt && mt.sup == s && s.check == check }
 	settle := func(r checkResult) { // m.mu must be held
@@ -484,15 +517,31 @@ func (m *Manager) checkLocked(mt *managedTask, prompt string) func() {
 				}
 				settle(r)
 			}}
-			err = m.sendPrompt(supID, core.FormatAgentMessage("dxh", prompt), nil, false, false, d, true)
+			err = m.sendPromptIf(supID, core.FormatAgentMessage("dxh", prompt), nil, false, false, d, true, func(sup *managedTask) error {
+				if !current() || !takesPromptLocked(sup) {
+					return errNotNow
+				}
+				s.begun = true
+				return nil
+			})
 		}
-		if err != nil {
-			m.mu.Lock()
+		if err == nil {
+			return
+		}
+		m.mu.Lock()
+		if (errors.Is(err, errNotNow) || errors.Is(err, ErrDraining)) && current() {
+			m.checkAgainLocked(mt)
+		} else {
 			settle(checkResult{end: failedWith(err.Error())})
-			m.mu.Unlock()
 		}
+		m.mu.Unlock()
+		m.notify(id, "state")
 	}
 }
+
+// errNotNow holds back a check, or a supervisor's message, that is no longer wanted or would have
+// to wait.
+var errNotNow = errors.New("not now")
 
 // supervisorSession returns the session of s's supervisor, creating it the first time.
 func (m *Manager) supervisorSession(workerID string, s *supervision, current func() bool) (string, error) {
@@ -565,8 +614,7 @@ func (m *Manager) takeVerdictLocked(mt *managedTask, now time.Time) func() {
 	if quiet, _ := m.superviseHoldsLocked(mt, now); !quiet || mt.turnEnds != s.turnEnds {
 		// The session went on meanwhile (another agent's message, its background work): what was
 		// checked is out of date.
-		s.Phase, s.Due, s.Round, s.askedAgain = core.SuperviseWaiting, true, max(s.Round-1, 0), false
-		m.saveSupervisionLocked(mt)
+		m.checkAgainLocked(mt)
 		return func() {}
 	}
 	if r.end.kind != endFinished {
@@ -608,28 +656,31 @@ func (m *Manager) takeVerdictLocked(mt *managedTask, now time.Time) func() {
 		m.saveSupervisionLocked(mt)
 		return post(fmt.Sprintf("stopped at the round limit (%d)", s.MaxRounds), body)
 	}
-	s.Phase, s.Note = core.SuperviseWaiting, ""
+	// Due until the session has the message: if dxh leaves before that, it is checked again.
+	sending := m.deliverySeq.Add(1)
+	s.Phase, s.Due, s.Note, s.sending = core.SuperviseWaiting, true, "", sending
 	m.saveSupervisionLocked(mt)
 	turnEnds := mt.turnEnds
+	current := func() bool { return m.tasks[id] == mt && mt.sup == s && s.sending == sending } // m.mu must be held
 	return func() {
-		m.mu.RLock()
-		stale := m.tasks[id] != mt || mt.sup != s || s.Phase != core.SuperviseWaiting || s.Round == 0 || mt.turnEnds != turnEnds
-		m.mu.RUnlock()
-		if stale {
-			return // the user spoke, or turned it off
-		}
-		err := m.sendPrompt(id, core.FormatSupervisorMessage(s.Harness, round, body), nil, false, false, nil, true)
+		err := m.sendPromptIf(id, core.FormatSupervisorMessage(s.Harness, round, body), nil, false, false, nil, true, func(mt *managedTask) error {
+			if quiet, _ := m.superviseHoldsLocked(mt, time.Now()); !quiet || !current() || mt.turnEnds != turnEnds {
+				return errNotNow // the user spoke or turned it off, or the session went on by itself
+			}
+			s.Due, s.sending = false, 0
+			m.saveSupervisionLocked(mt)
+			return nil
+		})
 		if err == nil {
 			return
 		}
 		m.mu.Lock()
-		if m.tasks[id] == mt && mt.sup == s && s.on() {
-			if errors.Is(err, ErrDraining) { // check again after the restart
-				s.Due, s.Round = true, max(s.Round-1, 0)
-				m.saveSupervisionLocked(mt)
-			} else {
-				m.superviseNeedsYouLocked(mt, "couldn't send its message: "+err.Error())
-			}
+		switch {
+		case !current():
+		case errors.Is(err, errNotNow) || errors.Is(err, ErrDraining):
+			m.checkAgainLocked(mt)
+		default:
+			m.superviseNeedsYouLocked(mt, "couldn't send its message: "+err.Error())
 		}
 		m.mu.Unlock()
 		m.notify(id, "state")
