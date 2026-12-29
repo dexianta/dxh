@@ -3490,7 +3490,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .input-card .opt-btn { min-height: 44px; }
 }
 /* DXH Work mode: calm editorial workspace with Hybrid Projects + Recent sidebar
-   and an on-demand Tools & Skills modal (zero coding-agent chrome). */
+   and Files and Skills beside the chat (zero coding-agent chrome). */
 .work-only { display: none; }
 [data-work-mode="1"] .work-only { display: inline-flex; }
 [data-work-mode="1"] #headerActions .work-only { display: flex; }
@@ -3664,70 +3664,93 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   color: var(--muted);
 }
 
-/* On-demand Tools & Skills dialog */
-#workToolsDialog {
-  width: min(480px, calc(100vw - 28px));
-  max-height: calc(var(--view-h, 100dvh) - 44px);
-  padding: 18px 20px 20px;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  box-shadow: 0 18px 54px #0004;
-  overscroll-behavior: contain;
-}
-#workToolsDialog[open] {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-#workToolsDialog::backdrop { background: rgb(8 7 11 / 55%); }
-.work-tools-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  flex-shrink: 0;
-}
-.work-tools-head-left {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-.work-tools-head-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.work-admin-add {
-  appearance: none;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
-  color: var(--accent);
-  font: 650 12.5px/1 var(--sans);
-  min-height: 34px;
-  padding: 6px 11px;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
-}
-.work-admin-add:active { transform: scale(0.97); }
-@media (hover: hover) and (pointer: fine) {
-  .work-admin-add:hover {
-    background: color-mix(in srgb, var(--accent) 20%, var(--surface-2));
-    border-color: var(--accent);
+/* Files and Skills: a column beside the chat, a full page where there's no room for one. */
+#workPane { display: flex; flex-direction: column; background: var(--bg); min-height: 0; min-width: 0; }
+#workPane[hidden], #workPane > [hidden] { display: none; }
+#workToolsDialog { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.work-pane-chat { display: none; flex: none; padding: 0; border: 0; background: none; color: var(--muted); font: 500 14px var(--sans); cursor: pointer; }
+@media (min-width: 980px) {
+  #workPane {
+    flex: none; width: clamp(320px, 26vw, 380px); margin: 20px 24px 20px 0; padding-left: 20px;
+    border-left: 1px solid var(--border);
   }
+  #workPane:has(> .file-sheet.open:not(.pane-list, .download-only)), #workPane:has(> .admin-editing) { width: clamp(440px, 46vw, 760px); }
+  .chat-layout:has(> #workPane:not([hidden])) > #hqRail { display: none; }
 }
+@media (max-width: 979px) {
+  #workPane {
+    position: fixed; inset: 0; z-index: 45; height: var(--view-h, 100dvh);
+    padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px, env(safe-area-inset-left));
+  }
+  .work-pane-chat { display: block; min-height: 44px; }
+  #workPane :is(#btnCloseFile, #btnCloseWorkTools, #btnFileFull) { display: none; }
+  #workPane .file-sheet:not(.pane-list) .work-pane-chat, #workPane .admin-editing .work-pane-chat { display: none; }
+}
+:is(#btnHeaderFiles, #btnHeaderTools)[aria-pressed="true"] { color: var(--accent); position: relative; }
+:is(#btnHeaderFiles, #btnHeaderTools)[aria-pressed="true"]::before {
+  content: ""; position: absolute; inset: auto 9px 2px; height: 2px; border-radius: 2px; background: var(--accent);
+}
+
+/* The file viewer loses its box here. */
+#workPane > .file-sheet:not(.fullscreen) {
+  position: static; inset: auto; margin: 0; transform: none; transition: none; z-index: auto; flex: 1; min-height: 0;
+  width: auto; max-width: none; height: auto; max-height: none; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; gap: 0;
+}
+#workPane > .file-sheet:not(.open) { display: none; }
+#workPane .file-sheet:not(.fullscreen) .file-sheet-head, .work-tools-head {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 14px; flex: none; min-height: 42px; border-bottom: 1px solid var(--border);
+}
+#workPane .file-sheet-titles { flex-direction: row; align-items: baseline; gap: 12px; min-width: 0; }
+#workPane .file-sheet-name { font-size: 14px; flex: 0 1 auto; min-width: 0; }
+#workPane .file-sheet-path { font-size: 12px; flex: 0 1 auto; min-width: 0; }
+#workPane .file-sheet:not(.pane-list) .file-sheet-path { display: none; }
+#workPane .file-sheet-actions { flex-wrap: nowrap; gap: 14px; }
+#workPane .file-act-btn { border: 0; background: none; padding: 0; min-width: 0; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+#workPane .file-act-btn.active { color: var(--accent); }
+#workPane #btnDownload:enabled { color: var(--accent); background: none; padding: 0; }
+#workPane :is(#btnFileCopy, #btnFileTree) { display: none; }
+#workPane #btnFileBack { width: auto; min-width: 0 !important; flex: none; padding: 0; color: var(--muted); font: 500 12.5px var(--sans); }
+#workPane #btnCloseFile, #btnCloseWorkTools { width: 24px; min-width: 24px !important; padding: 0; color: var(--muted); font-size: 13px; }
+#workPane .file-sheet-meta { border: 0; background: none; padding: 8px 0 0; }
+#workPane .file-viewer-body { border: 0; border-radius: 0; background: none; }
+#workPane .fv-md { padding: 12px 0; }
+#workPane .download-only .fv-workspace { display: flex; }
+#workPane .download-only .file-viewer-body { display: block; }
+#workPane .pane-list .file-viewer-body, #workPane .pane-list .file-sheet-meta, #workPane .pane-list .file-sheet-actions > :not(#btnCloseFile) { display: none !important; }
+#workPane .pane-list #fileTree {
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; gap: 0; flex: 1; width: auto; padding: 0;
+  position: static; box-shadow: none; border: 0; background: none;
+}
+#workPane .fv-tree-title { grid-area: 1 / 2; padding: 0; border-bottom: 1px solid var(--border); }
+#workPane .fv-tree-title span { display: none; }
+#workPane #btnFileRefresh { color: var(--muted); padding: 0 0 0 10px; }
+#workPane #fileFilter { grid-area: 1 / 1; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; padding: 11px 0; outline: 0; }
+#workPane #fileFilter:focus { border-color: var(--accent); }
+#workPane #fileRows, #workPane #fileTreeNote { grid-column: 1 / -1; }
+#workPane #fileTree:has(#fileRows.empty) :is(#fileFilter, .fv-tree-title) { display: none; }
+#workPane .fv-row { border-radius: 0; border-bottom: 1px solid var(--border); padding: 9px 0 9px var(--indent); align-items: baseline; }
+#workPane .fv-row:not([aria-expanded])::before { display: none; }
+#workPane .fv-row span { flex: 1; min-width: 0; }
+#workPane .fv-row small { flex: none; color: var(--muted); font-size: 11.5px; }
+#workPane .fv-row:hover { background: none; color: var(--accent); }
+#workPane .fv-status { padding: 14px 0; text-align: left; overflow-wrap: anywhere; }
+#workPane .fv-status strong { color: var(--bright); }
+.work-tools-group > .hq-kicker, #fileRows > .hq-kicker { margin: 0; color: var(--muted); }
+@media (max-width: 767px) { #workPane .fv-row { padding-block: 12px; } }
+
+.work-tools-head-left { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; }
+.work-tools-head-left > div { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.work-admin-back, .work-tools-head h2 { flex: none; white-space: nowrap; }
+.work-tools-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-tools-head-right { display: flex; align-items: center; gap: 14px; flex: none; }
+.work-admin-add { border: 0; background: none; color: var(--accent); font: 500 12.5px var(--sans); min-height: 34px; padding: 0; cursor: pointer; }
 .work-admin-back {
   appearance: none;
   border: 0;
   background: transparent;
   color: var(--muted);
-  font: 600 12px/1 var(--sans);
-  padding: 4px 2px;
+  font: 500 12.5px var(--sans);
+  padding: 0;
   cursor: pointer;
   transition: color 140ms var(--ease-out), transform 120ms var(--ease-out);
 }
@@ -3740,16 +3763,13 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .work-admin-wrap[hidden],
 .work-tools-body[hidden],
 .work-admin-feedback[hidden] { display: none !important; }
-#workToolsDialog.admin-editing {
-  width: min(600px, calc(100vw - 24px));
-}
 .work-tools-head h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 14px;
   color: var(--bright);
 }
 .work-tools-sub {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: 12px;
   color: var(--muted);
 }
@@ -3765,31 +3785,12 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .work-tools-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   min-width: 0;
 }
-.work-tools-kicker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .07em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.work-tool-card {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-}
+.work-tool-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 0 12px; border-bottom: 1px solid var(--border); min-width: 0; }
+.work-tool-foot { display: flex; align-items: flex-start; gap: 14px; }
+.work-tool-foot > .work-tool-caps { flex: 1; min-width: 0; }
+.work-tool-foot > .work-tool-link-btn { margin-left: auto; }
 .work-tool-top {
   display: flex;
   align-items: center;
@@ -3868,73 +3869,17 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   flex-shrink: 0;
 }
 .work-tools-bar[hidden], .work-tools-filter[hidden] { display: none !important; }
-.work-tools-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  max-width: 100%;
-  align-items: center;
-  align-self: flex-start;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-.work-tools-tab {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: 600 12px/1 var(--sans);
-  min-height: 32px;
-  padding: 6px 11px;
-  border-radius: 11px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
-}
-.work-tools-tab[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--bright);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 24%), 0 0 0 1px color-mix(in srgb, var(--border) 80%, transparent);
-}
-.work-tools-tab:active { transform: scale(.97); }
+.work-tools-tabs { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.work-tools-tab { border: 0; background: none; padding: 0; min-height: 32px; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font: 500 12.5px var(--sans); cursor: pointer; }
+.work-tools-tab[aria-pressed="true"] { color: var(--bright); font-weight: 700; }
 .work-tools-tab-count {
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.work-tools-filter {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 38px;
-  padding: 7px 11px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font: 400 13px/1.3 var(--sans);
-}
+.work-tools-filter { width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: 400 13px/1.3 var(--sans); outline: 0; }
+.work-tools-filter:focus { border-color: var(--accent); }
 .work-tools-filter::placeholder { color: var(--muted); }
-.work-tool-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 700;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-.work-tool-icon.skill {
-  background: color-mix(in srgb, var(--cmd) 14%, transparent);
-  color: var(--cmd);
-}
 .work-tool-head-meta {
   display: flex;
   flex-direction: column;
@@ -3969,15 +3914,17 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   appearance: none;
   border: 0;
   background: none;
-  padding: 6px 4px;
+  padding: 0;
   min-height: 32px;
-  font: 600 12px/1 var(--sans);
+  font: 500 12px/1 var(--sans);
   color: var(--muted);
   cursor: pointer;
   flex-shrink: 0;
   border-radius: 6px;
 }
-.work-tool-link-btn:hover, .work-tool-link-btn.confirming { color: var(--red); }
+.work-tool-link-btn:hover { color: var(--bright); }
+.work-tool-link-btn.confirming, #btnWorkAdminRemove { color: var(--red); }
+#btnWorkAdminRemove { margin-right: auto; }
 .work-tool-link-btn.confirming {
   background: color-mix(in srgb, var(--red) 12%, transparent);
   padding: 6px 10px;
@@ -3997,27 +3944,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   color: var(--muted);
   word-break: break-word;
 }
-.work-status-pill {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.work-status-pill.ready {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, transparent);
-}
-.work-status-pill.warn {
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 14%, transparent);
-}
+.work-status-pill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--muted); }
+.work-status-pill.ready { color: var(--green); }
+.work-status-pill.warn { color: var(--amber); }
 .work-type-pill {
   margin-left: auto;
   font-size: 10.5px;
@@ -4040,13 +3969,9 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   color: var(--text);
   line-height: 1.5;
 }
-.work-tool-caps {
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  padding-top: 7px;
-}
 .work-tool-caps summary {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--muted);
   cursor: pointer;
   user-select: none;
@@ -4096,21 +4021,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   color: var(--muted);
 }
 
-/* Bootstrap Admin tool controls & setup editor inside #workToolsDialog. */
-.work-tool-admin-bar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  padding-top: 6px;
-  margin-top: 2px;
-}
-.work-tool-admin-tag {
-  margin-right: auto;
-  font-size: 11px;
-  color: var(--muted);
-}
+/* Skill editor, for the admin. */
 .work-admin-wrap {
   overflow-y: auto;
   overflow-x: hidden;
@@ -4124,6 +4035,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   display: flex;
   flex-direction: column;
   gap: 11px;
+  padding: 12px 1px 1px;
 }
 .work-admin-row {
   display: grid;
@@ -4247,15 +4159,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   height: 16px;
   accent-color: var(--accent);
 }
-.work-admin-section {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--surface-2) 60%, var(--bg));
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
+.work-admin-section { border-top: 1px solid var(--border); padding-top: 8px; }
+.work-admin-section[open] { padding-bottom: 8px; }
 .work-admin-section summary {
   font-size: 12px;
   font-weight: 650;
@@ -4528,10 +4433,10 @@ const readingFont = (() => {
         <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 3 3 3-3"/></svg>
       </span>
     </button>
-    <button class="icon-btn work-only" id="btnHeaderFiles" type="button" title="Project files" aria-label="Project files" hidden>
+    <button class="icon-btn work-only" id="btnHeaderFiles" type="button" title="Files" aria-label="Files" aria-pressed="false" aria-controls="workPane" hidden>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
     </button>
-    <button class="icon-btn work-only" id="btnHeaderTools" type="button" title="Skills" aria-label="Skills" aria-haspopup="dialog" aria-controls="workToolsDialog" hidden>
+    <button class="icon-btn work-only" id="btnHeaderTools" type="button" title="Skills" aria-label="Skills" aria-pressed="false" aria-controls="workPane" hidden>
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
     </button>
     <button class="icon-btn" id="btnHeaderActions" type="button" title="Session actions" aria-label="Session actions" aria-haspopup="dialog" aria-controls="headerActions">
@@ -4690,6 +4595,32 @@ const readingFont = (() => {
       </div>
     </div>
   </aside>
+  <aside id="workPane" aria-label="Files and skills" hidden>
+    <section id="workToolsDialog" aria-labelledby="workToolsTitle" hidden>
+        <div class="work-tools-head">
+          <button class="work-pane-chat" type="button" data-pane-close>← Chat</button>
+          <div class="work-tools-head-left">
+            <button class="work-admin-back" id="btnWorkAdminBack" type="button" hidden>← Back</button>
+            <div>
+              <h2 id="workToolsTitle">Skills</h2>
+              <p class="work-tools-sub" id="workToolsSub">Configured on this server</p>
+            </div>
+          </div>
+          <div class="work-tools-head-right">
+            <button class="work-admin-add" id="btnWorkAdminAdd" type="button" hidden>+ Add</button>
+            <button class="icon-btn" id="btnCloseWorkTools" type="button" title="Close" aria-label="Close">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="work-tools-bar" id="workToolsBar" hidden>
+          <div class="work-tools-tabs" id="workToolsTabs" role="group" aria-label="Filter skills"></div>
+          <input type="search" id="workToolsFilter" class="work-tools-filter" placeholder="Filter skills…" aria-label="Filter skills" autocomplete="off" spellcheck="false" hidden>
+        </div>
+        <div class="work-tools-body" id="workToolsBody"></div>
+        <div class="work-admin-wrap" id="workToolsAdmin" hidden></div>
+      </section>
+  </aside>
   </div>
 </div>
 <dialog id="hqDialog" aria-label="Topics, agents, notes and cron"></dialog>
@@ -4812,7 +4743,7 @@ const readingFont = (() => {
     <div class="drawer-foot">
       <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
       <button class="drawer-foot-btn work-only" id="btnDrawerFiles" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg> Files</button>
-      <button class="drawer-foot-btn work-only" id="btnDrawerTools" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Skills</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerTools" type="button" aria-controls="workPane"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Skills</button>
       <button class="drawer-foot-btn work-only" id="btnDrawerSchedules" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg> Schedules</button>
       <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
       <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
@@ -4838,7 +4769,7 @@ const readingFont = (() => {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
     Browse files
   </button>
-  <button id="btnToolsTop" class="work-only" type="button" aria-haspopup="dialog" aria-controls="workToolsDialog">
+  <button id="btnToolsTop" class="work-only" type="button" aria-controls="workPane">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
     Skills
   </button>
@@ -5208,6 +5139,7 @@ const readingFont = (() => {
 
 <section class="sheet file-sheet" id="fileSheet" aria-label="File viewer">
   <div class="file-sheet-head">
+    <button class="work-pane-chat" type="button" data-pane-close>← Chat</button>
     <button class="file-act-btn" id="btnFileTree" type="button" aria-controls="fileTree" aria-label="Toggle Files" title="Files" hidden>
       <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
     </button>
@@ -5231,7 +5163,7 @@ const readingFont = (() => {
   <div class="fv-workspace">
     <button type="button" id="fileTreeShade" aria-label="Dismiss Files"></button>
     <aside id="fileTree" aria-label="Files">
-      <div class="fv-tree-title">Files<button type="button" id="btnFileRefresh">Refresh</button></div>
+      <div class="fv-tree-title"><span>Files</span><button type="button" id="btnFileRefresh">Refresh</button></div>
       <input type="search" id="fileFilter" placeholder="Find a file…" aria-label="Find a file" autocomplete="off" spellcheck="false">
       <div id="fileRows"></div>
       <div id="fileTreeNote" hidden></div>
@@ -5240,29 +5172,6 @@ const readingFont = (() => {
   </div>
 </section>
 
-<dialog id="workToolsDialog" aria-labelledby="workToolsTitle">
-  <div class="work-tools-head">
-    <div class="work-tools-head-left">
-      <button class="work-admin-back" id="btnWorkAdminBack" type="button" hidden>← Back</button>
-      <div>
-        <h2 id="workToolsTitle">Skills</h2>
-        <p class="work-tools-sub" id="workToolsSub">Configured on this server</p>
-      </div>
-    </div>
-    <div class="work-tools-head-right">
-      <button class="work-admin-add" id="btnWorkAdminAdd" type="button" hidden>+ Add skill</button>
-      <button class="icon-btn" id="btnCloseWorkTools" type="button" title="Close" aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-      </button>
-    </div>
-  </div>
-  <div class="work-tools-bar" id="workToolsBar" hidden>
-    <div class="work-tools-tabs" id="workToolsTabs" role="group" aria-label="Filter skills"></div>
-    <input type="search" id="workToolsFilter" class="work-tools-filter" placeholder="Filter skills…" aria-label="Filter skills" autocomplete="off" spellcheck="false" hidden>
-  </div>
-  <div class="work-tools-body" id="workToolsBody"></div>
-  <div class="work-admin-wrap" id="workToolsAdmin" hidden></div>
-</dialog>
 
 <div class="toast" id="toast"></div>
 
@@ -12405,6 +12314,124 @@ function startRemote(gateway, distributed) {
     return 'Skill';
   }
 
+  // Files and Skills open beside the chat, in the place of Topics. Narrow screens
+  // have no room beside it, so there the same pane is a full page.
+  const workPane = $('workPane');
+  let workPaneCwd = '', workPaneTask = '', workPaneTurn = '';
+
+  function workPaneView() {
+    return workPane.hidden ? '' : workPane.dataset.view;
+  }
+
+  function showWorkPane(view) {
+    if (view !== 'files' && workPaneView() === 'files') resetFileViewer();
+    if (view === 'files' && elFileSheet.parentNode !== workPane) workPane.append(elFileSheet);
+    workPane.hidden = !view;
+    workPane.dataset.view = view;
+    $('workToolsDialog').hidden = view !== 'skills';
+    workPaneCwd = state.task?.cwd || '';
+    workPaneTask = state.task?.id || '';
+    workPaneTurn = workTurnMark() || workPaneTurn;
+    $('btnHeaderFiles').setAttribute('aria-pressed', String(view === 'files'));
+    $('btnHeaderTools').setAttribute('aria-pressed', String(view === 'skills'));
+  }
+
+  function closeWorkPane() {
+    const view = workPaneView();
+    if (!view) return;
+    const inside = workPane.contains(document.activeElement);
+    showWorkPane('');
+    if (inside) $(view === 'files' ? 'btnHeaderFiles' : 'btnHeaderTools').focus({preventScroll:true});
+  }
+
+  // Identifies the last finished reply; '' while one is being written.
+  function workTurnMark() {
+    const t = state.task;
+    return !t || isWorkingSession(t) ? '' : `${(t.timeline || []).length}|${t.updated_at || ''}`;
+  }
+
+  // Follow the session on screen: its project's files, refreshed when a reply ends.
+  function syncWorkPane() {
+    const turn = workTurnMark(), finished = !!turn && turn !== workPaneTurn;
+    if (turn) workPaneTurn = turn;
+    const view = workPaneView();
+    if (!view) return;
+    const cwd = state.task?.cwd || '', id = state.task?.id || '';
+    if (id !== workPaneTask) {
+      if (!hqWide.matches) return closeWorkPane();
+      workPaneTask = id;
+      if (view === 'files' && cwd !== workPaneCwd) {
+        if (!cwd) return closeWorkPane();
+        openFileViewer(workFilesRoot());
+      } else if (view === 'files') renderFileTree(fileIndex());
+      workPaneCwd = cwd;
+    } else if (finished && view === 'files') fileIndex(true);
+  }
+
+  function workFilesRoot() {
+    return state.task?.cwd || state.selectedFolder || workDefaultProject() || (state.folders && state.folders[0]) || '';
+  }
+
+  function isWorkFilesRoot(path) {
+    return !!path && [workFilesRoot(), fileIndexes.get(indexKey())?.root].includes(path);
+  }
+
+  function isWorkFileList(f) {
+    return !!f.is_dir && (!f.rel_path || f.rel_path === '.' || isWorkFilesRoot(f.path));
+  }
+
+  // Attachments are saved as uploads/file-<number>-<name>.
+  function workFileName(rel) {
+    return rel.split('/').pop().replace(/^file-\d+-(?=.)/, '');
+  }
+
+  function renderWorkFileHead(list) {
+    const back = $('btnFileBack');
+    back.style.display = list ? 'none' : '';
+    const prev = state.fileHistory.at(-1);
+    back.textContent = !prev || isWorkFilesRoot(prev.path || prev) ? '← Files' : '← Back';
+    if (list) {
+      $('fileSheetName').textContent = 'Files';
+      $('fileSheetPath').textContent = projectRootForCwd(workFilesRoot()) === workDefaultProject() ? 'shared by quick sessions' : folderBaseLabel(workFilesRoot());
+      $('btnFileFull').hidden = true;
+    } else {
+      const name = $('fileSheetName');
+      name.textContent = workFileName(name.textContent);
+      name.title = name.textContent;
+    }
+  }
+
+  function renderWorkFileList(index) {
+    const made = [], attached = [];
+    const all = [...index.entries.values()].sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir) || a.rel_path.localeCompare(b.rel_path));
+    const row = (e, name, depth) => {
+      const current = e.path === state.fileView?.path;
+      return `<button type="button" class="fv-row${current ? ' active' : ''}" data-rel="${esc(e.rel_path)}" style="--indent:${Math.min(depth, 8) * 13}px"` +
+        `${e.is_dir ? ` aria-expanded="${index.expanded.has(e.rel_path)}"` : ''}${current ? ' aria-current="true"' : ''}>` +
+        `<span>${esc(name)}</span>${e.is_dir || !e.size ? '' : `<small>${esc(formatFileSize(e.size))}</small>`}</button>`;
+    };
+    const branch = (parent, depth) => {
+      for (const e of all) {
+        const cut = e.rel_path.lastIndexOf('/');
+        if ((cut < 0 ? '' : e.rel_path.slice(0, cut)) !== parent || e.rel_path === 'uploads') continue;
+        made.push(row(e, e.rel_path.slice(cut + 1), depth));
+        if (e.is_dir && index.expanded.has(e.rel_path)) branch(e.rel_path, depth + 1);
+      }
+    };
+    branch('', 0);
+    for (const e of all) if (!e.is_dir && e.rel_path.startsWith('uploads/')) attached.push(row(e, workFileName(e.rel_path), 0));
+    const group = (title, rows) => rows.length ? `<h2 class="hq-kicker">${title}</h2>` + rows.join('') : '';
+    const none = !made.length && !attached.length;
+    const empty = index.error ? esc(index.error) : index.request ? 'Loading files…'
+      : 'No files yet.<br>Attach one in the chat, or ask the assistant to make a report, spreadsheet or summary.';
+    $('fileRows').classList.toggle('empty', none);
+    $('fileRows').innerHTML = group('made by the assistant', made) + group('you attached', attached) || `<div class="fv-status">${empty}</div>`;
+    const note = $('fileTreeNote');
+    note.hidden = !index.truncated;
+    note.textContent = 'Showing the first files. Open a folder to load more.';
+    $('btnFileRefresh').disabled = !!index.request;
+  }
+
   function applyWorkMode(wm) {
     const prev = isWorkMode();
     state.workMode = (wm && wm.enabled) ? wm : null;
@@ -12422,8 +12449,8 @@ function startRemote(gateway, distributed) {
           if (opt.value === 'work') opt.remove();
         }
       }
-      const dlg = $('workToolsDialog');
-      if (dlg?.open) dlg.close();
+      closeWorkPane();
+      if (elFileSheet.parentNode === workPane) document.body.append(elFileSheet);
       resetWorkAdminEditor();
       if ($('workToolsBody')) $('workToolsBody').innerHTML = '';
       if ($('workToolsAdmin')) $('workToolsAdmin').innerHTML = '';
@@ -12458,7 +12485,7 @@ function startRemote(gateway, distributed) {
       const helpList = $('helpCmdList');
       if (helpList) delete helpList.dataset.built;
     }
-    if ($('workToolsDialog')?.open && workAdminState.mode !== 'edit') {
+    if (workPaneView() === 'skills' && workAdminState.mode !== 'edit') {
       renderWorkToolsDialog();
     }
   }
@@ -12635,7 +12662,7 @@ function startRemote(gateway, distributed) {
     const hasSavedScript = !!savedScript.trim();
     const type = workAdminState.type || cfg?.type || 'cli';
     if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
-    if (subEl) subEl.textContent = 'Published live to every user on this Work server';
+    if (subEl) subEl.textContent = 'for everyone on this server';
 
     const initialJSON = JSON.stringify(cfg || WORK_SKILL_TEMPLATES[type] || WORK_SKILL_TEMPLATES.cli, null, 2);
 
@@ -12686,6 +12713,7 @@ function startRemote(gateway, distributed) {
       `</details>` +
       `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
       `<div class="work-admin-actions">` +
+        (editing ? `<button type="button" class="work-tool-link-btn" id="btnWorkAdminRemove">Remove for everyone</button>` : '') +
         `<button type="button" class="opt-btn" id="btnWorkAdminCancel">Cancel</button>` +
         `<button type="submit" class="opt-btn primary" id="btnWorkAdminSave">${editing ? 'Save changes' : 'Install & publish'}</button>` +
       `</div>` +
@@ -12760,6 +12788,7 @@ function startRemote(gateway, distributed) {
       resetWorkAdminEditor();
       renderWorkToolsDialog();
     });
+    $('btnWorkAdminRemove')?.addEventListener('click', ev => removeWorkSkill(ev.currentTarget, workAdminState.editingName));
     $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
     syncRunToggle(false);
     updateLiveStatus();
@@ -12883,8 +12912,43 @@ function startRemote(gateway, distributed) {
     renderWorkAdminFeedback();
   }
 
+  function removeWorkSkill(btn, name) {
+    if (!name || workAdminState.saving) return;
+    if (!state.connected || !state.hostOnline) { showToast('Server offline'); return; }
+    if (btn.dataset.confirming !== '1') {
+      btn.dataset.confirming = '1';
+      btn.textContent = 'Confirm: remove for everyone';
+      btn.classList.add('confirming');
+      setTimeout(() => { if (btn.dataset.confirming === '1') resetWorkRemoveButton(btn); }, 4500);
+      return;
+    }
+    delete btn.dataset.confirming;
+    btn.disabled = true;
+    btn.textContent = 'Removing…';
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) handleWorkAdminDeleteResult({ error: 'Timed out removing skill' }, { name });
+    }, 15000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_admin_delete_integration', name, timer });
+    if (!sendWS({ type: 'work_admin_delete_integration', req_id: reqId, name })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      handleWorkAdminDeleteResult({ error: 'Not connected to server' }, { name });
+    }
+  }
+
+  function resetWorkRemoveButton(btn = $('btnWorkAdminRemove')) {
+    if (!btn) return;
+    delete btn.dataset.confirming;
+    btn.disabled = false;
+    btn.textContent = 'Remove for everyone';
+    btn.classList.remove('confirming');
+  }
+
   function handleWorkAdminDeleteResult(msg, bgAct) {
+    resetWorkRemoveButton();
     if (msg.ok) {
+      if (workAdminState.editingName === bgAct?.name) resetWorkAdminEditor();
       workAdminState.banner = { ok: true, text: msg.message || `Removed ${bgAct?.name || 'skill'}.` };
       renderWorkToolsDialog();
       showToast(msg.message || 'Removed skill');
@@ -12940,7 +13004,7 @@ function startRemote(gateway, distributed) {
       if (integrations.length) {
         const hasPerUserAuth = integrations.some(i => i.auth_supported);
         const readyCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
-        parts.push(`${readyCount}/${integrations.length} ${hasPerUserAuth ? 'connected' : 'ready'}`);
+        parts.push(`${readyCount < integrations.length ? readyCount + ' of ' + integrations.length : readyCount} ${hasPerUserAuth ? 'connected' : 'ready'}`);
       }
       if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'guide' : 'guides'}`);
       sub.textContent = parts.join(' · ') || 'No skills configured yet';
@@ -12956,7 +13020,7 @@ function startRemote(gateway, distributed) {
     if (!integrations.length && !standaloneSkills.length) {
       if (bar) bar.hidden = true;
       body.innerHTML = bannerHtml +
-        `<div class="work-tools-empty">${admin ? 'No skills configured yet. Click “+ Add skill” to install one for your team.' : 'No skills are configured on this server yet.'}</div>`;
+        `<div class="work-tools-empty">${admin ? 'No skills configured yet. Click “+ Add” to install one for your team.' : 'No skills are configured on this server yet.'}</div>`;
       return;
     }
 
@@ -12964,7 +13028,7 @@ function startRemote(gateway, distributed) {
     const showTabs = integrations.length > 0 && standaloneSkills.length > 0;
     const showFilter = totalVisible >= 4;
     if (!showTabs) workToolsTab = 'all';
-    if (bar) bar.hidden = !showTabs && !showFilter;
+    if (bar) bar.hidden = !showFilter;
     if (tabsEl) {
       tabsEl.hidden = !showTabs;
       if (showTabs) {
@@ -13015,7 +13079,7 @@ function startRemote(gateway, distributed) {
 
     let html = bannerHtml;
     if (filteredIntegrations.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connected skills</span><span>${filteredIntegrations.length}</span></div>`;
+      html += `<div class="work-tools-group">` + (showTabs ? '<h2 class="hq-kicker">connections</h2>' : '');
       html += filteredIntegrations.map(({ ig }) => {
         const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
         const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
@@ -13044,7 +13108,6 @@ function startRemote(gateway, distributed) {
         } else if (!ig.ready) {
           setupNote = `<div class="work-tool-setup">Needs setup by your administrator.${ig.status_note ? `<details class="work-tool-caps"><summary>Details</summary><code class="work-tool-tech">${esc(ig.status_note)}</code></details>` : ''}</div>`;
         }
-        const monogram = (ig.label || ig.name || '?').trim().slice(0, 1).toUpperCase();
         const pendingBox = pending
           ? `<div class="work-auth-box">` +
               `<div class="work-auth-actions">` +
@@ -13058,48 +13121,40 @@ function startRemote(gateway, distributed) {
           actionsHtml = `<div class="work-tool-actions"><button type="button" class="opt-btn primary" data-tool-connect="${esc(ig.name)}">Connect ${esc(ig.label || ig.name)}</button></div>`;
         }
         const capLabel = linked.length
-          ? `Allowed actions (${subs.length}) · Includes ${linked.length === 1 ? linked[0].name + ' skill' : linked.length + ' skills'}`
-          : `Allowed actions (${subs.length})`;
+          ? `${subs.length} allowed actions · ${linked.length === 1 ? 'guide' : linked.length + ' guides'} included`
+          : `${subs.length} allowed actions`;
         const capsHtml = (!needsAuth && subs.length)
           ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
               `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
             `</details>`
           : '';
-        let adminBar = '';
-        if (admin) {
-          const rec = adminMap.get(String(ig.name || '').toLowerCase());
-          const tag = rec?.managed ? 'Admin managed' : 'Config file';
-          adminBar = `<div class="work-tool-admin-bar">` +
-            `<span class="work-tool-admin-tag">${esc(tag)}</span>` +
-            `<button type="button" class="work-tool-link-btn" data-admin-edit="${esc(ig.name)}">Edit</button>` +
-            `<button type="button" class="work-tool-link-btn" data-admin-delete="${esc(ig.name)}">Remove</button>` +
-          `</div>`;
-        }
+        const managed = adminMap.get(String(ig.name || '').toLowerCase())?.managed;
+        const editBtn = admin
+          ? `<button type="button" class="work-tool-link-btn" data-admin-edit="${esc(ig.name)}" title="${managed ? 'Change this skill for everyone' : 'From the server’s config file'}">Edit</button>`
+          : '';
+        const footHtml = capsHtml || editBtn ? `<div class="work-tool-foot">${capsHtml}${editBtn}</div>` : '';
         return `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
-            `<span class="work-tool-icon" aria-hidden="true">${esc(monogram)}</span>` +
             `<div class="work-tool-head-meta">` +
               `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
             `</div>` +
             `<span class="work-status-pill ${pillClass}"><span class="work-dot ${dotClass}" aria-hidden="true"></span>${esc(pillText)}</span>` +
           `</div>` +
+          (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
           accountBar +
           setupNote +
-          (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
           pendingBox +
-          capsHtml +
           actionsHtml +
-          adminBar +
+          footHtml +
         `</div>`;
       }).join('');
       html += `</div>`;
     }
     if (filteredSkills.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Guides</span><span>${filteredSkills.length}</span></div>`;
+      html += `<div class="work-tools-group"><h2 class="hq-kicker">guides</h2>`;
       html += filteredSkills.map(({ sk }) =>
         `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +
-            `<span class="work-tool-icon skill" aria-hidden="true">✦</span>` +
             `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
           `</div>` +
           (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
@@ -13111,44 +13166,6 @@ function startRemote(gateway, distributed) {
 
     body.querySelectorAll('[data-admin-edit]').forEach(btn => {
       btn.onclick = () => openWorkAdminEditor(btn.dataset.adminEdit || '');
-    });
-    body.querySelectorAll('[data-admin-delete]').forEach(btn => {
-      btn.onclick = () => {
-        const name = btn.dataset.adminDelete || '';
-        if (!name || !state.connected || !state.hostOnline) {
-          showToast('Server offline');
-          return;
-        }
-        if (btn.dataset.confirming !== '1') {
-          btn.dataset.confirming = '1';
-          btn.textContent = 'Confirm remove';
-          btn.classList.add('confirming');
-          setTimeout(() => {
-            if (btn.isConnected && btn.dataset.confirming === '1') {
-              delete btn.dataset.confirming;
-              btn.textContent = 'Remove';
-              btn.classList.remove('confirming');
-            }
-          }, 4500);
-          return;
-        }
-        btn.disabled = true;
-        btn.textContent = 'Removing…';
-        const reqId = nextReqId();
-        const timer = setTimeout(() => {
-          if (state.bgActionReqIds.delete(reqId)) {
-            renderWorkToolsDialog();
-            showToast('Timed out removing tool');
-          }
-        }, 15000);
-        state.bgActionReqIds.set(reqId, { kind: 'work_admin_delete_integration', name, timer });
-        if (!sendWS({ type: 'work_admin_delete_integration', req_id: reqId, name })) {
-          clearTimeout(timer);
-          state.bgActionReqIds.delete(reqId);
-          renderWorkToolsDialog();
-          showToast('Not connected to server');
-        }
-      };
     });
     body.querySelectorAll('[data-tool-connect]').forEach(btn => {
       btn.onclick = () => {
@@ -13221,15 +13238,20 @@ function startRemote(gateway, distributed) {
     });
   }
 
-  function openWorkToolsDialog() {
-    const dlg = $('workToolsDialog');
-    if (!dlg || !isWorkMode()) return;
-    resetWorkAdminEditor();
-    workAdminState.banner = null;
-    workToolsTab = 'all';
-    workToolsQuery = '';
-    renderWorkToolsDialog();
-    dlg.showModal();
+  function openWorkSkills() {
+    if (!isWorkMode()) return;
+    closeOverlays();
+    // A half-written skill is still there when you come back to it.
+    if (workAdminState.mode !== 'edit') {
+      resetWorkAdminEditor();
+      workAdminState.banner = null;
+      workToolsTab = 'all';
+      workToolsQuery = '';
+      if ($('workToolsFilter')) $('workToolsFilter').value = '';
+      renderWorkToolsDialog();
+    }
+    showWorkPane('skills');
+    if (!hqWide.matches) workPane.querySelector('#workToolsDialog [data-pane-close]').focus({preventScroll:true});
   }
 
   $('btnWorkAdminAdd')?.addEventListener('click', () => openWorkAdminEditor(''));
@@ -13243,29 +13265,32 @@ function startRemote(gateway, distributed) {
     renderWorkToolsDialog();
   });
 
-  $('btnHeaderTools')?.addEventListener('click', openWorkToolsDialog);
-  $('btnDrawerTools')?.addEventListener('click', openWorkToolsDialog);
-  $('btnToolsTop')?.addEventListener('click', () => {
-    elHeaderActions?.close();
-    openWorkToolsDialog();
-  });
-  $('btnCloseWorkTools')?.addEventListener('click', () => {
-    resetWorkAdminEditor();
-    $('workToolsDialog')?.close();
-  });
-  $('workToolsDialog')?.addEventListener('close', () => resetWorkAdminEditor());
-  $('workToolsDialog')?.addEventListener('click', ev => {
-    if (ev.target === $('workToolsDialog')) $('workToolsDialog').close();
-  });
-
   function openWorkFiles() {
-    const target = state.task?.cwd || state.selectedFolder || workDefaultProject() || (state.folders && state.folders[0]) || '';
+    const target = workFilesRoot();
     if (!target) { showToast('Create or pick a project first'); return; }
     closeOverlays();
+    const seen = fileIndexes.has(indexKey());
     openFileViewer(target);
+    // Show what's there now, not what was there last time.
+    if (seen && state.fileReqId) fileIndex(true);
   }
 
-  $('btnHeaderFiles')?.addEventListener('click', openWorkFiles);
+  $('btnHeaderTools')?.addEventListener('click', () => { if (workPaneView() === 'skills') closeWorkPane(); else openWorkSkills(); });
+  $('btnHeaderFiles')?.addEventListener('click', () => { if (workPaneView() === 'files') closeWorkPane(); else openWorkFiles(); });
+  $('btnDrawerTools')?.addEventListener('click', openWorkSkills);
+  $('btnToolsTop')?.addEventListener('click', openWorkSkills);
+  $('btnCloseWorkTools')?.addEventListener('click', closeWorkPane);
+  document.querySelectorAll('[data-pane-close]').forEach(btn => btn.addEventListener('click', closeWorkPane));
+  // Safari doesn't focus a clicked button, so the key can arrive on the page itself.
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || !workPaneView()) return;
+    if (ev.target !== document.body && !ev.target.closest?.('#workPane, #btnHeaderFiles, #btnHeaderTools')) return;
+    if (drawerPages.length || document.querySelector('dialog[open], .backdrop.open')) return;
+    ev.preventDefault();
+    if (elFileSheet.classList.contains('fullscreen')) setReaderFull(false);
+    else closeWorkPane();
+  });
+
   $('btnDrawerFiles')?.addEventListener('click', openWorkFiles);
   $('btnDrawerSchedules')?.addEventListener('click', () => {
     closeOverlays();
@@ -14331,6 +14356,7 @@ function startRemote(gateway, distributed) {
 
   function showHQPanel(tab = 'hq') {
     hqExplicit = true;
+    closeWorkPane();
     renderHQ();
     setHQTab(tab);
     if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();
@@ -14686,6 +14712,7 @@ function startRemote(gateway, distributed) {
 
   function renderAll() {
     renderHQ();
+    syncWorkPane();
     renderHeader();
     reconcileOutbox();
     renderTimeline();
@@ -14809,18 +14836,8 @@ function startRemote(gateway, distributed) {
     if (elHelp) elHelp.classList.remove('open');
     if (elServerRestart) elServerRestart.classList.remove('open');
     state.pendingServerRestart = null;
-    if (elFileSheet) {
-      revokePreviewURL();
-      elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only', 'tree-open', 'fullscreen');
-      $('btnFileTree').hidden = $('btnFileFull').hidden = $('btnFileScripts').hidden = true;
-      state.fileScripts = false;
-      const fvBody = $('fileViewerBody');
-      if (fvBody) {
-        fvBody.style.overflow = '';
-        fvBody.innerHTML = '';
-      }
-    }
-    state.fileReqId = '';
+    // Beside the chat, files stay open while other things come and go.
+    if (!workPaneView()) resetFileViewer();
     state.diffReqId = '';
     state.pendingCreateTask = null;
     const tjp = $('turnJumpPop');
@@ -14830,6 +14847,16 @@ function startRemote(gateway, distributed) {
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
+  }
+
+  function resetFileViewer() {
+    revokePreviewURL();
+    elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only', 'tree-open', 'fullscreen', 'pane-list');
+    $('btnFileTree').hidden = $('btnFileFull').hidden = $('btnFileScripts').hidden = true;
+    state.fileScripts = false;
+    $('fileViewerBody').style.overflow = '';
+    $('fileViewerBody').innerHTML = '';
+    state.fileReqId = '';
   }
 
   function openDiffSheet() {
@@ -15167,7 +15194,8 @@ function startRemote(gateway, distributed) {
     const key = indexKey();
     let index = fileIndexes.get(key);
     if (index && !refresh && !index.error) return index;
-    index = {entries:new Map(), expanded:index?.expanded || new Set(), pending:new Map(), loaded:new Set(), request:nextReqId()};
+    // Beside the chat the list stays usable while it refreshes.
+    index = {entries:isWorkMode() && index?.entries || new Map(), root:index?.root, expanded:index?.expanded || new Set(), pending:new Map(), loaded:new Set(), request:nextReqId()};
     fileIndexes.set(key, index);
     if (fileIndexes.size > 5) fileIndexes.delete(fileIndexes.keys().next().value);
     const req = index.request;
@@ -15186,6 +15214,7 @@ function startRemote(gateway, distributed) {
     if (!msg.ok) index.error = msg.error || 'Unable to list files';
     else {
       index.root = msg.root;
+      if (isWorkMode()) index.entries = new Map();
       index.truncated = msg.truncated;
       for (const e of msg.entries) index.entries.set(e.rel_path, e);
     }
@@ -15273,11 +15302,13 @@ function startRemote(gateway, distributed) {
   function renderFileTree(index = fileIndexes.get(indexKey())) {
     if (!index) return;
     const q = fileFilter.value.trim();
+    if (isWorkMode() && !q) return renderWorkFileList(index);
     const note = $('fileTreeNote');
     note.hidden = !index.truncated;
     note.textContent = index.pending.size ? 'Loading folder…' : 'Partial index · Expand folders to load more.';
     $('btnFileRefresh').disabled = !!index.request;
     const rows = [];
+    if (isWorkMode()) $('fileRows').classList.remove('empty');
     function row(entry, label, depth) {
       const current = entry.path === state.fileView?.path;
       const expanded = entry.is_dir ? ` aria-expanded="${index.expanded.has(entry.rel_path)}"` : '';
@@ -15315,7 +15346,7 @@ function startRemote(gateway, distributed) {
   }
   $('btnFileTree').onclick = () => toggleFileTree(!elFileSheet.classList.contains('tree-open'));
   $('fileTreeShade').onclick = () => toggleFileTree(false);
-  wideReader.addEventListener('change', () => { if (state.fileReqId) toggleFileTree(wideReader.matches); });
+  wideReader.addEventListener('change', () => { if (state.fileReqId && !isWorkMode()) toggleFileTree(wideReader.matches); });
   $('btnFileRefresh').onclick = () => renderFileTree(fileIndex(true));
   fileFilter.oninput = () => renderFileTree();
   $('fileRows').onclick = ev => {
@@ -15469,11 +15500,18 @@ function startRemote(gateway, distributed) {
       closeOverlays();
       state.fileReqId = reqId;
       elFileSheet.classList.add('open');
-      elBackdrop.classList.add('open');
+      if (isWorkMode()) showWorkPane('files');
+      else elBackdrop.classList.add('open');
     }
+    if (isWorkMode() && isWorkFilesRoot(target)) elFileSheet.classList.add('pane-list');
 
     $('btnFileTree').hidden = $('btnFileFull').hidden = false;
-    if (!pushHist && !opts?.keepHistory) {
+    if (isWorkMode()) {
+      if (!pushHist && !opts?.keepHistory) setReaderFull(false);
+      toggleFileTree(false);
+      $('btnFileTree').hidden = true;
+      renderWorkFileHead(isWorkFilesRoot(target));
+    } else if (!pushHist && !opts?.keepHistory) {
       setReaderFull(false);
       toggleFileTree(wideReader.matches);
     } else if (!wideReader.matches) toggleFileTree(false);
@@ -15490,6 +15528,7 @@ function startRemote(gateway, distributed) {
 
   function handleFileContent(msg) {
     if (!msg || !state.fileReqId || (msg.req_id && msg.req_id !== state.fileReqId)) return;
+    if (isWorkMode()) elFileSheet.classList.toggle('pane-list', !!(msg.ok && msg.file && isWorkFileList(msg.file)));
     if (!msg.ok || !msg.file) {
       const errTxt = (msg && msg.error) || 'Unable to load file';
       $('fileViewerBody').innerHTML = `<div class="fv-status err">${esc(errTxt)}</div>`;
@@ -15647,8 +15686,8 @@ function startRemote(gateway, distributed) {
     const relDisplay = (f.rel_path || f.path || '') + (f.focus_start ? `:${f.focus_start}${f.focus_end && f.focus_end !== f.focus_start ? '-' + f.focus_end : ''}` : '');
     state.fileCopyPath = relDisplay;
 
-    $('fileSheetName').textContent = (isWorkMode() && f.is_dir && f.name === 'General') ? 'Quick session files' : (f.name || 'File');
-    $('fileSheetPath').textContent = (isWorkMode() && f.is_dir && (!f.rel_path || f.rel_path === '.')) ? 'Project workspace' : (f.rel_path || f.path || '');
+    $('fileSheetName').textContent = f.name || 'File';
+    $('fileSheetPath').textContent = f.rel_path || f.path || '';
     const rangeEl = $('fileSheetRange');
     if (rangeStr) {
       rangeEl.textContent = rangeStr;
@@ -15657,6 +15696,7 @@ function startRemote(gateway, distributed) {
       rangeEl.style.display = 'none';
     }
     $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
+    if (isWorkMode()) renderWorkFileHead(isWorkFileList(f));
 
     const bodyEl = $('fileViewerBody');
     const metaEl = $('fileSheetMeta');
@@ -15678,6 +15718,7 @@ function startRemote(gateway, distributed) {
       elFileSheet.classList.add('download-only');
       $('fileSheetPath').textContent = formatFileSize(f.size || 0) + (relDisplay !== f.name ? ' · ' + relDisplay : '');
       bodyEl.replaceChildren();
+      if (isWorkMode()) bodyEl.innerHTML = `<div class="fv-status"><strong>${esc(workFileName(f.name))}</strong><br>${esc(formatFileSize(f.size || 0))}<br><br>This kind of file can’t be shown here. Download it to open it.</div>`;
       return;
     }
     if (f.is_dir) {
@@ -15688,9 +15729,7 @@ function startRemote(gateway, distributed) {
       metaEl.style.display = f.truncated ? 'block' : 'none';
       if (f.truncated) metaEl.textContent = `Showing first ${entries.length} entries`;
       if (entries.length === 0) {
-        bodyEl.innerHTML = isWorkMode()
-          ? '<div class="fv-status">No files in this project yet.<br>Attach files in chat or ask Assistant to create reports, spreadsheets, or summaries.</div>'
-          : '<div class="fv-status">Empty directory</div>';
+        bodyEl.innerHTML = '<div class="fv-status">Empty directory</div>';
         return;
       }
       bodyEl.innerHTML = `<div class="fv-dir">${entries.map(e =>
@@ -18626,9 +18665,9 @@ function startRemote(gateway, distributed) {
     }
     openFileViewer(fpath, { pushHistory: true, baseDir });
   });
-  $('btnCloseFile').onclick = closeOverlays;
+  $('btnCloseFile').onclick = () => { if (workPaneView()) closeWorkPane(); else closeOverlays(); };
   $('btnFileBack').onclick = () => {
-    if (state.fileHistory.length === 0) return;
+    if (state.fileHistory.length === 0) { if (isWorkMode()) openWorkFiles(); return; }
     const prev = state.fileHistory.pop();
     if (typeof prev === 'string') {
       openFileViewer(prev, { keepHistory: true });

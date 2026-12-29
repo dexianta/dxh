@@ -572,6 +572,7 @@
 
   function showHQPanel(tab = 'hq') {
     hqExplicit = true;
+    closeWorkPane();
     renderHQ();
     setHQTab(tab);
     if (!hqWide.matches && !hqDialog.open) hqDialog.showModal();

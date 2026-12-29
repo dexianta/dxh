@@ -610,7 +610,7 @@ async function signIn(browser, email) {
 
     // Alice opens Tools dialog and connects her own Markfile account via device-code flow!
     await alice.page.click('#btnDrawerTools');
-    await alice.page.waitForSelector('#workToolsDialog[open]');
+    await alice.page.waitForSelector('#workToolsDialog');
     await alice.page.locator('#workToolsBody button[data-tool-connect="markfile"]').click();
     await alice.page.locator('#workToolsBody a.work-auth-link[href*="BR-4242"]').waitFor({ timeout: 10000 });
     assert.ok(!(await alice.page.locator('#workToolsBody').innerText()).includes('BR-4242'), 'Approval code travels in the link, not on screen');
@@ -626,7 +626,7 @@ async function signIn(browser, email) {
     assert.strictEqual(await bob.page.locator('.folder-row-name', { hasText: 'Alice-Board' }).count(), 0, 'Bob must not see Alice project');
     // Bob opens Tools -> must still see Markfile NOT connected (zero credential bleed)!
     await bob.page.click('#btnDrawerTools');
-    await bob.page.waitForSelector('#workToolsDialog[open]');
+    await bob.page.waitForSelector('#workToolsDialog');
     await bob.page.locator('#workToolsBody button[data-tool-connect="markfile"]').waitFor({ timeout: 10000 });
     assert.strictEqual(await bob.page.locator('#workToolsBody', { hasText: 'alice@causalfoundry.ai' }).count(), 0, 'Bob must never see Alice Markfile account');
 

@@ -1,5 +1,6 @@
   function renderAll() {
     renderHQ();
+    syncWorkPane();
     renderHeader();
     reconcileOutbox();
     renderTimeline();
@@ -123,18 +124,8 @@
     if (elHelp) elHelp.classList.remove('open');
     if (elServerRestart) elServerRestart.classList.remove('open');
     state.pendingServerRestart = null;
-    if (elFileSheet) {
-      revokePreviewURL();
-      elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only', 'tree-open', 'fullscreen');
-      $('btnFileTree').hidden = $('btnFileFull').hidden = $('btnFileScripts').hidden = true;
-      state.fileScripts = false;
-      const fvBody = $('fileViewerBody');
-      if (fvBody) {
-        fvBody.style.overflow = '';
-        fvBody.innerHTML = '';
-      }
-    }
-    state.fileReqId = '';
+    // Beside the chat, files stay open while other things come and go.
+    if (!workPaneView()) resetFileViewer();
     state.diffReqId = '';
     state.pendingCreateTask = null;
     const tjp = $('turnJumpPop');
@@ -144,6 +135,16 @@
     clearNewSheetFeedback();
     elBackdrop.classList.remove('open');
     scheduleMarkSeen();
+  }
+
+  function resetFileViewer() {
+    revokePreviewURL();
+    elFileSheet.classList.remove('open', 'fv-html-mode', 'download-only', 'tree-open', 'fullscreen', 'pane-list');
+    $('btnFileTree').hidden = $('btnFileFull').hidden = $('btnFileScripts').hidden = true;
+    state.fileScripts = false;
+    $('fileViewerBody').style.overflow = '';
+    $('fileViewerBody').innerHTML = '';
+    state.fileReqId = '';
   }
 
   function openDiffSheet() {
@@ -481,7 +482,8 @@
     const key = indexKey();
     let index = fileIndexes.get(key);
     if (index && !refresh && !index.error) return index;
-    index = {entries:new Map(), expanded:index?.expanded || new Set(), pending:new Map(), loaded:new Set(), request:nextReqId()};
+    // Beside the chat the list stays usable while it refreshes.
+    index = {entries:isWorkMode() && index?.entries || new Map(), root:index?.root, expanded:index?.expanded || new Set(), pending:new Map(), loaded:new Set(), request:nextReqId()};
     fileIndexes.set(key, index);
     if (fileIndexes.size > 5) fileIndexes.delete(fileIndexes.keys().next().value);
     const req = index.request;
@@ -500,6 +502,7 @@
     if (!msg.ok) index.error = msg.error || 'Unable to list files';
     else {
       index.root = msg.root;
+      if (isWorkMode()) index.entries = new Map();
       index.truncated = msg.truncated;
       for (const e of msg.entries) index.entries.set(e.rel_path, e);
     }
@@ -587,11 +590,13 @@
   function renderFileTree(index = fileIndexes.get(indexKey())) {
     if (!index) return;
     const q = fileFilter.value.trim();
+    if (isWorkMode() && !q) return renderWorkFileList(index);
     const note = $('fileTreeNote');
     note.hidden = !index.truncated;
     note.textContent = index.pending.size ? 'Loading folder…' : 'Partial index · Expand folders to load more.';
     $('btnFileRefresh').disabled = !!index.request;
     const rows = [];
+    if (isWorkMode()) $('fileRows').classList.remove('empty');
     function row(entry, label, depth) {
       const current = entry.path === state.fileView?.path;
       const expanded = entry.is_dir ? ` aria-expanded="${index.expanded.has(entry.rel_path)}"` : '';
@@ -629,7 +634,7 @@
   }
   $('btnFileTree').onclick = () => toggleFileTree(!elFileSheet.classList.contains('tree-open'));
   $('fileTreeShade').onclick = () => toggleFileTree(false);
-  wideReader.addEventListener('change', () => { if (state.fileReqId) toggleFileTree(wideReader.matches); });
+  wideReader.addEventListener('change', () => { if (state.fileReqId && !isWorkMode()) toggleFileTree(wideReader.matches); });
   $('btnFileRefresh').onclick = () => renderFileTree(fileIndex(true));
   fileFilter.oninput = () => renderFileTree();
   $('fileRows').onclick = ev => {
@@ -783,11 +788,18 @@
       closeOverlays();
       state.fileReqId = reqId;
       elFileSheet.classList.add('open');
-      elBackdrop.classList.add('open');
+      if (isWorkMode()) showWorkPane('files');
+      else elBackdrop.classList.add('open');
     }
+    if (isWorkMode() && isWorkFilesRoot(target)) elFileSheet.classList.add('pane-list');
 
     $('btnFileTree').hidden = $('btnFileFull').hidden = false;
-    if (!pushHist && !opts?.keepHistory) {
+    if (isWorkMode()) {
+      if (!pushHist && !opts?.keepHistory) setReaderFull(false);
+      toggleFileTree(false);
+      $('btnFileTree').hidden = true;
+      renderWorkFileHead(isWorkFilesRoot(target));
+    } else if (!pushHist && !opts?.keepHistory) {
       setReaderFull(false);
       toggleFileTree(wideReader.matches);
     } else if (!wideReader.matches) toggleFileTree(false);
@@ -804,6 +816,7 @@
 
   function handleFileContent(msg) {
     if (!msg || !state.fileReqId || (msg.req_id && msg.req_id !== state.fileReqId)) return;
+    if (isWorkMode()) elFileSheet.classList.toggle('pane-list', !!(msg.ok && msg.file && isWorkFileList(msg.file)));
     if (!msg.ok || !msg.file) {
       const errTxt = (msg && msg.error) || 'Unable to load file';
       $('fileViewerBody').innerHTML = `<div class="fv-status err">${esc(errTxt)}</div>`;
@@ -961,8 +974,8 @@
     const relDisplay = (f.rel_path || f.path || '') + (f.focus_start ? `:${f.focus_start}${f.focus_end && f.focus_end !== f.focus_start ? '-' + f.focus_end : ''}` : '');
     state.fileCopyPath = relDisplay;
 
-    $('fileSheetName').textContent = (isWorkMode() && f.is_dir && f.name === 'General') ? 'Quick session files' : (f.name || 'File');
-    $('fileSheetPath').textContent = (isWorkMode() && f.is_dir && (!f.rel_path || f.rel_path === '.')) ? 'Project workspace' : (f.rel_path || f.path || '');
+    $('fileSheetName').textContent = f.name || 'File';
+    $('fileSheetPath').textContent = f.rel_path || f.path || '';
     const rangeEl = $('fileSheetRange');
     if (rangeStr) {
       rangeEl.textContent = rangeStr;
@@ -971,6 +984,7 @@
       rangeEl.style.display = 'none';
     }
     $('btnFileBack').style.display = state.fileHistory.length > 0 ? '' : 'none';
+    if (isWorkMode()) renderWorkFileHead(isWorkFileList(f));
 
     const bodyEl = $('fileViewerBody');
     const metaEl = $('fileSheetMeta');
@@ -992,6 +1006,7 @@
       elFileSheet.classList.add('download-only');
       $('fileSheetPath').textContent = formatFileSize(f.size || 0) + (relDisplay !== f.name ? ' · ' + relDisplay : '');
       bodyEl.replaceChildren();
+      if (isWorkMode()) bodyEl.innerHTML = `<div class="fv-status"><strong>${esc(workFileName(f.name))}</strong><br>${esc(formatFileSize(f.size || 0))}<br><br>This kind of file can’t be shown here. Download it to open it.</div>`;
       return;
     }
     if (f.is_dir) {
@@ -1002,9 +1017,7 @@
       metaEl.style.display = f.truncated ? 'block' : 'none';
       if (f.truncated) metaEl.textContent = `Showing first ${entries.length} entries`;
       if (entries.length === 0) {
-        bodyEl.innerHTML = isWorkMode()
-          ? '<div class="fv-status">No files in this project yet.<br>Attach files in chat or ask Assistant to create reports, spreadsheets, or summaries.</div>'
-          : '<div class="fv-status">Empty directory</div>';
+        bodyEl.innerHTML = '<div class="fv-status">Empty directory</div>';
         return;
       }
       bodyEl.innerHTML = `<div class="fv-dir">${entries.map(e =>

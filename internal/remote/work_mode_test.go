@@ -23,7 +23,7 @@ import (
 	"github.com/dexianta/dxh/internal/work"
 )
 
-func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc) (*Agent, work.Config, *manager.Manager, string) {
+func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(*WorkModeView)) (*Agent, work.Config, *manager.Manager, string) {
 	t.Helper()
 	tmp := t.TempDir()
 
@@ -171,7 +171,7 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc) (*Agent, work
 					Integration: sk.Integration,
 				})
 			}
-			return &WorkModeView{
+			view := &WorkModeView{
 				Enabled:        true,
 				Title:          cfg.Title,
 				ProjectsRoot:   cfg.ProjectsRoot(),
@@ -180,6 +180,10 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc) (*Agent, work
 				Integrations:   igs,
 				Skills:         skills,
 			}
+			for _, f := range edit {
+				f(view)
+			}
+			return view
 		},
 	})
 	if err != nil {

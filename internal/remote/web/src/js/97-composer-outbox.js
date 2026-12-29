@@ -1435,9 +1435,9 @@
     }
     openFileViewer(fpath, { pushHistory: true, baseDir });
   });
-  $('btnCloseFile').onclick = closeOverlays;
+  $('btnCloseFile').onclick = () => { if (workPaneView()) closeWorkPane(); else closeOverlays(); };
   $('btnFileBack').onclick = () => {
-    if (state.fileHistory.length === 0) return;
+    if (state.fileHistory.length === 0) { if (isWorkMode()) openWorkFiles(); return; }
     const prev = state.fileHistory.pop();
     if (typeof prev === 'string') {
       openFileViewer(prev, { keepHistory: true });

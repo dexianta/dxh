@@ -66,7 +66,7 @@ async function checkNoOverflow(page, label) {
     // Tools are built in: no per-chat enable button, and closing the dialog keeps the composer draft.
     await page.fill('#promptInput', 'Draft line 1');
     await page.click('#btnHeaderTools');
-    await page.waitForSelector('#workToolsDialog[open]');
+    await page.waitForSelector('#workToolsDialog');
     assert.ok(await page.locator('#workToolsBody .work-tool-name', { hasText: 'Markfile' }).isVisible(), 'Markfile in Tools dialog');
     assert.ok(await page.locator('#workToolsBody .work-tool-name', { hasText: 'weekly-report' }).isVisible(), 'weekly-report in Tools dialog');
     assert.ok((await page.locator('#workToolsBody').textContent()).includes('search'));
