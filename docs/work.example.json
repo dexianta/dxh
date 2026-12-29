@@ -39,7 +39,7 @@
           "path": "/search",
           "read_only": true,
           "rows_field": "results",
-          "description": "Returns rows with title, url, content (excerpts) and score. Prefer one or two focused queries over many",
+          "description": "Call it as r = ops.http(\"web-search\", \"search\", {\"query\": \"...\", \"max_results\": 5}), then loop over r[\"preview_rows\"]; each row has title, url, content (excerpts) and score. Prefer one or two focused queries over many",
           "params": [
             {"name": "query", "in": "body", "required": true, "description": "A short search phrase, under 400 characters"},
             {"name": "max_results", "in": "body", "description": "1-10; use 5 unless you need more"},
