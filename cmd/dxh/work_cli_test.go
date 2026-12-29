@@ -60,6 +60,19 @@ func TestWorkCLIInitAndCheck(t *testing.T) {
 			t.Errorf("work check output missing %q:\n%s", want, got)
 		}
 	}
+
+	// Verify opt-in --harness vsh flag and invalid harness rejection.
+	out.Reset()
+	if err := runWorkCLI([]string{"check", "--config", cfgPath, "--data-dir", filepath.Join(dir, "data"), "--harness", "vsh"}, &out); err != nil {
+		t.Fatalf("work check --harness vsh failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "vsh (Monty Python WASM)") {
+		t.Errorf("expected VSH harness banner in work check output:\n%s", out.String())
+	}
+	out.Reset()
+	if err := runWorkCLI([]string{"check", "--config", cfgPath, "--data-dir", filepath.Join(dir, "data"), "--harness", "bogus"}, &out); err == nil {
+		t.Fatal("expected invalid --harness bogus to fail validation")
+	}
 }
 
 func TestWorkRuntimeBootsAndServesProjects(t *testing.T) {

@@ -38,6 +38,7 @@ var (
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
 type Config struct {
 	Title           string              `json:"title,omitempty"`
+	Harness         string              `json:"harness,omitempty"` // "classic" (default) | "vsh" (Monty Python WASM)
 	Listen          string              `json:"listen,omitempty"`
 	DataDir         string              `json:"data_dir,omitempty"`
 	PublicURL       string              `json:"public_url,omitempty"`
@@ -183,6 +184,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Title == "" {
 		c.Title = DefaultTitle
 	}
+	c.Harness = strings.ToLower(strings.TrimSpace(c.Harness))
 	c.Listen = strings.TrimSpace(c.Listen)
 	if c.Listen == "" {
 		c.Listen = DefaultListen
@@ -385,6 +387,9 @@ func resolveConfigPath(baseDir, raw string) string {
 func (c Config) Validate() error {
 	if c.DataDir == "" {
 		return errors.New("data_dir is required")
+	}
+	if c.Harness != "" && c.Harness != HarnessClassic && c.Harness != HarnessVSH {
+		return fmt.Errorf("harness must be %q or %q, got %q", HarnessClassic, HarnessVSH, c.Harness)
 	}
 	if core.IsPrivateHostPath(c.DataDir) {
 		return fmt.Errorf("data_dir %q cannot be inside a private host directory (such as ~/.dxh); use e.g. ~/dxh-work", c.DataDir)

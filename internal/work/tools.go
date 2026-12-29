@@ -2,6 +2,8 @@ package work
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -104,6 +106,161 @@ func (w *WorkspaceFS) Exists(rawPath string) bool {
 	defer root.Close()
 	_, err = root.Lstat(rel)
 	return err == nil
+}
+
+// WorkspaceEntry is one structured non-symlink entry inside a project workspace.
+type WorkspaceEntry struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+	Size  int64  `json:"size,omitempty"`
+}
+
+// ListEntries lists non-hidden, non-symlink entries directly inside rawPath (or recursively up to maxDepth).
+func (w *WorkspaceFS) ListEntries(rawPath string, maxDepth int) ([]WorkspaceEntry, bool, error) {
+	rel, err := cleanWorkspaceRel(rawPath, true)
+	if err != nil {
+		return nil, false, err
+	}
+	if maxDepth <= 0 {
+		maxDepth = 1
+	}
+	if maxDepth > 8 {
+		maxDepth = 8
+	}
+	root, err := os.OpenRoot(w.rootDir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+
+	var out []WorkspaceEntry
+	truncated := false
+	type node struct {
+		rel   string
+		depth int
+	}
+	queue := []node{{rel: rel, depth: 0}}
+	for len(queue) > 0 && len(out) < maxToolListEntries {
+		cur := queue[0]
+		queue = queue[1:]
+		f, err := root.Open(cur.rel)
+		if err != nil {
+			if cur.depth == 0 {
+				return nil, false, fmt.Errorf("list %q: %w", rawPath, err)
+			}
+			continue
+		}
+		entries, err := f.ReadDir(maxToolListEntries + 1)
+		_ = f.Close()
+		if err != nil && !errors.Is(err, io.EOF) {
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].IsDir() != entries[j].IsDir() {
+				return entries[i].IsDir()
+			}
+			return entries[i].Name() < entries[j].Name()
+		})
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			child := e.Name()
+			if cur.rel != "." {
+				child = filepath.Join(cur.rel, e.Name())
+			}
+			if len(out) >= maxToolListEntries {
+				truncated = true
+				break
+			}
+			var sz int64
+			if !e.IsDir() {
+				if info, err := root.Lstat(child); err == nil && info.Mode().IsRegular() {
+					sz = info.Size()
+				}
+			}
+			out = append(out, WorkspaceEntry{Path: filepath.ToSlash(child), IsDir: e.IsDir(), Size: sz})
+			if e.IsDir() && cur.depth+1 < maxDepth {
+				queue = append(queue, node{rel: child, depth: cur.depth + 1})
+			}
+		}
+	}
+	return out, truncated, nil
+}
+
+// ReadFileRaw reads a regular text file strictly within the workspace and returns its full text
+// (capped at maxToolEditFileSize), SHA-256 hex digest, and whether it was truncated.
+func (w *WorkspaceFS) ReadFileRaw(rawPath string) (relSlash, content, shaHex string, truncated bool, err error) {
+	rel, err := cleanWorkspaceRel(rawPath, false)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	root, err := os.OpenRoot(w.rootDir)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	defer root.Close()
+	lst, err := root.Lstat(rel)
+	if err != nil {
+		return "", "", "", false, fmt.Errorf("read %q: %w", rawPath, err)
+	}
+	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+		return "", "", "", false, fmt.Errorf("%q is not a regular file", rawPath)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return "", "", "", false, fmt.Errorf("read %q: %w", rawPath, err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxToolEditFileSize+1))
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if len(raw) > maxToolEditFileSize {
+		truncated = true
+		raw = raw[:maxToolEditFileSize]
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return "", "", "", false, fmt.Errorf("binary file %s (%d bytes) cannot be read as text", filepath.ToSlash(rel), lst.Size())
+	}
+	if !utf8.Valid(raw) {
+		raw = bytes.ToValidUTF8(raw, []byte(""))
+	}
+	sum := sha256.Sum256(raw)
+	return filepath.ToSlash(rel), string(raw), hex.EncodeToString(sum[:]), truncated, nil
+}
+
+// FileSHA256 returns the current SHA-256 hex digest of an existing regular file, or ("", false, nil) if absent.
+func (w *WorkspaceFS) FileSHA256(rawPath string) (string, bool, error) {
+	rel, err := cleanWorkspaceRel(rawPath, false)
+	if err != nil {
+		return "", false, err
+	}
+	root, err := os.OpenRoot(w.rootDir)
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Close()
+	lst, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%q is not a regular file", rawPath)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxToolEditFileSize+1)); err != nil {
+		return "", false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
 }
 
 func (w *WorkspaceFS) ListFiles(rawPath string, maxDepth int) (string, error) {

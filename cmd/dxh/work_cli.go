@@ -36,7 +36,7 @@ import (
 const workUsage = `dxh work — company/admin agent host (built-in LLM loop, isolated per-user workspaces, integrations & skills)
 
 Usage:
-  dxh work serve [--config FILE] [--check] [--server-url URL] [--server-token-env ENV]
+  dxh work serve [--config FILE] [--check] [--harness classic|vsh] [--server-url URL] [--server-token-env ENV]
                  [--listen :8788] [--data-dir DIR] [--title NAME]
                  [--llm-url URL] [--llm-model MODEL] [--llm-key-env ENV] [--allow-insecure]
   dxh work join  URL --token TOKEN [--name NAME] [--config FILE] [--data-dir DIR] [--allow-insecure]
@@ -44,7 +44,7 @@ Usage:
   dxh work init  [--out work.json] [--force]
 
 Environment overrides:
-  DXH_WORK_CONFIG, DXH_WORK_SERVER_URL, DXH_WORK_SERVER_TOKEN, DXH_WORK_LISTEN,
+  DXH_WORK_CONFIG, DXH_WORK_HARNESS, DXH_WORK_SERVER_URL, DXH_WORK_SERVER_TOKEN, DXH_WORK_LISTEN,
   DXH_WORK_DATA_DIR, DXH_WORK_TITLE, DXH_WORK_LLM_URL, DXH_WORK_LLM_MODEL, DXH_WORK_LLM_API_KEY
 `
 
@@ -207,6 +207,7 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	fs.SetOutput(out)
 	cfgPath := fs.String("config", workEnv("CONFIG"), "path to work.json config file")
 	checkOnly := fs.Bool("check", forceCheck, "validate config and probe integrations, then exit")
+	harness := fs.String("harness", "", "work agent harness mode: classic (default) or vsh (Monty Python WASM)")
 	listen := fs.String("listen", "", "local HTTP listen address (e.g. :8788)")
 	dataDir := fs.String("data-dir", "", "data directory for projects and work.db")
 	title := fs.String("title", "", "workspace display title")
@@ -235,6 +236,7 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	}
 
 	// Environment overrides (before explicit CLI flags).
+	cfg.Harness = cmp.Or(workEnv("HARNESS"), cfg.Harness)
 	cfg.Listen = cmp.Or(workEnv("LISTEN"), cfg.Listen)
 	cfg.DataDir = cmp.Or(workEnv("DATA_DIR"), cfg.DataDir)
 	cfg.Title = cmp.Or(workEnv("TITLE"), cfg.Title)
@@ -261,6 +263,8 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	// Explicit CLI flags win over both file and env.
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "harness":
+			cfg.Harness = *harness
 		case "listen":
 			cfg.Listen = *listen
 		case "data-dir":
@@ -1089,6 +1093,9 @@ func serveWorkConnected(cfg work.Config, adminMgr *work.AdminManager, reg *work.
 		fmt.Fprintf(out, " (connecting…)\n")
 	}
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
+	if cfg.Harness == work.HarnessVSH {
+		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
+	}
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
 	if w := pool.warmedTotal.Load(); w > 0 {
 		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", w)
@@ -1407,6 +1414,9 @@ func saveWorkIdentity(path string, id remote.Identity) error {
 
 func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 	fmt.Fprintf(out, "%s — configuration OK\n", cfg.Title)
+	if cfg.Harness == work.HarnessVSH {
+		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
+	}
 	fmt.Fprintf(out, "  LLM endpoint:  %s (model: %s)\n", cfg.LLM.ChatCompletionsURL(), cfg.LLM.Model)
 	if cfg.LLM.APIKeyEnv != "" {
 		state := "set"
@@ -1476,6 +1486,9 @@ func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string,
 	}
 	fmt.Fprintf(out, " · %s\n", workAuthProvidersSummary(cfg.Auth))
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
+	if cfg.Harness == work.HarnessVSH {
+		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
+	}
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
 	if warmedCron > 0 {
 		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", warmedCron)
@@ -1486,6 +1499,9 @@ func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string,
 
 func printWorkBanner(cfg work.Config, reg *work.Registry, st remote.AgentStatus, out io.Writer) {
 	fmt.Fprintf(out, "%s is running (built-in LLM agent loop)\n", cfg.Title)
+	if cfg.Harness == work.HarnessVSH {
+		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
+	}
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
 	fmt.Fprintf(out, "  Projects:      %s\n", cfg.ProjectsRoot())
 	if st.ShareURL != "" {

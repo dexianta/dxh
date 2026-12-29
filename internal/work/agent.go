@@ -49,6 +49,7 @@ type Agent struct {
 	permMode      core.PermissionMode
 	appendSys     string
 	fs            *WorkspaceFS
+	vsh           *vshSessionState
 	turnCancel    context.CancelFunc
 	turnDone      chan struct{}
 	pendingReqID  string
@@ -75,6 +76,17 @@ func NewAgent(cfg Config, reg *Registry, st *store.Store) *Agent {
 }
 
 func (a *Agent) Harness() core.Harness { return core.HarnessWork }
+
+func (a *Agent) isVSHMode() bool {
+	return strings.EqualFold(strings.TrimSpace(a.cfg.Harness), HarnessVSH)
+}
+
+func (a *Agent) ensureVSHStateLocked() *vshSessionState {
+	if a.vsh == nil {
+		a.vsh = newVSHSessionState()
+	}
+	return a.vsh
+}
 
 func (a *Agent) Events() <-chan core.Event { return a.events }
 
@@ -160,6 +172,9 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 	}
 
 	a.mu.Lock()
+	if a.sessionID != sessionID {
+		a.vsh = newVSHSessionState()
+	}
 	a.sessionID = sessionID
 	a.cwd = wfs.RootDir()
 	a.model = model
@@ -331,14 +346,31 @@ func (a *Agent) buildSystemPrompt() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, an accurate, calm AI work assistant.\n", a.cfg.Title)
 	fmt.Fprintf(&b, "Current project workspace: %q (local date: %s).\n\n", projectName, time.Now().Format("2006-01-02"))
-	b.WriteString("Guidelines:\n")
-	b.WriteString("- Use workspace file tools (`list_files`, `read_file`, `search_files`, `write_file`, `edit_file`) to read source materials and generate clean deliverables (Markdown reports, CSVs, HTML summaries, JSON, etc.).\n")
-	b.WriteString("- Whenever you create or update a file in the workspace, mention it as a clickable Markdown link using its relative path (for example `[Q4-summary.md](Q4-summary.md)` or `[report.html](report.html)`) so the user can preview or download it in one tap.\n")
-	b.WriteString("- When an integration has a skill, call `read_skill` before using it for the first time so you follow the exact syntax and rules.\n")
-	b.WriteString("- For multi-step tasks, call `update_steps` so the user can see progress. When key requirements are ambiguous, use `ask_user` with concise options.\n")
-	b.WriteString("- Be direct, concise, and factual. Never invent data you have not read from a file or integration.\n\n")
-	if catalog := a.reg.SystemPromptCatalog(); catalog != "" {
-		b.WriteString(catalog)
+	if a.isVSHMode() {
+		b.WriteString("Execution model — VSH (Virtual Shell) Python 3 sandbox:\n")
+		b.WriteString("- Use `exec` to run bounded Python 3 scripts against the virtual filesystem (`vfs`), disposable scratchpad (`work`), read-only host ops (`ops`), and deterministic assertions (`check`).\n")
+		b.WriteString("- VFS mounts: `/files` (project workspace), `/tools` (integrations & policies), `/skills` (SKILL.md guides), `/evidence` (immutable host-recorded observations `ev_N`), `/work` (session scratchpad).\n")
+		b.WriteString("- Compose multi-step inspection, parsing, aggregation, verification, and staging in ONE `exec` call instead of many tiny turns. Call `help()` inside `exec` if you need API reminders.\n")
+		b.WriteString("- Python return rule: `exec` returns the value of the **last expression** in your script (never use top-level `return` outside a `def`). End scripts with a compact summary dict.\n")
+		b.WriteString("- Evidence & large data: `vfs.read('/files/...')`, `ops.cli(...)`, `ops.http(...)`, `ops.parse_csv(...)`, `ops.parse_json(...)`, and `ops.query_rows(...)` record immutable `/evidence/ev_N` handles. Always use `ops.query_rows(ev_id, spec)` to filter/group/aggregate large tables over the full host dataset instead of guessing from a 200-row preview, and verify key invariants with `check.complete`, `check.row_count`, `check.unique`, `check.equal`, or `check.ok`.\n")
+		b.WriteString("- Read-only `exec` & staged commits: `exec` NEVER mutates persistent workspace files or confirm-gated/mutating integrations. To create/edit workspace files or execute confirm-gated CLI / mutating HTTP actions, freeze a bundle via `ops.prepare_changes([...])` (inspecting file drafts with `ops.diff('/work/...')` first when helpful) and then call the top-level `commit_changes(proposal_id, idempotency_key)` tool.\n")
+		b.WriteString("- Before using an integration for the first time, read `/tools/<name>` and `/skills/<name>` inside `exec`.\n")
+		b.WriteString("- Whenever you create or update a file in the workspace, mention it as a clickable Markdown link using its relative path (e.g. `[Q4-summary.md](Q4-summary.md)`). When reporting computed figures, ground them in the exact `ev_N` evidence you observed.\n")
+		b.WriteString("- For multi-step tasks, call `update_steps`. When requirements are ambiguous, use `ask_user`.\n")
+		b.WriteString("- Be direct, concise, and factual. Never invent data you have not observed.\n\n")
+		if catalog := a.reg.SystemPromptVSHCatalog(); catalog != "" {
+			b.WriteString(catalog)
+		}
+	} else {
+		b.WriteString("Guidelines:\n")
+		b.WriteString("- Use workspace file tools (`list_files`, `read_file`, `search_files`, `write_file`, `edit_file`) to read source materials and generate clean deliverables (Markdown reports, CSVs, HTML summaries, JSON, etc.).\n")
+		b.WriteString("- Whenever you create or update a file in the workspace, mention it as a clickable Markdown link using its relative path (for example `[Q4-summary.md](Q4-summary.md)` or `[report.html](report.html)`) so the user can preview or download it in one tap.\n")
+		b.WriteString("- When an integration has a skill, call `read_skill` before using it for the first time so you follow the exact syntax and rules.\n")
+		b.WriteString("- For multi-step tasks, call `update_steps` so the user can see progress. When key requirements are ambiguous, use `ask_user` with concise options.\n")
+		b.WriteString("- Be direct, concise, and factual. Never invent data you have not read from a file or integration.\n\n")
+		if catalog := a.reg.SystemPromptCatalog(); catalog != "" {
+			b.WriteString(catalog)
+		}
 	}
 	if s := strings.TrimSpace(a.cfg.SystemPrompt); s != "" {
 		b.WriteString("## Organization Instructions\n")
@@ -553,6 +585,12 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 		turnFailed = true
 		a.emitCritical(core.Event{Type: core.EventError, Error: errMsg})
 		a.emitCritical(core.Event{Type: core.EventTurnDone, Error: errMsg})
+	}
+
+	if a.isVSHMode() {
+		a.mu.Lock()
+		a.ensureVSHStateLocked().resetTurnBudgets()
+		a.mu.Unlock()
 	}
 
 	history, err := a.loadHistoryMessages()
@@ -1056,7 +1094,66 @@ func (a *Agent) executeToolCall(ctx context.Context, callID, name, rawArgs strin
 		argsText = "{}"
 	}
 
+	vshMode := a.isVSHMode()
+	if vshMode {
+		switch name {
+		case vshExecToolName, vshCommitChangesToolName, "update_steps", "ask_user":
+		default:
+			return "", fmt.Errorf("tool %q is unavailable in VSH harness mode; use %s and %s", name, vshExecToolName, vshCommitChangesToolName)
+		}
+	} else if name == vshExecToolName || name == vshCommitChangesToolName {
+		return "", fmt.Errorf("tool %q requires VSH harness mode (set harness=\"vsh\")", name)
+	}
+
 	switch name {
+	case vshExecToolName:
+		var args struct {
+			Code    string `json:"code"`
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for exec: %v", err)
+		}
+		info := strings.TrimSpace(args.Summary)
+		if info == "" {
+			for _, ln := range strings.Split(args.Code, "\n") {
+				ln = strings.TrimSpace(ln)
+				if ln != "" && !strings.HasPrefix(ln, "#") {
+					if len(ln) > 72 {
+						ln = ln[:72] + "…"
+					}
+					info = ln
+					break
+				}
+			}
+		}
+		if info == "" {
+			info = "python"
+		}
+		emitTool(vshExecToolName, info, core.ToolRunning)
+		out, err := a.runVSHExec(ctx, wfs, permMode, args.Code)
+		if err != nil {
+			emitTool(vshExecToolName, info, core.ToolFailed)
+			return "", err
+		}
+		// Mark tool activity failed if Python raised an exception/budget error, completed otherwise.
+		if strings.Contains(out, `"ok":false`) {
+			emitTool(vshExecToolName, info, core.ToolFailed)
+		} else {
+			emitTool(vshExecToolName, info, core.ToolCompleted)
+		}
+		return out, nil
+
+	case vshCommitChangesToolName:
+		var args struct {
+			ProposalID     string `json:"proposal_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for commit_changes: %v", err)
+		}
+		return a.runVSHCommitChanges(ctx, callID, wfs, permMode, args.ProposalID, args.IdempotencyKey)
+
 	case "list_files":
 		var args struct {
 			Path     string `json:"path"`
@@ -1361,6 +1458,36 @@ func fnTool(name, desc string, props map[string]any, required []string) map[stri
 }
 
 func (a *Agent) toolSchemas() []map[string]any {
+	if a.isVSHMode() {
+		return []map[string]any{
+			fnTool(vshExecToolName, "Run a bounded Python 3 script inside the VSH sandbox with vfs, work, ops (read-only CLI/HTTP, CSV/JSON parsing, full-table query_rows, diff, prepare_changes), check, and help(). Returns the value of the last expression (do not use top-level return).", map[string]any{
+				"code":    map[string]any{"type": "string", "description": "Python 3 script to run in the isolated VSH sandbox."},
+				"summary": map[string]any{"type": "string", "description": "Short human-readable summary of what this script checks or prepares."},
+			}, []string{"code"}),
+			fnTool(vshCommitChangesToolName, "Apply one frozen proposal staged by ops.prepare_changes(...) with durable idempotent receipts and human approval when required.", map[string]any{
+				"proposal_id":     map[string]any{"type": "string", "description": "Frozen proposal_id returned by ops.prepare_changes(...)."},
+				"idempotency_key": map[string]any{"type": "string", "description": "Unique ASCII key (e.g. 'write-q4-summary-v1') guaranteeing safe retries without duplicate side effects."},
+			}, []string{"proposal_id", "idempotency_key"}),
+			fnTool("update_steps", "Update the visible checklist of steps for a multi-step task.", map[string]any{
+				"steps": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"title":  map[string]any{"type": "string"},
+							"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped", "failed"}},
+						},
+						"required": []string{"title", "status"},
+					},
+				},
+			}, []string{"steps"}),
+			fnTool("ask_user", "Ask the user a brief clarifying question with optional choices.", map[string]any{
+				"question":   map[string]any{"type": "string", "description": "Clear question for the user."},
+				"options":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional selectable choices."},
+				"allow_text": map[string]any{"type": "boolean", "description": "Whether the user can type a custom reply (default true)."},
+			}, []string{"question"}),
+		}
+	}
 	tools := []map[string]any{
 		fnTool("list_files", "List files and folders inside the active project workspace.", map[string]any{
 			"path":      map[string]any{"type": "string", "description": "Optional subfolder path relative to the project root."},

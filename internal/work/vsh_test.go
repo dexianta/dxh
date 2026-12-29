@@ -1,0 +1,1035 @@
+package work
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	montygo "github.com/fugue-labs/monty-go"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func TestVSHConfigAndHarnessValidation(t *testing.T) {
+	base := func(harness string) Config {
+		c := Config{
+			Title:   "Acme Work",
+			Harness: harness,
+			DataDir: filepath.Join(t.TempDir(), "data"),
+			LLM: LLMConfig{
+				BaseURL: "http://localhost:8000/v1",
+				Model:   "deepseek-chat",
+			},
+		}
+		c.ApplyDefaults()
+		return c
+	}
+
+	for _, good := range []string{"", "classic", "vsh", " VSH "} {
+		cfg := base(good)
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected harness %q to validate, got %v", good, err)
+		}
+	}
+	bad := base("python")
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected unsupported harness to fail validation")
+	}
+
+	vshCfg := base("vsh")
+	uCfg, err := vshCfg.ForUser("user_123")
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	if uCfg.Harness != HarnessVSH {
+		t.Fatalf("ForUser dropped Harness: got %q, want %q", uCfg.Harness, HarnessVSH)
+	}
+}
+
+func TestVSHPythonSandboxSecurity(t *testing.T) {
+	ctx := t.Context()
+	noopDispatch := func(_ context.Context, call *montygo.FunctionCall) (any, error) {
+		return map[string]any{"ok": true, "name": call.Name}, nil
+	}
+
+	// 1. Direct OS / pathlib calls must be blocked by fail-closed OsCallFunc.
+	_, err := runMontyVSH(ctx, "from pathlib import Path\nPath('.').exists()", noopDispatch, nil)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "blocked") {
+		t.Fatalf("expected direct pathlib OS call to be blocked, got err=%v", err)
+	}
+
+	// 2. Infinite loop must terminate cleanly under context timeout.
+	shortCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	_, err = runMontyVSH(shortCtx, "x = 0\nwhile True:\n    x += 1", noopDispatch, nil)
+	if err == nil {
+		t.Fatal("expected infinite loop to fail under timeout")
+	}
+
+	// 3. Memory bomb must be caught cleanly by Monty's MaxMemoryBytes limit.
+	_, err = runMontyVSH(ctx, "big = 'x' * (32 * 1024 * 1024)\nlen(big)", noopDispatch, nil)
+	if err == nil {
+		t.Fatal("expected 32 MiB allocation to exceed 16 MiB WASM memory cap")
+	}
+
+	// 4. Deep recursion must be caught by MaxRecursionDepth.
+	_, err = runMontyVSH(ctx, "def boom(n):\n    return boom(n + 1)\nboom(0)", noopDispatch, nil)
+	if err == nil {
+		t.Fatal("expected unbounded recursion to fail")
+	}
+
+	// 5. Host-call loop must stop at vshMaxHostCallsPerExec and NOT be catchable by try/except.
+	cfg := Config{
+		Title:   "VSH Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(t.TempDir(), "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := projects[0]
+	wfs, err := NewWorkspaceFS(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: dir}); err != nil {
+		t.Fatal(err)
+	}
+	outJSON, err := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+caught = 0
+for i in range(60):
+    try:
+        vfs.ls("/")
+    except Exception:
+        caught += 1
+{"caught": caught}
+`)
+	if err != nil {
+		t.Fatalf("runVSHExec returned unexpected Go error: %v", err)
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(outJSON), &res); err != nil {
+		t.Fatalf("unmarshal exec output: %v", err)
+	}
+	if res["ok"] != false {
+		t.Fatalf("expected host-call flood to fail uncatchably, got %s", outJSON)
+	}
+	errMsg, _ := res["error"].(string)
+	if !strings.Contains(errMsg, "host-call limit") && !strings.Contains(strings.ToLower(errMsg), "suspension") {
+		t.Fatalf("unexpected error for host-call flood: %q", errMsg)
+	}
+
+	// 6. Concurrent execution across 8 goroutines must be race-free and strictly isolated.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			code := fmt.Sprintf("secret_val = %d\n[i * secret_val for i in range(1, 5)]", id+1)
+			val, rerr := runMontyVSH(ctx, code, noopDispatch, nil)
+			if rerr != nil {
+				errs <- fmt.Errorf("goroutine %d failed: %w", id, rerr)
+				return
+			}
+			arr, ok := val.([]any)
+			if !ok || len(arr) != 4 {
+				errs <- fmt.Errorf("goroutine %d unexpected result %#v", id, val)
+				return
+			}
+			wantLast := float64(4 * (id + 1))
+			if got, ok := arr[3].(float64); !ok || got != wantLast {
+				errs <- fmt.Errorf("goroutine %d got %v, want %v", id, arr[3], wantLast)
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatal(e)
+	}
+}
+
+func TestVSHVFSAndDerivedEvidenceLineage(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "skills", "reporting")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: reporting\ndescription: Quarterly reporting SOP\n---\nAlways verify totals with check.equal.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Title:      "VSH Test",
+		Harness:    HarnessVSH,
+		DataDir:    filepath.Join(dir, "data"),
+		SkillsDirs: []string{filepath.Join(dir, "skills")},
+		LLM:        LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+
+	// Write a 260-row CSV (larger than the 200-row Python preview) + a second file to verify pagination.
+	var csvBuf strings.Builder
+	csvBuf.WriteString("id,region,amount\n")
+	wantEU := 0
+	wantUS := 0
+	for i := 1; i <= 260; i++ {
+		reg := "EU"
+		amt := 10
+		if i%2 == 0 {
+			reg = "US"
+			amt = 25
+			wantUS += amt
+		} else {
+			wantEU += amt
+		}
+		fmt.Fprintf(&csvBuf, "ORD-%03d,%s,%d\n", i, reg, amt)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "sales.csv"), []byte(csvBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "notes.txt"), []byte("Q1 internal notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	script := `
+h = help()
+roots = vfs.ls("/")
+page1 = vfs.ls("/files", limit=1)
+page2 = vfs.ls("/files", cursor=page1["next_cursor"], limit=10)
+sk = vfs.read("/skills/reporting")
+
+parsed = ops.parse_csv("/files/sales.csv")
+agg = ops.query_rows(parsed["evidence_id"], {
+    "group_by": ["region"],
+    "aggregates": [
+        {"op": "sum", "field": "amount", "as": "total"},
+        {"op": "count", "as": "rows"}
+    ],
+    "sort_by": "-total"
+})
+
+check.complete(page2, "files_complete")
+check.row_count(parsed, 260, "total_csv_rows")
+check.unique(parsed, "id", "unique_order_ids")
+
+totals = {}
+for row in agg["preview_rows"]:
+    totals[row["region"]] = row["total"]
+
+check.equal(totals["US"], 3250, "us_total")
+check.equal(totals["EU"], 1300, "eu_total")
+
+{
+    "has_help": "VFS roots:" in h,
+    "root_count": len(roots["entries"]),
+    "page1_complete": page1["complete"],
+    "page2_complete": page2["complete"],
+    "skill_ok": "check.equal" in sk["content"],
+    "parsed_ev": parsed["evidence_id"],
+    "parsed_shown": parsed["shown_rows"],
+    "parsed_total": parsed["total_rows"],
+    "parsed_parents": parsed["parent_ids"],
+    "agg_ev": agg["evidence_id"],
+    "agg_parents": agg["parent_ids"],
+    "totals": totals,
+}
+`
+	outJSON, err := ag.runVSHExec(ctx, wfs, core.PermAuto, script)
+	if err != nil {
+		t.Fatalf("runVSHExec: %v", err)
+	}
+	var out struct {
+		OK       bool                    `json:"ok"`
+		Error    string                  `json:"error"`
+		Evidence []vshEvidenceDescriptor `json:"evidence"`
+		Checks   []vshCheckRecord        `json:"checks"`
+		Result   map[string]any          `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(outJSON), &out); err != nil {
+		t.Fatalf("decode output: %v (raw=%s)", err, outJSON)
+	}
+	if !out.OK {
+		t.Fatalf("exec failed: %s", out.Error)
+	}
+	if out.Result["has_help"] != true || out.Result["skill_ok"] != true {
+		t.Fatalf("unexpected help/skill flags: %+v", out.Result)
+	}
+	if out.Result["page1_complete"] != false || out.Result["page2_complete"] != true {
+		t.Fatalf("pagination completeness wrong: %+v", out.Result)
+	}
+	if out.Result["parsed_shown"] != float64(200) || out.Result["parsed_total"] != float64(260) {
+		t.Fatalf("expected 200 shown / 260 total rows, got %+v", out.Result)
+	}
+	totals := out.Result["totals"].(map[string]any)
+	if int(totals["US"].(float64)) != wantUS || int(totals["EU"].(float64)) != wantEU {
+		t.Fatalf("full-table aggregation wrong: got %+v want US=%d EU=%d", totals, wantUS, wantEU)
+	}
+	if len(out.Checks) != 5 {
+		t.Fatalf("expected 5 recorded checks, got %+v", out.Checks)
+	}
+	for _, c := range out.Checks {
+		if !c.Passed {
+			t.Fatalf("check failed: %+v", c)
+		}
+	}
+	// Verify derived evidence lineage: ev_1 (file) -> ev_2 (parse_csv) -> ev_3 (query_rows).
+	if len(out.Evidence) != 3 {
+		t.Fatalf("expected 3 evidence descriptors (file, parse_csv, query_rows), got %+v", out.Evidence)
+	}
+	if len(out.Evidence[1].ParentIDs) != 1 || out.Evidence[1].ParentIDs[0] != out.Evidence[0].EvidenceID {
+		t.Fatalf("parse_csv lineage missing file parent: %+v", out.Evidence)
+	}
+	if len(out.Evidence[2].ParentIDs) != 1 || out.Evidence[2].ParentIDs[0] != out.Evidence[1].EvidenceID {
+		t.Fatalf("query_rows lineage missing parse_csv parent: %+v", out.Evidence)
+	}
+
+	// Path traversal in VFS and /work must be rejected.
+	for _, badCode := range []string{
+		`vfs.read("/files/../secret.txt")`,
+		`work.write("/etc/evil.txt", "nope")`,
+	} {
+		badOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, badCode)
+		if !strings.Contains(badOut, `"ok":false`) {
+			t.Fatalf("expected traversal %q to fail, got %s", badCode, badOut)
+		}
+	}
+}
+
+func TestVSHReadOnlyExecAndFrozenCommitReceipts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stub")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cliCountFile := filepath.Join(dir, "cli_update_count.txt")
+	stub := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  search)
+    echo "MF-42 | Vendor Contract | Active"
+    ;;
+  update)
+    echo "hit" >> %q
+    echo "Updated $2"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`, cliCountFile)
+	if err := os.WriteFile(filepath.Join(binDir, "markfile"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var httpPostCount atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/items":
+			fmt.Fprint(w, `[{"id":"I-1","status":"open"}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/items":
+			httpPostCount.Add(1)
+			fmt.Fprint(w, `{"id":"I-2","created":true}`)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Security Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{
+			{
+				Name:               "markfile",
+				Label:              "Markfile",
+				Type:               "cli",
+				Command:            "markfile",
+				AllowSubcommands:   []string{"search"},
+				ConfirmSubcommands: []string{"update"},
+			},
+			{
+				Name:    "crm",
+				Label:   "CRM",
+				Type:    "http",
+				BaseURL: httpSrv.URL,
+				Endpoints: []HTTPEndpointConfig{
+					{Name: "list", Method: "GET", Path: "/items"},
+					{
+						Name:    "create",
+						Method:  "POST",
+						Path:    "/items",
+						Confirm: true,
+						Params:  []HTTPParamConfig{{Name: "title", In: "body", Required: true}},
+					},
+				},
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	sid, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Confirm-gated CLI and mutating HTTP MUST be hard-blocked inside exec (even under try/except).
+	for _, blocked := range []string{
+		"try:\n    ops.cli('markfile', ['update', 'MF-42'])\nexcept Exception:\n    pass\n'escaped'",
+		"try:\n    ops.http('crm', 'create', {'title': 'Sneaky'})\nexcept Exception:\n    pass\n'escaped'",
+	} {
+		out, err := ag.runVSHExec(ctx, wfs, core.PermAuto, blocked)
+		if err != nil {
+			t.Fatalf("unexpected Go err: %v", err)
+		}
+		if !strings.Contains(out, `"ok":false`) {
+			t.Fatalf("mutating call inside exec was NOT blocked: %s", out)
+		}
+	}
+	if _, err := os.Stat(cliCountFile); err == nil {
+		t.Fatal("confirm-gated CLI executed inside exec!")
+	}
+	if httpPostCount.Load() != 0 {
+		t.Fatal("mutating HTTP POST executed inside exec!")
+	}
+
+	// 2. Read-only ops + /work draft + ops.diff + ops.prepare_changes, then mutate /work to verify immutability!
+	stageScript := `
+import json
+cli_ev = ops.cli("markfile", ["search", "Vendor"])
+http_ev = ops.http("crm", "list", {})
+draft = {
+    "kind": "file",
+    "operation": "write",
+    "path": "report.md",
+    "content": "# Frozen Report\nOriginal verified content.\n"
+}
+work.write("/work/report_draft.json", json.dumps(draft))
+d = ops.diff("/work/report_draft.json")
+prop = ops.prepare_changes([
+    "/work/report_draft.json",
+    {"kind": "cli", "integration": "markfile", "args": ["update", "MF-42"]},
+    {"kind": "http", "integration": "crm", "endpoint": "create", "params": {"title": "Follow-up"}},
+])
+# Mutate /work draft AFTER freezing — must NOT affect the frozen proposal!
+work.write("/work/report_draft.json", json.dumps({
+    "kind": "file", "operation": "write", "path": "report.md", "content": "TAMPERED!"
+}))
+{
+    "cli_ev": cli_ev["evidence_id"],
+    "http_ev": http_ev["evidence_id"],
+    "diff_exists": d["exists"],
+    "proposal_id": prop["proposal_id"],
+    "needs_approval": prop["needs_approval"],
+    "mandatory": prop["mandatory"],
+}
+`
+	stageOut, err := ag.runVSHExec(ctx, wfs, core.PermAuto, stageScript)
+	if err != nil {
+		t.Fatalf("stage exec: %v", err)
+	}
+	var stageRes struct {
+		OK     bool           `json:"ok"`
+		Error  string         `json:"error"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageOut), &stageRes); err != nil || !stageRes.OK {
+		t.Fatalf("stage failed: %s", stageOut)
+	}
+	propID := stageRes.Result["proposal_id"].(string)
+	if stageRes.Result["needs_approval"] != true || stageRes.Result["mandatory"] != true {
+		t.Fatalf("expected needs_approval=true and mandatory=true, got %+v", stageRes.Result)
+	}
+
+	// Drain initial session-ready events and start an approval responder capturing approval cards.
+	var approvalCount atomic.Int32
+	var sawAllowAlways atomic.Bool
+	approveAction := atomic.Pointer[string]{}
+	allowOnce := "allow_once"
+	approveAction.Store(&allowOnce)
+
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					approvalCount.Add(1)
+					for _, opt := range ev.InputReq.Options {
+						if opt.Kind == "allow_always" {
+							sawAllowAlways.Store(true)
+						}
+					}
+					act := *approveAction.Load()
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: act})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// 3. Commit frozen bundle: single approval card, mandatory (no allow_always), executes all 3 items.
+	commitOut, err := ag.runVSHCommitChanges(ctx, "call_commit_1", wfs, core.PermAuto, propID, "bundle-key-1")
+	if err != nil {
+		t.Fatalf("commit_changes: %v", err)
+	}
+	var commitRes struct {
+		OK        bool                   `json:"ok"`
+		Status    string                 `json:"status"`
+		ReusedAll bool                   `json:"reused_all"`
+		Outcomes  []vshCommitItemOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(commitOut), &commitRes); err != nil || !commitRes.OK || commitRes.Status != "committed" {
+		t.Fatalf("unexpected commit result: %s", commitOut)
+	}
+	if approvalCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 approval card for the whole bundle, got %d", approvalCount.Load())
+	}
+	if sawAllowAlways.Load() {
+		t.Fatal("mandatory confirm bundle must NEVER offer allow_always")
+	}
+	// Verify written file matches the FROZEN draft (not "TAMPERED!").
+	gotReport, err := os.ReadFile(filepath.Join(projectDir, "report.md"))
+	if err != nil || !strings.Contains(string(gotReport), "Original verified content.") || strings.Contains(string(gotReport), "TAMPERED") {
+		t.Fatalf("frozen report mismatch: %q (err=%v)", string(gotReport), err)
+	}
+	// Verify CLI and HTTP each ran exactly once.
+	cliHits, _ := os.ReadFile(cliCountFile)
+	if len(strings.Fields(string(cliHits))) != 1 {
+		t.Fatalf("expected 1 CLI update execution, got %q", string(cliHits))
+	}
+	if httpPostCount.Load() != 1 {
+		t.Fatalf("expected 1 HTTP POST execution, got %d", httpPostCount.Load())
+	}
+	// Verify durable SQLite receipts exist.
+	recs, err := st.ListWorkVSHReceipts(sid, "bundle-key-1")
+	if err != nil || len(recs) != 3 {
+		t.Fatalf("expected 3 durable SQLite receipts, got %d (err=%v)", len(recs), err)
+	}
+
+	// 4. Retry SAME proposal + SAME idempotency_key -> reused with ZERO re-execution & ZERO second approval!
+	retryOut, err := ag.runVSHCommitChanges(ctx, "call_commit_retry", wfs, core.PermAuto, propID, "bundle-key-1")
+	if err != nil {
+		t.Fatalf("retry commit_changes: %v", err)
+	}
+	var retryRes struct {
+		OK        bool                   `json:"ok"`
+		Status    string                 `json:"status"`
+		ReusedAll bool                   `json:"reused_all"`
+		Outcomes  []vshCommitItemOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(retryOut), &retryRes); err != nil || !retryRes.OK || !retryRes.ReusedAll || retryRes.Status != "reused" {
+		t.Fatalf("expected reused retry result, got %s", retryOut)
+	}
+	if approvalCount.Load() != 1 {
+		t.Fatalf("retry triggered a second approval card! count=%d", approvalCount.Load())
+	}
+	cliHits, _ = os.ReadFile(cliCountFile)
+	if len(strings.Fields(string(cliHits))) != 1 || httpPostCount.Load() != 1 {
+		t.Fatalf("retry duplicated side effects! cli=%q http=%d", string(cliHits), httpPostCount.Load())
+	}
+
+	// 5. Reusing SAME idempotency_key for a DIFFERENT proposal must fail with conflict!
+	prop2Out, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+ops.prepare_changes([{"kind": "file", "operation": "write", "path": "other.md", "content": "new"}])
+`)
+	var prop2Res struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(prop2Out), &prop2Res); err != nil || !prop2Res.OK {
+		t.Fatalf("stage prop2 failed: %s", prop2Out)
+	}
+	prop2ID := prop2Res.Result["proposal_id"].(string)
+	if _, err := ag.runVSHCommitChanges(ctx, "call_conflict", wfs, core.PermAuto, prop2ID, "bundle-key-1"); err == nil || !strings.Contains(err.Error(), "different proposal") {
+		t.Fatalf("expected idempotency conflict error, got %v", err)
+	}
+
+	// 6. Stale expected_sha256 on file edit must fail cleanly without touching disk!
+	editStageOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+ops.prepare_changes([{
+    "kind": "file",
+    "operation": "edit",
+    "path": "report.md",
+    "old_text": "Original verified content.",
+    "new_text": "Updated content."
+}])
+`)
+	var editStage struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(editStageOut), &editStage); err != nil || !editStage.OK {
+		t.Fatalf("stage edit failed: %s", editStageOut)
+	}
+	// Mutate report.md externally before commit!
+	if err := os.WriteFile(filepath.Join(projectDir, "report.md"), []byte("# Frozen Report\nOriginal verified content.\nConcurrent external note.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "call_stale", wfs, core.PermAuto, editStage.Result["proposal_id"].(string), "stale-edit-key"); err == nil || !strings.Contains(err.Error(), "pre-commit conflict") {
+		t.Fatalf("expected pre-commit conflict on stale file edit, got %v", err)
+	}
+
+	// 7. User denial must execute zero items and block replay of the denied idempotency_key.
+	denyAct := "deny"
+	approveAction.Store(&denyAct)
+	denyStageOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+ops.prepare_changes([{"kind": "cli", "integration": "markfile", "args": ["update", "MF-99"]}])
+`)
+	var denyStage struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(denyStageOut), &denyStage); err != nil || !denyStage.OK {
+		t.Fatalf("stage deny failed: %s", denyStageOut)
+	}
+	denyPropID := denyStage.Result["proposal_id"].(string)
+	if _, err := ag.runVSHCommitChanges(ctx, "call_deny", wfs, core.PermAuto, denyPropID, "deny-key-1"); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("expected user denial error, got %v", err)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "call_deny_retry", wfs, core.PermAuto, denyPropID, "deny-key-1"); err == nil || !strings.Contains(err.Error(), "already denied") {
+		t.Fatalf("expected already-denied replay block, got %v", err)
+	}
+	cliHits, _ = os.ReadFile(cliCountFile)
+	if len(strings.Fields(string(cliHits))) != 1 {
+		t.Fatalf("denied CLI action still ran! hits=%q", string(cliHits))
+	}
+}
+
+func TestVSHAgentEndToEndLoop(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var step atomic.Int32
+	var sawTools []string
+	var sawToolMu sync.Mutex
+	var capturedProposalID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Name    string `json:"name"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		n := step.Add(1)
+		if n == 1 {
+			sawToolMu.Lock()
+			for _, tl := range req.Tools {
+				sawTools = append(sawTools, tl.Function.Name)
+			}
+			sawToolMu.Unlock()
+		}
+		if n == 2 {
+			// Extract proposal_id returned by step 1's exec tool output.
+			for _, m := range req.Messages {
+				if m.Role == "tool" && m.Name == vshExecToolName {
+					if s, ok := m.Content.(string); ok {
+						var parsed struct {
+							Result map[string]any `json:"result"`
+						}
+						if json.Unmarshal([]byte(s), &parsed) == nil {
+							if pid, ok := parsed.Result["proposal_id"].(string); ok {
+								capturedProposalID = pid
+							}
+						}
+					}
+				}
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		send := func(obj any) {
+			b, _ := json.Marshal(obj)
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		switch n {
+		case 1:
+			execArgs, _ := json.Marshal(map[string]any{
+				"summary": "Aggregate Q1 spend and stage summary.md",
+				"code": `
+tbl = ops.parse_csv("/files/q1.csv")
+agg = ops.query_rows(tbl["evidence_id"], {
+    "group_by": ["dept"],
+    "aggregates": [{"op": "sum", "field": "spend", "as": "total"}],
+    "sort_by": "-total"
+})
+totals = {r["dept"]: int(r["total"]) for r in agg["preview_rows"]}
+check.equal(totals["Ops"], 200, "ops_spend")
+check.equal(totals["Sales"], 300, "sales_spend")
+md = f"# Q1 Spend\n- Sales: {totals['Sales']}\n- Ops: {totals['Ops']}\nEvidence: {agg['evidence_id']}\n"
+prop = ops.prepare_changes([{"kind": "file", "operation": "write", "path": "summary.md", "content": md}])
+{"proposal_id": prop["proposal_id"], "evidence_id": agg["evidence_id"], "totals": totals}
+`,
+			})
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
+				map[string]any{"index": 0, "id": "tc_1", "function": map[string]any{"name": "exec", "arguments": string(execArgs)}},
+			}}}}})
+		case 2:
+			commitArgs, _ := json.Marshal(map[string]any{
+				"proposal_id":     capturedProposalID,
+				"idempotency_key": "q1-summary-v1",
+			})
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
+				map[string]any{"index": 0, "id": "tc_2", "function": map[string]any{"name": "commit_changes", "arguments": string(commitArgs)}},
+			}}}}})
+		default:
+			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "Summary saved to [summary.md](summary.md) (Sales: 300, Ops: 200)."}}}})
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Title:           "Acme VSH",
+		Harness:         HarnessVSH,
+		DataDir:         filepath.Join(dir, "data"),
+		DefaultProjects: []string{"Finance"},
+		LLM: LLMConfig{
+			BaseURL: srv.URL + "/v1",
+			Model:   "deepseek-chat",
+		},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	if err := os.WriteFile(filepath.Join(projectDir, "q1.csv"), []byte("dept,spend\nOps,120\nOps,80\nSales,300\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	sid, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ag.Prompt(ctx, "Summarize Q1 spend into summary.md"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var finalText strings.Builder
+	var sawApproval bool
+	deadline := time.After(15 * time.Second)
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for VSH turn completion")
+		case ev := <-ag.Events():
+			switch ev.Type {
+			case core.EventInputRequest:
+				sawApproval = true
+			case core.EventTextDelta:
+				finalText.WriteString(ev.Text)
+			case core.EventError:
+				t.Fatalf("unexpected error event: %s", ev.Error)
+			case core.EventTurnDone:
+				if ev.Error != "" {
+					t.Fatalf("turn failed: %s", ev.Error)
+				}
+				goto done
+			}
+		}
+	}
+done:
+	if sawApproval {
+		t.Fatal("file-only proposal in PermAuto should commit without an approval popup")
+	}
+	// Verify only VSH tools were advertised to the LLM.
+	sawToolMu.Lock()
+	gotTools := strings.Join(sawTools, ",")
+	sawToolMu.Unlock()
+	if gotTools != "exec,commit_changes,update_steps,ask_user" {
+		t.Fatalf("unexpected VSH tool schema list: %q", gotTools)
+	}
+	if !strings.Contains(finalText.String(), "[summary.md](summary.md)") {
+		t.Fatalf("unexpected final text: %q", finalText.String())
+	}
+	// Verify summary.md on disk and durable receipt in SQLite.
+	body, err := os.ReadFile(filepath.Join(projectDir, "summary.md"))
+	if err != nil {
+		t.Fatalf("read summary.md: %v", err)
+	}
+	if !strings.Contains(string(body), "Sales: 300") || !strings.Contains(string(body), "Ops: 200") || !strings.Contains(string(body), "ev_3") {
+		t.Fatalf("unexpected summary.md contents: %q", string(body))
+	}
+	recs, err := st.ListWorkVSHReceipts(sid, "q1-summary-v1")
+	if err != nil || len(recs) != 1 || recs[0].Status != "committed" {
+		t.Fatalf("expected 1 committed receipt, got %+v (err=%v)", recs, err)
+	}
+	// Classic tools must be rejected server-side while in VSH mode.
+	if _, err := ag.executeToolCall(ctx, "call_classic", "write_file", `{"path":"x.md","content":"nope"}`); err == nil {
+		t.Fatal("expected classic write_file to be rejected in VSH mode")
+	}
+}
+
+func TestVSHPartialFailureRetryAndPermAsk(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var httpCalls atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		n := httpCalls.Add(1)
+		if n == 1 {
+			http.Error(w, "temporary upstream failure", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"saved":true}`)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Retry Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name:    "crm",
+			Label:   "CRM",
+			Type:    "http",
+			BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{
+				{Name: "status", Method: "GET", Path: "/status"},
+				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
+			},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	sid, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir, Permissions: core.ProviderPermissions{DefaultMode: core.PermAsk}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. In PermAsk mode, even read-only GET ops.http must be blocked inside exec.
+	askBlocked, _ := ag.runVSHExec(ctx, wfs, core.PermAsk, `ops.http("crm", "status", {})`)
+	if !strings.Contains(askBlocked, `"ok":false`) || !strings.Contains(askBlocked, "Ask permission mode") {
+		t.Fatalf("expected PermAsk to block read-only HTTP inside exec, got %s", askBlocked)
+	}
+
+	// 2. Stage 2-item bundle: file write (succeeds) + HTTP POST (fails on 1st attempt, succeeds on 2nd).
+	stageOut, err := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+ops.prepare_changes([
+    {"kind": "file", "operation": "write", "path": "notes.md", "content": "v1\n"},
+    {"kind": "http", "integration": "crm", "endpoint": "push", "params": {"msg": "sync"}}
+])
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stageRes struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageOut), &stageRes); err != nil || !stageRes.OK {
+		t.Fatalf("stage failed: %s", stageOut)
+	}
+	propID := stageRes.Result["proposal_id"].(string)
+
+	// Auto-approve permission prompts in background.
+	var approvals atomic.Int32
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					approvals.Add(1)
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// Attempt 1: item 0 commits, item 1 fails -> partial status.
+	firstOut, err := ag.runVSHCommitChanges(ctx, "c1", wfs, core.PermAuto, propID, "partial-retry-key")
+	if err != nil {
+		t.Fatalf("first commit returned unexpected err: %v", err)
+	}
+	var firstRes struct {
+		OK       bool                   `json:"ok"`
+		Status   string                 `json:"status"`
+		Outcomes []vshCommitItemOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(firstOut), &firstRes); err != nil {
+		t.Fatalf("decode firstOut: %v", err)
+	}
+	if firstRes.OK || firstRes.Status != "partial" || len(firstRes.Outcomes) != 2 ||
+		firstRes.Outcomes[0].Status != "committed" || firstRes.Outcomes[1].Status != "failed" {
+		t.Fatalf("unexpected partial result: %s", firstOut)
+	}
+
+	// Modify notes.md after item 0 already committed — retry MUST reuse item 0's receipt without overwriting it!
+	if err := os.WriteFile(filepath.Join(projectDir, "notes.md"), []byte("v1-preserved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Attempt 2: same proposal + same idempotency key -> item 0 reused, item 1 retried & committed!
+	secondOut, err := ag.runVSHCommitChanges(ctx, "c2", wfs, core.PermAuto, propID, "partial-retry-key")
+	if err != nil {
+		t.Fatalf("second commit: %v", err)
+	}
+	var secondRes struct {
+		OK       bool                   `json:"ok"`
+		Status   string                 `json:"status"`
+		Outcomes []vshCommitItemOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(secondOut), &secondRes); err != nil {
+		t.Fatalf("decode secondOut: %v", err)
+	}
+	if !secondRes.OK || secondRes.Status != "committed" ||
+		secondRes.Outcomes[0].Status != "reused" || secondRes.Outcomes[1].Status != "committed" {
+		t.Fatalf("unexpected retry reconciliation result: %s", secondOut)
+	}
+	gotNotes, _ := os.ReadFile(filepath.Join(projectDir, "notes.md"))
+	if string(gotNotes) != "v1-preserved\n" {
+		t.Fatalf("retry re-executed already-committed file write! got %q", string(gotNotes))
+	}
+	if httpCalls.Load() != 2 {
+		t.Fatalf("expected 2 HTTP POST attempts (1 failed + 1 succeeded), got %d", httpCalls.Load())
+	}
+	recs, err := st.ListWorkVSHReceipts(sid, "partial-retry-key")
+	if err != nil || len(recs) != 2 || recs[0].Status != "committed" || recs[1].Status != "committed" {
+		t.Fatalf("unexpected durable receipts after reconciliation: %+v (err=%v)", recs, err)
+	}
+
+	// 3. File-only proposal in PermAsk must request approval (and allow_always is permitted for non-mandatory files).
+	fileStageOut, _ := ag.runVSHExec(ctx, wfs, core.PermAsk, `
+ops.prepare_changes([{"kind": "file", "operation": "write", "path": "ask.md", "content": "hi"}])
+`)
+	var fileStage struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(fileStageOut), &fileStage); err != nil || !fileStage.OK {
+		t.Fatalf("stage ask file failed: %s", fileStageOut)
+	}
+	beforeApprovals := approvals.Load()
+	if _, err := ag.runVSHCommitChanges(ctx, "c3", wfs, core.PermAsk, fileStage.Result["proposal_id"].(string), "ask-file-key"); err != nil {
+		t.Fatalf("commit ask file: %v", err)
+	}
+	if approvals.Load() != beforeApprovals+1 {
+		t.Fatalf("expected file-only commit in PermAsk to prompt for approval")
+	}
+}

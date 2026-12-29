@@ -1093,12 +1093,18 @@ func (r *Registry) HTTPConfirmationCheck(name, endpoint string) (IntegrationConf
 	return IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown endpoint %q on %s (available: %s)", endpoint, ig.Name, strings.Join(names, ", "))
 }
 
-// CallHTTP invokes one configured REST endpoint on an HTTP integration with server-held auth.
-func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params map[string]any) (string, error) {
-	ig, ep, _, err := r.HTTPConfirmationCheck(name, endpoint)
-	if err != nil {
-		return "", err
-	}
+type preparedHTTPRequest struct {
+	method     string
+	fullURL    string
+	bodyMap    map[string]any
+	secrets    []string
+	authHeader string
+	authValue  string
+}
+
+// prepareHTTPRequest strictly validates endpoint parameters, path substitutions, origin
+// containment, and server auth env availability without issuing any network call.
+func (r *Registry) prepareHTTPRequest(ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any) (preparedHTTPRequest, error) {
 	method := strings.ToUpper(strings.TrimSpace(ep.Method))
 	if method == "" {
 		method = http.MethodGet
@@ -1112,21 +1118,21 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 		paramSpecs[p.Name] = p
 		if p.Required {
 			if _, ok := params[p.Name]; !ok {
-				return "", fmt.Errorf("missing required parameter %q", p.Name)
+				return preparedHTTPRequest{}, fmt.Errorf("missing required parameter %q", p.Name)
 			}
 		}
 	}
 	for k, v := range params {
 		spec, known := paramSpecs[k]
 		if !known {
-			return "", fmt.Errorf("undeclared parameter %q for %s.%s", k, ig.Name, ep.Name)
+			return preparedHTTPRequest{}, fmt.Errorf("undeclared parameter %q for %s.%s", k, ig.Name, ep.Name)
 		}
 		loc := spec.In
 		switch loc {
 		case "path":
 			rawVal := strings.TrimSpace(fmt.Sprint(v))
 			if rawVal == "" || rawVal == "." || rawVal == ".." || strings.ContainsAny(rawVal, "/\\?#%") || strings.Contains(rawVal, "..") {
-				return "", fmt.Errorf("invalid path parameter %q", k)
+				return preparedHTTPRequest{}, fmt.Errorf("invalid path parameter %q", k)
 			}
 			pathStr = strings.ReplaceAll(pathStr, "{"+k+"}", url.PathEscape(rawVal))
 		case "query", "":
@@ -1138,16 +1144,16 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 		case "body":
 			bodyMap[k] = v
 		default:
-			return "", fmt.Errorf("unsupported parameter location %q for %q", loc, k)
+			return preparedHTTPRequest{}, fmt.Errorf("unsupported parameter location %q for %q", loc, k)
 		}
 	}
 	if strings.Contains(pathStr, "{") || strings.Contains(pathStr, "}") {
-		return "", fmt.Errorf("missing path parameter in %s.%s", ig.Name, ep.Name)
+		return preparedHTTPRequest{}, fmt.Errorf("missing path parameter in %s.%s", ig.Name, ep.Name)
 	}
 
 	baseU, err := url.Parse(ig.BaseURL)
 	if err != nil {
-		return "", err
+		return preparedHTTPRequest{}, err
 	}
 	fullURL := ig.BaseURL + "/" + strings.TrimLeft(pathStr, "/")
 	if len(query) > 0 {
@@ -1155,11 +1161,49 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 	}
 	targetU, err := url.Parse(fullURL)
 	if err != nil || !strings.EqualFold(targetU.Scheme, baseU.Scheme) || !strings.EqualFold(targetU.Host, baseU.Host) {
-		return "", fmt.Errorf("resolved URL escapes integration base origin for %s.%s", ig.Name, ep.Name)
+		return preparedHTTPRequest{}, fmt.Errorf("resolved URL escapes integration base origin for %s.%s", ig.Name, ep.Name)
+	}
+
+	out := preparedHTTPRequest{
+		method:  method,
+		fullURL: fullURL,
+		bodyMap: bodyMap,
+	}
+	if ig.AuthEnv != "" {
+		token := strings.TrimSpace(os.Getenv(ig.AuthEnv))
+		if token == "" {
+			return preparedHTTPRequest{}, fmt.Errorf("integration %q is missing server secret env %s", ig.Name, ig.AuthEnv)
+		}
+		if len(token) >= 6 {
+			out.secrets = append(out.secrets, token)
+		}
+		header := ig.AuthHeader
+		if header == "" {
+			header = "Authorization"
+		}
+		prefix := ig.AuthPrefix
+		if prefix == "" && strings.EqualFold(header, "Authorization") {
+			prefix = "Bearer "
+		}
+		out.authHeader = header
+		out.authValue = prefix + token
+	}
+	return out, nil
+}
+
+// CallHTTP invokes one configured REST endpoint on an HTTP integration with server-held auth.
+func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params map[string]any) (string, error) {
+	ig, ep, _, err := r.HTTPConfirmationCheck(name, endpoint)
+	if err != nil {
+		return "", err
+	}
+	prep, err := r.prepareHTTPRequest(ig, ep, params)
+	if err != nil {
+		return "", err
 	}
 	var bodyReader io.Reader
-	if len(bodyMap) > 0 && method != http.MethodGet {
-		b, err := json.Marshal(bodyMap)
+	if len(prep.bodyMap) > 0 && prep.method != http.MethodGet {
+		b, err := json.Marshal(prep.bodyMap)
 		if err != nil {
 			return "", err
 		}
@@ -1171,7 +1215,7 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, method, fullURL, bodyReader)
+	req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.fullURL, bodyReader)
 	if err != nil {
 		return "", err
 	}
@@ -1179,29 +1223,13 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	var secrets []string
-	if ig.AuthEnv != "" {
-		token := strings.TrimSpace(os.Getenv(ig.AuthEnv))
-		if token == "" {
-			return "", fmt.Errorf("integration %q is missing server secret env %s", ig.Name, ig.AuthEnv)
-		}
-		if len(token) >= 6 {
-			secrets = append(secrets, token)
-		}
-		header := ig.AuthHeader
-		if header == "" {
-			header = "Authorization"
-		}
-		prefix := ig.AuthPrefix
-		if prefix == "" && strings.EqualFold(header, "Authorization") {
-			prefix = "Bearer "
-		}
-		req.Header.Set(header, prefix+token)
+	if prep.authHeader != "" {
+		req.Header.Set(prep.authHeader, prep.authValue)
 	}
 
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), secrets))
+		return "", fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), prep.secrets))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPRespBytes+1))
@@ -1212,7 +1240,7 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 	if truncated {
 		raw = raw[:maxHTTPRespBytes]
 	}
-	text := redactSecrets(strings.TrimSpace(string(raw)), secrets)
+	text := redactSecrets(strings.TrimSpace(string(raw)), prep.secrets)
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("%s HTTP %d: %s", ig.Name, resp.StatusCode, text)
 	}
@@ -1223,6 +1251,57 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 		return fmt.Sprintf("HTTP %d (empty body)", resp.StatusCode), nil
 	}
 	return text, nil
+}
+
+// SystemPromptVSHCatalog formats enabled integrations and skills for VSH mode using VFS paths.
+func (r *Registry) SystemPromptVSHCatalog() string {
+	var b strings.Builder
+	statuses := r.Statuses()
+	if len(statuses) > 0 {
+		b.WriteString("## Configured Integrations (inspect details via `vfs.read('/tools/<name>')`)\n")
+		for _, st := range statuses {
+			if !st.Ready {
+				continue
+			}
+			fmt.Fprintf(&b, "- **%s** (`/tools/%s`, type=%s)", st.Label, st.Name, st.Type)
+			if st.Description != "" {
+				fmt.Fprintf(&b, ": %s", st.Description)
+			}
+			if st.AuthSupported {
+				if st.Connected {
+					fmt.Fprintf(&b, " (signed in as %s)", st.Account)
+				} else {
+					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; ask them to tap Tools → %s → Connect to sign in", st.Label)
+				}
+			}
+			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
+				fmt.Fprintf(&b, " — subcommands/endpoints: `%s`", strings.Join(st.Subcommands, "`, `"))
+			}
+			if st.HasSkill && (!st.AuthSupported || st.Connected) {
+				fmt.Fprintf(&b, " (read `/skills/%s` before first use)", st.Name)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	var standalone []SkillSummary
+	for _, sk := range r.Skills().Summaries() {
+		if sk.Integration == "" {
+			standalone = append(standalone, sk)
+		}
+	}
+	if len(standalone) > 0 {
+		b.WriteString("## Available Server Skills (read via `vfs.read('/skills/<name>')`)\n")
+		for _, sk := range standalone {
+			fmt.Fprintf(&b, "- **/skills/%s**", sk.Name)
+			if sk.Description != "" {
+				fmt.Fprintf(&b, ": %s", sk.Description)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // SystemPromptCatalog formats a compact summary of enabled integrations and skills for the LLM.
