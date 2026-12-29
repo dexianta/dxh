@@ -33,16 +33,16 @@ func (a *missingCLIAdapter) Resume(ctx context.Context, sid string, opts adapter
 
 func onlyInstalledHarnesses(t *testing.T, hs ...core.Harness) {
 	t.Helper()
-	orig := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool {
+	orig := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool {
 		for _, x := range hs {
 			if x == h {
 				return true
 			}
 		}
 		return false
-	}
-	t.Cleanup(func() { discover.HarnessInstalledFn = orig })
+	})
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(orig) })
 }
 
 func lastTimelineText(mgr *Manager, id, kind string) string {

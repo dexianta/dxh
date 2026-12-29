@@ -29,16 +29,17 @@ type supWorld struct {
 
 func newSupWorld(t *testing.T) *supWorld {
 	t.Helper()
-	grace, wait, rounds, installed := superviseGrace, superviseBgWait, superviseRounds, discover.HarnessInstalledFn
+	grace, wait, rounds, installed := superviseGrace, superviseBgWait, superviseRounds, discover.HarnessInstalledFn()
 	superviseGrace = 0
-	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return true })
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = st.Close()
-		superviseGrace, superviseBgWait, superviseRounds, discover.HarnessInstalledFn = grace, wait, rounds, installed
+		superviseGrace, superviseBgWait, superviseRounds = grace, wait, rounds
+		discover.SetHarnessInstalledFn(installed)
 	})
 	w := &supWorld{t: t, st: st}
 	w.open()
@@ -723,7 +724,7 @@ func TestSuperviseRefusals(t *testing.T) {
 	if s := w.view(); s.Harness != claudeH {
 		t.Errorf("the same agent can supervise too: %+v", s)
 	}
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h != codexH }
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h != codexH })
 	if err := w.mgr.Supervise(w.worker.ID, core.SuperviseRequest{Harness: codexH}); err == nil || !strings.Contains(err.Error(), "isn't installed") {
 		t.Errorf("err = %v", err)
 	}

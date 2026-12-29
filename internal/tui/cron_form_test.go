@@ -254,9 +254,9 @@ func TestCronFormFitsAndTakesClicks(t *testing.T) {
 func TestCronFormNeedsAnInstalledHarness(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m
-	installed := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h != core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	installed := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h != core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(installed) })
 	m.openCronForm(nil)
 	form := &m.cronForm
 	form.when, form.prompt, form.harness = newLineField("@daily"), newLineField("Look"), core.HarnessCodex

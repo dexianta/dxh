@@ -2,6 +2,7 @@ package discover
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -17,12 +18,24 @@ var installedCache struct {
 	val map[core.Harness]bool
 }
 
-// HarnessInstalledFn reports whether a harness's CLI is installed. Swapped in tests.
-var HarnessInstalledFn = harnessInstalled
+// installedFn replaces harnessInstalled in tests. Atomic, because something an earlier test
+// started may still be asking in the background.
+var installedFn atomic.Pointer[func(core.Harness) bool]
+
+// HarnessInstalledFn is what answers HarnessInstalled now.
+func HarnessInstalledFn() func(core.Harness) bool {
+	if fn := installedFn.Load(); fn != nil {
+		return *fn
+	}
+	return harnessInstalled
+}
+
+// SetHarnessInstalledFn makes fn answer HarnessInstalled, for tests.
+func SetHarnessInstalledFn(fn func(core.Harness) bool) { installedFn.Store(&fn) }
 
 // HarnessInstalled reports whether the harness's CLI (agy, codex, claude) can be found on
 // PATH or in the usual install locations.
-func HarnessInstalled(h core.Harness) bool { return HarnessInstalledFn(h) }
+func HarnessInstalled(h core.Harness) bool { return HarnessInstalledFn()(h) }
 
 func harnessInstalled(h core.Harness) bool {
 	installedCache.Lock()

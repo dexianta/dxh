@@ -65,9 +65,9 @@ func TestNamedHarnessProviderKeepsCatalogAndBtwSeparate(t *testing.T) {
 	m.width, m.height = 100, 30
 	m.mode = modeChat
 	t.Setenv("DXH_CATALOG_CONNECTIONS", filepath.Join(t.TempDir(), "connections.json"))
-	original := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex || h == core.HarnessClaude }
-	t.Cleanup(func() { discover.HarnessInstalledFn = original })
+	original := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex || h == core.HarnessClaude })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(original) })
 	snap := manager.TaskSnapshot{Task: core.Task{ID: "side-task", ActiveHarness: core.HarnessAgy, Model: "agy-model"}}
 	m.activeTaskID = snap.Task.ID
 	m.executeSlashCommand(snap, "btw", "connection")
@@ -97,9 +97,9 @@ func TestAskCatalogCanReopenAndFollowUpUsingThePriorSources(t *testing.T) {
 	if err := m.mgr.SaveSetting(catalogConnectionSetting+"_choice", `{"harness":"codex"}`); err != nil {
 		t.Fatal(err)
 	}
-	original := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = original })
+	original := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(original) })
 	m.discoverRes.Sessions = []discover.Session{{
 		Harness: core.HarnessAgy, SessionID: "relay", Title: "Relay export", Cwd: "/work/alpha", UpdatedAt: time.Now(),
 		Transcript: writeCatalogFixture(t, "relay.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"Which relay?\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"The export uses a shared relay.\"}\n"),

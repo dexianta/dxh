@@ -12,9 +12,9 @@ import (
 )
 
 func TestSuperviseForm(t *testing.T) {
-	installed := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
-	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	installed := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return true })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(installed) })
 	f, _ := newCronFixture(t)
 	m := f.m
 	_ = m.View()
@@ -109,9 +109,9 @@ func TestSupervisorMessageRendersUnderItsName(t *testing.T) {
 
 // The list of models can arrive while the form is open: the choice stays the same model.
 func TestSuperviseFormKeepsItsModel(t *testing.T) {
-	installed := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
-	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	installed := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return true })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(installed) })
 	f, _ := newCronFixture(t)
 	m := f.m
 	_ = m.View()

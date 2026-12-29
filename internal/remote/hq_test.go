@@ -66,9 +66,9 @@ func (a *hqAdapter) Prompt(ctx context.Context, text string) error {
 func hqFixture(t *testing.T, staging chan<- *hqAdapter) (*manager.Manager, string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	old := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = old })
+	old := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(old) })
 	m := newTestManagerForRelay(t)
 	t.Cleanup(func() { m.Close() })
 	var n atomic.Int32

@@ -18,9 +18,9 @@ import (
 
 // The PWA turns supervision on and off, and is told who supervises.
 func TestSuperviseFromThePhone(t *testing.T) {
-	old := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
-	t.Cleanup(func() { discover.HarnessInstalledFn = old })
+	old := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return true })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(old) })
 	srv := NewServer(ServerConfig{OpenRelay: true})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())

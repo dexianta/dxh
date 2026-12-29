@@ -31,9 +31,9 @@ func briefPaneModelAsked(t *testing.T) (*Model, *[]string) {
 	if err := m.mgr.SaveSetting(catalogConnectionSetting+"_choice", `{"harness":"codex"}`); err != nil {
 		t.Fatal(err)
 	}
-	original := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = original })
+	original := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(original) })
 	m.btwRunner = func(ctx context.Context, _ adapter.BtwOptions, prompt string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
