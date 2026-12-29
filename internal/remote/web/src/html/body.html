@@ -128,7 +128,7 @@
         <div id="hqStrip" hidden>
           <button id="hqBack" type="button" hidden>← Main</button>
           <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-            <span id="hqCount"></span><span id="hqWaiting" hidden></span><span aria-hidden="true">▾</span>
+            <span id="hqMark" aria-hidden="true"></span><span id="hqCount"></span><span id="hqLive" hidden></span>
           </button>
         </div>
         <button class="attn-pill" id="attnPill" type="button" hidden></button>
@@ -169,6 +169,7 @@
           <span class="cmd-hint-pill" id="cmdHintPill"></span>
           <span id="cmdHintDesc"></span>
         </div>
+        <div id="subAgentLine" hidden><span class="sub-mark">↳ sub-agent</span><span class="sub-of">of</span><strong id="subAgentOf"></strong></div>
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">

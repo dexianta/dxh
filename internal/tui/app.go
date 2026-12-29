@@ -8909,7 +8909,36 @@ func (m *Model) renderHeader(width int) string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
+// subAgentRuleLabel names the chat that started this sub-agent, right above where you type.
+// It is empty in an ordinary chat, or where there is no room.
+func (m *Model) subAgentRuleLabel(width int) string {
+	if width < 40 {
+		return ""
+	}
+	rootID := m.activeThreadRootID()
+	if rootID == "" || rootID == m.activeTaskID {
+		return ""
+	}
+	label := stylePromptCaret.Render("↳ sub-agent")
+	if root, ok := m.mgr.SnapshotMeta(rootID); ok {
+		if name := hqOneLine(root.Task.Name); name != "" {
+			label += styleMuted.Render(" of ") + styleBold.Render(truncateDisplay(name, max(8, min(32, width-42))))
+		}
+	}
+	return styleDivider.Render("── ") + label + " "
+}
+
 func (m *Model) renderBottomDivider(width int) string {
+	label := m.subAgentRuleLabel(width)
+	rest := width - lipgloss.Width(label)
+	// On a narrow screen a toast needs the whole rule for the moment it shows.
+	if m.toast != "" && rest < 40 {
+		label, rest = "", width
+	}
+	return label + m.renderBottomRuleWithToast(rest)
+}
+
+func (m *Model) renderBottomRuleWithToast(width int) string {
 	// A toast rides on the rule's left end rather than taking a row of its own, so showing
 	// it never moves the conversation.
 	if m.toast != "" {

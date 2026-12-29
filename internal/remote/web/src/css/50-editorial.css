@@ -43,7 +43,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .sess-state.needs_input, .pill.needs_input { background: none; color: var(--ask); border: 0; padding-inline: 0; }
 #sessState { margin-right: 8px; }
 .sess-folder { margin-right: 4px; }
-.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqWaiting, #hqPanel .hq-wait { color: var(--ask); }
+.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqPanel .hq-wait { color: var(--ask); }
 .badge-dot { background: var(--ask); top: 0; right: -5px; min-width: 15px; height: 15px; font-size: 10px; box-shadow: none; }
 .empty-state p { overflow-wrap: anywhere; }
 
@@ -141,6 +141,21 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 /* Going down is one quiet round arrow; it only speaks up when there's something new. */
 .jump-bottom-btn, .toast, #hqStrip { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
 .toast, #hqStrip, .attn-pill { border-radius: 12px; }
+#hqStrip #hqAgents { gap: 7px; padding: 0 11px; color: var(--text); font-weight: 500; }
+#subAgentLine { display: flex; align-items: baseline; gap: .6ch; min-width: 0; font-size: 11.5px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+#subAgentLine[hidden] { display: none; }
+/* The > stays beside what you type, one line further down. */
+.composer:has(> #subAgentLine:not([hidden]))::before { top: 37px; }
+html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px; }
+#subAgentLine .sub-mark { flex: none; color: var(--accent); font-weight: 700; }
+#subAgentLine strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+#hqStrip #hqBack { padding-left: 11px; }
+#hqMark { display: grid; place-items: center; width: 15px; height: 15px; flex: none; }
+#hqAgents:not(.live) #hqMark {
+  background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
+}
+#hqAgents.live :is(.px-status, #hqLive) { color: var(--green); }
+#hqLive { font-weight: 700; }
 .jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
 .jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jump-bottom-btn:not(.has-new)::before {
@@ -205,7 +220,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   content: ""; display: inline-block; width: 1.12em; height: 1.12em; margin-right: .45em; vertical-align: -.18em;
   background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
 }
-#hqTab { --ic: var(--ic-topics); }
+#hqTab, #hqAgents { --ic: var(--ic-topics); }
+#hqAgents.cron { --ic: var(--ic-cron); }
 #hqNotesTab { --ic: var(--ic-note); }
 #hqCronTab { --ic: var(--ic-cron); }
 #hqHistory { --ic: var(--ic-history); }

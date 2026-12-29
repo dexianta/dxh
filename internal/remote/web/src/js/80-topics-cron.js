@@ -540,6 +540,11 @@
     return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${icon}${esc(text)}</span>`;
   }
 
+  function hqLiveCount(agents, native) {
+    return agents.filter(s => !isYourTurnSession(s) && s.state !== 'error' && isWorkingSession(s)).length +
+      native.filter(isSubagentActive).length;
+  }
+
   function renderHQMeta(topics, agents, native) {
     const metaEl = $('hqMeta');
     if (hqHistoryOpen) {
@@ -549,7 +554,7 @@
     const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
     const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
     const blocked = blockedAgents.size + blockedTopics;
-    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = hqLiveCount(agents, native);
     const done = topics.filter(t => t.status === 'done').length;
     const rollup = [
       topics.length > done ? hqPill(`${topics.length - done} open`) : '',
@@ -713,6 +718,9 @@
     placeAttnPill();
     $('hqClose').hidden = hqWide.matches && contextual;
     $('hqBack').hidden = !main;
+    // Right where you type: this goes to a sub-agent, not to the chat that started it.
+    $('subAgentLine').hidden = !main;
+    if (main) $('subAgentOf').textContent = main.name || 'Main';
     const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
     const mainEl = $('hqMain');
     mainEl.hidden = !main;
@@ -733,10 +741,16 @@
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? '◷ cron' : '◈ topics';
-    $('hqWaiting').textContent = waitingLabel;
-    $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    // While anything in there works, the walking light and a count take the icon's place.
+    const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
+    const mark = live ? statusIcon('running') : '';
+    if ($('hqMark')._html !== mark) $('hqMark').innerHTML = $('hqMark')._html = mark;
+    $('hqAgents').classList.toggle('live', !!live);
+    $('hqAgents').classList.toggle('cron', cronOnly);
+    $('hqCount').textContent = cronOnly ? 'cron' : 'topics';
+    $('hqLive').textContent = live || '';
+    $('hqLive').hidden = !live;
+    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));

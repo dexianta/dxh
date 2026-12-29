@@ -2555,7 +2555,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel .hq-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
 #hqPanel .hq-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
 #hqPanel button.hq-row:is(:hover, :focus-visible) { background: var(--surface-2); }
-.hq-title strong, #hqWaiting { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hq-title strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sess-hq-rollup[hidden] { display: none; }
 .sess-hq-rollup { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-left: 20px; margin-top: 3px; font-size: 11.5px; color: var(--muted); }
 .sess-hq-owner { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2569,7 +2569,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel small, .hq-summary, #hq-work p { font-size: 13px; color: var(--muted); }
 #hq-work p { padding: 0 10px; }
 .hq-kicker { margin: 0; padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-#hqWaiting, #hqPanel .hq-wait { color: var(--amber); }
+#hqPanel .hq-wait { color: var(--amber); }
 #hqPanel .hq-live { color: var(--green); }
 #hqPanel .hq-error { color: var(--red); }
 #hqPanel .hq-unread { color: var(--accent); }
@@ -2902,7 +2902,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .sess-state.needs_input, .pill.needs_input { background: none; color: var(--ask); border: 0; padding-inline: 0; }
 #sessState { margin-right: 8px; }
 .sess-folder { margin-right: 4px; }
-.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqWaiting, #hqPanel .hq-wait { color: var(--ask); }
+.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqPanel .hq-wait { color: var(--ask); }
 .badge-dot { background: var(--ask); top: 0; right: -5px; min-width: 15px; height: 15px; font-size: 10px; box-shadow: none; }
 .empty-state p { overflow-wrap: anywhere; }
 
@@ -3000,6 +3000,21 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 /* Going down is one quiet round arrow; it only speaks up when there's something new. */
 .jump-bottom-btn, .toast, #hqStrip { border: 0; background: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
 .toast, #hqStrip, .attn-pill { border-radius: 12px; }
+#hqStrip #hqAgents { gap: 7px; padding: 0 11px; color: var(--text); font-weight: 500; }
+#subAgentLine { display: flex; align-items: baseline; gap: .6ch; min-width: 0; font-size: 11.5px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+#subAgentLine[hidden] { display: none; }
+/* The > stays beside what you type, one line further down. */
+.composer:has(> #subAgentLine:not([hidden]))::before { top: 37px; }
+html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px; }
+#subAgentLine .sub-mark { flex: none; color: var(--accent); font-weight: 700; }
+#subAgentLine strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+#hqStrip #hqBack { padding-left: 11px; }
+#hqMark { display: grid; place-items: center; width: 15px; height: 15px; flex: none; }
+#hqAgents:not(.live) #hqMark {
+  background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
+}
+#hqAgents.live :is(.px-status, #hqLive) { color: var(--green); }
+#hqLive { font-weight: 700; }
 .jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
 .jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jump-bottom-btn:not(.has-new)::before {
@@ -3064,7 +3079,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   content: ""; display: inline-block; width: 1.12em; height: 1.12em; margin-right: .45em; vertical-align: -.18em;
   background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
 }
-#hqTab { --ic: var(--ic-topics); }
+#hqTab, #hqAgents { --ic: var(--ic-topics); }
+#hqAgents.cron { --ic: var(--ic-cron); }
 #hqNotesTab { --ic: var(--ic-note); }
 #hqCronTab { --ic: var(--ic-cron); }
 #hqHistory { --ic: var(--ic-history); }
@@ -3479,7 +3495,7 @@ const readingFont = (() => {
         <div id="hqStrip" hidden>
           <button id="hqBack" type="button" hidden>← Main</button>
           <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-            <span id="hqCount"></span><span id="hqWaiting" hidden></span><span aria-hidden="true">▾</span>
+            <span id="hqMark" aria-hidden="true"></span><span id="hqCount"></span><span id="hqLive" hidden></span>
           </button>
         </div>
         <button class="attn-pill" id="attnPill" type="button" hidden></button>
@@ -3520,6 +3536,7 @@ const readingFont = (() => {
           <span class="cmd-hint-pill" id="cmdHintPill"></span>
           <span id="cmdHintDesc"></span>
         </div>
+        <div id="subAgentLine" hidden><span class="sub-mark">↳ sub-agent</span><span class="sub-of">of</span><strong id="subAgentOf"></strong></div>
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">
@@ -11547,6 +11564,11 @@ function startRemote(gateway, distributed) {
     return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${icon}${esc(text)}</span>`;
   }
 
+  function hqLiveCount(agents, native) {
+    return agents.filter(s => !isYourTurnSession(s) && s.state !== 'error' && isWorkingSession(s)).length +
+      native.filter(isSubagentActive).length;
+  }
+
   function renderHQMeta(topics, agents, native) {
     const metaEl = $('hqMeta');
     if (hqHistoryOpen) {
@@ -11556,7 +11578,7 @@ function startRemote(gateway, distributed) {
     const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
     const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
     const blocked = blockedAgents.size + blockedTopics;
-    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = hqLiveCount(agents, native);
     const done = topics.filter(t => t.status === 'done').length;
     const rollup = [
       topics.length > done ? hqPill(`${topics.length - done} open`) : '',
@@ -11720,6 +11742,9 @@ function startRemote(gateway, distributed) {
     placeAttnPill();
     $('hqClose').hidden = hqWide.matches && contextual;
     $('hqBack').hidden = !main;
+    // Right where you type: this goes to a sub-agent, not to the chat that started it.
+    $('subAgentLine').hidden = !main;
+    if (main) $('subAgentOf').textContent = main.name || 'Main';
     const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
     const mainEl = $('hqMain');
     mainEl.hidden = !main;
@@ -11740,10 +11765,16 @@ function startRemote(gateway, distributed) {
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
-    $('hqCount').textContent = cronOnly ? '◷ cron' : '◈ topics';
-    $('hqWaiting').textContent = waitingLabel;
-    $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    // While anything in there works, the walking light and a count take the icon's place.
+    const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
+    const mark = live ? statusIcon('running') : '';
+    if ($('hqMark')._html !== mark) $('hqMark').innerHTML = $('hqMark')._html = mark;
+    $('hqAgents').classList.toggle('live', !!live);
+    $('hqAgents').classList.toggle('cron', cronOnly);
+    $('hqCount').textContent = cronOnly ? 'cron' : 'topics';
+    $('hqLive').textContent = live || '';
+    $('hqLive').hidden = !live;
+    $('hqAgents').setAttribute('aria-label', ['Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));

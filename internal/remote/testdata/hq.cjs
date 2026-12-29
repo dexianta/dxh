@@ -160,8 +160,11 @@ const { [engine]: playwright } = require('playwright');
     const [notesTab, cronTab] = await Promise.all(['#hqNotesTab', '#hqCronTab'].map(id => desktop.locator(id).boundingBox()));
     assert.ok(cronTab.x - notesTab.x - notesTab.width < 30, 'Cron follows Notes');
     await shot(desktop, 'desktop');
-    await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
-    assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
+    // The button shows that agents are working, and how many, without opening the panel.
+    await phone.locator('#hqAgents.live .px-status.running').waitFor();
+    assert.equal(await phone.locator('#hqAgents').innerText().then(s => s.replace(/\s+/g, ' ').trim()), 'topics 2');
+    assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents, 2 working, 1 waiting/);
+    await shot(phone, 'phone-button-live');
     await phone.click('#btnDrawer');
     assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v125');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
@@ -183,8 +186,13 @@ const { [engine]: playwright } = require('playwright');
     await phone.getByRole('button', {name: 'Forward to Build'}).click();
     await title(phone, 'Build');
     await hidden(phone.locator('#btnNavForward'));
+    // The input box says that you are typing to a sub-agent, and whose.
+    await phone.locator('#subAgentLine').waitFor();
+    assert.equal((await phone.locator('#subAgentLine').innerText()).replace(/\s+/g, ' '), '↳ sub-agent of Project chat');
+    await shot(phone, 'phone-in-sub-agent');
     await phone.click('#hqBack');
     await title(phone, 'Project chat');
+    await hidden(phone.locator('#subAgentLine'));
 
     await phone.click('#hqAgents');
     await checkAgents(phone);
@@ -334,6 +342,8 @@ const { [engine]: playwright } = require('playwright');
     await agent(phone, 'Build').waitFor();
     await hidden(agent(phone, 'Docs <strong>QA</strong>'));
     await hidden(native(phone));
+    await phone.locator('#hqAgents:not(.live) #hqMark:empty').waitFor({state: 'attached'});
+    await hidden(phone.locator('#hqLive'));
     await phone.click('#hqHistory');
     await phone.locator('#hqResults', {hasText: 'release checklist'}).waitFor();
     assert.deepEqual(errors, []);
