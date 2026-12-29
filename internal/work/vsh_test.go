@@ -3310,6 +3310,76 @@ for i in range(25):
 		if err := json.Unmarshal([]byte(direct), &dm); err != nil || dm["truncated"] != true {
 			t.Fatalf("direct marshal invalid or missing truncated: err=%v out=%s", err, direct)
 		}
+
+		// Oversized AND precision-sensitive bare Python returns nested beyond depth 32 must fail
+		// closed instead of bypassing pre-marshaling or precision inspection.
+		deepHugeOut, ok, _, err := ag.runVSHExecDetailed(ctx, "h1_deep_huge", wfs, core.PermAuto, `
+x = ["a" * 80000]
+for _ in range(36):
+    x = [x]
+x
+`)
+		if err != nil {
+			t.Fatalf("unexpected transport error on deep huge return: %v", err)
+		}
+		if ok || !strings.Contains(deepHugeOut, "maximum nesting depth") {
+			t.Fatalf("expected deep oversized return rejected for nesting depth, got ok=%v out=%s", ok, deepHugeOut)
+		}
+		if len(deepHugeOut) > vshMaxExecOutputBytes {
+			t.Fatalf("deep huge output exceeded 48 KiB: %d", len(deepHugeOut))
+		}
+
+		deepIntOut, ok, _, err := ag.runVSHExecDetailed(ctx, "h1_deep_int", wfs, core.PermAuto, `
+x = 9007199254740993
+for _ in range(36):
+    x = [x]
+x
+`)
+		if err != nil {
+			t.Fatalf("unexpected transport error on deep precision-sensitive return: %v", err)
+		}
+		if ok || !strings.Contains(deepIntOut, "maximum nesting depth") || strings.Contains(deepIntOut, "9007199254740992") {
+			t.Fatalf("expected deep precision-sensitive return rejected without corruption, got ok=%v out=%s", ok, deepIntOut)
+		}
+
+		// Direct marshalBoundedVSHPayload treats deeply nested values and unsupported types as over-budget.
+		var deepAny any = strings.Repeat("Z", 80000)
+		for i := 0; i < 36; i++ {
+			deepAny = []any{deepAny}
+		}
+		deepMarshaled := marshalBoundedVSHPayload(map[string]any{"ok": true, "result": deepAny})
+		if len(deepMarshaled) > vshMaxExecOutputBytes || !strings.Contains(deepMarshaled, `"truncated":true`) || strings.Contains(deepMarshaled, "ZZZZ") {
+			t.Fatalf("expected direct deeply nested result pre-trimmed, got len=%d out=%s", len(deepMarshaled), deepMarshaled)
+		}
+		type customOpaque struct{ Blob string }
+		opaqueMarshaled := marshalBoundedVSHPayload(map[string]any{"ok": true, "result": customOpaque{Blob: strings.Repeat("Q", 80000)}})
+		if len(opaqueMarshaled) > vshMaxExecOutputBytes || !strings.Contains(opaqueMarshaled, `"truncated":true`) || strings.Contains(opaqueMarshaled, "QQQQ") {
+			t.Fatalf("expected unsupported return type pre-trimmed, got len=%d out=%s", len(opaqueMarshaled), opaqueMarshaled)
+		}
+
+		// Final fallback enforces the 48 KiB ceiling even with huge item_key paths and many outcomes.
+		hugeOutcomes := make([]vshCommitItemOutcome, 0, 120)
+		for i := 0; i < 120; i++ {
+			hugeOutcomes = append(hugeOutcomes, vshCommitItemOutcome{
+				Index:   i,
+				ItemKey: "file:" + strings.Repeat("dir/<segment>/", 60) + fmt.Sprintf("%d.txt:%d", i, i),
+				Status:  "failed",
+				Output:  strings.Repeat("out", 500),
+				Error:   strings.Repeat("err<>&", 200),
+			})
+		}
+		fallbackOut := marshalBoundedVSHPayload(map[string]any{
+			"ok":       false,
+			"status":   "failed",
+			"outcomes": hugeOutcomes,
+		})
+		if len(fallbackOut) > vshMaxExecOutputBytes {
+			t.Fatalf("fallback marshal exceeded 48 KiB ceiling: got %d bytes", len(fallbackOut))
+		}
+		var fbParsed map[string]any
+		if err := json.Unmarshal([]byte(fallbackOut), &fbParsed); err != nil || fbParsed["truncated"] != true {
+			t.Fatalf("fallback output invalid JSON or missing truncated=true: err=%v len=%d", err, len(fallbackOut))
+		}
 	})
 
 	// --- M1: Compact preview byte limits, unsafe TSV column headers, recovery_previews cap ---
@@ -3393,6 +3463,37 @@ raise RuntimeError("boom after 24 reads")
 		lastPreview, _ := crashParsed.RecoveryPreviews[23]["preview"].(string)
 		if !strings.Contains(lastPreview, "item-23") {
 			t.Fatalf("expected last evidence item-23 preserved in recovery_previews, got %q", lastPreview)
+		}
+
+		// Escape-heavy summaries (6x JSON expansion via <, >, &) must shrink cleanly instead of
+		// dropping evidence entries in buildRecoveryPreviews.
+		agEsc, wfsEsc, _ := newTestVSHAgent(t, nil)
+		vshSt := agEsc.ensureVSHStateLocked()
+		envEsc := &vshExecEnv{
+			agent:    agEsc,
+			reg:      agEsc.reg,
+			fs:       wfsEsc,
+			vshState: vshSt,
+			execID:   vshSt.nextExecID(),
+		}
+		for i := 0; i < 32; i++ {
+			if _, err := envEsc.recordEvidence(vshEvidenceEntry{
+				CallID:  envEsc.nextCallID("esc"),
+				Kind:    "file",
+				Source:  fmt.Sprintf("/files/e_%d.txt", i),
+				Summary: strings.Repeat("<&\">", 60),
+				RawText: fmt.Sprintf("body-%02d", i),
+			}); err != nil {
+				t.Fatalf("recordEvidence[%d]: %v", i, err)
+			}
+		}
+		escPreviews := envEsc.buildRecoveryPreviews()
+		if len(escPreviews) != 32 {
+			t.Fatalf("expected all 32 escape-heavy evidence entries preserved, got %d", len(escPreviews))
+		}
+		escJSON, _ := json.Marshal(escPreviews)
+		if len(escJSON) > vshMaxRecoveryPreviewBytes {
+			t.Fatalf("escape-heavy recovery_previews exceeded 12 KiB: got %d bytes", len(escJSON))
 		}
 	})
 

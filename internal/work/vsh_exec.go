@@ -144,19 +144,22 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 		if env.hasEmitted {
 			finalResult = env.emittedResult
 		} else if retVal != nil {
-			if _, over := estimateJSONBytesWithCap(retVal, 0, vshMaxExecOutputBytes); over {
+			tooDeep, overBudget, unsafeInt, unsupportedType := inspectVSHReturnValue(retVal, vshMaxExecOutputBytes)
+			switch {
+			case unsafeInt:
+				runErr = errors.New("exec return value contains integer >= 2^53 which loses precision across WASM return boundary; call emit(value) or return string IDs")
+			case tooDeep:
+				runErr = fmt.Errorf("exec return value exceeds maximum nesting depth (%d); flatten the result or summarize before returning", vshMaxJSONDepth)
+			case unsupportedType:
+				runErr = errors.New("exec return value contains an unsupported non-JSON type; return JSON-compatible values or call emit(value)")
+			case overBudget:
 				finalResult = map[string]any{
 					"truncated": true,
 					"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
 				}
 				resultPreTruncated = true
-			} else {
-				nodes := 0
-				if hasUnsafeFloat64Int(retVal, 0, &nodes) {
-					runErr = errors.New("exec return value contains integer >= 2^53 which loses precision across WASM return boundary; call emit(value) or return string IDs")
-				} else {
-					finalResult = retVal
-				}
+			default:
+				finalResult = retVal
 			}
 		}
 	}
@@ -236,7 +239,21 @@ func (env *vshExecEnv) buildRecoveryPreviews() []map[string]any {
 			"preview":     "",
 		}
 		baseJSON, err := json.Marshal(item)
+		for err == nil && len(baseJSON)+1 > share && len(summary) > 0 {
+			summary, _ = truncateTextPreview(summary, len(summary)/2)
+			summary = strings.Clone(summary)
+			item["summary"] = summary
+			baseJSON, err = json.Marshal(item)
+		}
 		if err != nil || len(baseJSON)+1 > share {
+			// Last-resort minimal entry preserving evidence_id whenever remaining allows.
+			item = map[string]any{"evidence_id": ev.EvidenceID}
+			baseJSON, err = json.Marshal(item)
+			if err != nil || len(baseJSON)+1 > remaining {
+				break
+			}
+			remaining -= len(baseJSON) + 1
+			out = append(out, item)
 			continue
 		}
 		prevBudget := share - len(baseJSON) - 1
@@ -276,28 +293,95 @@ func (env *vshExecEnv) buildRecoveryPreviews() []map[string]any {
 	return out
 }
 
-func hasUnsafeFloat64Int(v any, depth int, nodes *int) bool {
-	if depth > vshMaxJSONDepth || *nodes >= vshMaxJSONNodes {
-		return false
-	}
-	*nodes++
-	switch x := v.(type) {
-	case float64:
-		return !math.IsNaN(x) && !math.IsInf(x, 0) && math.Trunc(x) == x && math.Abs(x) >= vshMaxExactFloat64Int
-	case []any:
-		for _, item := range x {
-			if hasUnsafeFloat64Int(item, depth+1, nodes) {
-				return true
-			}
+// inspectVSHReturnValue validates a bare Monty Python return value in a single O(limit) pass,
+// failing closed on excessive nesting depth (> vshMaxJSONDepth), unsupported non-JSON types,
+// unsafe 64-bit float integers (>= 2^53), or payloads exceeding the output budget.
+func inspectVSHReturnValue(v any, limit int) (tooDeep, overBudget, unsafeInt, unsupportedType bool) {
+	acc := 0
+	nodes := 0
+	var walk func(cur any, depth int)
+	walk = func(cur any, depth int) {
+		if tooDeep || overBudget || unsafeInt || unsupportedType {
+			return
 		}
-	case map[string]any:
-		for _, val := range x {
-			if hasUnsafeFloat64Int(val, depth+1, nodes) {
-				return true
+		if depth > vshMaxJSONDepth {
+			tooDeep = true
+			return
+		}
+		nodes++
+		if nodes > vshMaxJSONNodes {
+			overBudget = true
+			return
+		}
+		switch x := cur.(type) {
+		case nil:
+			acc += 4
+		case bool:
+			acc += 5
+		case int, int32, int64, uint, uint64:
+			acc += 20
+		case float32:
+			f := float64(x)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				unsupportedType = true
+				return
 			}
+			acc += 20
+		case float64:
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				unsupportedType = true
+				return
+			}
+			if math.Trunc(x) == x && math.Abs(x) >= vshMaxExactFloat64Int {
+				unsafeInt = true
+				return
+			}
+			acc += 20
+		case json.Number:
+			acc += len(x)
+		case string:
+			if addJSONStringBytes(x, limit, &acc) {
+				overBudget = true
+				return
+			}
+		case []any:
+			acc += 2 + len(x)
+			if acc > limit {
+				overBudget = true
+				return
+			}
+			for _, item := range x {
+				walk(item, depth+1)
+				if tooDeep || overBudget || unsafeInt || unsupportedType {
+					return
+				}
+			}
+		case map[string]any:
+			acc += 2 + len(x)*2
+			if acc > limit {
+				overBudget = true
+				return
+			}
+			for k, val := range x {
+				if addJSONStringBytes(k, limit, &acc) {
+					overBudget = true
+					return
+				}
+				walk(val, depth+1)
+				if tooDeep || overBudget || unsafeInt || unsupportedType {
+					return
+				}
+			}
+		default:
+			unsupportedType = true
+			return
+		}
+		if acc > limit {
+			overBudget = true
 		}
 	}
-	return false
+	walk(v, 0)
+	return tooDeep, overBudget, unsafeInt, unsupportedType
 }
 
 // estimateJSONBytesWithCap estimates serialized JSON size with early exit once acc > limit
@@ -334,15 +418,17 @@ func walkJSONBytesCap(v any, depth, limit int, acc *int) bool {
 		return true
 	}
 	if depth > vshMaxJSONDepth {
-		*acc += 64
-		return *acc > limit
+		*acc = limit + 1
+		return true
 	}
 	switch x := v.(type) {
 	case nil:
 		*acc += 4
 	case bool:
 		*acc += 5
-	case int, int64, uint64, float64:
+	case int, int32, int64, uint, uint64, float32, float64:
+		*acc += 20
+	case *int:
 		*acc += 20
 	case json.Number:
 		*acc += len(x)
@@ -432,7 +518,10 @@ func walkJSONBytesCap(v any, depth, limit int, acc *int) bool {
 			}
 		}
 	default:
-		*acc += 64
+		// Conservative fail-closed: unknown/unsupported types are treated as over-budget
+		// so they never reach unrestricted json.Marshal without structural handling.
+		*acc = limit + 1
+		return true
 	}
 	return *acc > limit
 }
@@ -614,17 +703,25 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 		return string(b)
 	}
 
-	// 4. Guaranteed-valid minimal structured fallback.
+	// 4. Guaranteed-valid minimal structured fallback strictly <= vshMaxExecOutputBytes.
 	fallback := map[string]any{
 		"ok":        out["ok"],
 		"truncated": true,
 	}
 	for _, k := range []string{"error", "status", "proposal_id", "idempotency_key", "digest", "reused_all"} {
 		if v, exists := out[k]; exists {
-			if s, ok := v.(string); ok && len(s) > 1024 {
-				prev, _ := truncateTextPreview(s, 1024)
-				fallback[k] = strings.Clone(prev) + "…(truncated)"
-			} else {
+			if s, ok := v.(string); ok {
+				maxLen := 256
+				if k == "error" {
+					maxLen = 1024
+				}
+				if len(s) > maxLen {
+					prev, _ := truncateTextPreview(s, maxLen)
+					fallback[k] = strings.Clone(prev) + "…(truncated)"
+				} else {
+					fallback[k] = s
+				}
+			} else if _, ok := v.(bool); ok {
 				fallback[k] = v
 			}
 		}
@@ -632,20 +729,66 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok {
 		compact := make([]map[string]any, 0, len(outcomes))
 		for _, o := range outcomes {
-			m := map[string]any{"index": o.Index, "item_key": o.ItemKey, "status": o.Status}
+			ik, ikTrunc := truncateTextPreview(o.ItemKey, 120)
+			ik = strings.Clone(ik)
+			if ikTrunc {
+				ik += "…"
+			}
+			st, _ := truncateTextPreview(o.Status, 32)
+			m := map[string]any{"index": o.Index, "item_key": ik, "status": strings.Clone(st)}
 			if o.Error != "" {
-				prev, _ := truncateTextPreview(o.Error, 160)
-				m["error"] = strings.Clone(prev)
+				prev, errTrunc := truncateTextPreview(o.Error, 160)
+				prev = strings.Clone(prev)
+				if errTrunc {
+					prev += "…"
+				}
+				m["error"] = prev
 			}
 			compact = append(compact, m)
 		}
 		fallback["outcomes"] = compact
 	}
 	b, err = json.Marshal(fallback)
-	if err != nil {
+	if err == nil && len(b) <= vshMaxExecOutputBytes {
+		return string(b)
+	}
+
+	// 5. Hard invariant enforcement: strip bulky outcome details and cap entries if needed.
+	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok {
+		delete(fallback, "outcomes")
+		baseB, _ := json.Marshal(fallback)
+		budget := vshMaxExecOutputBytes - len(baseB) - 96
+		slim := make([]map[string]any, 0, len(outcomes))
+		used := 0
+		for _, o := range outcomes {
+			st, _ := truncateTextPreview(o.Status, 32)
+			m := map[string]any{"index": o.Index, "status": strings.Clone(st)}
+			mb, merr := json.Marshal(m)
+			if merr != nil || used+len(mb)+1 > budget {
+				break
+			}
+			used += len(mb) + 1
+			slim = append(slim, m)
+		}
+		fallback["outcomes"] = slim
+		if omitted := len(outcomes) - len(slim); omitted > 0 {
+			fallback["outcomes_omitted"] = omitted
+		}
+		if b2, err2 := json.Marshal(fallback); err2 == nil && len(b2) <= vshMaxExecOutputBytes {
+			return string(b2)
+		}
+	}
+
+	okBool, _ := out["ok"].(bool)
+	minimal, merr := json.Marshal(map[string]any{
+		"ok":        okBool,
+		"truncated": true,
+		"error":     "exec output exceeded maximum size limit",
+	})
+	if merr != nil || len(minimal) > vshMaxExecOutputBytes {
 		return `{"ok":false,"truncated":true,"error":"failed to encode exec output"}`
 	}
-	return string(b)
+	return string(minimal)
 }
 
 func (env *vshExecEnv) nextCallID(prefix string) string {
