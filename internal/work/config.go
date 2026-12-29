@@ -128,12 +128,13 @@ type IntegrationConfig struct {
 
 // HTTPEndpointConfig declares one callable REST endpoint on an "http" integration.
 type HTTPEndpointConfig struct {
-	Name        string            `json:"name"`
-	Method      string            `json:"method,omitempty"` // GET | POST | PUT | PATCH | DELETE
-	Path        string            `json:"path"`
-	Description string            `json:"description,omitempty"`
-	Confirm     bool              `json:"confirm,omitempty"`
-	Params      []HTTPParamConfig `json:"params,omitempty"`
+	Name         string            `json:"name"`
+	Method       string            `json:"method,omitempty"` // GET | POST | PUT | PATCH | DELETE
+	Path         string            `json:"path"`
+	Description  string            `json:"description,omitempty"`
+	Confirm      bool              `json:"confirm,omitempty"`
+	Retryable4xx bool              `json:"retryable_4xx,omitempty"` // opt-in: endpoint guarantees 400/401/403/404/405/422/429 did not apply any mutation
+	Params       []HTTPParamConfig `json:"params,omitempty"`
 }
 
 // HTTPParamConfig describes a query or JSON body parameter for an HTTP endpoint.

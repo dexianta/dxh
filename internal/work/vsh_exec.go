@@ -620,7 +620,7 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 	cols := make([]string, len(header))
 	colBytes := 128
 	for i, h := range header {
-		h = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))
+		h = strings.Clone(strings.TrimSpace(strings.TrimPrefix(h, "\ufeff")))
 		if h == "" {
 			h = fmt.Sprintf("col_%d", i+1)
 		}
@@ -650,18 +650,19 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 		if len(rows) >= vshMaxCSVRows {
 			return nil, fmt.Errorf("CSV %s exceeds row budget (max %d rows)", label, vshMaxCSVRows)
 		}
-		if len(rec) > vshMaxCSVColumns {
-			return nil, fmt.Errorf("CSV %s row %d exceeds column budget (max %d columns)", label, len(rows)+2, vshMaxCSVColumns)
+		if len(rec) > len(cols) {
+			return nil, fmt.Errorf("CSV %s row %d has %d fields (exceeds header column count %d)", label, len(rows)+2, len(rec), len(cols))
 		}
-		fieldCount := min(len(rec), len(cols))
+		fieldCount := len(rec)
 		totalCells += fieldCount
 		if totalCells > vshMaxCSVCells {
 			return nil, fmt.Errorf("CSV %s exceeds cell budget (max %d cells)", label, vshMaxCSVCells)
 		}
-		// Estimate heap bytes BEFORE allocating the row map.
-		rowBytes := 64
+		// Estimate heap bytes BEFORE allocating the row map (including slice pointer slot).
+		rowBytes := 64 + 16
 		for i := 0; i < fieldCount; i++ {
-			rowBytes += len(cols[i]) + len(rec[i]) + 24
+			trimmed := strings.TrimSpace(rec[i])
+			rowBytes += len(cols[i]) + len(trimmed) + 24
 		}
 		estBytes += rowBytes
 		if estBytes > vshMaxEvidenceStoredBytes {
@@ -671,25 +672,34 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 		m := make(map[string]any, fieldCount)
 		for i := 0; i < fieldCount; i++ {
 			val := strings.TrimSpace(rec[i])
-			m[cols[i]] = parseCellScalar(val)
+			scalar := parseCellScalar(val)
+			// Detach retained strings from csv.Reader's shared record buffer.
+			if s, ok := scalar.(string); ok {
+				scalar = strings.Clone(s)
+			}
+			m[cols[i]] = scalar
 		}
 		rows = append(rows, m)
+	}
+	if cap(rows) > len(rows) {
+		exact := make([]map[string]any, len(rows))
+		copy(exact, rows)
+		rows = exact
 	}
 	total := len(rows)
 	if rows == nil {
 		rows = []map[string]any{}
 	}
 	ev, err := env.recordEvidence(vshEvidenceEntry{
-		CallID:         env.nextCallID("parse_csv"),
-		Kind:           "derived",
-		Source:         "parse_csv:" + label,
-		ParentIDs:      parents,
-		Summary:        fmt.Sprintf("Parsed %d CSV rows (%d columns) from %s", total, len(cols), label),
-		Truncated:      srcTrunc,
-		TotalRows:      &total,
-		Columns:        cols,
-		Rows:           rows,
-		EstimatedBytes: estBytes,
+		CallID:    env.nextCallID("parse_csv"),
+		Kind:      "derived",
+		Source:    "parse_csv:" + label,
+		ParentIDs: parents,
+		Summary:   fmt.Sprintf("Parsed %d CSV rows (%d columns) from %s", total, len(cols), label),
+		Truncated: srcTrunc,
+		TotalRows: &total,
+		Columns:   cols,
+		Rows:      rows,
 	})
 	if err != nil {
 		return nil, err

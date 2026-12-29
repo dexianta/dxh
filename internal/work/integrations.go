@@ -1265,10 +1265,11 @@ func (r *Registry) prepareHTTPRequest(ig IntegrationConfig, ep HTTPEndpointConfi
 	return out, nil
 }
 
-// httpStatusError records an explicit HTTP >= 400 response status so VSH receipts can
-// distinguish deterministic 4xx rejections from ambiguous 5xx/network/timeout outcomes.
+// httpStatusError records an explicit HTTP >= 300 response status and request method so VSH
+// receipts can enforce mutation-aware retry classification without inspecting response text.
 type httpStatusError struct {
 	Integration string
+	Method      string
 	StatusCode  int
 	Body        string
 }
@@ -1352,14 +1353,18 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 	}
 	text := redactSecrets(strings.TrimSpace(string(raw)), prep.secrets)
 	if resp.StatusCode >= 300 {
-		if resp.StatusCode < 400 && text == "" {
-			if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
-				text = "unexpected redirect to " + loc
-			} else {
-				text = "unexpected redirect"
-			}
+		errBody := text
+		if resp.StatusCode < 400 {
+			// Omit raw Location header so signed URLs / query tokens never leak into receipts or history.
+			errBody = "unexpected redirect response (redirects disabled)"
 		}
-		return "", &httpStatusError{Integration: ig.Name, StatusCode: resp.StatusCode, Body: text}
+		errBody = redactSecrets(errBody, prep.secrets)
+		return "", &httpStatusError{
+			Integration: ig.Name,
+			Method:      prep.method,
+			StatusCode:  resp.StatusCode,
+			Body:        errBody,
+		}
 	}
 	if truncated {
 		text += "\n…(truncated at 64 KB)"

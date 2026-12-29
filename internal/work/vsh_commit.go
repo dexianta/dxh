@@ -630,10 +630,11 @@ func (a *Agent) listVSHReceipts(vshSt *vshSessionState, sessionID, idempotencyKe
 	return out, nil
 }
 
-// classifyCommitFailure strictly uses typed pre-dispatch and HTTP status errors (never
-// substring matching against CLI stderr or HTTP response bodies) so an ambiguous failure
-// after dispatch can never be misclassified as retryable 'failed'.
-func classifyCommitFailure(ctx context.Context, kind string, err error) string {
+// classifyCommitFailure strictly uses typed pre-dispatch errors, HTTP request method, and
+// explicit endpoint retry guarantees (never substring matching). Post-dispatch HTTP mutations
+// default to 'unknown' on ALL error statuses unless the endpoint explicitly opts into
+// retryable_4xx (non-redirected 400/401/403/404/405/422/429).
+func classifyCommitFailure(ctx context.Context, it vshProposalItem, err error) string {
 	if err == nil {
 		return "committed"
 	}
@@ -643,21 +644,22 @@ func classifyCommitFailure(ctx context.Context, kind string, err error) string {
 	if isPreDispatchError(err) {
 		return "failed"
 	}
-	if kind == "http" {
-		// Only explicit direct non-redirected non-mutating 4xx rejections (400/401/403/404/405/422/429)
-		// are safe to classify as deterministic 'failed'. Unexpected 3xx redirects, 408, 409,
-		// 5xx, transport errors, and timeouts remain 'unknown'.
+	if it.Kind == "http" {
 		var httpErr *httpStatusError
 		if errors.As(err, &httpErr) {
-			switch httpErr.StatusCode {
-			case http.StatusBadRequest,
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusNotFound,
-				http.StatusMethodNotAllowed,
-				http.StatusUnprocessableEntity,
-				http.StatusTooManyRequests:
-				return "failed"
+			allow4xx := strings.EqualFold(httpErr.Method, http.MethodGet) ||
+				(it.FrozenEndpoint != nil && it.FrozenEndpoint.Retryable4xx)
+			if allow4xx {
+				switch httpErr.StatusCode {
+				case http.StatusBadRequest,
+					http.StatusUnauthorized,
+					http.StatusForbidden,
+					http.StatusNotFound,
+					http.StatusMethodNotAllowed,
+					http.StatusUnprocessableEntity,
+					http.StatusTooManyRequests:
+					return "failed"
+				}
 			}
 		}
 	}
@@ -1056,7 +1058,7 @@ func (a *Agent) runVSHCommitChanges(
 
 		finalRec := baseRec
 		if execErr != nil {
-			status := classifyCommitFailure(ctx, it.Kind, execErr)
+			status := classifyCommitFailure(ctx, it, execErr)
 			finalRec.Status = status
 			finalRec.Error = execErr.Error()
 			stopRemaining = true

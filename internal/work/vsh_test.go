@@ -884,7 +884,7 @@ func TestVSHPartialFailureRetryAndPermAsk(t *testing.T) {
 			BaseURL: httpSrv.URL,
 			Endpoints: []HTTPEndpointConfig{
 				{Name: "status", Method: "GET", Path: "/status"},
-				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
+				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Retryable4xx: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
 			},
 		}},
 	}
@@ -1435,7 +1435,7 @@ func TestVSHWriteAheadUnknownOutcomeAndResumeEpoch(t *testing.T) {
 			Type:    "http",
 			BaseURL: httpSrv.URL,
 			Endpoints: []HTTPEndpointConfig{
-				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
+				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Retryable4xx: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
 			},
 		}},
 	}
@@ -2069,8 +2069,8 @@ func TestVSHHTTPMutationRedirectClassifiedUnknown(t *testing.T) {
 		switch r.URL.Path {
 		case "/mutate":
 			postCount.Add(1)
-			// Simulate a mutation that succeeded on the server and redirected to a missing resource.
-			http.Redirect(w, r, "/missing-after-create", http.StatusSeeOther)
+			// Simulate a mutation that succeeded on the server and redirected to a signed URL.
+			http.Redirect(w, r, "/missing-after-create?access_token=super-secret-sig-123", http.StatusSeeOther)
 		case "/missing-after-create":
 			redirectTargetCount.Add(1)
 			http.Error(w, "not found", http.StatusNotFound)
@@ -2137,6 +2137,15 @@ func TestVSHHTTPMutationRedirectClassifiedUnknown(t *testing.T) {
 	if !strings.Contains(out, `"status":"unknown"`) {
 		t.Fatalf("expected 303 redirect on mutation to classify as unknown, got %s", out)
 	}
+	if strings.Contains(out, "super-secret-sig-123") || strings.Contains(out, "missing-after-create") {
+		t.Fatalf("redirect Location leaked into commit output: %s", out)
+	}
+	// Verify Location secret also never persisted into SQLite receipts.
+	sid := ag.sessionID
+	recs, rerr := st.ListWorkVSHReceipts(sid, "redir-key-1")
+	if rerr != nil || len(recs) != 1 || strings.Contains(recs[0].Error, "super-secret-sig-123") {
+		t.Fatalf("unexpected/leaking redirect receipt: %+v (err=%v)", recs, rerr)
+	}
 	// Retry MUST fail closed without issuing a second POST /mutate!
 	if _, err := ag.runVSHCommitChanges(ctx, "c_redir_2", wfs, core.PermAuto, propID, "redir-key-1"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
 		t.Fatalf("expected retry blocked after 303 unknown mutation, got %v", err)
@@ -2197,5 +2206,112 @@ ops.diff("/work/deep.json")
 	globalVSHTenantMemory.mu.Unlock()
 	if leaked != 0 {
 		t.Fatalf("closed session leaked %d tenant bytes", leaked)
+	}
+}
+
+func TestVSHCSVExtraFieldsCloneAndDefaultMutation4xxUnknown(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var postCount atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		postCount.Add(1)
+		http.Error(w, "bad request", http.StatusBadRequest)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH CSV & Mutation 4xx",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{
+				// Retryable4xx intentionally omitted (false by default): dispatched mutation 4xx must be 'unknown'!
+				{Name: "push", Method: "POST", Path: "/push", Confirm: true},
+			},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. H1: CSV row with extra fields beyond header column count must be rejected.
+	if err := os.WriteFile(filepath.Join(projectDir, "extra.csv"), []byte("a,b\n1,2,extra_smuggled_column\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 2. H1: Padded CSV strings must be cloned cleanly and rows slice right-sized.
+	pad := strings.Repeat(" ", 2048)
+	if err := os.WriteFile(filepath.Join(projectDir, "padded.csv"), []byte("k,v\n"+pad+"k1"+pad+","+pad+"v1"+pad+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	badOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.parse_csv("/files/extra.csv")`)
+	if !strings.Contains(badOut, `"ok":false`) || !strings.Contains(badOut, "exceeds header column count") {
+		t.Fatalf("expected extra CSV fields to be rejected, got %s", badOut)
+	}
+
+	padOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.parse_csv("/files/padded.csv")["evidence_id"]`)
+	var padRes struct {
+		OK     bool   `json:"ok"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(padOut), &padRes); err != nil || !padRes.OK {
+		t.Fatalf("parse padded CSV failed: %s", padOut)
+	}
+	ev, ok := ag.vsh.getEvidence(padRes.Result)
+	if !ok || len(ev.Rows) != 1 || cap(ev.Rows) != 1 || ev.Rows[0]["k"] != "k1" || ev.Rows[0]["v"] != "v1" {
+		t.Fatalf("unexpected parsed padded CSV evidence: %+v", ev)
+	}
+
+	// 3. H2: Default POST mutation (Retryable4xx=false) returning 400 MUST classify as 'unknown' and block retry!
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for e := range ag.Events() {
+			if e.Type == core.EventInputRequest && e.InputReq != nil {
+				_ = ag.Respond(ctx, core.InputDecision{RequestID: e.InputReq.ID, Action: "allow_once"})
+				return
+			}
+		}
+	}()
+	stageOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","params":{}}])`)
+	var sr struct{ Result map[string]any `json:"result"` }
+	_ = json.Unmarshal([]byte(stageOut), &sr)
+	propID := sr.Result["proposal_id"].(string)
+
+	cOut, err := ag.runVSHCommitChanges(ctx, "c_mut400_1", wfs, core.PermAuto, propID, "mut400-key")
+	<-done
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !strings.Contains(cOut, `"status":"unknown"`) {
+		t.Fatalf("expected default POST 400 to classify as unknown, got %s", cOut)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_mut400_2", wfs, core.PermAuto, propID, "mut400-key"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
+		t.Fatalf("expected retry blocked after default POST 400 unknown outcome, got %v", err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("default POST 400 retried! count=%d", postCount.Load())
 	}
 }

@@ -474,9 +474,6 @@ func estimateValueBytes(v any, depth int) int {
 }
 
 func estimateEvidenceEntryBytes(e *vshEvidenceEntry) int {
-	if e.EstimatedBytes > 0 {
-		return e.EstimatedBytes
-	}
 	total := len(e.RawText) + len(e.Summary) + len(e.Source) + 128
 	for _, c := range e.Columns {
 		total += 24 + len(c)
@@ -489,6 +486,9 @@ func estimateEvidenceEntryBytes(e *vshEvidenceEntry) int {
 	}
 	if len(e.Rows) == 0 && e.Data != nil {
 		total += estimateValueBytes(e.Data, 1)
+	}
+	if e.EstimatedBytes > total {
+		return e.EstimatedBytes
 	}
 	return total
 }
