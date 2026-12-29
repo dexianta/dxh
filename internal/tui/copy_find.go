@@ -242,7 +242,7 @@ func (m *Model) executeCopyCommand(snap manager.TaskSnapshot, args string) {
 	m.setToast(fmt.Sprintf("⧉ Copied code block #%d (%d lines)", idx, nLines))
 }
 
-// --- Inline in-chat search (/find) ---
+// --- Inline in-chat search (/grep) ---
 
 func (m *Model) openFindDrawer(initialQuery string) {
 	m.prevMode = modeChat
@@ -253,21 +253,11 @@ func (m *Model) openFindDrawer(initialQuery string) {
 	m.syncFindScroll()
 }
 
-// findMatchingLineIndices returns line indices (newest-first, i.e. descending line index)
-// in the current chat timeline whose plain text contains query (case-insensitive).
-func (m *Model) findMatchingLineIndices(snap manager.TaskSnapshot, query string) (proseLines []string, matches []int) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	proseLines = renderTimeline(snap, m.chatPaneWidth(), m.showThinking, m.expandTools, m.spinTick())
-	if q == "" {
-		return proseLines, nil
-	}
-	for i := len(proseLines) - 1; i >= 0; i-- {
-		plain := strings.ToLower(ansi.Strip(proseLines[i]))
-		if strings.Contains(plain, q) {
-			matches = append(matches, i)
-		}
-	}
-	return proseLines, matches
+// findMatches returns the current chat's lines and where query matches, newest first.
+func (m *Model) findMatches(snap manager.TaskSnapshot, query string) (lines []string, hits []findHit) {
+	lines = renderTimeline(snap, m.chatPaneWidth(), m.showThinking, m.expandTools, m.spinTick())
+	hits, m.findNear = findInLines(lines, query)
+	return lines, hits
 }
 
 func (m *Model) syncFindScroll() {
@@ -276,7 +266,7 @@ func (m *Model) syncFindScroll() {
 		m.findTotalMatches = 0
 		return
 	}
-	proseLines, matches := m.findMatchingLineIndices(snap, string(m.findInput))
+	proseLines, matches := m.findMatches(snap, string(m.findInput))
 	m.findTotalMatches = len(matches)
 	if len(matches) == 0 {
 		m.findMatchIdx = 0
@@ -288,7 +278,7 @@ func (m *Model) syncFindScroll() {
 	if m.findMatchIdx >= len(matches) {
 		m.findMatchIdx = 0
 	}
-	targetLine := matches[m.findMatchIdx]
+	targetLine := matches[m.findMatchIdx].line
 	approxViewport := max(6, m.height-8)
 	// Center targetLine in the viewport: end = total - scrollFromBottom; want targetLine ≈ end - approxViewport/2.
 	wantEnd := targetLine + approxViewport/2
@@ -309,18 +299,21 @@ func (m *Model) updateFind(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.mode = modeChat
 		return m, nil
-	case "enter", "down", "ctrl+n":
+	case "enter", "up", "ctrl+p":
 		if m.findTotalMatches > 0 {
 			m.findMatchIdx = (m.findMatchIdx + 1) % m.findTotalMatches
 			m.syncFindScroll()
 		}
 		return m, nil
-	case "up", "ctrl+p":
-		if len(m.findInput) == 0 || m.findTotalMatches == 0 {
-			m.mode = modeChat
-			return m, nil
+	case "down", "ctrl+n":
+		if m.findTotalMatches > 0 {
+			m.findMatchIdx = (m.findMatchIdx - 1 + m.findTotalMatches) % m.findTotalMatches
+			m.syncFindScroll()
 		}
-		m.findMatchIdx = (m.findMatchIdx - 1 + m.findTotalMatches) % m.findTotalMatches
+		return m, nil
+	case "ctrl+e":
+		m.expandTools = !m.expandTools
+		m.findMatchIdx = 0
 		m.syncFindScroll()
 		return m, nil
 	default:
@@ -337,11 +330,17 @@ func (m *Model) renderInlineFindPanel(width int) []string {
 	if q != "" {
 		if m.findTotalMatches == 0 {
 			status = styleErrBadge.Render("no matches")
+			if !m.expandTools {
+				status += styleDim.Render(" · Ctrl+E also searches tool steps")
+			}
 		} else {
 			status = styleRunBadge.Render(fmt.Sprintf("%d/%d", m.findMatchIdx+1, m.findTotalMatches))
+			if m.findNear {
+				status = styleDim.Render("close spelling ") + status
+			}
 		}
 	}
-	prefix := "  " + styleSlashCmdBold.Render("/find") + " "
+	prefix := "  " + styleSlashCmdBold.Render("/grep") + " "
 	right := "  " + status + " "
 	maxBuf := max(10, width-lipgloss.Width(prefix)-lipgloss.Width(right)-2)
 	buf := truncateLeft(string(m.findInput), maxBuf)
@@ -351,34 +350,30 @@ func (m *Model) renderInlineFindPanel(width int) []string {
 	if gap >= 1 {
 		row1 = left + strings.Repeat(" ", gap) + right
 	}
-	row2 := "  " + styleDim.Render(truncateDisplay("Enter/↓ older match · ↑ newer match · Esc close (keeps scroll)", max(12, width-4)))
+	row2 := "  " + styleDim.Render(truncateDisplay("Enter/↑ older match · ↓ newer match · Esc close (keeps scroll)", max(12, width-4)))
 	return []string{row1, row2}
 }
 
-// markFindMatches adds a crisp accent marker on matching timeline lines while /find is active.
+// markFindMatches marks the matching lines and highlights the words while /grep is active.
 func markFindMatches(lines []string, query string, activeMatchOrdinal int) []string {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" || len(lines) == 0 {
+	hits, _ := findInLines(lines, query)
+	if len(hits) == 0 {
 		return lines
 	}
 	out := make([]string, len(lines))
 	copy(out, lines)
-	ord := 0
-	for i := len(out) - 1; i >= 0; i-- {
-		plain := strings.ToLower(ansi.Strip(out[i]))
-		if !strings.Contains(plain, q) {
-			continue
-		}
-		marker := styleWarnBadge.Render("·")
+	for ord, hit := range hits {
+		marker, word := styleWarnBadge.Render("·"), styleWarnBadge.Underline(true)
 		if ord == activeMatchOrdinal {
-			marker = styleSelectBar.Render("▌")
+			marker, word = styleSelectBar.Render("▌"), styleWarnBadge.Reverse(true)
 		}
-		if strings.HasPrefix(out[i], " ") {
-			out[i] = marker + out[i][1:]
-		} else {
-			out[i] = marker + out[i]
+		for i, spans := range hit.spans {
+			line := highlightFindSpans(out[i], spans, word)
+			if strings.HasPrefix(line, " ") {
+				line = marker + line[1:]
+			}
+			out[i] = line
 		}
-		ord++
 	}
 	return out
 }

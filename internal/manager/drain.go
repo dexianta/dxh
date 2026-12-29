@@ -97,6 +97,8 @@ func (m *Manager) busyReasonLocked() string {
 			why = "background work"
 		case len(mt.deferredDeliveries) > 0:
 			why = "sending its reply"
+		case m.superviseBusyLocked(mt):
+			why = "being supervised"
 		default:
 			continue
 		}

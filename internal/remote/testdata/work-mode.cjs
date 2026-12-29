@@ -210,7 +210,7 @@ async function checkNoOverflow(page, label) {
     await phone.locator('.prose', { hasText: 'was deleted after your confirmation' }).waitFor({ timeout: 15000 });
     await phone.waitForTimeout(350);
     assert.ok(await phone.locator('#hqStrip').isVisible(), 'Upper-right Topics corner pill visible on phone in Work Mode');
-    assert.strictEqual(await phone.locator('#hqLead').textContent(), '◈');
+    await phone.locator('#hqAgents:not(.live) #hqMark:empty').waitFor({ state: 'attached' });
     assert.strictEqual(await phone.locator('#hqCount').textContent(), 'topics');
     await checkNoOverflow(phone, 'phone-390-chat');
     await phone.screenshot({ path: path.join(shotDir, 'phone-chat.png') });

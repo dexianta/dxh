@@ -410,7 +410,7 @@
       el.className = 'sess-item';
       el.innerHTML =
         '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"><span class="sess-thread-name"></span></span><span class="pill"></span><span class="sess-time"></span></div>' +
-        '<div class="sess-meta"><span class="project"></span></div>' +
+        '<div class="sess-meta"><span class="project"></span><span class="sess-sup" hidden></span></div>' +
         '<div class="sess-hq-rollup" hidden><span class="sess-hq-wait" hidden></span><span class="sess-hq-working" hidden></span><span class="sess-hq-owner" hidden></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       bindSessionItemGestures(el);
@@ -445,7 +445,7 @@
       badge.hidden = !label;
       badge.textContent = label;
     }
-    el.setAttribute('aria-label', [s.name, root ? 'Main thread' : owner, status, waiting, working, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
+    el.setAttribute('aria-label', [s.name, root ? 'Main thread' : owner, status, waiting, working, s.machineName, s.folder, s.harness, s.supervised_by ? 'supervised by ' + s.supervised_by : '', clock.textContent].filter(Boolean).join(', '));
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
@@ -460,7 +460,15 @@
     const project = el.querySelector('.project');
     const folder = hideFolder ? '' : (s.folder || s.cwd || '');
     project.textContent = folder;
-    project.parentElement.hidden = !folder;
+    const sup = el.querySelector('.sess-sup');
+    const by = s.supervised_by || '';
+    if (sup.dataset.by !== by) {
+      sup.dataset.by = by;
+      sup.className = 'sess-sup ag ' + by;
+      sup.innerHTML = by ? SUPERVISE_EYE + ' supervised by ' + esc(by) : '';
+    }
+    sup.hidden = !by;
+    project.parentElement.hidden = !folder && !by;
     const snipEl = el.querySelector('.sess-snip');
     const isGenericAct = a => {
       const low = String(a || '').trim().toLowerCase();
@@ -1110,7 +1118,7 @@
     }
 
     const showDropdown = !state.voice && ((state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
-      || (parsed && !parsed.hasSpace && !raw.includes('\n')));
+      || (parsed && !parsed.hasSpace && !raw.includes('\n') && !recalling()));
     if (!showDropdown) {
       state.slashOpen = false;
       state.slashForced = false;
@@ -1149,7 +1157,7 @@
     elSlashMenu.style.display = 'none';
     if (elBtnSlash) elBtnSlash.classList.remove('active');
     if (!cmd) return;
-    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review' || cmd.name === 'supervise'))) {
       elInput.value = '/' + cmd.name + ' ';
       resizeComposerInput();
       updateComposerState();

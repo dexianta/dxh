@@ -13,11 +13,11 @@ import (
 )
 
 func TestParseReviewArgsHarnessAvailability(t *testing.T) {
-	orig := discover.HarnessInstalledFn
-	t.Cleanup(func() { discover.HarnessInstalledFn = orig })
+	orig := discover.HarnessInstalledFn()
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(orig) })
 
 	// All 3 installed -> uses all 3 in canonical order.
-	discover.HarnessInstalledFn = func(core.Harness) bool { return true }
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return true })
 	got := parseReviewArgs("")
 	wantAll := []core.Harness{core.HarnessAgy, core.HarnessCodex, core.HarnessClaude}
 	if got.Err != "" || !reflect.DeepEqual(got.Harnesses, wantAll) || got.Focus != "" {
@@ -38,9 +38,9 @@ func TestParseReviewArgsHarnessAvailability(t *testing.T) {
 	}
 
 	// Only 2 installed -> uses only the 2 installed harnesses.
-	discover.HarnessInstalledFn = func(h core.Harness) bool {
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool {
 		return h == core.HarnessCodex || h == core.HarnessClaude
-	}
+	})
 	got = parseReviewArgs("")
 	if got.Err != "" || !reflect.DeepEqual(got.Harnesses, wantSub) {
 		t.Fatalf("2-installed parse mismatch: %+v", got)
@@ -53,14 +53,14 @@ func TestParseReviewArgsHarnessAvailability(t *testing.T) {
 	}
 
 	// Only 1 installed -> uses just that 1.
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessClaude }
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessClaude })
 	got = parseReviewArgs("")
 	if got.Err != "" || !reflect.DeepEqual(got.Harnesses, []core.Harness{core.HarnessClaude}) {
 		t.Fatalf("1-installed parse mismatch: %+v", got)
 	}
 
 	// None installed -> clear error.
-	discover.HarnessInstalledFn = func(core.Harness) bool { return false }
+	discover.SetHarnessInstalledFn(func(core.Harness) bool { return false })
 	got = parseReviewArgs("")
 	if !strings.Contains(got.Err, "no harnesses installed") {
 		t.Fatalf("expected no-harnesses error, got %+v", got)
@@ -113,11 +113,11 @@ func TestReviewChildNameAndPrompt(t *testing.T) {
 }
 
 func TestReviewSlashCommandSpawnsOneSubagentPerInstalledHarness(t *testing.T) {
-	orig := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool {
+	orig := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool {
 		return h == core.HarnessAgy || h == core.HarnessCodex
-	}
-	t.Cleanup(func() { discover.HarnessInstalledFn = orig })
+	})
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(orig) })
 
 	st, err := store.Open(":memory:")
 	if err != nil {

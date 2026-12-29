@@ -268,7 +268,7 @@
   let sendChain = Promise.resolve();
   // What a tap asks for and nothing else would show failing.
   const TAPPED = new Set(['respond_input', 'cancel_turn', 'send_queued_now', 'cancel_queued', 'set_permission', 'set_model',
-    'rename_task', 'switch_harness', 'compact', 'clear', 'review', 'sub', 'toggle_folder_pin', 'mark_unread']);
+    'rename_task', 'switch_harness', 'compact', 'clear', 'review', 'supervise', 'sub', 'toggle_folder_pin', 'mark_unread']);
   function sendWS(obj) {
     const ws = state.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -623,6 +623,7 @@
     state.folders = [];
     state.pinnedFolders = [];
     state.archivedFolders = [];
+    state.supervisors = [];
     state.parked = [];
     state.usage = [];
     state.usageLoading = false;
@@ -1214,6 +1215,7 @@
         updateHostUI();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
+        state.supervisors = msg.supervisors || [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
@@ -1277,6 +1279,7 @@
         if ('work_mode' in msg) applyWorkMode(msg.work_mode || null);
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
+        state.supervisors = msg.supervisors || [];
         if (!msg.task_id || msg.task_id === state.selectedTaskId) receiveHQState(msg);
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;

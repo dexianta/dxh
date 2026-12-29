@@ -341,7 +341,9 @@
       subRow.classList.toggle('has-harness', !workOn && !!t.harness);
       subRow.classList.toggle('has-model', !!effModel);
     }
-    $('sessSub').innerHTML = subParts.join(' · ');
+    const sup = t.supervision?.harness;
+    $('sessSub').innerHTML = subParts.join(' · ') +
+      (sup ? `<span class="sup-by">${subParts.length ? ' · ' : ''}supervised by <strong class="ag ${esc(sup)}">${esc(sup)}</strong></span>` : '');
   }
 
   function isSubagentActive(s) {

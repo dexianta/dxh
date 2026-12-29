@@ -1386,7 +1386,7 @@ func (a *Agent) buildTaskView(snap manager.TaskSnapshot, snaps []manager.TaskSna
 	if snap.LastMessageAt.After(upd) {
 		upd = snap.LastMessageAt
 	}
-	running := snap.Task.State == core.StateRunning || snap.RunningSubagents > 0 || len(snap.BgTasks) > 0
+	running := snap.Task.State == core.StateRunning || snap.RunningSubagents > 0 || len(snap.BgTasks) > 0 || snap.Supervision.Busy()
 	key := remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
 	needsInput, _ := a.classifyAttention(key, snap.Task.State, running, snap.NeedsReply, snap.PendingInput != nil, upd)
 	v.NeedsReply = needsInput && snap.Task.State != core.StateNeedsInput && snap.PendingInput == nil
@@ -1513,6 +1513,7 @@ func (a *Agent) pushUpdates(all bool, dirtyTasks map[string]struct{}) {
 			Folders:         folders,
 			PinnedFolders:   pinnedFolders,
 			ArchivedFolders: archivedFolders,
+			Supervisors:     manager.Supervisors(),
 			Parked:          parked,
 			WorkMode:        workMode,
 			Task:            tv,
@@ -1589,6 +1590,7 @@ func (a *Agent) sendFullState(clientID, selectedTaskID string) {
 		Folders:         folders,
 		PinnedFolders:   pinnedFolders,
 		ArchivedFolders: a.orderedArchivedFolders(),
+		Supervisors:     manager.Supervisors(),
 		Sessions:        sessions,
 		Parked:          parked,
 		Models:          a.buildRemoteModelsList(),
@@ -2264,6 +2266,29 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 				}
 				return "s"
 			}(), strings.Join(spawned, ", ")))
+			if a.isClientConnected(clientID) {
+				a.sendFullState(clientID, tid)
+			}
+		})
+
+	case "supervise":
+		tid := strings.TrimSpace(msg.TaskID)
+		var req core.SuperviseRequest
+		if msg.Supervise != nil {
+			req = *msg.Supervise
+		}
+		a.spawn(func() {
+			var err error
+			if msg.Action == "off" {
+				err = a.mgr.StopSupervise(tid)
+			} else {
+				err = a.mgr.Supervise(tid, req)
+			}
+			if err != nil {
+				a.sendActionResult(clientID, msg.ReqID, false, err.Error(), tid, "")
+				return
+			}
+			a.sendActionResult(clientID, msg.ReqID, true, "", "", "") // naming the session would open it
 			if a.isClientConnected(clientID) {
 				a.sendFullState(clientID, tid)
 			}
@@ -3246,7 +3271,11 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 			upd = s.LastMessageAt
 		}
 		lastMsg, lastRole := snapshotPreview(s)
-		running := s.Task.State == core.StateRunning || s.RunningSubagents > 0 || len(s.BgTasks) > 0
+		running := s.Task.State == core.StateRunning || s.RunningSubagents > 0 || len(s.BgTasks) > 0 || s.Supervision.Busy()
+		var supervisedBy core.Harness
+		if s.Supervision.On() {
+			supervisedBy = s.Supervision.Harness
+		}
 		sKey := remoteSessionKey(s.Task.ActiveHarness, s.NativeID, s.Task.ID)
 		needsInput, unread := a.classifyAttention(sKey, s.Task.State, running, s.NeedsReply, s.PendingInput != nil, upd)
 		root := roots[s.Task.ID]
@@ -3283,6 +3312,7 @@ func (a *Agent) sessionList(snaps []manager.TaskSnapshot, parents map[string]man
 			Model:         s.Task.Model,
 			Effort:        s.Task.Effort,
 			ForkedFrom:    s.Task.ForkedFrom,
+			SupervisedBy:  supervisedBy,
 		})
 	}
 
@@ -3588,6 +3618,11 @@ func snapshotPreview(s manager.TaskSnapshot) (msg, role string) {
 				return p, "assistant"
 			}
 		case "user":
+			if from, body, ok := core.ParseAgentMessage(it.Text); ok {
+				if h, _, ok := core.ParseSupervisorLabel(from); ok {
+					return cleanPreviewText(string(h)+": "+body, 160), "supervisor"
+				}
+			}
 			if p := cleanPreviewText(discover.CleanUserPrompt(it.Text), 160); p != "" {
 				return p, "user"
 			}
@@ -3797,6 +3832,8 @@ func snapshotToTaskView(s manager.TaskSnapshot) TaskView {
 		ContextTokens:    s.ContextTokens,
 		ContextWindow:    s.ContextWindow,
 		ContextEstimated: s.ContextEstimated,
+		Supervision:      s.Supervision,
+		Supervises:       s.Supervises,
 		Timeline:         items,
 	}
 }

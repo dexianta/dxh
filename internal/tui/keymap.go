@@ -55,7 +55,7 @@ func catalogKeymap() []keySection {
 		{"FOLDERS & VIEW", []keyBinding{
 			{Keys: "n", Desc: "New session in this folder", HintKey: "n", Hint: "new", HintPri: 1},
 			{Keys: "P", Desc: "Pin / unpin the current folder tab"},
-			{Keys: "H -", Desc: "Archive the session's folder ⊘ (H in Archived restores)"},
+			{Keys: "H -", Desc: "Archive the session's folder ⊘ (H in Archived restores)", HintKey: "H", Hint: "archive folder", HintPri: 6},
 			{Keys: "g", Desc: "Group by inbox → folder → provider (sub-agents stay in their own section)", HintKey: "g", Hint: "group", HintPri: 7},
 			{Keys: "v", Desc: "Show / hide the Peek pane (≥116 cols)", HintKey: "v", Hint: "peek", HintPri: 8},
 			{Keys: "m", Desc: "Load / hide sessions older than 3 days"},
@@ -139,6 +139,7 @@ func chatKeymap() []keySection {
 		{"SESSION & VIEW", []keyBinding{
 			{Keys: "Ctrl+C", Desc: "Cancel the turn · clear input · quit (twice)"},
 			{Keys: "Ctrl+Y", Desc: "Toggle auto / ask permissions"},
+			{Keys: "Ctrl+F /grep", Desc: "Search this chat"},
 			{Keys: "Ctrl+T", Desc: "Full / compact thinking"},
 			{Keys: "Ctrl+E", Desc: "Expand tool calls and long session messages / group them again (empty input)"},
 			{Keys: "Ctrl+O", Desc: "Open in the native CLI"},

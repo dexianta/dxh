@@ -59,7 +59,17 @@ func (m *Model) checkTaskAlertsOn(b backend.Backend, tracks map[string]taskNotif
 	snaps := b.SortedSnapshots()
 	for _, s := range snaps {
 		id := s.Task.ID
+		if s.Supervises != "" {
+			continue // the session it supervises speaks for it
+		}
 		curState := s.Task.State
+		note := strings.TrimSpace(s.Task.AttentionNote)
+		switch {
+		case s.Supervision.NeedsYou() && curState == core.StateIdle:
+			curState, note = core.StateNeedsInput, s.Supervision.Note
+		case s.Supervision.Busy() && curState == core.StateIdle:
+			curState = core.StateRunning // its turn is over, but not the work
+		}
 		tr, seen := tracks[id]
 
 		if !seen {
@@ -88,7 +98,7 @@ func (m *Model) checkTaskAlertsOn(b backend.Backend, tracks map[string]taskNotif
 			switch {
 			case curState == core.StateNeedsInput:
 				title = fmt.Sprintf("DXH · %s%s needs input", hostPrefix, s.Task.Name)
-				body = strings.TrimSpace(s.Task.AttentionNote)
+				body = note
 				if body == "" {
 					body = fmt.Sprintf("Waiting for approval or reply (%s)", s.Task.ActiveHarness)
 				}

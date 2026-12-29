@@ -54,6 +54,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/park` | `[topic / note]` | Summarize & shelf a thread into a self-contained Markdown brief, or open the Parked drawer. |
 | `/note` | `[idea / note]` | Save a folder-linked note or open Notes to preview (`v`), edit (`e`), or insert (`Enter`). |
 | `/new` | `[agy\|codex\|claude] [name]` | Create a new session in the current folder. |
+| `/supervise` | `[instruction] \| off \| on` | Then pick an agent and model. That supervisor checks this session's work after each turn, may fix things itself, and sends it back until it is done, needs the user, or has had 10 rounds. Without an instruction it sees that the last request gets done. |
 | `/fork` | `[@peer] [agy\|codex\|claude] [-w\|--shared] [prompt]` | Continue this conversation in a new session (or on another paired host). Smart worktree default: shares folder if git is clean, or creates an isolated worktree when dirty (confirm unless `-w`/`--shared`). Same-harness shared forks keep native history; empty 0-turn sessions switch harness in-place. |
 | `/peer` | `[view <host>\|hosts\|...]` | Attach seamlessly to another paired host's sessions over `/api/peer/window` (return with `/local`). |
 | `/remote` | — | Open phone/PWA Remote Control panel (personal relay QR, direct Tailscale TLS, or Gateway status). |
@@ -70,7 +71,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/voice` | `[send]` | Dictate into the composer using local Whisper (`Alt+M`; `Enter` stops, `Alt+S` sends immediately, `Esc` cancels). |
 | `/compact` | `[focus]` | Compact conversation context into a fresh thread on the same harness. |
 | `/copy` | `[code\|N]` | Copy last assistant reply (or fenced code block `#N`) to clipboard. |
-| `/find` | `[query]` | Search messages inside the current conversation (`n`/`N` jump). |
+| `/grep` | `[query]` | Search this chat: words in any order, close spellings when nothing matches exactly. `Enter`/`↑` older, `↓` newer (also `Ctrl+F`; `⌘F` in the PWA; alias `/find`). |
 | `/notify` | `[on\|off]` | Toggle unfocused desktop/bell notifications on turn finish or prompt. |
 | `/sessions` | — | Return to the unified Session Catalog. |
 | `/rename` | `<new-name>` | Rename the current session. |

@@ -160,6 +160,17 @@ var slashCommands = []slashCommand{
 		},
 	},
 	{
+		Name:    "supervise",
+		Args:    "[instruction] | off | on",
+		Desc:    "Have another agent check each turn and keep this session going until it's done",
+		Details: "Then pick the agent and its model. After every turn the supervisor looks at the work, may fix things itself, and sends this session back, says it's done, or asks you. Without an instruction it sees that your last request gets done.",
+		Options: []slashArgOption{
+			{Value: "", Desc: "See that my last request gets done"},
+			{Value: "off", Desc: "Turn supervision off"},
+			{Value: "on", Desc: "Turn it back on as it was"},
+		},
+	},
+	{
 		Name:    "sub",
 		Args:    "[agy|codex|claude] <prompt>",
 		Desc:    "Spin off a task into a parallel sub-agent without distracting this thread (Ctrl+G)",
@@ -254,7 +265,8 @@ var slashCommands = []slashCommand{
 			{Value: "code", Desc: "Copy the latest fenced code block from the last reply"},
 		},
 	},
-	{Name: "find", Args: "[query]", Desc: "Search messages in this chat", Details: "Highlights matches in the timeline; press n / N to jump between matches."},
+	{Name: "find", Args: "[query]", Desc: "Alias for /grep (search this chat)", Details: "Alias for /grep.", HiddenWhenEmpty: true},
+	{Name: "grep", Args: "[query]", Desc: "Search this chat", Details: "Finds your words in any order, and close spellings when nothing matches exactly. Enter or ↑ goes to older matches, ↓ to newer ones; Esc closes and stays there. Ctrl+F opens it too."},
 	topicsSlashCommand("topics"),
 	cronSlashCommand("cron"),
 	cronSlashCommand("schedule"),

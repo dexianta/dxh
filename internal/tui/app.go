@@ -54,6 +54,7 @@ const (
 	modeConnectionPicker
 	modeHQHistory
 	modeCronForm
+	modeSupervise
 )
 
 var (
@@ -165,6 +166,8 @@ type catalogEntry struct {
 
 	// Set for a sub-agent: a dxh task another live session started (its ParentTaskID). It
 	// lives in its parent's folder tab, in the SUB-AGENTS section, labelled "for <parent>".
+	SupervisedBy  core.Harness // the agent checking this session's turns ("" = none)
+	Supervised    bool         // it is doing so now, or about to
 	ParentTaskID  string
 	ParentName    string // the session that started it
 	ParentRootCwd string // its top-level ancestor's folder, which decides its folder tab
@@ -440,6 +443,7 @@ type Model struct {
 	btwRunner  func(context.Context, adapter.BtwOptions, string) (string, error)
 
 	// Persistent `/peer` result card rendered below the composer until dismissed with Esc
+	supervise    *superviseForm // /supervise's form while it is open
 	peerCard     *peerCardState
 	peerCardSeq  int
 	peerCardTopY int
@@ -589,10 +593,11 @@ type Model struct {
 	parkInputPos      int
 	parkEditNoteID    string
 
-	// In-chat inline search (/find)
+	// In-chat inline search (/grep)
 	findInput        []rune
 	findMatchIdx     int
 	findTotalMatches int
+	findNear         bool // only close spellings matched
 
 	// Cached git branch + dirty status per directory (async, non-blocking)
 	gitCache map[string]gitStatusInfo
@@ -1259,6 +1264,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyClipboardPaste(msg)
 		return m, nil
 
+	case superviseDoneMsg:
+		if msg.err != nil {
+			m.setErrorToast("Couldn't " + msg.what + ": " + msg.err.Error())
+		}
+		return m, nil
+
 	case providerModelsMsg:
 		if msg.hostSeq != m.hostSwitchSeq {
 			return m, nil
@@ -1274,7 +1285,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // a failed refetch never downgrades a confirmed list
 		}
 		// Keep an open picker on the same choice while its list changes underneath.
-		newSel, panelSel := "", ""
+		newSel, panelSel, supSel, supEff := "", "", "", ""
 		newHere := m.mode == modeNewTask && allHarnesses[m.newHarnessIdx] == h
 		panelHere := m.mode == modeSelectModel && m.modelHarness == h
 		if newHere {
@@ -1285,7 +1296,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				panelSel = opts[m.modelOptIdx].ID
 			}
 		}
+		supHere := m.mode == modeSupervise && m.supervise != nil && m.supervise.harnesses[m.supervise.harness] == h
+		if supHere {
+			if opts := m.modelOptionsForHarness(h); m.supervise.model < len(opts) {
+				supSel, supEff = opts[m.supervise.model].ID, opts[m.supervise.model].DefaultEffort
+			}
+		}
 		m.providerModels[h] = msg.models
+		if supHere {
+			if supSel == "" {
+				m.resetSuperviseModel()
+			} else {
+				m.supervise.model, _ = discover.ProfileFor(h).MatchOption(m.modelOptionsForHarness(h), supSel, supEff)
+			}
+		}
 		if newHere {
 			if newSel == "" {
 				m.resetNewModelSelection()
@@ -2412,6 +2436,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateHQHistory(msg)
 		case modeCronForm:
 			return m.updateCronForm(msg)
+		case modeSupervise:
+			return m.updateSupervise(msg)
 		case modeFind:
 			return m.updateFind(msg)
 		case modeUsage:
@@ -2597,7 +2623,7 @@ func (m *Model) catalogEntries() []catalogEntry {
 
 		meta := metaFor(e.SessionKey)
 		e.Pinned = meta.Pinned
-		e.Working = e.Status == core.StateRunning || e.RunningSubagents > 0
+		e.Working = e.Status == core.StateRunning || e.RunningSubagents > 0 || e.Supervised
 		if e.Working && e.RunningSubagents > 0 && e.Summary == "" {
 			_, e.Summary = discover.FormatSubagentsOneLine(e.Subagents)
 		}
@@ -2713,6 +2739,9 @@ func (m *Model) catalogEntries() []catalogEntry {
 			ForkedFrom:       s.Task.ForkedFrom,
 			NativeID:         s.NativeID,
 			NativeTitle:      nativeTitle,
+		}
+		if s.Supervision.On() {
+			e.SupervisedBy, e.Supervised = s.Supervision.Harness, s.Supervision.Busy()
 		}
 		if s.ProjectRoot != "" && s.ProjectRoot != filepath.Clean(s.Task.Cwd) {
 			e.Project = s.ProjectRoot
@@ -5275,6 +5304,9 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		}
 		return m, m.startSessionBriefCmd(snap, q)
 
+	case "supervise":
+		return m.handleSuperviseCommand(snap, args)
+
 	case "review":
 		parsed := m.parseReviewArgsForHost(args)
 		if parsed.Err != "" {
@@ -5304,7 +5336,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.executeCopyCommand(snap, args)
 		return m, nil
 
-	case "find":
+	case "grep", "find":
 		m.openFindDrawer(args)
 		return m, nil
 
@@ -7413,6 +7445,12 @@ func (m *Model) renderCatalogRowLines(e catalogEntry, selected bool, spin string
 	if showHarness {
 		left += sp(2) + hTag
 	}
+	if e.SupervisedBy != "" {
+		tag := bg(styleMuted).Render("supervised by ") + bg(harnessStyle(e.SupervisedBy)).Render(string(e.SupervisedBy))
+		if rowWidth-lipgloss.Width(left)-rightW-3 >= lipgloss.Width(tag)+2 {
+			left += sp(2) + tag
+		}
+	}
 	avail := rowWidth - lipgloss.Width(left) - rightW - 3
 	// Sub-agent details include the parent session, even on narrow rows.
 	showSummary := groupKind == "your_turn" || groupKind == "unread" || groupKind == "working" || groupKind == "parked" || groupKind == "notes" || e.ParentTaskID != ""
@@ -7823,6 +7861,13 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		reloadBoxLines = m.renderReloadConfirmBox(paneWidth)
 	}
 
+	var superviseLines []string
+	if m.mode == modeSupervise {
+		superviseLines = m.renderSuperviseForm(paneWidth)
+	} else {
+		superviseLines = m.renderSuperviseLine(snap, paneWidth, spin)
+	}
+
 	composerLines := m.renderComposer(snap, paneWidth)
 	if m.voice != nil {
 		m.voice.barY = -1
@@ -7847,7 +7892,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	}
 
 	// Rows an inline panel or result card below the composer may use without pushing the header off-screen.
-	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(queuedLines) + attachRows + 1 + len(composerLines) + 1
+	aboveComposerRows := 2 + len(inputBoxLines) + len(reloadBoxLines) + len(queuedLines) + len(superviseLines) + attachRows + 1 + len(composerLines) + 1
 	m.dockPanelRowHits = nil
 	m.inlinePanelMaxRows = m.height - (aboveComposerRows + 3)
 	belowComposerLines := m.renderActiveInlinePanel(paneWidth)
@@ -8125,6 +8170,7 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 	if backgroundStatus != "" {
 		out = append(out, backgroundStatus)
 	}
+	out = append(out, superviseLines...)
 	m.chatComposerTopY = len(out)
 	out = append(out, composerTopRule)
 	out = append(out, composerLines...)
@@ -8923,7 +8969,36 @@ func (m *Model) renderHeader(width int) string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
+// subAgentRuleLabel names the chat that started this sub-agent, right above where you type.
+// It is empty in an ordinary chat, or where there is no room.
+func (m *Model) subAgentRuleLabel(width int) string {
+	if width < 40 {
+		return ""
+	}
+	rootID := m.activeThreadRootID()
+	if rootID == "" || rootID == m.activeTaskID {
+		return ""
+	}
+	label := stylePromptCaret.Render("↳ sub-agent")
+	if root, ok := m.mgr.SnapshotMeta(rootID); ok {
+		if name := hqOneLine(root.Task.Name); name != "" {
+			label += styleMuted.Render(" of ") + styleBold.Render(truncateDisplay(name, max(8, min(32, width-42))))
+		}
+	}
+	return styleDivider.Render("── ") + label + " "
+}
+
 func (m *Model) renderBottomDivider(width int) string {
+	label := m.subAgentRuleLabel(width)
+	rest := width - lipgloss.Width(label)
+	// On a narrow screen a toast needs the whole rule for the moment it shows.
+	if m.toast != "" && rest < 40 {
+		label, rest = "", width
+	}
+	return label + m.renderBottomRuleWithToast(rest)
+}
+
+func (m *Model) renderBottomRuleWithToast(width int) string {
 	// A toast rides on the rule's left end rather than taking a row of its own, so showing
 	// it never moves the conversation.
 	if m.toast != "" {

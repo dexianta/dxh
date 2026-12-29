@@ -30,7 +30,7 @@ var ownerSideImports = map[string][]string{
 	// discover is fine for its static tables (model lists, profiles); scanning the harness
 	// stores on disk belongs to the server. Each file here needs sorting into one or the other.
 	"workspace": nil,
-	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "host_switch.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "usage_panel.go"},
+	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "host_switch.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "supervise_cmd.go", "usage_panel.go"},
 }
 
 // execFiles run processes. Clipboard, opening links and the native-CLI hand-off stay in the

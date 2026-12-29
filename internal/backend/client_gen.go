@@ -74,6 +74,8 @@ var paramNames = map[string][]string{
 	"CancelTurn":                     {"taskID"},
 	"RespondInput":                   {"taskID", "decision"},
 	"CompactTask":                    {"taskID", "focus"},
+	"Supervise":                      {"taskID", "req"},
+	"StopSupervise":                  {"taskID"},
 	"SyncHistory":                    {"taskID", "force"},
 	"SendAgentMessage":               {"fromLabel", "targetRef", "message", "wait"},
 	"SetTaskModelEffort":             {"taskID", "model", "effort"},
@@ -596,6 +598,16 @@ func (c *Client) RespondInput(taskID string, decision core.InputDecision) error 
 
 func (c *Client) CompactTask(taskID string, focus string) error {
 	err := c.call(context.Background(), "CompactTask", []any{taskID, focus})
+	return err
+}
+
+func (c *Client) Supervise(taskID string, req core.SuperviseRequest) error {
+	err := c.call(context.Background(), "Supervise", []any{taskID, req})
+	return err
+}
+
+func (c *Client) StopSupervise(taskID string) error {
+	err := c.call(context.Background(), "StopSupervise", []any{taskID})
 	return err
 }
 

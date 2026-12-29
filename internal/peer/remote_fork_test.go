@@ -84,16 +84,16 @@ func installFakeAdapters(mgr *manager.Manager) func() []string {
 // the machine running the tests (a dev Mac vs Linux CI).
 func onlyInstalled(t *testing.T, hs ...core.Harness) {
 	t.Helper()
-	prev := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool {
+	prev := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool {
 		for _, x := range hs {
 			if x == h {
 				return true
 			}
 		}
 		return false
-	}
-	t.Cleanup(func() { discover.HarnessInstalledFn = prev })
+	})
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(prev) })
 }
 
 type rfRig struct {

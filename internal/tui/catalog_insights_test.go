@@ -33,9 +33,9 @@ func TestCatalogTopicsTabGroupsSessionsAndKeepsSources(t *testing.T) {
 	m.width, m.height = 65, 24
 	m.catalogLoading = false // the session scan has finished
 	t.Cleanup(m.Close)
-	installed := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = installed })
+	installed := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(installed) })
 	now := time.Now()
 	m.discoverRes.Sessions = []discover.Session{
 		{Harness: core.HarnessAgy, SessionID: "export", Title: "Build export", Cwd: "/work/alpha", UpdatedAt: now,

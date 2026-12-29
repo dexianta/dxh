@@ -52,6 +52,8 @@ type Agent struct {
 	vsh           *vshSessionState
 	turnCancel    context.CancelFunc
 	turnDone      chan struct{}
+	turnActive    bool
+	turnWG        sync.WaitGroup
 	pendingReqID  string
 	decisionCh    chan core.InputDecision
 	alwaysAllowed map[string]bool
@@ -265,26 +267,44 @@ func (a *Agent) PromptMultimodal(_ context.Context, text string, attachments []c
 		a.mu.Unlock()
 		return errors.New("work agent closing")
 	}
-	if a.turnDone != nil {
-		select {
-		case <-a.turnDone:
-		default:
-			a.mu.Unlock()
-			return errors.New("turn already in progress")
-		}
+	if a.turnActive {
+		a.mu.Unlock()
+		return errors.New("turn already in progress")
 	}
 	turnCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a.turnCancel = cancel
 	a.turnDone = done
+	a.turnActive = true
+	a.turnWG.Add(1)
 	a.mu.Unlock()
 
 	a.emitCritical(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 	attsCopy := append([]core.Attachment(nil), attachments...)
 	go func() {
+		defer a.turnWG.Done()
 		defer close(done)
 		defer cancel()
-		a.runTurn(turnCtx, text, attsCopy)
+		cleared := false
+		defer func() {
+			if !cleared {
+				a.mu.Lock()
+				a.turnActive = false
+				a.mu.Unlock()
+			}
+		}()
+		turnErr := a.runTurn(turnCtx, text, attsCopy)
+		if turnErr != "" {
+			a.emitCritical(core.Event{Type: core.EventError, Error: turnErr})
+			a.emitCritical(core.Event{Type: core.EventStateChanged, State: core.StateError})
+		} else {
+			a.emitCritical(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
+		}
+		a.mu.Lock()
+		a.turnActive = false
+		cleared = true
+		a.mu.Unlock()
+		a.emitCritical(core.Event{Type: core.EventTurnDone, Error: turnErr})
 	}()
 	return nil
 }
@@ -333,7 +353,6 @@ func (a *Agent) Close() error {
 		a.mu.Lock()
 		a.closing.Store(true)
 		cancel := a.turnCancel
-		done := a.turnDone
 		oldVSH := a.vsh
 		a.vsh = nil
 		a.mu.Unlock()
@@ -341,11 +360,14 @@ func (a *Agent) Close() error {
 		if cancel != nil {
 			cancel()
 		}
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-			}
+		wgDone := make(chan struct{})
+		go func() {
+			a.turnWG.Wait()
+			close(wgDone)
+		}()
+		select {
+		case <-wgDone:
+		case <-time.After(3 * time.Second):
 		}
 		if oldVSH != nil {
 			oldVSH.releaseAll()
@@ -593,22 +615,7 @@ func trimMessagesForContext(msgs []chatMessage, contextWindow int) []chatMessage
 	return out
 }
 
-func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment) {
-	turnFailed := false
-	defer func() {
-		if turnFailed {
-			a.emitCritical(core.Event{Type: core.EventStateChanged, State: core.StateError})
-		} else {
-			a.emitCritical(core.Event{Type: core.EventStateChanged, State: core.StateIdle})
-		}
-	}()
-
-	failTurn := func(errMsg string) {
-		turnFailed = true
-		a.emitCritical(core.Event{Type: core.EventError, Error: errMsg})
-		a.emitCritical(core.Event{Type: core.EventTurnDone, Error: errMsg})
-	}
-
+func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment) string {
 	if a.isVSHMode() {
 		a.mu.Lock()
 		a.ensureVSHStateLocked().resetTurnBudgets()
@@ -617,8 +624,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 
 	history, err := a.loadHistoryMessages()
 	if err != nil {
-		failTurn("load conversation history: " + err.Error())
-		return
+		return "load conversation history: " + err.Error()
 	}
 	userStoredText := strings.TrimSpace(text)
 	if userStoredText == "" && len(atts) > 0 {
@@ -628,8 +634,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 		Role:    "user",
 		Content: userStoredText,
 	}); err != nil {
-		failTurn("save message: " + err.Error())
-		return
+		return "save message: " + err.Error()
 	}
 
 	messages := make([]chatMessage, 0, len(history)+2)
@@ -645,18 +650,15 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
-			a.emitCritical(core.Event{Type: core.EventTurnDone})
-			return
+			return ""
 		}
 		reqMsgs := trimMessagesForContext(messages, a.cfg.LLM.ContextWindow)
 		res, err := a.streamCompletion(ctx, reqMsgs, tools)
 		if err != nil {
 			if ctx.Err() != nil {
-				a.emitCritical(core.Event{Type: core.EventTurnDone})
-				return
+				return ""
 			}
-			failTurn(err.Error())
-			return
+			return err.Error()
 		}
 
 		// Record assistant turn in memory and SQLite.
@@ -674,8 +676,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 			Reasoning: res.Reasoning,
 			ToolCalls: storedCalls,
 		}); err != nil {
-			failTurn("save assistant message: " + err.Error())
-			return
+			return "save assistant message: " + err.Error()
 		}
 		messages = append(messages, chatMessage{
 			Role:             "assistant",
@@ -685,8 +686,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 		})
 
 		if len(res.ToolCalls) == 0 {
-			a.emitCritical(core.Event{Type: core.EventTurnDone})
-			return
+			return ""
 		}
 
 		for idx, tc := range res.ToolCalls {
@@ -704,8 +704,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 						ToolName:   rem.Function.Name,
 					})
 				}
-				a.emitCritical(core.Event{Type: core.EventTurnDone})
-				return
+				return ""
 			}
 			callID := tc.ID
 			if callID == "" {
@@ -721,8 +720,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 				ToolCallID: callID,
 				ToolName:   tc.Function.Name,
 			}); err != nil {
-				failTurn("save tool output: " + err.Error())
-				return
+				return "save tool output: " + err.Error()
 			}
 			messages = append(messages, chatMessage{
 				Role:       "tool",
@@ -733,7 +731,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 		}
 	}
 
-	failTurn(fmt.Sprintf("Reached the %d-step safety limit for one turn. Send a follow-up to continue.", maxSteps))
+	return fmt.Sprintf("Reached the %d-step safety limit for one turn. Send a follow-up to continue.", maxSteps)
 }
 
 type completionResult struct {

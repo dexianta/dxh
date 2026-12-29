@@ -605,18 +605,24 @@
     const cleared = cutoff && tsMs(s.hq_message_at || s.updated_at) <= tsMs(cutoff) && s.state === 'idle';
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
-    const glyph = style === 'live' ? statusIcon('running')
-      : style === 'wait' ? statusIcon('needs_input')
-      : style === 'unread' ? '<span class="hq-unread-dot" aria-hidden="true"></span>' : '';
-    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    const statusHtml = style === 'live'
+      ? `<span class="hq-live">${statusIcon('running')}<span class="hq-shimmer">${status}</span></span>`
+      : style === 'unread'
+      ? `<span class="hq-unread"><span class="hq-unread-dot" aria-hidden="true"></span>${status}</span>`
+      : `<span class="hq-${style}">${status}</span>`;
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${glyph}<span class="${statusCls}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
-  function hqPill(text, style = '') {
-    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${esc(text)}</span>`;
+  function hqPill(text, style = '', icon = '') {
+    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${icon}${esc(text)}</span>`;
+  }
+
+  function hqLiveCount(agents, native) {
+    return agents.filter(s => !isYourTurnSession(s) && s.state !== 'error' && isWorkingSession(s)).length +
+      native.filter(isSubagentActive).length;
   }
 
   function renderHQMeta(topics, agents, native) {
@@ -628,11 +634,11 @@
     const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
     const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
     const blocked = blockedAgents.size + blockedTopics;
-    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = hqLiveCount(agents, native);
     const done = topics.filter(t => t.status === 'done').length;
     const rollup = [
       topics.length > done ? hqPill(`${topics.length - done} open`) : '',
-      live ? hqPill(`${live} live`, 'hq-live') : '',
+      live ? hqPill(`${live} live`, 'hq-live', statusIcon('running')) : '',
       blocked ? hqPill(`▲${blocked} blocked`, 'hq-wait') : '',
       done ? hqPill(`✓${done} done`) : '',
     ].filter(Boolean);
@@ -650,11 +656,12 @@
     const [status, style] = isSubagentActive(s) ? ['Working', 'live']
       : ['error', 'failed'].includes(s.status) ? ['Error', 'error']
       : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
-    const glyph = style === 'live' ? statusIcon('running') : '';
-    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    const statusHtml = style === 'live'
+      ? `<span class="hq-live">${statusIcon('running')}<span class="hq-shimmer">${esc(status)}</span></span>`
+      : `<span class="hq-${style}">${esc(status)}</span>`;
     return `<div class="hq-row hq-native hq-row-${style}">
       <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
-      <small class="hq-status-line">${glyph}<span class="${statusCls}">${esc(status)}</span>${hqPill('native')}</small>
+      <small class="hq-status-line">${statusHtml}${hqPill('native')}</small>
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
@@ -796,6 +803,10 @@
     placeAttnPill();
     $('hqClose').hidden = hqWide.matches && contextual;
     $('hqBack').hidden = !main;
+    // Right where you type: this goes to a sub-agent, not to the chat that started it.
+    $('subAgentLine').hidden = !main;
+    if (main) $('subAgentOf').textContent = main.name || 'Main';
+    $('subAgentLine').firstElementChild.textContent = state.task?.supervises ? '↳ supervisor' : '↳ sub-agent';
     const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
     const mainEl = $('hqMain');
     mainEl.hidden = !main;
@@ -813,44 +824,23 @@
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
-    const live = agents.filter(s => !isYourTurnSession(s) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
     const unread = agents.filter(s => !isYourTurnSession(s) && !isWorkingSession(s) && s.unread).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
-    const liveLabel = live ? `${live} working` : '';
-    const unreadLabel = unread ? `${unread} new` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
     const stripState = waiting ? 'wait' : live ? 'live' : unread ? 'unread' : 'idle';
     const stripEl = $('hqStrip');
     if (stripEl) stripEl.dataset.state = stripState;
-    const leadEl = $('hqLead');
-    if (leadEl) {
-      const leadKey = cronOnly ? 'cron' : stripState;
-      if (leadEl.dataset.lead !== leadKey) {
-        leadEl.dataset.lead = leadKey;
-        leadEl.innerHTML = cronOnly ? '◷'
-          : stripState === 'live' ? statusIcon('running')
-          : stripState === 'wait' ? statusIcon('needs_input')
-          : stripState === 'unread' ? '<span class="hq-lead-dot"></span>'
-          : '◈';
-      }
-    }
-    const baseWord = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
-    $('hqCount').textContent = baseWord;
-    $('hqCount').hidden = !cronOnly && (live > 0 || waiting > 0 || unread > 0);
-    const liveEl = $('hqLive');
-    if (liveEl) {
-      liveEl.textContent = liveLabel;
-      liveEl.hidden = !live;
-    }
-    const unreadEl = $('hqUnread');
-    if (unreadEl) {
-      unreadEl.textContent = unreadLabel;
-      unreadEl.hidden = !unread;
-    }
-    $('hqWaiting').textContent = waitingLabel;
-    $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, liveLabel, unreadLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    // While anything in there works, the walking light and a count take the icon's place.
+    const mark = live ? statusIcon('running') : '';
+    if ($('hqMark')._html !== mark) $('hqMark').innerHTML = $('hqMark')._html = mark;
+    $('hqAgents').classList.toggle('live', !!live);
+    $('hqAgents').classList.toggle('cron', cronOnly);
+    $('hqCount').textContent = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
+    $('hqLive').textContent = live || '';
+    $('hqLive').hidden = !live;
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));

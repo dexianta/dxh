@@ -60,6 +60,10 @@ const { [engine]: playwright } = require('playwright');
     await native(p).getByText('Reviewing deployment paths', {exact: true}).waitFor();
     await native(p).getByText('Working', {exact: true}).waitFor();
     await native(p).getByText('native', {exact: true}).waitFor();
+    // Whatever is working has the walking light, and nothing else does.
+    await native(p).locator('.hq-live .px-status.running').waitFor();
+    assert.equal(await p.locator('#hqList .px-status').count(), await p.locator('#hqList .hq-live .px-status.running').count());
+    assert.equal(await agent(p, 'Build').locator('.px-status').count(), 0, 'an agent that waits for you is not working');
     assert.equal(await p.locator('#hqList .hq-native').count(), 1);
     assert.equal(await p.locator('#hqList [data-hq]').count(), 3);
     await release(p).locator('[data-hq]', {hasText: 'Build'}).waitFor();
@@ -150,13 +154,19 @@ const { [engine]: playwright } = require('playwright');
 
     await desktop.locator('#hqRail').waitFor();
     await checkAgents(desktop);
-    await desktop.locator('#hqMeta', {hasText: '2 live'}).waitFor();
+    await desktop.locator('#hqMeta', {hasText: '2 live'}).locator('.px-status.running').waitFor();
     await desktop.locator('#hqNotesTab', {hasText: 'Notes (2)'}).waitFor();
+    // The three tabs sit together; only Done is off to the side.
+    const [notesTab, cronTab] = await Promise.all(['#hqNotesTab', '#hqCronTab'].map(id => desktop.locator(id).boundingBox()));
+    assert.ok(cronTab.x - notesTab.x - notesTab.width < 30, 'Cron follows Notes');
     await shot(desktop, 'desktop');
-    await phone.locator('#hqWaiting', {hasText: '1 waiting'}).waitFor();
-    assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents/);
+    // The button shows that agents are working, and how many, without opening the panel.
+    await phone.locator('#hqAgents.live .px-status.running').waitFor();
+    assert.equal(await phone.locator('#hqAgents').innerText().then(s => s.replace(/\s+/g, ' ').trim()), 'topics 2');
+    assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents, 2 working, 1 waiting/);
+    await shot(phone, 'phone-button-live');
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v139');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v140');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -176,8 +186,13 @@ const { [engine]: playwright } = require('playwright');
     await phone.getByRole('button', {name: 'Forward to Build'}).click();
     await title(phone, 'Build');
     await hidden(phone.locator('#btnNavForward'));
+    // The input box says that you are typing to a sub-agent, and whose.
+    await phone.locator('#subAgentLine').waitFor();
+    assert.equal((await phone.locator('#subAgentLine').innerText()).replace(/\s+/g, ' '), '↳ sub-agent of Project chat');
+    await shot(phone, 'phone-in-sub-agent');
     await phone.click('#hqBack');
     await title(phone, 'Project chat');
+    await hidden(phone.locator('#subAgentLine'));
 
     await phone.click('#hqAgents');
     await checkAgents(phone);
@@ -328,6 +343,8 @@ const { [engine]: playwright } = require('playwright');
     await agent(phone, 'Build').waitFor();
     await hidden(agent(phone, 'Docs <strong>QA</strong>'));
     await hidden(native(phone));
+    await phone.locator('#hqAgents:not(.live) #hqMark:empty').waitFor({state: 'attached'});
+    await hidden(phone.locator('#hqLive'));
     await phone.click('#hqHistory');
     await phone.locator('#hqResults', {hasText: 'release checklist'}).waitFor();
     assert.deepEqual(errors, []);

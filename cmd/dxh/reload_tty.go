@@ -14,6 +14,8 @@ const (
 	seqEraseLine      = "\x1b[2K"
 	seqCursorHome     = "\x1b[H"
 	seqShowCursor     = "\x1b[?25h"
+	seqWrapOff        = "\x1b[?7l"
+	seqWrapOn         = "\x1b[?7h"
 	seqSyncStart      = "\x1b[?2026h"
 	seqSyncEnd        = "\x1b[?2026l"
 )
@@ -24,6 +26,10 @@ const (
 //
 // Embedding *os.File keeps Bubble Tea's term.File / IsTerminal checks working
 // unchanged, while Write intercepts only the brief reload handoff windows.
+//
+// It also turns line wrapping off for as long as dxh has the screen. Terminals disagree on
+// how wide some symbols are (U+2630 is one cell here, two in tmux 3.8). A full row holding
+// one would wrap and scroll the screen on every frame; without wrapping it is cut instead.
 type reloadOutput struct {
 	*os.File
 	out              io.Writer
@@ -57,17 +63,26 @@ func (w *reloadOutput) KeptAltScreen() bool {
 func (w *reloadOutput) RestoreMainScreen() {
 	w.suppressExitAlt.Store(false)
 	if w.keptAltScreen.Swap(false) {
-		_, _ = io.WriteString(w.out, seqExitAltScreen+seqShowCursor)
+		_, _ = io.WriteString(w.out, seqExitAltScreen+seqWrapOn+seqShowCursor)
 	}
 }
 
+// WriteString keeps io.WriteString, which Bubble Tea sends its screen switches with, from
+// going straight to the embedded file.
+func (w *reloadOutput) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+
 func (w *reloadOutput) Write(p []byte) (int, error) {
 	if !w.suppressEnterAlt.Load() && !w.suppressExitAlt.Load() {
-		return w.out.Write(p)
+		out := swapBytes(p, seqEnterAltScreen, seqEnterAltScreen+seqWrapOff)
+		out = swapBytes(out, seqExitAltScreen, seqExitAltScreen+seqWrapOn)
+		if _, err := w.out.Write(out); err != nil {
+			return 0, err
+		}
+		return len(p), nil
 	}
 
 	if w.suppressEnterAlt.Load() {
-		cleaned := stripBytes(p, []byte(seqEnterAltScreen), []byte(seqEraseScreen))
+		cleaned := stripBytes(swapBytes(p, seqEnterAltScreen, seqWrapOff), []byte(seqEraseScreen))
 		if len(cleaned) == 0 {
 			return len(p), nil
 		}
@@ -95,7 +110,7 @@ func (w *reloadOutput) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte(seqExitAltScreen)) {
 		w.keptAltScreen.Store(true)
 	}
-	cleaned := stripBytes(p, []byte(seqExitAltScreen), []byte(seqShowCursor))
+	cleaned := stripBytes(swapBytes(p, seqExitAltScreen, seqWrapOn), []byte(seqShowCursor))
 	if bytes.Equal(cleaned, []byte(seqEraseLine)) {
 		return len(p), nil
 	}
@@ -117,6 +132,13 @@ func stripBytes(src []byte, seqs ...[]byte) []byte {
 		}
 	}
 	return out
+}
+
+func swapBytes(src []byte, old, new string) []byte {
+	if !bytes.Contains(src, []byte(old)) {
+		return src
+	}
+	return bytes.ReplaceAll(src, []byte(old), []byte(new))
 }
 
 func isReloadFirstFrame(p []byte) bool {

@@ -2870,7 +2870,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel .hq-row { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 10px; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
 #hqPanel .hq-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); color: var(--bright); font-weight: 600; }
 #hqPanel button.hq-row:is(:hover, :focus-visible) { background: var(--surface-2); }
-.hq-title strong, #hqWaiting { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hq-title strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sess-hq-rollup[hidden] { display: none; }
 .sess-hq-rollup { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-left: 20px; margin-top: 3px; font-size: 11.5px; color: var(--muted); }
 .sess-hq-owner { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2884,7 +2884,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqPanel small, .hq-summary, #hq-work p { font-size: 13px; color: var(--muted); }
 #hq-work p { padding: 0 10px; }
 .hq-kicker { margin: 0; padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-#hqWaiting, #hqPanel .hq-wait { color: var(--amber); }
+#hqPanel .hq-wait { color: var(--amber); }
 #hqPanel .hq-live { color: var(--green); }
 #hqPanel .hq-error { color: var(--red); }
 #hqPanel .hq-unread { color: var(--accent); }
@@ -3293,7 +3293,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .sess-state.needs_input, .pill.needs_input { background: none; color: var(--ask); border: 0; padding-inline: 0; }
 #sessState { margin-right: 8px; }
 .sess-folder { margin-right: 4px; }
-.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqWaiting, #hqPanel .hq-wait { color: var(--ask); }
+.px-status.needs_input, .sess-sec-head.attn, .sess-snip.attn, .sess-hq-wait, #hqPanel .hq-wait { color: var(--ask); }
 .badge-dot { background: var(--ask); top: 0; right: -5px; min-width: 15px; height: 15px; font-size: 10px; box-shadow: none; }
 .empty-state p { overflow-wrap: anywhere; }
 
@@ -3394,6 +3394,76 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 #hqStrip[data-state="unread"] { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
 #hqStrip[data-state="wait"] { border: 1px solid color-mix(in srgb, var(--amber) 52%, transparent); background: color-mix(in srgb, var(--amber) 14%, var(--surface-2)); }
 .toast, #hqStrip, .attn-pill { border-radius: 12px; }
+#hqStrip #hqAgents { gap: 7px; padding: 0 11px; color: var(--text); font-weight: 500; }
+#subAgentLine { display: flex; align-items: baseline; gap: .6ch; min-width: 0; font-size: 11.5px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+#subAgentLine[hidden] { display: none; }
+/* The > stays beside what you type, one line further down. */
+.composer:has(> #subAgentLine:not([hidden]))::before { top: 37px; }
+html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px; }
+#subAgentLine .sub-mark { flex: none; color: var(--accent); font-weight: 700; }
+#subAgentLine strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+/* /supervise: the form that turns it on, the line that says it is on, and what it writes. */
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).codex { --sup: var(--codex); }
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).claude { --sup: var(--claude); }
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).agy { --sup: var(--agy); }
+.sup-eye { flex: none; vertical-align: -3px; }
+.turn-body > :has(> .sup) { padding-left: 0; }
+.sup { border-left: 2px solid var(--sup); padding-left: 19px; margin: 6px 0; }
+.turn-body .sup .msg-head [data-rel-ts] { display: inline; }
+.sup-who { color: var(--sup); font-weight: 700; }
+.sup-link { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.sup-link:hover { color: var(--bright); }
+#superviseLine [data-sup-off]:hover { color: var(--red); }
+#superviseLine, #superviseForm { width: 100%; max-width: var(--chat-width); margin: 0 auto; flex: none; }
+#superviseLine { display: flex; align-items: center; gap: .8ch; padding: 8px 0; font-size: 12.5px; line-height: 18px; color: var(--muted); white-space: nowrap; }
+#superviseLine[hidden], #superviseForm[hidden] { display: none; }
+#superviseLine .sup-name { flex: none; color: var(--text); }
+#superviseLine .sup-name button { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--sup); cursor: pointer; }
+#superviseLine :is(.sup-round, .sup-needs) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#superviseLine .sup-needs { color: var(--ask); }
+#superviseLine [data-sup-off] { flex: none; margin-left: auto; }
+.sup-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sup, var(--ask)); }
+.sup-dot.busy { animation: sup-pulse 1.6s ease-in-out infinite; }
+@keyframes sup-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .sup-dot.busy { animation: none; } }
+#superviseForm { padding: 14px 0 16px; border-top: 1px solid var(--border); font-size: 13px; overflow-y: auto; flex-shrink: 1; min-height: 0; }
+.sup-title { color: var(--bright); font-weight: 700; }
+.sup-what { margin: 2px 0 8px; color: var(--muted); max-height: 5lh; overflow-y: auto; overflow-wrap: anywhere; }
+.sup-row { display: grid; grid-template-columns: 9ch minmax(0, 1fr); align-items: center; min-height: 38px; }
+.sup-row > :first-child { color: var(--muted); }
+.sup-row select { width: 100%; max-width: 440px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--surface-2); color: var(--text); font: inherit; }
+.sup-seg { display: flex; gap: 6px; white-space: nowrap; }
+.sup-seg button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; font: inherit; cursor: pointer; }
+.sup-seg button[aria-pressed=false] { font-weight: 400; opacity: .7; }
+.sup-seg button[aria-pressed=true] { background: var(--surface-2); font-weight: 700; }
+.sup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.sup-foot button { font-size: 13px; }
+.sup-go { min-height: 32px; padding: 0 16px; border: 0; border-radius: 9px; background: var(--bright); color: var(--bg); font: inherit; font-weight: 700; cursor: pointer; }
+.sess-sup { font-size: 11.5px; white-space: nowrap; }
+.sess-sup.ag::before { content: none; }
+.sup-by .ag.ag::before { content: none; }
+@media (max-width: 600px) {
+  #superviseLine { font-size: 12px; }
+  #superviseLine [data-sup-off] { padding: 8px 0; margin-block: -8px; }
+  .sup-wide, #superviseLine.needs .sup-word { display: none; }
+  .sup-row { grid-template-columns: 8ch minmax(0, 1fr); min-height: 44px; }
+  .sup-row select { height: 38px; font-size: 16px; }
+  .sup-seg button, .sup-go { min-height: 38px; }
+  #sessSub .sup-by { display: none; }
+}
+@media (max-width: 360px) {
+  #superviseLine { font-size: 11px; gap: .6ch; }
+  .sup-round .sup-word { display: none; }
+  .sup-seg { gap: 0; }
+  .sup-seg button { padding: 0 9px; }
+}
+#hqStrip #hqBack { padding-left: 11px; }
+#hqMark { display: grid; place-items: center; width: 15px; height: 15px; flex: none; }
+#hqAgents:not(.live) #hqMark {
+  background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
+}
+#hqAgents.live :is(.px-status, #hqLive) { color: var(--green); }
+#hqLive { font-weight: 700; }
 .jump-bottom-btn:not(.has-new) { width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
 .jump-bottom-btn:not(.has-new) #jumpBottomLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jump-bottom-btn:not(.has-new)::before {
@@ -3402,6 +3472,13 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 }
 .jump-bottom-btn:hover { color: var(--bright); }
 .jump-bottom-btn.has-new { border-radius: 12px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); color: var(--accent); }
+.chat-find-bar { gap: 2px; }
+.chat-find-bar input, .chat-find-bar input:focus { border: 0; outline: 0; background: none; box-shadow: none; padding: 0 8px 0 0; font-size: 14px; }
+.chat-find-bar input::-webkit-search-cancel-button { display: none; }
+.chat-find-count { margin-right: 6px; }
+.chat-find-btn { min-width: 34px; height: 32px; border: 0; background: none; color: var(--muted); font-weight: 500; }
+::highlight(find) { background-color: color-mix(in srgb, var(--amber) 38%, transparent); }
+::highlight(find-now) { background-color: var(--accent); color: var(--bg); }
 .sticky-q, .chat-find-bar { background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: none; }
 .sticky-q-tag, .sticky-q-btn { border: 0; background: none; }
 .sticky-q-text { font-weight: 700; }
@@ -3453,13 +3530,13 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .hq-head { border-bottom: 1px solid var(--border); margin-bottom: 4px; min-height: 40px; }
 .hq-tabs { gap: 16px; }
 .hq-tabs button, #hqClose { flex: none; padding: 0; min-height: 40px; font-size: 12.5px; font-weight: 500; border: 0; }
-.hq-tabs #hqCronTab { margin-left: auto; }
 .hq-tabs button[aria-selected="true"] { font-weight: 700; }
 .hq-tabs button::before, .hq-actions button::before {
   content: ""; display: inline-block; width: 1.12em; height: 1.12em; margin-right: .45em; vertical-align: -.18em;
   background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat;
 }
-#hqTab { --ic: var(--ic-topics); }
+#hqTab, #hqAgents { --ic: var(--ic-topics); }
+#hqAgents.cron { --ic: var(--ic-cron); }
 #hqNotesTab { --ic: var(--ic-note); }
 #hqCronTab { --ic: var(--ic-cron); }
 #hqHistory { --ic: var(--ic-history); }
@@ -3472,6 +3549,8 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 .hq-topic { border: 0; border-bottom: 1px solid var(--border); margin: 0; padding: 8px 0 10px; }
 .hq-topic-card { padding: 0; }
 .hq-topic-head strong, .hq-title strong { font-size: 14px; letter-spacing: -.025em; color: var(--bright); }
+/* The same walking light as the session list, beside whatever is working. */
+#hqPanel .hq-live .px-status { display: inline-block; margin-right: 6px; vertical-align: -2px; color: inherit; }
 #hqPanel .hq-row { padding: 9px 0; border-bottom: 1px solid var(--border); }
 #hqPanel .hq-row[aria-current="true"] { background: var(--surface-2); box-shadow: none; padding-inline: 8px; }
 .hq-topic-agents { margin: 4px 0 0; padding-left: 12px; }
@@ -3653,7 +3732,7 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   .code-wrap pre { font-size: 12px; }
   .composer-wrap { padding-inline: 16px; }
   /* 16px keeps iOS from zooming the page when the field takes focus. */
-  .composer textarea, #notesContent .field textarea { font-size: 16px; }
+  .composer textarea, #notesContent .field textarea, .chat-find-bar input, .chat-find-bar input:focus { font-size: 16px; }
   .composer-bar .tool-pill-btn { font-size: 16px; }
   .composer-bar button svg { width: 19px; height: 19px; }
   .composer-left { margin-left: -10px; }
@@ -4490,7 +4569,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v139';
+const PWA_VERSION = 'v140';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4679,10 +4758,10 @@ const readingFont = (() => {
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
-        <input id="chatFindInput" type="search" placeholder="Find in conversation…" aria-label="Find in conversation">
-        <span class="chat-find-count" id="chatFindCount"></span>
-        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Previous match" aria-label="Previous match">↑</button>
-        <button class="chat-find-btn" id="btnFindNext" type="button" title="Next match" aria-label="Next match">↓</button>
+        <input id="chatFindInput" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search this chat…" aria-label="Search this chat">
+        <span class="chat-find-count" id="chatFindCount" role="status"></span>
+        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Older match (Enter)" aria-label="Older match">↑</button>
+        <button class="chat-find-btn" id="btnFindNext" type="button" title="Newer match (Shift+Enter)" aria-label="Newer match">↓</button>
         <button class="chat-find-btn" id="btnFindTurns" type="button" title="Jump to turn" aria-label="Jump to turn">≡</button>
         <button class="chat-find-btn" id="btnFindClose" type="button" title="Close search" aria-label="Close search">✕</button>
       </div>
@@ -4700,12 +4779,7 @@ const readingFont = (() => {
         <div id="hqStrip" hidden>
           <button id="hqBack" type="button" hidden>← Main</button>
           <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-            <span id="hqLead" class="hq-lead" aria-hidden="true">◈</span>
-            <span id="hqCount"></span>
-            <span id="hqLive" hidden></span>
-            <span id="hqUnread" hidden></span>
-            <span id="hqWaiting" hidden></span>
-            <span class="hq-chev" aria-hidden="true">▾</span>
+            <span id="hqMark" aria-hidden="true"></span><span id="hqCount"></span><span id="hqLive" hidden></span>
           </button>
         </div>
         <button class="attn-pill" id="attnPill" type="button" hidden></button>
@@ -4741,11 +4815,14 @@ const readingFont = (() => {
     <div class="composer-wrap">
       <div class="slash-menu" id="filePicker" aria-label="Project files" hidden></div>
       <div class="slash-menu" id="slashMenu" style="display:none"></div>
+      <form id="superviseForm" aria-label="Supervise this session" hidden></form>
+      <div id="superviseLine" hidden></div>
       <div class="composer" id="composerBox">
         <div class="cmd-hint-row" id="cmdHintRow" style="display:none">
           <span class="cmd-hint-pill" id="cmdHintPill"></span>
           <span id="cmdHintDesc"></span>
         </div>
+        <div id="subAgentLine" hidden><span class="sub-mark">↳ sub-agent</span><span class="sub-of">of</span><strong id="subAgentOf"></strong></div>
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">
@@ -4993,7 +5070,7 @@ const readingFont = (() => {
 <dialog id="headerActions" aria-label="Session actions">
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    Find &amp; jump turns
+    Search this chat
   </button>
   <button id="btnBrowseFiles" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
@@ -5349,6 +5426,7 @@ const readingFont = (() => {
       <div><strong>Download</strong> — open a file link or choose Browse files in the session menu.</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
+      <div><strong>↑ / ↓</strong> — step through your past messages in this chat</div>
       <div><strong>Ctrl + /</strong> — quick-jump to any session (type <code>folder session</code>; empty shows 10 recent)</div>
     </div>
   </div>
@@ -7199,8 +7277,10 @@ function startRemote(gateway, distributed) {
     { name: 'sub', args: '[harness] <prompt>', desc: 'Spawn side sub-agent in parallel', needsArgs: true },
     { name: 'diff', args: '', desc: 'Inspect git diff for this session', needsArgs: false },
     { name: 'preview', args: '[port[/path] | stop <port>]', desc: 'Preview a localhost web server on your phone', needsArgs: false },
-    { name: 'find', args: '[query]', desc: 'Search messages & jump between turns', needsArgs: false },
+    { name: 'grep', args: '[query]', desc: 'Search this chat', needsArgs: false },
+    { name: 'find', args: '[query]', desc: 'Alias for /grep', needsArgs: false, hiddenWhenEmpty: true },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
+    { name: 'supervise', args: '[instruction] | off | on', desc: 'Have another agent check the work until it is done', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
     { name: 'topics', args: '[history <query> | add <slug> [title]]', desc: 'Open, search or add topics', needsArgs: false },
     { name: 'cron', args: '<prompt> · add [prompt] · run|pause|enable|rm <name>', desc: 'Ask agent to draft a cron job, or manage jobs', needsArgs: false },
@@ -7265,6 +7345,7 @@ function startRemote(gateway, distributed) {
     folders: [],
     pinnedFolders: [],
     archivedFolders: [],
+    supervisors: [], // agents that can supervise on this host
     hqTopics: [],
     cronJobs: [],
     previews: [],
@@ -7918,7 +7999,7 @@ function startRemote(gateway, distributed) {
   let sendChain = Promise.resolve();
   // What a tap asks for and nothing else would show failing.
   const TAPPED = new Set(['respond_input', 'cancel_turn', 'send_queued_now', 'cancel_queued', 'set_permission', 'set_model',
-    'rename_task', 'switch_harness', 'compact', 'clear', 'review', 'sub', 'toggle_folder_pin', 'mark_unread']);
+    'rename_task', 'switch_harness', 'compact', 'clear', 'review', 'supervise', 'sub', 'toggle_folder_pin', 'mark_unread']);
   function sendWS(obj) {
     const ws = state.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -8273,6 +8354,7 @@ function startRemote(gateway, distributed) {
     state.folders = [];
     state.pinnedFolders = [];
     state.archivedFolders = [];
+    state.supervisors = [];
     state.parked = [];
     state.usage = [];
     state.usageLoading = false;
@@ -8864,6 +8946,7 @@ function startRemote(gateway, distributed) {
         updateHostUI();
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
+        state.supervisors = msg.supervisors || [];
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
         }
@@ -8927,6 +9010,7 @@ function startRemote(gateway, distributed) {
         if ('work_mode' in msg) applyWorkMode(msg.work_mode || null);
         state.pinnedFolders = Array.isArray(msg.pinned_folders) ? msg.pinned_folders : [];
         state.archivedFolders = msg.archived_folders || [];
+        state.supervisors = msg.supervisors || [];
         if (!msg.task_id || msg.task_id === state.selectedTaskId) receiveHQState(msg);
         if (Array.isArray(msg.folders)) {
           state.folders = msg.folders;
@@ -9657,6 +9741,12 @@ function startRemote(gateway, distributed) {
     return turns;
   }
 
+  // A turn the user started; a supervisor starts turns too.
+  function askedByUser(turn) {
+    const u = turn.user;
+    return !!u && !supervisorMessage(u.text) && !!((u.text && u.text.trim()) || (u.attachments && u.attachments.length));
+  }
+
   // Short prompts read as headlines; a pasted page set in bold would not.
   function longPrompt(text) {
     return String(text || '').length > 320 ? ' long' : '';
@@ -9959,7 +10049,10 @@ function startRemote(gateway, distributed) {
 
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
-    if (turn.user) {
+    const sent = supervisorMessage(turn.user?.text);
+    if (sent) {
+      blocks.push({ key: 'sup', sig: JSON.stringify([turn.user.timestamp, turn.user.text]), html: supervisorMessageHTML(sent, turn.user.timestamp) });
+    } else if (turn.user) {
       const atts = Array.isArray(turn.user.attachments) ? turn.user.attachments : [];
       const bodyText = atts.length ? stripUserImageBadge(turn.user.text) : (turn.user.text || '');
       const attSig = atts.map(a => a.ref || a.name || '').join(',');
@@ -10029,6 +10122,15 @@ function startRemote(gateway, distributed) {
           key: `err:${i}`,
           sig: it.text || '',
           html: `<div class="err-note">✕ ${previewTextHTML(it.text || '')}</div>`,
+        });
+      } else if (it.kind === 'system' && supervisorMessage(it.text)) {
+        blocks.push({ key: `sys:${i}`, sig: it.text, html: supervisorMessageHTML(supervisorMessage(it.text), it.timestamp) });
+      } else if (it.kind === 'system' && SUPERVISION_OFF.test(it.text || '')) {
+        const again = isLast && !t.supervision && !items.slice(i + 1).some(x => supervisorMessage(x.text) || SUPERVISION_OFF.test(x.text || ''));
+        blocks.push({
+          key: `sys:${i}`,
+          sig: it.text + again,
+          html: `<div class="sys-note sup-off">${SUPERVISE_EYE} <span>${esc(it.text)}</span>${again ? ' · <button type="button" class="sup-link" data-supervise-again>turn back on</button>' : ''}</div>`,
         });
       } else if (it.kind === 'system') {
         blocks.push({
@@ -10407,7 +10509,10 @@ function startRemote(gateway, distributed) {
       return;
     }
 
-    const hiddenCount = Math.max(0, turns.length - turnLimit);
+    let hiddenCount = Math.max(0, turns.length - turnLimit);
+    // While something further up is being read, a new turn doesn't push the oldest one off the
+    // page: everything would jump. The page is trimmed again once back at the bottom.
+    if (sameTask && !shouldFollow) hiddenCount = Math.min(hiddenCount, state.renderedWindowStart);
     const visibleTurns = hiddenCount > 0 ? turns.slice(hiddenCount) : turns;
     if (elLoadEarlierBar && elBtnLoadEarlier) {
       if (hiddenCount > 0) {
@@ -10456,7 +10561,7 @@ function startRemote(gateway, distributed) {
     let userTurnNum = 0;
     for (let hi = 0; hi < hiddenCount; hi++) {
       const ht = turns[hi];
-      if (ht.user && ((ht.user.text && ht.user.text.trim()) || (ht.user.attachments && ht.user.attachments.length))) userTurnNum++;
+      if (askedByUser(ht)) userTurnNum++;
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
@@ -10480,7 +10585,7 @@ function startRemote(gateway, distributed) {
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
-      if (turn.user && ((turn.user.text && turn.user.text.trim()) || (turn.user.attachments && turn.user.attachments.length))) {
+      if (askedByUser(turn)) {
         userTurnNum++;
         const attCount = Array.isArray(turn.user.attachments) ? turn.user.attachments.length : 0;
         const cleanBody = attCount ? stripUserImageBadge(displayPrompt(turn.user.text)) : displayPrompt(turn.user.text).trim();
@@ -10524,6 +10629,7 @@ function startRemote(gateway, distributed) {
     }
     updateJumpBottomUI();
     updateStickyPrompt();
+    if (contentChanged) refreshChatFind();
   }
 
   function formatElapsedSince(iso) {
@@ -10902,7 +11008,9 @@ function startRemote(gateway, distributed) {
       subRow.classList.toggle('has-harness', !workOn && !!t.harness);
       subRow.classList.toggle('has-model', !!effModel);
     }
-    $('sessSub').innerHTML = subParts.join(' · ');
+    const sup = t.supervision?.harness;
+    $('sessSub').innerHTML = subParts.join(' · ') +
+      (sup ? `<span class="sup-by">${subParts.length ? ' · ' : ''}supervised by <strong class="ag ${esc(sup)}">${esc(sup)}</strong></span>` : '');
   }
 
   function isSubagentActive(s) {
@@ -11643,7 +11751,7 @@ function startRemote(gateway, distributed) {
       el.className = 'sess-item';
       el.innerHTML =
         '<div class="sess-top"><span class="sess-host" hidden></span><span class="sess-status" aria-hidden="true"></span><span class="sess-name"><span class="sess-thread-name"></span></span><span class="pill"></span><span class="sess-time"></span></div>' +
-        '<div class="sess-meta"><span class="project"></span></div>' +
+        '<div class="sess-meta"><span class="project"></span><span class="sess-sup" hidden></span></div>' +
         '<div class="sess-hq-rollup" hidden><span class="sess-hq-wait" hidden></span><span class="sess-hq-working" hidden></span><span class="sess-hq-owner" hidden></span></div>' +
         '<div class="sess-snip" style="display:none"></div>';
       bindSessionItemGestures(el);
@@ -11678,7 +11786,7 @@ function startRemote(gateway, distributed) {
       badge.hidden = !label;
       badge.textContent = label;
     }
-    el.setAttribute('aria-label', [s.name, root ? 'Main thread' : owner, status, waiting, working, s.machineName, s.folder, s.harness, clock.textContent].filter(Boolean).join(', '));
+    el.setAttribute('aria-label', [s.name, root ? 'Main thread' : owner, status, waiting, working, s.machineName, s.folder, s.harness, s.supervised_by ? 'supervised by ' + s.supervised_by : '', clock.textContent].filter(Boolean).join(', '));
     const pillEl = el.querySelector('.pill');
     const h = s.harness || '';
     if (pillEl.textContent !== h) pillEl.textContent = h;
@@ -11693,7 +11801,15 @@ function startRemote(gateway, distributed) {
     const project = el.querySelector('.project');
     const folder = hideFolder ? '' : (s.folder || s.cwd || '');
     project.textContent = folder;
-    project.parentElement.hidden = !folder;
+    const sup = el.querySelector('.sess-sup');
+    const by = s.supervised_by || '';
+    if (sup.dataset.by !== by) {
+      sup.dataset.by = by;
+      sup.className = 'sess-sup ag ' + by;
+      sup.innerHTML = by ? SUPERVISE_EYE + ' supervised by ' + esc(by) : '';
+    }
+    sup.hidden = !by;
+    project.parentElement.hidden = !folder && !by;
     const snipEl = el.querySelector('.sess-snip');
     const isGenericAct = a => {
       const low = String(a || '').trim().toLowerCase();
@@ -12343,7 +12459,7 @@ function startRemote(gateway, distributed) {
     }
 
     const showDropdown = !state.voice && ((state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
-      || (parsed && !parsed.hasSpace && !raw.includes('\n')));
+      || (parsed && !parsed.hasSpace && !raw.includes('\n') && !recalling()));
     if (!showDropdown) {
       state.slashOpen = false;
       state.slashForced = false;
@@ -12382,7 +12498,7 @@ function startRemote(gateway, distributed) {
     elSlashMenu.style.display = 'none';
     if (elBtnSlash) elBtnSlash.classList.remove('active');
     if (!cmd) return;
-    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review'))) {
+    if (cmd.needsArgs || (cmd.args && (cmd.name === 'note' || cmd.name === 'park' || cmd.name === 'model' || cmd.name === 'compact' || cmd.name === 'review' || cmd.name === 'supervise'))) {
       elInput.value = '/' + cmd.name + ' ';
       resizeComposerInput();
       updateComposerState();
@@ -15016,18 +15132,24 @@ function startRemote(gateway, distributed) {
     const cleared = cutoff && tsMs(s.hq_message_at || s.updated_at) <= tsMs(cutoff) && s.state === 'idle';
     const detail = cleared ? '' : isYourTurnSession(s) ? s.attention_note || s.last_message
       : (isWorkingSession(s) && s.last_activity) || s.last_message || s.summary;
-    const glyph = style === 'live' ? statusIcon('running')
-      : style === 'wait' ? statusIcon('needs_input')
-      : style === 'unread' ? '<span class="hq-unread-dot" aria-hidden="true"></span>' : '';
-    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    const statusHtml = style === 'live'
+      ? `<span class="hq-live">${statusIcon('running')}<span class="hq-shimmer">${status}</span></span>`
+      : style === 'unread'
+      ? `<span class="hq-unread"><span class="hq-unread-dot" aria-hidden="true"></span>${status}</span>`
+      : `<span class="hq-${style}">${status}</span>`;
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${glyph}<span class="${statusCls}">${status}</span>${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
-  function hqPill(text, style = '') {
-    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${esc(text)}</span>`;
+  function hqPill(text, style = '', icon = '') {
+    return `<span class="hq-meta-pill ${style}" title="${esc(text)}">${icon}${esc(text)}</span>`;
+  }
+
+  function hqLiveCount(agents, native) {
+    return agents.filter(s => !isYourTurnSession(s) && s.state !== 'error' && isWorkingSession(s)).length +
+      native.filter(isSubagentActive).length;
   }
 
   function renderHQMeta(topics, agents, native) {
@@ -15039,11 +15161,11 @@ function startRemote(gateway, distributed) {
     const blockedAgents = new Set(agents.filter(s => isYourTurnSession(s) || s.state === 'error').map(s => s.task_id));
     const blockedTopics = topics.filter(t => t.status === 'blocked' && !t.task_ids?.some(id => blockedAgents.has(id))).length;
     const blocked = blockedAgents.size + blockedTopics;
-    const live = agents.filter(s => !blockedAgents.has(s.task_id) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = hqLiveCount(agents, native);
     const done = topics.filter(t => t.status === 'done').length;
     const rollup = [
       topics.length > done ? hqPill(`${topics.length - done} open`) : '',
-      live ? hqPill(`${live} live`, 'hq-live') : '',
+      live ? hqPill(`${live} live`, 'hq-live', statusIcon('running')) : '',
       blocked ? hqPill(`▲${blocked} blocked`, 'hq-wait') : '',
       done ? hqPill(`✓${done} done`) : '',
     ].filter(Boolean);
@@ -15061,11 +15183,12 @@ function startRemote(gateway, distributed) {
     const [status, style] = isSubagentActive(s) ? ['Working', 'live']
       : ['error', 'failed'].includes(s.status) ? ['Error', 'error']
       : ['done', 'completed'].includes(s.status) ? ['Done', 'idle'] : [s.status || 'Idle', 'idle'];
-    const glyph = style === 'live' ? statusIcon('running') : '';
-    const statusCls = style === 'live' ? 'hq-live hq-shimmer' : `hq-${style}`;
+    const statusHtml = style === 'live'
+      ? `<span class="hq-live">${statusIcon('running')}<span class="hq-shimmer">${esc(status)}</span></span>`
+      : `<span class="hq-${style}">${esc(status)}</span>`;
     return `<div class="hq-row hq-native hq-row-${style}">
       <span class="hq-title"><strong>${esc(subagentTitle(s))}</strong><small>${esc(relTime(s.updated_at))}</small></span>
-      <small class="hq-status-line">${glyph}<span class="${statusCls}">${esc(status)}</span>${hqPill('native')}</small>
+      <small class="hq-status-line">${statusHtml}${hqPill('native')}</small>
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
@@ -15207,6 +15330,10 @@ function startRemote(gateway, distributed) {
     placeAttnPill();
     $('hqClose').hidden = hqWide.matches && contextual;
     $('hqBack').hidden = !main;
+    // Right where you type: this goes to a sub-agent, not to the chat that started it.
+    $('subAgentLine').hidden = !main;
+    if (main) $('subAgentOf').textContent = main.name || 'Main';
+    $('subAgentLine').firstElementChild.textContent = state.task?.supervises ? '↳ supervisor' : '↳ sub-agent';
     const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
     const mainEl = $('hqMain');
     mainEl.hidden = !main;
@@ -15224,44 +15351,23 @@ function startRemote(gateway, distributed) {
     if (hqTab === 'cron') renderCron();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
-    const live = agents.filter(s => !isYourTurnSession(s) && isWorkingSession(s)).length + native.filter(isSubagentActive).length;
+    const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
     const unread = agents.filter(s => !isYourTurnSession(s) && !isWorkingSession(s) && s.unread).length;
     const count = agents.length + native.length;
     const countLabel = count ? `${count} ${count === 1 ? 'agent' : 'agents'}` : '';
-    const liveLabel = live ? `${live} working` : '';
-    const unreadLabel = unread ? `${unread} new` : '';
     const waitingLabel = waiting ? `${waiting} waiting` : '';
     const stripState = waiting ? 'wait' : live ? 'live' : unread ? 'unread' : 'idle';
     const stripEl = $('hqStrip');
     if (stripEl) stripEl.dataset.state = stripState;
-    const leadEl = $('hqLead');
-    if (leadEl) {
-      const leadKey = cronOnly ? 'cron' : stripState;
-      if (leadEl.dataset.lead !== leadKey) {
-        leadEl.dataset.lead = leadKey;
-        leadEl.innerHTML = cronOnly ? '◷'
-          : stripState === 'live' ? statusIcon('running')
-          : stripState === 'wait' ? statusIcon('needs_input')
-          : stripState === 'unread' ? '<span class="hq-lead-dot"></span>'
-          : '◈';
-      }
-    }
-    const baseWord = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
-    $('hqCount').textContent = baseWord;
-    $('hqCount').hidden = !cronOnly && (live > 0 || waiting > 0 || unread > 0);
-    const liveEl = $('hqLive');
-    if (liveEl) {
-      liveEl.textContent = liveLabel;
-      liveEl.hidden = !live;
-    }
-    const unreadEl = $('hqUnread');
-    if (unreadEl) {
-      unreadEl.textContent = unreadLabel;
-      unreadEl.hidden = !unread;
-    }
-    $('hqWaiting').textContent = waitingLabel;
-    $('hqWaiting').hidden = !waiting;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, liveLabel, unreadLabel, waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    // While anything in there works, the walking light and a count take the icon's place.
+    const mark = live ? statusIcon('running') : '';
+    if ($('hqMark')._html !== mark) $('hqMark').innerHTML = $('hqMark')._html = mark;
+    $('hqAgents').classList.toggle('live', !!live);
+    $('hqAgents').classList.toggle('cron', cronOnly);
+    $('hqCount').textContent = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
+    $('hqLive').textContent = live || '';
+    $('hqLive').hidden = !live;
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
       const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
@@ -15341,6 +15447,7 @@ function startRemote(gateway, distributed) {
     renderHQ();
     syncWorkPane();
     renderHeader();
+    renderSupervision();
     reconcileOutbox();
     renderTimeline();
     renderOutbox();
@@ -15575,18 +15682,117 @@ function startRemote(gateway, distributed) {
     bodyEl.scrollTop = 0;
   }
 
+  // Search inside one conversation. The terminal follows the same rules (find_match.go):
+  // every word has to be there, in any order, and part of a word is enough. Only when nothing
+  // matches that way are close spellings accepted.
+  const FIND_BLOCKS = 'p,li,tr,h1,h2,h3,h4,h5,h6,pre,summary,blockquote,div';
+  const FIND_WORD = /[\p{L}\p{N}]+/gu;
+  const findMarks = typeof Highlight === 'function' && globalThis.CSS?.highlights;
+
+  function findLower(text) {
+    const low = text.toLowerCase();
+    return low.length === text.length ? low : Array.from(text, c => c.toLowerCase().length === c.length ? c.toLowerCase() : c).join('');
+  }
+
+  function findTerms(query, near) {
+    return near ? query.match(FIND_WORD) || [] : query.split(/\s+/).filter(Boolean);
+  }
+
+  // How much of word matches term with a mistake or two: a missing, extra or wrong letter, or
+  // two swapped ones. Short words must be right.
+  function nearPrefix(term, word) {
+    const typos = term.length >= 8 ? 2 : term.length >= 4 ? 1 : 0;
+    if (!typos || word.length < Math.max(4, term.length - typos) || word[0] !== term[0]) return 0;
+    const n = Math.min(word.length, term.length + typos);
+    let before = [], row = Array.from({length: n + 1}, (_, j) => j);
+    for (let i = 1; i <= term.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= n; j++) {
+        next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (term[i - 1] === word[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && term[i - 1] === word[j - 2] && term[i - 2] === word[j - 1]) next[j] = Math.min(next[j], before[j - 2] + 1);
+      }
+      before = row;
+      row = next;
+    }
+    let best = typos + 1, end = 0;
+    for (let j = 1; j <= n; j++) if (row[j] <= best) { best = row[j]; end = j; }
+    return best > typos ? 0 : end;
+  }
+
+  // Where the words are in text, or null unless all of them are there.
+  function findSpans(text, terms, near) {
+    if (!terms.length) return null;
+    const spans = [];
+    for (const term of terms) {
+      const had = spans.length;
+      for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + term.length)) spans.push([i, i + term.length]);
+      if (spans.length === had && near) {
+        for (const m of text.matchAll(FIND_WORD)) {
+          const n = nearPrefix(term, m[0]);
+          if (n) spans.push([m.index, m.index + n]);
+        }
+      }
+      if (spans.length === had) return null;
+    }
+    return spans.sort((x, y) => x[0] - y[0]);
+  }
+
+  // The matching paragraphs on the page, oldest first, each as the ranges to highlight.
+  function findOnPage(terms, near) {
+    const hits = [];
+    let nodes = [], text = '', block = null;
+    const flush = () => {
+      let from = 0;
+      for (const line of block?.matches('p,li,tr') ? [text] : text.split('\n')) {
+        const spans = findSpans(findLower(line), terms, near);
+        if (spans) hits.push(spans.map(([a, b]) => findRange(nodes, from + a, from + b)));
+        from += line.length + 1;
+      }
+      nodes = [];
+      text = '';
+    };
+    const walker = document.createTreeWalker(elTimelineInner, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node =>
+      node.nodeType === 3 ? NodeFilter.FILTER_ACCEPT
+        : node.matches('svg,style,.copy-btn,.code-copy,.empty-state') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const own = node.parentElement.closest(FIND_BLOCKS);
+      if (own !== block) { flush(); block = own; }
+      nodes.push([text.length, node]);
+      text += node.data;
+    }
+    flush();
+    return hits;
+  }
+
+  function findRange(nodes, a, b) {
+    const range = document.createRange();
+    const at = pos => {
+      let i = nodes.length - 1;
+      while (i > 0 && nodes[i][0] > pos) i--;
+      return [nodes[i][1], pos - nodes[i][0]];
+    };
+    range.setStart(...at(a));
+    const [node, offset] = at(b - 1);
+    range.setEnd(node, offset + 1);
+    return range;
+  }
+
   function clearFindHighlights() {
+    findMarks?.delete('find');
+    findMarks?.delete('find-now');
     elTimelineInner.querySelectorAll('.turn.turn-find-hit').forEach(el => el.classList.remove('turn-find-hit'));
   }
 
   function closeChatFind(redraw = true) {
     const bar = $('chatFindBar');
     if (bar) bar.hidden = true;
+    $('chatFindInput').blur();
     placeAttnPill();
     const pop = $('turnJumpPop');
     if (pop) pop.hidden = true;
     const ftb = $('btnFindTurns');
     if (ftb) ftb.classList.remove('active');
+    clearTimeout(findTimer);
     state.findQuery = '';
     state.findMatches = [];
     state.findIdx = -1;
@@ -15643,41 +15849,89 @@ function startRemote(gateway, distributed) {
     updateStickyPrompt();
   }
 
-  function runChatFind(query, jumpNow) {
+  // Bring in the turns that match but are still folded behind "Load earlier".
+  function showTurnsWith(terms, near) {
     const t = state.task;
-    const q = String(query || '').trim().toLowerCase();
-    state.findQuery = q;
-    const countEl = $('chatFindCount');
-    clearFindHighlights();
-    if (!t || !q) {
-      state.findMatches = [];
-      state.findIdx = -1;
-      if (countEl) countEl.textContent = '';
-      return;
-    }
     const turns = groupTurns(t.timeline);
-    const hits = [];
-    for (let i = 0; i < turns.length; i++) {
-      if (turnSearchableText(turns[i]).includes(q)) hits.push(i);
-    }
-    state.findMatches = hits;
-    if (hits.length === 0) {
-      state.findIdx = -1;
-      if (countEl) countEl.textContent = '0/0';
-      return;
-    }
-    state.findIdx = hits.length - 1;
-    if (countEl) countEl.textContent = `${state.findIdx + 1}/${hits.length}`;
-    if (jumpNow) jumpToTurnIndex(hits[state.findIdx], true);
+    const first = turns.findIndex(turn => findSpans(findLower(turnSearchableText(turn)), terms, near));
+    if (first < 0 || turns.length - first <= (state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS)) return;
+    const hadNew = state.hasNewBelow;
+    state.turnLimitByTask[t.id] = turns.length - first;
+    state.userScrolledUp = true;
+    state.renderedSignature = '';
+    renderTimeline();
+    state.hasNewBelow = hadNew; // older turns came in, nothing new
+    updateJumpBottomUI();
   }
 
-  function stepChatFind(delta) {
-    if (!state.findMatches.length) return;
+  let findTimer = 0;
+  function runChatFind(query, jumpNow) {
+    clearTimeout(findTimer);
+    const q = findLower(String(query || '').trim());
+    const fresh = q !== state.findQuery;
+    state.findQuery = q;
+    state.findMatches = [];
+    state.findNear = false;
+    // One letter is in every paragraph.
+    if (state.task && (q.length > 1 || /[^\x00-\x7f]/.test(q))) {
+      for (const near of [false, true]) {
+        const terms = findTerms(q, near);
+        if (jumpNow) showTurnsWith(terms, near);
+        state.findMatches = findOnPage(terms, near);
+        if (state.findMatches.length) { state.findNear = near; break; }
+      }
+    }
     const n = state.findMatches.length;
-    state.findIdx = (state.findIdx + delta + n) % n;
+    if (fresh || jumpNow || state.findIdx < 0 || state.findIdx >= n) state.findIdx = n - 1;
+    showFind(jumpNow);
+  }
+
+  // The page changed under an open search, as while a reply streams in: mark it again.
+  function refreshChatFind() {
+    clearTimeout(findTimer);
+    if (state.findQuery) findTimer = setTimeout(() => runChatFind(state.findQuery, false), 250);
+  }
+
+  function showFind(jump) {
+    const n = state.findMatches.length;
+    const now = state.findMatches[state.findIdx];
     const countEl = $('chatFindCount');
-    if (countEl) countEl.textContent = `${state.findIdx + 1}/${n}`;
-    jumpToTurnIndex(state.findMatches[state.findIdx], true);
+    const cut = !n && /^… \d+ earlier timeline/.test(state.task?.timeline?.[0]?.text || '');
+    // Counted from the newest, where the search starts.
+    countEl.textContent = n ? (state.findNear ? '≈ ' : '') + `${n - state.findIdx}/${n}` : state.findQuery.length > 1 ? 'none' : '';
+    countEl.title = state.findNear ? 'Nothing matches exactly. These are close spellings.' : cut ? 'The oldest part of this chat is not on this device.' : '';
+    if (cut && jump) countEl.textContent = 'none in the part loaded here';
+    clearFindHighlights();
+    if (!now) return;
+    if (findMarks) {
+      findMarks.set('find', new Highlight(...state.findMatches.filter(m => m !== now).flat()));
+      const mark = new Highlight(...now);
+      mark.priority = 1;
+      findMarks.set('find-now', mark);
+    }
+    const at = now[0].startContainer.parentElement;
+    if (!findMarks) at.closest('.turn')?.classList.add('turn-find-hit');
+    if (!jump) return;
+    for (let d = at.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+    state.userScrolledUp = true;
+    // Turns off screen only have a guessed height until they are shown, so aim twice.
+    const aim = () => {
+      if (state.findMatches[state.findIdx] !== now || !at.isConnected) return;
+      const top = now[0].getBoundingClientRect().top - elTimeline.getBoundingClientRect().top;
+      elTimeline.scrollTop += top - elTimeline.clientHeight * .35;
+    };
+    at.scrollIntoView({block: 'center'});
+    aim();
+    requestAnimationFrame(() => { aim(); requestAnimationFrame(() => { aim(); updateStickyPrompt(); }); });
+  }
+
+  // Up to older matches, down to newer ones, and round again.
+  function stepChatFind(delta) {
+    const n = state.findMatches.length;
+    if (!n) return;
+    if (state.findMatches.some(m => !m[0].startContainer.isConnected)) runChatFind(state.findQuery, false);
+    state.findIdx = (state.findIdx + delta + state.findMatches.length) % state.findMatches.length;
+    showFind(true);
   }
 
   function toggleTurnJumpPop(forceOpen) {
@@ -15695,7 +15949,7 @@ function startRemote(gateway, distributed) {
     let num = 0;
     for (let i = 0; i < turns.length; i++) {
       const txt = displayPrompt(turns[i].user?.text).trim();
-      if (!txt) continue;
+      if (!txt || supervisorMessage(txt)) continue;
       num++;
       rows.push({ idx: i, num, text: txt.replace(/\s+/g, ' ').slice(0, 120) });
     }
@@ -17962,6 +18216,7 @@ function startRemote(gateway, distributed) {
       syncControlsModelPickers();
     }
     syncModelPicker();
+    renderSuperviseForm();
   }
 
   function splitModelEffort(model, effort) {
@@ -18504,6 +18759,8 @@ function startRemote(gateway, distributed) {
   }
 
   function stashDraft() {
+    if (recalling() && recall.draft) elInput.value = recall.draft; // the sent one can be recalled again
+    recall = null;
     if (state.task?.id && (elInput.value || state.pendingAttachments.length)) {
       const key = JSON.stringify([tunnelId, state.task.id]);
       drafts.set(key, {
@@ -18544,6 +18801,53 @@ function startRemote(gateway, distributed) {
     resizeComposerInput();
   }
 
+  // ↑ and ↓ step through what you sent in this chat, as in the terminal. A recalled message
+  // counts as untouched only while the box still holds exactly that text, so typing, sending
+  // or dictating ends it without any bookkeeping.
+  let recall = null; // {taskId, index, text, draft}
+  const recalling = () => !!recall && recall.taskId === state.task?.id && recall.text === elInput.value;
+
+  function sentPrompts() {
+    const t = state.task;
+    if (!t) return [];
+    return (t.timeline || []).filter(it => it.kind === 'user' && !supervisorMessage(it.text)).map(it => it.text)
+      .concat(t.queued_prompts || [], state.outbox.filter(e => e.tid === tunnelId && e.taskId === t.id).map(e => e.text))
+      .map(text => stripUserImageBadge(displayPrompt(text).replace(/^Attached file: .*$/gm, '')))
+      .filter(Boolean);
+  }
+
+  function recallPromptKey(ev) {
+    if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return false;
+    if (ev.shiftKey || ev.altKey || ev.metaKey || ev.ctrlKey || ev.isComposing || state.voice) return false;
+    const up = ev.key === 'ArrowUp';
+    const active = recalling();
+    if (!up && !active) return false;
+    // In a taller text the arrows move the cursor, unless it is at an end already.
+    const { selectionStart: at, selectionEnd: to, value } = elInput;
+    if (at !== to) return false;
+    const css = getComputedStyle(elInput);
+    const lines = (elInput.scrollHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / (parseFloat(css.lineHeight) || 20);
+    if (value && lines >= 1.8 && at !== 0 && !(active && at === value.length)) return false;
+
+    const sent = sentPrompts();
+    if (!sent.length) return false;
+    ev.preventDefault();
+    let index = active ? Math.min(recall.index, sent.length) : sent.length;
+    const draft = active ? recall.draft : value;
+    index += up ? -1 : 1;
+    if (index < 0) return true;
+    const text = index < sent.length ? sent[index] : draft;
+    recall = index < sent.length ? { taskId: state.task.id, index, text, draft } : null;
+    elInput.value = text;
+    if (recall) recall.text = elInput.value; // the box normalizes line breaks
+    elInput.setSelectionRange(text.length, text.length);
+    filePicker.hidden = true;
+    resizeComposerInput();
+    updateComposerState();
+    elInput.scrollTop = elInput.scrollHeight;
+    return true;
+  }
+
   function clearComposerInput() {
     closeVoice();
     filePicker.hidden = true;
@@ -18556,7 +18860,7 @@ function startRemote(gateway, distributed) {
     updateComposerState();
   }
 
-  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
+  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'supervise', 'model', 'permission', 'auto', 'ask',
     'rename', 'stop', 'cancel', 'kill', 'preview']);
 
   // The outbox: every message is on screen from the moment Send is tapped until it is in the
@@ -18936,6 +19240,7 @@ function startRemote(gateway, distributed) {
           clearComposerInput();
           previewCommand(arg);
           return;
+        case 'grep':
         case 'find':
           clearComposerInput();
           openChatFind(arg);
@@ -18969,6 +19274,11 @@ function startRemote(gateway, distributed) {
           showToast('Starting code review…');
           return;
         }
+        case 'supervise':
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          superviseCommand(arg);
+          return;
         case 'help':
         case '?':
           clearComposerInput();
@@ -19237,11 +19547,17 @@ function startRemote(gateway, distributed) {
     }
   };
   if ($('chatFindInput')) {
-    $('chatFindInput').oninput = ev => runChatFind(ev.currentTarget.value, true);
+    $('chatFindInput').oninput = ev => {
+      const query = ev.currentTarget.value;
+      clearTimeout(findTimer);
+      findTimer = setTimeout(() => runChatFind(query, true), 120);
+    };
     $('chatFindInput').onkeydown = ev => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        stepChatFind(ev.shiftKey ? -1 : 1);
+        // Enter goes on to older matches; typed quickly, it may come before the search has run.
+        if (findLower(ev.currentTarget.value.trim()) !== state.findQuery) runChatFind(ev.currentTarget.value, true);
+        else stepChatFind(ev.shiftKey ? 1 : -1);
       } else if (ev.key === 'Escape') {
         closeChatFind();
       }
@@ -19249,6 +19565,15 @@ function startRemote(gateway, distributed) {
   }
   if ($('btnFindPrev')) $('btnFindPrev').onclick = () => stepChatFind(-1);
   if ($('btnFindNext')) $('btnFindNext').onclick = () => stepChatFind(1);
+  document.addEventListener('keydown', ev => {
+    // On a Mac, Ctrl+F moves the cursor in a text field.
+    const mod = /Mac/.test(navigator.platform) ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+    if (!mod || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== 'f') return;
+    // Pressed again, the browser's own search is still there.
+    if (!state.task || document.activeElement === $('chatFindInput') || document.querySelector('dialog[open], .sheet.open')) return;
+    ev.preventDefault();
+    openChatFind();
+  });
   if ($('btnFindTurns')) $('btnFindTurns').onclick = () => toggleTurnJumpPop();
   if ($('btnFindClose')) $('btnFindClose').onclick = () => closeChatFind();
   if ($('btnFindTop')) $('btnFindTop').onclick = () => { elHeaderActions.close(); openChatFind(); };
@@ -19380,6 +19705,147 @@ function startRemote(gateway, distributed) {
     }
   };
 
+  // /supervise: another agent checks this session's work after each turn and sends it back
+  // until it is done. Turning it on is a form above the message box; while it is on, a line
+  // in the same place says so. The supervisor may change files too.
+  const SUPERVISE_EYE = '<svg class="sup-eye" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const SUPERVISION_OFF = /^supervision by \w+ turned off/;
+
+  // What a supervisor wrote: its messages carry who and which round in their first line.
+  function supervisorMessage(text) {
+    const m = /^\[Message from (agy|codex|claude) supervisor · ([^\]]+)\]:\s*([\s\S]*)$/.exec(String(text || ''));
+    return m && { harness: m[1], status: m[2], body: m[3].trim() };
+  }
+
+  function supervisorMessageHTML(m, at) {
+    return `<div class="sup ${m.harness}"><div class="msg-head"><span class="sup-who">${SUPERVISE_EYE} ${m.harness}</span>` +
+      `<span>supervisor · ${esc(m.status)}</span><span data-rel-ts="${esc(at)}">${esc(relTime(at))}</span></div>` +
+      `<div class="prose">${renderMarkdown(m.body, true)}</div></div>`;
+  }
+
+  let superviseForm = null; // {taskId, instruction, harness, model, effort} while the form is open
+
+  function sendSupervise(req, action) {
+    if (state.task) sendWS({ type: 'supervise', req_id: nextReqId(), task_id: state.task.id, action, supervise: req });
+  }
+
+  // "/supervise [instruction]", "/supervise off" and "/supervise on". Then pick who.
+  function superviseCommand(arg) {
+    const t = state.task;
+    const word = arg.toLowerCase();
+    if (word === 'off' || word === 'stop') {
+      if (t.supervision) sendSupervise(undefined, 'off');
+      else showToast("This session isn't supervised");
+      return;
+    }
+    if (word === 'on') { sendSupervise({ again: true }); return; }
+    if (t.supervises) { showToast('This session is a supervisor itself'); return; }
+    const agents = state.supervisors;
+    if (!agents.length) { showToast('No agent on this computer can supervise. It may need a newer dxh.'); return; }
+    const on = t.supervision;
+    superviseForm = {
+      taskId: t.id,
+      instruction: arg || on?.instruction || '',
+      harness: on?.harness || agents.find(h => h !== t.harness) || agents[0],
+      model: on?.model,
+      effort: on?.effort,
+    };
+    $('superviseForm').innerHTML =
+      `<div class="sup-title">${SUPERVISE_EYE} ${on ? 'Change who supervises this session' : 'Supervise this session'}</div>` +
+      `<div class="sup-what">${superviseForm.instruction ? '“' + esc(superviseForm.instruction) + '”' : 'It sees that your last request gets done. To say more: /supervise &lt;instruction&gt;'}</div>` +
+      `<div class="sup-row"><span id="supAgentLabel">Agent</span><div class="sup-seg" role="group" aria-labelledby="supAgentLabel">${agents.map(h => `<button type="button" class="ag ${esc(h)}" data-sup-agent="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>` +
+      '<div class="sup-row"><label for="supModel">Model</label><select id="supModel"></select></div>' +
+      `<div class="sup-foot"><button type="submit" class="sup-go">${on ? 'Change' : 'Start'}</button><button type="button" class="sup-link" data-sup-cancel>Cancel</button></div>`;
+    superviseModels();
+    renderSupervision();
+    $('superviseForm').querySelector('.sup-go').focus();
+  }
+
+  function superviseModels() {
+    sendWS({ type: 'get_models', req_id: nextReqId(), harness: superviseForm.harness });
+  }
+
+  function closeSuperviseForm() {
+    superviseForm = null;
+    renderSupervision();
+  }
+
+  function renderSuperviseForm() {
+    const el = $('superviseForm');
+    if (superviseForm && superviseForm.taskId !== state.task?.id) superviseForm = null;
+    const f = superviseForm;
+    el.hidden = !f;
+    if (!f) return;
+    el.querySelectorAll('[data-sup-agent]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.supAgent === f.harness)));
+    const pick = buildModelPickerData(f.harness, f.model, f.effort);
+    const html = pick.options.map(o => `<option value="${esc(o.id)}"${o === pick.selectedOpt ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
+    const sel = $('supModel');
+    if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
+  }
+
+  $('superviseForm').onclick = ev => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    if (b.dataset.supAgent && b.dataset.supAgent !== superviseForm.harness) {
+      Object.assign(superviseForm, { harness: b.dataset.supAgent, model: '', effort: '' });
+      superviseModels();
+    } else if ('supCancel' in b.dataset) {
+      closeSuperviseForm();
+      return;
+    }
+    renderSuperviseForm();
+  };
+  $('superviseForm').onchange = ev => {
+    if (ev.target.id === 'supModel') Object.assign(superviseForm, { model: ev.target.value, effort: '' });
+  };
+  $('superviseForm').onkeydown = ev => {
+    if (ev.key !== 'Escape' || ev.isComposing) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeSuperviseForm();
+    elInput.focus();
+  };
+  $('superviseForm').onsubmit = ev => {
+    ev.preventDefault();
+    const f = superviseForm;
+    if (!f) return;
+    if (!(state.connected && state.hostOnline)) { showToast('Not connected — try again in a moment'); return; }
+    const opt = buildModelPickerData(f.harness, f.model, f.effort).selectedOpt;
+    const { model, effort } = resolveModelEffort(opt, f.effort || opt.default_effort);
+    sendSupervise({ harness: f.harness, model, effort, instruction: f.instruction });
+    closeSuperviseForm();
+  };
+
+  function renderSupervision() {
+    renderSuperviseForm();
+    const el = $('superviseLine');
+    const s = state.task?.supervision;
+    const show = !!s && !superviseForm;
+    el.hidden = !show;
+    if (!show) return;
+    const needs = s.phase === 'needs_you';
+    el.classList.toggle('needs', needs);
+    const doing = s.phase === 'checking' ? 'checking the work' : s.note;
+    const html = `<span class="sup-dot ${needs ? 'needs' : esc(s.harness)}${s.phase === 'checking' ? ' busy' : ''}" aria-hidden="true"></span>` +
+      `<span class="sup-name"><span class="sup-word">supervised by </span><button type="button" class="${esc(s.harness)}" data-sup-open title="Open the supervisor's session">${esc(s.harness)}</button></span>` +
+      (needs
+        ? `<span class="sup-needs">· needs you${s.note ? ': ' + esc(s.note) : ''}</span>`
+        : `${s.model ? `<span class="sup-wide">· ${esc(s.model)}</span>` : ''}<span class="sup-round">· <span class="sup-word">round </span>${Math.max(s.round || 0, 1)} of ${Number(s.max_rounds) || 0}${doing ? `<span class="sup-wide"> · ${esc(doing)}</span>` : ''}</span>`) +
+      '<button type="button" class="sup-link" data-sup-off>turn off</button>';
+    if (el._html !== html) { el._html = html; el.innerHTML = html; }
+  }
+
+  $('superviseLine').onclick = ev => {
+    if (ev.target.closest('[data-sup-off]')) { sendSupervise(undefined, 'off'); return; }
+    if (!ev.target.closest('[data-sup-open]')) return;
+    const id = state.task?.supervision?.supervisor_id;
+    const s = id && state.sessions.find(x => x.task_id === id);
+    if (s) openSessionEntry(s);
+    else showToast('It starts after the next finished turn');
+  };
+  elTimelineInner.addEventListener('click', ev => {
+    if (ev.target.closest('[data-supervise-again]')) sendSupervise({ again: true });
+  });
   // Event wiring
   $('btnDrawer').onclick = toggleSidebar;
   if (sideWide.matches) dockSidebar();
@@ -19853,6 +20319,7 @@ function startRemote(gateway, distributed) {
         return;
       }
     }
+    if (recallPromptKey(ev)) return;
     if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       sendPrompt();

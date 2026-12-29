@@ -21,6 +21,9 @@ func (m *Model) composerKey(msg tea.KeyMsg, cwd string) (bool, tea.Cmd) {
 			m.inputRunes, m.inputPos = nil, 0
 			return true, m.stepBackFromChat()
 		}
+	case "ctrl+f":
+		m.openFindDrawer("")
+		return true, nil
 	case "ctrl+s":
 		m.saveComposerAsNote(cwd)
 		return true, nil

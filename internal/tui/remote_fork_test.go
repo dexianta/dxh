@@ -22,9 +22,9 @@ import (
 func TestRemoteForkSlashCommandSurfacesNotes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	prev := discover.HarnessInstalledFn
-	discover.HarnessInstalledFn = func(h core.Harness) bool { return h == core.HarnessCodex }
-	t.Cleanup(func() { discover.HarnessInstalledFn = prev })
+	prev := discover.HarnessInstalledFn()
+	discover.SetHarnessInstalledFn(func(h core.Harness) bool { return h == core.HarnessCodex })
+	t.Cleanup(func() { discover.SetHarnessInstalledFn(prev) })
 
 	miniDir := t.TempDir()
 	miniSt, err := store.Open(filepath.Join(miniDir, "dxh.db"))

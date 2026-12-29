@@ -101,6 +101,7 @@
       syncControlsModelPickers();
     }
     syncModelPicker();
+    renderSuperviseForm();
   }
 
   function splitModelEffort(model, effort) {
@@ -643,6 +644,8 @@
   }
 
   function stashDraft() {
+    if (recalling() && recall.draft) elInput.value = recall.draft; // the sent one can be recalled again
+    recall = null;
     if (state.task?.id && (elInput.value || state.pendingAttachments.length)) {
       const key = JSON.stringify([tunnelId, state.task.id]);
       drafts.set(key, {
@@ -683,6 +686,53 @@
     resizeComposerInput();
   }
 
+  // ↑ and ↓ step through what you sent in this chat, as in the terminal. A recalled message
+  // counts as untouched only while the box still holds exactly that text, so typing, sending
+  // or dictating ends it without any bookkeeping.
+  let recall = null; // {taskId, index, text, draft}
+  const recalling = () => !!recall && recall.taskId === state.task?.id && recall.text === elInput.value;
+
+  function sentPrompts() {
+    const t = state.task;
+    if (!t) return [];
+    return (t.timeline || []).filter(it => it.kind === 'user' && !supervisorMessage(it.text)).map(it => it.text)
+      .concat(t.queued_prompts || [], state.outbox.filter(e => e.tid === tunnelId && e.taskId === t.id).map(e => e.text))
+      .map(text => stripUserImageBadge(displayPrompt(text).replace(/^Attached file: .*$/gm, '')))
+      .filter(Boolean);
+  }
+
+  function recallPromptKey(ev) {
+    if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return false;
+    if (ev.shiftKey || ev.altKey || ev.metaKey || ev.ctrlKey || ev.isComposing || state.voice) return false;
+    const up = ev.key === 'ArrowUp';
+    const active = recalling();
+    if (!up && !active) return false;
+    // In a taller text the arrows move the cursor, unless it is at an end already.
+    const { selectionStart: at, selectionEnd: to, value } = elInput;
+    if (at !== to) return false;
+    const css = getComputedStyle(elInput);
+    const lines = (elInput.scrollHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / (parseFloat(css.lineHeight) || 20);
+    if (value && lines >= 1.8 && at !== 0 && !(active && at === value.length)) return false;
+
+    const sent = sentPrompts();
+    if (!sent.length) return false;
+    ev.preventDefault();
+    let index = active ? Math.min(recall.index, sent.length) : sent.length;
+    const draft = active ? recall.draft : value;
+    index += up ? -1 : 1;
+    if (index < 0) return true;
+    const text = index < sent.length ? sent[index] : draft;
+    recall = index < sent.length ? { taskId: state.task.id, index, text, draft } : null;
+    elInput.value = text;
+    if (recall) recall.text = elInput.value; // the box normalizes line breaks
+    elInput.setSelectionRange(text.length, text.length);
+    filePicker.hidden = true;
+    resizeComposerInput();
+    updateComposerState();
+    elInput.scrollTop = elInput.scrollHeight;
+    return true;
+  }
+
   function clearComposerInput() {
     closeVoice();
     filePicker.hidden = true;
@@ -695,7 +745,7 @@
     updateComposerState();
   }
 
-  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
+  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'supervise', 'model', 'permission', 'auto', 'ask',
     'rename', 'stop', 'cancel', 'kill', 'preview']);
 
   // The outbox: every message is on screen from the moment Send is tapped until it is in the
@@ -1075,6 +1125,7 @@
           clearComposerInput();
           previewCommand(arg);
           return;
+        case 'grep':
         case 'find':
           clearComposerInput();
           openChatFind(arg);
@@ -1108,6 +1159,11 @@
           showToast('Starting code review…');
           return;
         }
+        case 'supervise':
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          superviseCommand(arg);
+          return;
         case 'help':
         case '?':
           clearComposerInput();
@@ -1376,11 +1432,17 @@
     }
   };
   if ($('chatFindInput')) {
-    $('chatFindInput').oninput = ev => runChatFind(ev.currentTarget.value, true);
+    $('chatFindInput').oninput = ev => {
+      const query = ev.currentTarget.value;
+      clearTimeout(findTimer);
+      findTimer = setTimeout(() => runChatFind(query, true), 120);
+    };
     $('chatFindInput').onkeydown = ev => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        stepChatFind(ev.shiftKey ? -1 : 1);
+        // Enter goes on to older matches; typed quickly, it may come before the search has run.
+        if (findLower(ev.currentTarget.value.trim()) !== state.findQuery) runChatFind(ev.currentTarget.value, true);
+        else stepChatFind(ev.shiftKey ? 1 : -1);
       } else if (ev.key === 'Escape') {
         closeChatFind();
       }
@@ -1388,6 +1450,15 @@
   }
   if ($('btnFindPrev')) $('btnFindPrev').onclick = () => stepChatFind(-1);
   if ($('btnFindNext')) $('btnFindNext').onclick = () => stepChatFind(1);
+  document.addEventListener('keydown', ev => {
+    // On a Mac, Ctrl+F moves the cursor in a text field.
+    const mod = /Mac/.test(navigator.platform) ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+    if (!mod || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== 'f') return;
+    // Pressed again, the browser's own search is still there.
+    if (!state.task || document.activeElement === $('chatFindInput') || document.querySelector('dialog[open], .sheet.open')) return;
+    ev.preventDefault();
+    openChatFind();
+  });
   if ($('btnFindTurns')) $('btnFindTurns').onclick = () => toggleTurnJumpPop();
   if ($('btnFindClose')) $('btnFindClose').onclick = () => closeChatFind();
   if ($('btnFindTop')) $('btnFindTop').onclick = () => { elHeaderActions.close(); openChatFind(); };

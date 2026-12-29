@@ -102,6 +102,8 @@ type TaskSnapshot struct {
 	ContextWindow     int
 	ContextEstimated  bool
 	HasOlderHistory   bool
+	Supervision       *core.Supervision // nil when the session isn't supervised
+	Supervises        string            // the session this one is the supervisor of
 }
 
 // IsEmpty reports whether the session has not started any conversation or work yet
@@ -191,6 +193,8 @@ type managedTask struct {
 	activeDeliveries     []*agentDelivery    // agent-to-agent deliveries attached to the currently running turn
 	deferredDeliveries   []*agentDelivery    // agent deliveries waiting for background work to complete after main turn ended
 	deliveriesQuietSince time.Time           // since when nothing runs that could still settle those (see tendDeliveries)
+	sup                  *supervision        // another agent checking this session's turns (supervise.go)
+	turnEnds             int                 // how many turns ended, to tell a stale check
 	fallingBack          bool                // a refused model is being replaced; the prompt goes out again (applyModelFallback)
 
 	// Track whether the latest timeline item is an open streaming text/thinking block.
@@ -582,6 +586,7 @@ func New(st *store.Store, statusPath string) (*Manager, error) {
 		return nil, err
 	}
 	m.loadInterruptedWork()
+	m.loadSupervision()
 	m.writeStatusFileLocked()
 	go m.watchExternalLoop()
 	return m, nil
@@ -2708,11 +2713,13 @@ func (m *Manager) killTaskReplacing(taskID string, allow func(*managedTask) bool
 	}
 	m.settleTurnLocked(mt, stoppedClosed)
 	m.settleQueuedLocked(mt, stoppedClosed)
+	supervisionClosed := m.superviseClosedLocked(mt)
 	delete(m.tasks, taskID)
 	m.clearInterruptedLocked(taskID)
 	m.queueInflightSync()
 	m.writeStatusFileLocked()
 	m.mu.Unlock()
+	go supervisionClosed()
 
 	if ad != nil {
 		// The harness gets a moment to shut down cleanly; don't stall the caller (the TUI).
@@ -2944,14 +2951,18 @@ func (m *Manager) SendPromptNowWithAttachments(taskID, text string, attachments 
 		// Adapter is mid-launch; prepend so this prompt runs immediately after startup turn.
 		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
 		mt.lastActivity = fmt.Sprintf("Running · %d queued", len(mt.queuedPrompts))
+		stop := m.superviseUserSpokeLocked(mt, text)
 		m.mu.Unlock()
+		m.superviseStop(stop)
 		m.notify(taskID, "event")
 		return nil
 	}
 	if harnessQueuesMidTurn(mt.task.ActiveHarness) && mt.liveAdapter != nil && mt.task.State == core.StateRunning {
 		// Prepend so this prompt runs next immediately upon cancellation.
 		mt.queuedPrompts = append([]queuedPrompt{{id: newID("q"), text: text, attachments: attsCopy}}, mt.queuedPrompts...)
+		stop := m.superviseUserSpokeLocked(mt, text)
 		m.mu.Unlock()
+		m.superviseStop(stop)
 		return m.SendQueuedNow(taskID)
 	}
 	m.mu.Unlock()
@@ -3404,7 +3415,13 @@ func formatUserDisplayText(text string, attachments []core.Attachment) string {
 // sendPromptInternal sends a new prompt from outside the manager (a window, the phone, a peer,
 // the bridge): refused while draining, unlike a queued prompt being dispatched.
 func (m *Manager) sendPromptInternal(taskID, text string, attachments []core.Attachment, force bool) error {
-	return m.sendPrompt(taskID, text, attachments, force, false, nil, true)
+	stop := ""
+	err := m.sendPromptIf(taskID, text, attachments, force, false, nil, true, func(mt *managedTask) error {
+		stop = m.superviseUserSpokeLocked(mt, text)
+		return nil
+	})
+	m.superviseStop(stop)
+	return err
 }
 
 // sendPromptCore sends (or queues) a prompt. shown marks a prompt that is already in the
@@ -3420,6 +3437,12 @@ func (m *Manager) sendPromptCoreWithDelivery(taskID, text string, attachments []
 // sendPrompt sends (or queues) a prompt. fresh marks a new prompt from outside, which the drain
 // gate refuses (drain.go); prompts already queued still go, so a drain finishes the queues.
 func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool) error {
+	return m.sendPromptIf(taskID, text, attachments, force, shown, delivery, fresh, nil)
+}
+
+// sendPromptIf is sendPrompt with a last word: once nothing else refuses the prompt, admit is
+// called with m.mu held, and its error refuses it. Nothing comes between admit and the turn.
+func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool, admit func(*managedTask) error) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
 		return nil
@@ -3443,6 +3466,12 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	if !force && mt.liveAdapter == nil && mt.nativeID != "" && isExternallyActive(mt.task.ActiveHarness, mt.nativeID) {
 		m.mu.Unlock()
 		return ErrExternalSessionActive
+	}
+	if admit != nil {
+		if err := admit(mt); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
 
 	// Legacy clients may still send their own Topics prefix. The manager owns it
@@ -6031,6 +6060,11 @@ func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byPare
 			}
 		} else if it.Kind == "user" && strings.TrimSpace(it.Text) != "" {
 			if lastUser == "" {
+				if from, _, ok := core.ParseAgentMessage(it.Text); ok {
+					if _, _, ok := core.ParseSupervisorLabel(from); ok {
+						continue // sent back by its supervisor: still the user's request
+					}
+				}
 				lastUser = discover.CleanUserPrompt(it.Text)
 				// Stop here so an older assistant answer from a previous turn is never paired
 				// underneath a newer user prompt that hasn't been answered yet.
@@ -6082,6 +6116,17 @@ func (m *Manager) snapshotOfLocked(mt *managedTask, includeTimeline bool, byPare
 		TimelineRev:       mt.timelineRev,
 		TimelineLen:       len(mt.timeline),
 		TimelineOmitted:   !includeTimeline && len(mt.timeline) > 0,
+		Supervision:       m.supervisionViewLocked(mt),
+	}
+	if worker := m.supervisedByLocked(mt.task.ID); worker != nil {
+		snap.Supervises = worker.task.ID
+	}
+	if snap.Supervision.NeedsYou() {
+		snap.NeedsReply = snap.NeedsReply || mt.task.State == core.StateIdle
+		snap.Summary = snap.Supervision.Status()
+	} else if snap.Supervision.Busy() && mt.task.State == core.StateIdle {
+		snap.NeedsReply = false // its question goes to the supervisor first
+		snap.Summary = "supervised by " + string(snap.Supervision.Harness) + " · " + snap.Supervision.Status()
 	}
 	if isWorking {
 		var rs time.Time
@@ -6320,6 +6365,7 @@ func (m *Manager) Close() {
 			mt.liveAdapter = nil
 		}
 	}
+	m.closeSupervisionLocked()
 	if m.journalOwner {
 		// A clean shutdown: what it stopped is recorded above (queued first), so nothing is in
 		// flight. Cleared now rather than after the adapters close, so a kill during that wait
@@ -6447,9 +6493,11 @@ func (m *Manager) watchExternalLoop() {
 // 2. Auto-escalates hung queue interrupts after autoEscalateAfter by force-restarting the subprocess.
 // 3. Auto-escalates hung CancelTurn requests after autoEscalateAfter so tasks never stay wedged.
 // 4. Auto-drains any queued prompt left stranded on an Idle task.
-// 5. Retries and settles agent messages (tendDeliveries).
+// 5. Retries and settles agent messages (tendDeliveries), and has supervised sessions checked
+// (tendSupervision).
 func (m *Manager) reconcileQueuesOnce() {
 	m.tendDeliveries(time.Now())
+	m.tendSupervision(time.Now())
 	type dispatchWork struct {
 		taskID string
 		qp     queuedPrompt

@@ -116,10 +116,10 @@
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
-        <input id="chatFindInput" type="search" placeholder="Find in conversation…" aria-label="Find in conversation">
-        <span class="chat-find-count" id="chatFindCount"></span>
-        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Previous match" aria-label="Previous match">↑</button>
-        <button class="chat-find-btn" id="btnFindNext" type="button" title="Next match" aria-label="Next match">↓</button>
+        <input id="chatFindInput" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search this chat…" aria-label="Search this chat">
+        <span class="chat-find-count" id="chatFindCount" role="status"></span>
+        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Older match (Enter)" aria-label="Older match">↑</button>
+        <button class="chat-find-btn" id="btnFindNext" type="button" title="Newer match (Shift+Enter)" aria-label="Newer match">↓</button>
         <button class="chat-find-btn" id="btnFindTurns" type="button" title="Jump to turn" aria-label="Jump to turn">≡</button>
         <button class="chat-find-btn" id="btnFindClose" type="button" title="Close search" aria-label="Close search">✕</button>
       </div>
@@ -137,12 +137,7 @@
         <div id="hqStrip" hidden>
           <button id="hqBack" type="button" hidden>← Main</button>
           <button id="hqAgents" type="button" aria-haspopup="dialog" aria-controls="hqDialog">
-            <span id="hqLead" class="hq-lead" aria-hidden="true">◈</span>
-            <span id="hqCount"></span>
-            <span id="hqLive" hidden></span>
-            <span id="hqUnread" hidden></span>
-            <span id="hqWaiting" hidden></span>
-            <span class="hq-chev" aria-hidden="true">▾</span>
+            <span id="hqMark" aria-hidden="true"></span><span id="hqCount"></span><span id="hqLive" hidden></span>
           </button>
         </div>
         <button class="attn-pill" id="attnPill" type="button" hidden></button>
@@ -178,11 +173,14 @@
     <div class="composer-wrap">
       <div class="slash-menu" id="filePicker" aria-label="Project files" hidden></div>
       <div class="slash-menu" id="slashMenu" style="display:none"></div>
+      <form id="superviseForm" aria-label="Supervise this session" hidden></form>
+      <div id="superviseLine" hidden></div>
       <div class="composer" id="composerBox">
         <div class="cmd-hint-row" id="cmdHintRow" style="display:none">
           <span class="cmd-hint-pill" id="cmdHintPill"></span>
           <span id="cmdHintDesc"></span>
         </div>
+        <div id="subAgentLine" hidden><span class="sub-mark">↳ sub-agent</span><span class="sub-of">of</span><strong id="subAgentOf"></strong></div>
         <div class="attach-strip" id="attachStrip" style="display:none"></div>
         <textarea id="promptInput" rows="1" placeholder="Send a message or /command…"></textarea>
         <input id="imgFileInput" type="file" multiple style="display:none">
@@ -430,7 +428,7 @@
 <dialog id="headerActions" aria-label="Session actions">
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    Find &amp; jump turns
+    Search this chat
   </button>
   <button id="btnBrowseFiles" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>
@@ -786,6 +784,7 @@
       <div><strong>Download</strong> — open a file link or choose Browse files in the session menu.</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
+      <div><strong>↑ / ↓</strong> — step through your past messages in this chat</div>
       <div><strong>Ctrl + /</strong> — quick-jump to any session (type <code>folder session</code>; empty shows 10 recent)</div>
     </div>
   </div>
