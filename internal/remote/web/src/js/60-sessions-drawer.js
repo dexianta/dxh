@@ -1024,7 +1024,7 @@
     }
 
     const showDropdown = !state.voice && ((state.slashForced && (!raw.trim() || (parsed && !parsed.hasSpace)))
-      || (parsed && !parsed.hasSpace && !raw.includes('\n')));
+      || (parsed && !parsed.hasSpace && !raw.includes('\n') && !recalling()));
     if (!showDropdown) {
       state.slashOpen = false;
       state.slashForced = false;

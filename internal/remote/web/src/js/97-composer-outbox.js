@@ -599,6 +599,8 @@
   }
 
   function stashDraft() {
+    if (recalling() && recall.draft) elInput.value = recall.draft; // the sent one can be recalled again
+    recall = null;
     if (state.task?.id && (elInput.value || state.pendingAttachments.length)) {
       const key = JSON.stringify([tunnelId, state.task.id]);
       drafts.set(key, {
@@ -637,6 +639,53 @@
     state.pendingAttachments = draft.attachments;
     renderAttachStrip();
     resizeComposerInput();
+  }
+
+  // ↑ and ↓ step through what you sent in this chat, as in the terminal. A recalled message
+  // counts as untouched only while the box still holds exactly that text, so typing, sending
+  // or dictating ends it without any bookkeeping.
+  let recall = null; // {taskId, index, text, draft}
+  const recalling = () => !!recall && recall.taskId === state.task?.id && recall.text === elInput.value;
+
+  function sentPrompts() {
+    const t = state.task;
+    if (!t) return [];
+    return (t.timeline || []).filter(it => it.kind === 'user').map(it => it.text)
+      .concat(t.queued_prompts || [], state.outbox.filter(e => e.tid === tunnelId && e.taskId === t.id).map(e => e.text))
+      .map(text => stripUserImageBadge(displayPrompt(text).replace(/^Attached file: .*$/gm, '')))
+      .filter(Boolean);
+  }
+
+  function recallPromptKey(ev) {
+    if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return false;
+    if (ev.shiftKey || ev.altKey || ev.metaKey || ev.ctrlKey || ev.isComposing || state.voice) return false;
+    const up = ev.key === 'ArrowUp';
+    const active = recalling();
+    if (!up && !active) return false;
+    // In a taller text the arrows move the cursor, unless it is at an end already.
+    const { selectionStart: at, selectionEnd: to, value } = elInput;
+    if (at !== to) return false;
+    const css = getComputedStyle(elInput);
+    const lines = (elInput.scrollHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / (parseFloat(css.lineHeight) || 20);
+    if (value && lines >= 1.8 && at !== 0 && !(active && at === value.length)) return false;
+
+    const sent = sentPrompts();
+    if (!sent.length) return false;
+    ev.preventDefault();
+    let index = active ? Math.min(recall.index, sent.length) : sent.length;
+    const draft = active ? recall.draft : value;
+    index += up ? -1 : 1;
+    if (index < 0) return true;
+    const text = index < sent.length ? sent[index] : draft;
+    recall = index < sent.length ? { taskId: state.task.id, index, text, draft } : null;
+    elInput.value = text;
+    if (recall) recall.text = elInput.value; // the box normalizes line breaks
+    elInput.setSelectionRange(text.length, text.length);
+    filePicker.hidden = true;
+    resizeComposerInput();
+    updateComposerState();
+    elInput.scrollTop = elInput.scrollHeight;
+    return true;
   }
 
   function clearComposerInput() {

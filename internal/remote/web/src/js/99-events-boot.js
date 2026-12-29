@@ -470,6 +470,7 @@
         return;
       }
     }
+    if (recallPromptKey(ev)) return;
     if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       sendPrompt();
