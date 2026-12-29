@@ -369,10 +369,10 @@ func (a *Agent) buildSystemPrompt() string {
 		b.WriteString("- Use `exec` to run bounded Python 3 scripts against the virtual filesystem (`vfs`), disposable scratchpad (`work`), read-only host ops (`ops`), and deterministic assertions (`check`).\n")
 		b.WriteString("- VFS mounts: `/files` (project workspace), `/tools` (integrations & policies), `/skills` (SKILL.md guides), `/evidence` (immutable host-recorded observations `ev_N`), `/work` (session scratchpad).\n")
 		b.WriteString("- Compose multi-step inspection, parsing, aggregation, verification, and staging in ONE `exec` call instead of many tiny turns. Call `help()` inside `exec` if you need API reminders.\n")
-		b.WriteString("- Python return rule: `exec` returns the value of the **last expression** in your script (never use top-level `return` outside a `def`). End scripts with a compact summary dict.\n")
+		b.WriteString("- Python return rule: `exec` returns the value of the **last expression** in your script (never use top-level `return` outside a `def`). For structured results containing 64-bit integer IDs >= 2^53, call `emit(value)` to preserve exact integer precision.\n")
 		b.WriteString("- Evidence & large data: `vfs.read('/files/...')`, `ops.cli(...)`, `ops.http(...)`, `ops.parse_csv(...)`, `ops.parse_json(...)`, and `ops.query_rows(...)` record immutable `/evidence/ev_N` handles. Always use `ops.query_rows(ev_id, spec)` to filter/group/aggregate large tables over the full host dataset instead of guessing from a 200-row preview, and verify key invariants with `check.complete`, `check.row_count`, `check.unique`, `check.equal`, or `check.ok`.\n")
 		b.WriteString("- Read-only `exec` & staged commits: `exec` NEVER mutates persistent workspace files or confirm-gated/mutating integrations. To create/edit workspace files or execute confirm-gated CLI / mutating HTTP actions, freeze a bundle via `ops.prepare_changes([...])` (inspecting file drafts with `ops.diff('/work/...')` first when helpful) and then call the top-level `commit_changes(proposal_id, idempotency_key)` tool.\n")
-		b.WriteString("- Before using an integration for the first time, read `/tools/<name>` and `/skills/<name>` inside `exec`.\n")
+		b.WriteString("- Before using an integration for the first time, read `/tools/<name>` and `/skills/<name>` (and `vfs.ls('/skills/<name>')` for additional reference files) inside `exec`.\n")
 		b.WriteString("- Whenever you create or update a file in the workspace, mention it as a clickable Markdown link using its relative path (e.g. `[Q4-summary.md](Q4-summary.md)`). When reporting computed figures, ground them in the exact `ev_N` evidence you observed.\n")
 		b.WriteString("- For multi-step tasks, call `update_steps`. When requirements are ambiguous, use `ask_user`.\n")
 		b.WriteString("- Be direct, concise, and factual. Never invent data you have not observed.\n\n")
@@ -1150,7 +1150,7 @@ func (a *Agent) executeToolCall(ctx context.Context, callID, name, rawArgs strin
 			info = "python"
 		}
 		emitTool(vshExecToolName, info, core.ToolRunning)
-		out, err := a.runVSHExec(ctx, wfs, permMode, args.Code)
+		out, err := a.runVSHExecWithCallID(ctx, callID, wfs, permMode, args.Code)
 		if err != nil {
 			emitTool(vshExecToolName, info, core.ToolFailed)
 			return "", err

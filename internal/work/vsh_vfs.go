@@ -119,6 +119,9 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 		return paginateVSH(clean, all, cursor, limit, truncated), nil
 
 	case "tools":
+		if len(parts) > 1 {
+			return vshListPage{}, fmt.Errorf("/tools/%s is a tool descriptor, not a directory; use vfs.read('/tools/%s')", parts[1], parts[1])
+		}
 		statuses := env.reg.Statuses()
 		all := make([]vshListEntry, 0, len(statuses))
 		for _, st := range statuses {
@@ -142,6 +145,28 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 		return paginateVSH("/tools", all, cursor, limit, false), nil
 
 	case "skills":
+		if len(parts) >= 2 {
+			skillName := parts[1]
+			sub := strings.Join(parts[2:], "/")
+			entries, truncated, err := env.reg.Skills().ListEntries(skillName, sub)
+			if err != nil {
+				return vshListPage{}, err
+			}
+			all := make([]vshListEntry, 0, len(entries))
+			for _, e := range entries {
+				kind := "file"
+				if e.IsDir {
+					kind = "dir"
+				}
+				all = append(all, vshListEntry{
+					Path: "/skills/" + skillName + "/" + e.Path,
+					Kind: kind,
+					Name: path.Base(e.Path),
+					Meta: map[string]any{"size": e.Size},
+				})
+			}
+			return paginateVSH(clean, all, cursor, limit, truncated), nil
+		}
 		sums := env.reg.Skills().Summaries()
 		all := make([]vshListEntry, 0, len(sums))
 		for _, sk := range sums {
@@ -157,6 +182,9 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 		return paginateVSH("/skills", all, cursor, limit, false), nil
 
 	case "evidence":
+		if len(parts) > 1 {
+			return vshListPage{}, fmt.Errorf("/evidence/%s is an evidence record, not a directory; use vfs.read('/evidence/%s')", parts[1], parts[1])
+		}
 		evs := env.vshState.listEvidence()
 		all := make([]vshListEntry, 0, len(evs))
 		for _, e := range evs {
@@ -186,6 +214,20 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 
 	case "work":
 		files := env.vshState.work.list()
+		if len(parts) > 1 {
+			prefix := clean + "/"
+			var matched []vshListEntry
+			for _, f := range files {
+				p, _ := f["path"].(string)
+				if p == clean {
+					return vshListPage{}, fmt.Errorf("%s is a work file, not a directory; use work.read(%q)", clean, clean)
+				}
+				if strings.HasPrefix(p, prefix) {
+					matched = append(matched, vshListEntry{Path: p, Kind: "work_file", Name: path.Base(p), Meta: f})
+				}
+			}
+			return paginateVSH(clean, matched, cursor, limit, false), nil
+		}
 		all := make([]vshListEntry, 0, len(files))
 		for _, f := range files {
 			p, _ := f["path"].(string)

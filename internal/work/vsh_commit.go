@@ -253,6 +253,19 @@ func (env *vshExecEnv) opPrepareChanges(ctx context.Context, rawItems []any) (ma
 	}, nil
 }
 
+func validateAllowedItemKeys(kind string, itemMap map[string]any, allowed ...string) error {
+	okSet := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		okSet[k] = true
+	}
+	for k := range itemMap {
+		if !okSet[k] {
+			return fmt.Errorf("undeclared key %q on %s change item (allowed: %s)", k, kind, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
+}
+
 func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemMap map[string]any, seenFiles map[string]bool) (vshProposalItem, error) {
 	livePerm := env.agent.currentPermMode()
 	if env.permMode == core.PermAsk {
@@ -262,7 +275,15 @@ func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemM
 	switch kind {
 	case "file":
 		op := strings.ToLower(strings.TrimSpace(argStr(itemMap, "operation")))
-		if op != "write" && op != "edit" {
+		if op == "write" {
+			if err := validateAllowedItemKeys("file(write)", itemMap, "kind", "operation", "path", "content", "expected_sha256"); err != nil {
+				return vshProposalItem{}, err
+			}
+		} else if op == "edit" {
+			if err := validateAllowedItemKeys("file(edit)", itemMap, "kind", "operation", "path", "old_text", "new_text", "expected_sha256"); err != nil {
+				return vshProposalItem{}, err
+			}
+		} else {
 			return vshProposalItem{}, fmt.Errorf("file operation must be 'write' or 'edit' (got %q)", op)
 		}
 		relSlash, err := normalizeVSHFilePath(argStr(itemMap, "path"))
@@ -357,6 +378,9 @@ func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemM
 		return it, nil
 
 	case "cli":
+		if err := validateAllowedItemKeys("cli", itemMap, "kind", "integration", "args"); err != nil {
+			return vshProposalItem{}, err
+		}
 		integration := strings.TrimSpace(argStr(itemMap, "integration"))
 		args := argStringSlice(itemMap, "args")
 		if integration == "" || len(args) == 0 {
@@ -404,6 +428,9 @@ func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemM
 		return it, nil
 
 	case "http":
+		if err := validateAllowedItemKeys("http", itemMap, "kind", "integration", "endpoint", "params"); err != nil {
+			return vshProposalItem{}, err
+		}
 		integration := strings.TrimSpace(argStr(itemMap, "integration"))
 		endpoint := strings.TrimSpace(argStr(itemMap, "endpoint"))
 		params := argMap(itemMap, "params")
@@ -751,6 +778,8 @@ func (a *Agent) runVSHCommitChanges(
 	}
 
 	// Fast path: every item in this frozen proposal already has a durable 'committed' receipt.
+	// Recheck live integration access before returning cached external outputs so revoked tools
+	// or disconnected accounts cannot replay cached results.
 	allCommitted := true
 	for _, it := range prop.Items {
 		if _, done := committedByKey[it.ItemKey]; !done {
@@ -759,6 +788,24 @@ func (a *Agent) runVSHCommitChanges(
 		}
 	}
 	if allCommitted {
+		for _, it := range prop.Items {
+			switch it.Kind {
+			case "cli":
+				_, ig, _, _, _, cerr := a.reg.CLIConfirmationCheckSnapshot(it.Integration, it.CLIArgs)
+				if cerr != nil {
+					return "", fmt.Errorf("cannot replay cached CLI receipt for %s: %w", it.Target, cerr)
+				}
+				if ig.DeviceAuth != nil {
+					if _, _, _, ok := a.reg.readUserDeviceConfig(ig); !ok {
+						return "", fmt.Errorf("cannot replay cached receipt: %s is no longer connected for your account", ig.Label)
+					}
+				}
+			case "http":
+				if _, _, _, _, herr := a.reg.HTTPConfirmationCheckSnapshot(it.Integration, it.HTTPEndpoint); herr != nil {
+					return "", fmt.Errorf("cannot replay cached HTTP receipt for %s: %w", it.Target, herr)
+				}
+			}
+		}
 		outcomes := make([]vshCommitItemOutcome, 0, len(prop.Items))
 		for _, it := range prop.Items {
 			rec := committedByKey[it.ItemKey]

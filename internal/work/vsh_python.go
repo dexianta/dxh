@@ -30,9 +30,12 @@ func sharedMontyRunner() (*montygo.Runner, error) {
 	return vshMontyRunner, vshMontyErr
 }
 
-// vshPythonPrelude injects the ergonomic VSH namespace objects (vfs, ops, work, check, help)
-// mapped onto the host-verified external functions.
-const vshPythonPrelude = `class _VSH_VFS:
+// vshPythonPrelude injects the ergonomic VSH namespace objects (vfs, ops, work, check, emit, help)
+// mapped onto the host-verified external functions. Structured payloads serialize via json.dumps
+// in Python so 64-bit integers >= 2^53 are never corrupted by monty-go's float64 JSON decoding.
+const vshPythonPrelude = `import json as _vsh_json
+
+class _VSH_VFS:
     def ls(self, path="/", cursor="", limit=50):
         return _vsh_vfs_ls(path=path, cursor=cursor, limit=limit)
     def read(self, path, start_line=0, end_line=0):
@@ -54,29 +57,58 @@ class _VSH_Ops:
     def cli(self, integration, args=None):
         return _vsh_ops_cli(integration=integration, args=[] if args is None else list(args))
     def http(self, integration, endpoint, params=None):
-        return _vsh_ops_http(integration=integration, endpoint=endpoint, params={} if params is None else dict(params))
+        return _vsh_ops_http(integration=integration, endpoint=endpoint, params_json=_vsh_json.dumps({} if params is None else dict(params)))
     def parse_csv(self, source, delimiter=","):
         return _vsh_ops_parse_csv(source=source, delimiter=delimiter)
     def parse_json(self, source):
         return _vsh_ops_parse_json(source=source)
     def query_rows(self, evidence_id, spec=None):
-        return _vsh_ops_query_rows(evidence_id=evidence_id, spec={} if spec is None else dict(spec))
+        return _vsh_ops_query_rows(evidence_id=evidence_id, spec_json=_vsh_json.dumps({} if spec is None else dict(spec)))
     def diff(self, path):
         return _vsh_ops_diff(path=path)
     def prepare_changes(self, items):
-        return _vsh_ops_prepare_changes(items=list(items))
+        return _vsh_ops_prepare_changes(items_json=_vsh_json.dumps(list(items)))
+
+def _vsh_within_tol(a, b, tol):
+    if tol <= 0:
+        return a == b
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, int) and isinstance(b, int):
+        return abs(a - b) <= tol
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if isinstance(a, int) and isinstance(b, float):
+            bi = int(b)
+            bf = b - bi
+            diff_i = a - bi
+            if abs(diff_i) > tol + 2:
+                return False
+            return abs(diff_i - bf) <= tol
+        if isinstance(b, int) and isinstance(a, float):
+            ai = int(a)
+            af = a - ai
+            diff_i = ai - b
+            if abs(diff_i) > tol + 2:
+                return False
+            return abs(diff_i + af) <= tol
+        return abs(a - b) <= tol
+    return a == b
 
 class _VSH_Check:
     def ok(self, cond, label=""):
         return _vsh_check(kind="ok", passed=bool(cond), label=label, detail="")
-    def equal(self, actual, expected, label=""):
-        return _vsh_check(kind="equal", passed=(actual == expected), label=label, detail="actual=" + repr(actual) + " expected=" + repr(expected))
+    def equal(self, actual, expected, label="", tol=0):
+        passed = _vsh_within_tol(actual, expected, tol)
+        return _vsh_check(kind="equal", passed=passed, label=label, detail="actual=" + repr(actual) + " expected=" + repr(expected))
     def row_count(self, target, expected, label=""):
-        return _vsh_check_rows(kind="row_count", target=target, expected=expected, key="", label=label)
+        return _vsh_check_rows(kind="row_count", target_json=_vsh_json.dumps(target), expected=expected, key="", label=label)
     def unique(self, target, key="", label=""):
-        return _vsh_check_rows(kind="unique", target=target, expected=0, key=key, label=label)
+        return _vsh_check_rows(kind="unique", target_json=_vsh_json.dumps(target), expected=0, key=key, label=label)
     def complete(self, target, label=""):
-        return _vsh_check_rows(kind="complete", target=target, expected=0, key="", label=label)
+        return _vsh_check_rows(kind="complete", target_json=_vsh_json.dumps(target), expected=0, key="", label=label)
+
+def emit(value):
+    return _vsh_emit(value_json=_vsh_json.dumps(value))
 
 def help(topic=""):
     return _vsh_help(topic=topic)
@@ -96,14 +128,15 @@ var vshExternalFuncs = []montygo.FuncDef{
 	montygo.Func("_vsh_work_write", "path", "content"),
 	montygo.Func("_vsh_work_rm", "path"),
 	montygo.Func("_vsh_ops_cli", "integration", "args"),
-	montygo.Func("_vsh_ops_http", "integration", "endpoint", "params"),
+	montygo.Func("_vsh_ops_http", "integration", "endpoint", "params_json"),
 	montygo.Func("_vsh_ops_parse_csv", "source", "delimiter"),
 	montygo.Func("_vsh_ops_parse_json", "source"),
-	montygo.Func("_vsh_ops_query_rows", "evidence_id", "spec"),
+	montygo.Func("_vsh_ops_query_rows", "evidence_id", "spec_json"),
 	montygo.Func("_vsh_ops_diff", "path"),
-	montygo.Func("_vsh_ops_prepare_changes", "items"),
+	montygo.Func("_vsh_ops_prepare_changes", "items_json"),
 	montygo.Func("_vsh_check", "kind", "passed", "label", "detail"),
-	montygo.Func("_vsh_check_rows", "kind", "target", "expected", "key", "label"),
+	montygo.Func("_vsh_check_rows", "kind", "target_json", "expected", "key", "label"),
+	montygo.Func("_vsh_emit", "value_json"),
 	montygo.Func("_vsh_help", "topic"),
 }
 

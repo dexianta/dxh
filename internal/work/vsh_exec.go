@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,23 +22,49 @@ import (
 	"github.com/dexianta/dxh/internal/core"
 )
 
+const vshMaxExactFloat64Int = float64(1 << 53)
+
 type vshExecEnv struct {
-	agent       *Agent
-	reg         *Registry
-	fs          *WorkspaceFS
-	vshState    *vshSessionState
-	sessionID   string
-	permMode    core.PermissionMode
-	hostCalls   int
-	extCalls    int
-	seq         int
-	stdout      strings.Builder
-	stdoutTrunc bool
-	evidence    []vshEvidenceDescriptor
-	checks      []vshCheckRecord
+	agent         *Agent
+	reg           *Registry
+	fs            *WorkspaceFS
+	vshState      *vshSessionState
+	sessionID     string
+	callID        string
+	permMode      core.PermissionMode
+	hostCalls     int
+	extCalls      int
+	seq           int
+	stdout        strings.Builder
+	stdoutTrunc   bool
+	evidence      []vshEvidenceDescriptor
+	checks        []vshCheckRecord
+	hasEmitted    bool
+	emittedResult any
+}
+
+func (env *vshExecEnv) emitProgress(detail string) {
+	if env.agent == nil || env.callID == "" || strings.TrimSpace(detail) == "" {
+		return
+	}
+	if len(detail) > 96 {
+		prev, _ := truncateTextPreview(detail, 96)
+		detail = prev + "…"
+	}
+	env.agent.emit(core.Event{
+		Type:      core.EventToolActivity,
+		ToolID:    env.callID,
+		ToolName:  vshExecToolName,
+		ToolInfo:  detail,
+		ToolState: core.ToolRunning,
+	})
 }
 
 func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.PermissionMode, code string) (string, error) {
+	return a.runVSHExecWithCallID(ctx, "", wfs, permMode, code)
+}
+
+func (a *Agent) runVSHExecWithCallID(ctx context.Context, callID string, wfs *WorkspaceFS, permMode core.PermissionMode, code string) (string, error) {
 	execCtx, cancel := context.WithTimeout(ctx, vshMaxExecWallTime)
 	defer cancel()
 
@@ -72,6 +99,7 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 		fs:        wfs,
 		vshState:  vshSt,
 		sessionID: sid,
+		callID:    callID,
 		permMode:  permMode,
 	}
 
@@ -97,6 +125,19 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 		return "", ctx.Err()
 	}
 
+	var finalResult any
+	if runErr == nil {
+		if env.hasEmitted {
+			finalResult = env.emittedResult
+		} else if retVal != nil {
+			if hasUnsafeFloat64Int(retVal, 0) {
+				runErr = errors.New("exec return value contains integer >= 2^53 which loses precision across WASM return boundary; call emit(value) or return string IDs")
+			} else {
+				finalResult = retVal
+			}
+		}
+	}
+
 	vshSt.mu.Lock()
 	runHost := vshSt.runHostCalls
 	runExt := vshSt.runExtCalls
@@ -120,13 +161,45 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 			"run_external_calls":  runExt,
 		},
 	}
-	if retVal != nil {
-		payload["result"] = retVal
+	if finalResult != nil {
+		payload["result"] = finalResult
 	}
 	if runErr != nil {
 		payload["error"] = runErr.Error()
 	}
 	return marshalBoundedVSHPayload(payload), nil
+}
+
+func hasUnsafeFloat64Int(v any, depth int) bool {
+	if depth > vshMaxJSONDepth {
+		return false
+	}
+	switch x := v.(type) {
+	case float64:
+		return !math.IsNaN(x) && !math.IsInf(x, 0) && math.Trunc(x) == x && math.Abs(x) >= vshMaxExactFloat64Int
+	case []any:
+		for _, item := range x {
+			if hasUnsafeFloat64Int(item, depth+1) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, val := range x {
+			if hasUnsafeFloat64Int(val, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func decodeStrictJSONStringArg(ctx context.Context, args map[string]any, key string, maxBytes int) (any, error) {
+	raw, ok := args[key].(string)
+	if !ok {
+		return nil, fmt.Errorf("host argument %q must be a JSON string (use vfs/ops/check/emit helpers)", key)
+	}
+	val, _, err := decodeBoundedJSON(ctx, raw, vshMaxJSONDepth, vshMaxJSONNodes, maxBytes)
+	return val, err
 }
 
 // marshalBoundedVSHPayload guarantees valid, strictly bounded JSON output with explicit
@@ -308,10 +381,32 @@ func (env *vshExecEnv) evidenceHandleMap(e *vshEvidenceEntry) map[string]any {
 		m["total_rows"] = *e.TotalRows
 	}
 	if len(e.Rows) > 0 {
-		n := min(len(e.Rows), vshMaxPreviewRows)
-		m["shown_rows"] = n
-		m["preview_rows"] = e.Rows[:n]
-		if n < len(e.Rows) {
+		// Enforce BOTH row-count and byte caps on preview_rows without a len>0 bypass so
+		// even a single oversized row (>32 KiB) returns shown_rows=0, preview_truncated=true.
+		limit := min(len(e.Rows), vshMaxPreviewRows)
+		preview := make([]map[string]any, 0, min(limit, 32))
+		usedBytes := 2
+		previewTrunc := false
+		for i := 0; i < limit; i++ {
+			rb, err := json.Marshal(e.Rows[i])
+			if err != nil {
+				previewTrunc = true
+				break
+			}
+			if usedBytes+len(rb)+1 > vshMaxPreviewTextBytes {
+				previewTrunc = true
+				break
+			}
+			usedBytes += len(rb) + 1
+			preview = append(preview, e.Rows[i])
+		}
+		if len(preview) < len(e.Rows) {
+			previewTrunc = true
+		}
+		m["shown_rows"] = len(preview)
+		m["preview_rows"] = preview
+		m["preview_truncated"] = previewTrunc
+		if previewTrunc {
 			m["truncated"] = true
 		}
 	} else if e.Data != nil {
@@ -340,15 +435,24 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 	switch call.Name {
 	case "_vsh_vfs_ls":
 		p := argStr(call.Args, "path")
+		if p == "" {
+			p = "/"
+		}
+		env.emitProgress("Listing " + p)
 		cur := argStr(call.Args, "cursor")
 		lim := argInt(call.Args, "limit")
 		return env.vfsList(p, cur, lim)
 
 	case "_vsh_vfs_read":
-		return env.vfsRead(argStr(call.Args, "path"), argInt(call.Args, "start_line"), argInt(call.Args, "end_line"))
+		p := argStr(call.Args, "path")
+		env.emitProgress("Reading " + p)
+		return env.vfsRead(p, argInt(call.Args, "start_line"), argInt(call.Args, "end_line"))
 
 	case "_vsh_vfs_find":
-		return env.vfsFind(argStr(call.Args, "path"), argStr(call.Args, "query"), argStr(call.Args, "cursor"), argInt(call.Args, "limit"))
+		p := argStr(call.Args, "path")
+		q := argStr(call.Args, "query")
+		env.emitProgress(fmt.Sprintf("Searching %s for %q", p, q))
+		return env.vfsFind(p, q, argStr(call.Args, "cursor"), argInt(call.Args, "limit"))
 
 	case "_vsh_work_ls":
 		if err := env.chargeHostCall(false); err != nil {
@@ -387,31 +491,94 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		return map[string]any{"path": norm, "removed": removed}, nil
 
 	case "_vsh_ops_cli":
-		return env.opReadCLI(ctx, argStr(call.Args, "integration"), argStringSlice(call.Args, "args"))
+		igName := argStr(call.Args, "integration")
+		args := argStringSlice(call.Args, "args")
+		env.emitProgress(fmt.Sprintf("Running %s %s", igName, firstSubcommand(args)))
+		return env.opReadCLI(ctx, igName, args)
 
 	case "_vsh_ops_http":
-		return env.opReadHTTP(ctx, argStr(call.Args, "integration"), argStr(call.Args, "endpoint"), argMap(call.Args, "params"))
+		igName := argStr(call.Args, "integration")
+		epName := argStr(call.Args, "endpoint")
+		env.emitProgress(fmt.Sprintf("Querying %s.%s", igName, epName))
+		decoded, err := decodeStrictJSONStringArg(ctx, call.Args, "params_json", vshMaxProposalBytes)
+		if err != nil {
+			return nil, err
+		}
+		params, ok := decoded.(map[string]any)
+		if !ok {
+			return nil, errors.New("ops.http params must be a JSON object")
+		}
+		return env.opReadHTTP(ctx, igName, epName, params)
 
 	case "_vsh_ops_parse_csv":
-		return env.opParseCSV(ctx, argStr(call.Args, "source"), argStr(call.Args, "delimiter"))
+		src := argStr(call.Args, "source")
+		env.emitProgress("Parsing CSV " + src)
+		return env.opParseCSV(ctx, src, argStr(call.Args, "delimiter"))
 
 	case "_vsh_ops_parse_json":
-		return env.opParseJSON(ctx, argStr(call.Args, "source"))
+		src := argStr(call.Args, "source")
+		env.emitProgress("Parsing JSON " + src)
+		return env.opParseJSON(ctx, src)
 
 	case "_vsh_ops_query_rows":
-		return env.opQueryRows(ctx, argStr(call.Args, "evidence_id"), argMap(call.Args, "spec"))
+		evID := argStr(call.Args, "evidence_id")
+		env.emitProgress("Querying " + evID)
+		decoded, err := decodeStrictJSONStringArg(ctx, call.Args, "spec_json", vshMaxPreviewTextBytes)
+		if err != nil {
+			return nil, err
+		}
+		spec, ok := decoded.(map[string]any)
+		if !ok {
+			return nil, errors.New("ops.query_rows spec must be a JSON object")
+		}
+		return env.opQueryRows(ctx, evID, spec)
 
 	case "_vsh_ops_diff":
-		return env.opDiff(ctx, argStr(call.Args, "path"))
+		p := argStr(call.Args, "path")
+		env.emitProgress("Diffing " + p)
+		return env.opDiff(ctx, p)
 
 	case "_vsh_ops_prepare_changes":
-		return env.opPrepareChanges(ctx, argSlice(call.Args, "items"))
+		env.emitProgress("Staging changes")
+		decoded, err := decodeStrictJSONStringArg(ctx, call.Args, "items_json", vshMaxProposalBytes)
+		if err != nil {
+			return nil, err
+		}
+		items, ok := decoded.([]any)
+		if !ok {
+			return nil, errors.New("ops.prepare_changes items must be a JSON list")
+		}
+		return env.opPrepareChanges(ctx, items)
 
 	case "_vsh_check":
-		return env.opRecordCheck(argStr(call.Args, "kind"), argStr(call.Args, "label"), argBool(call.Args, "passed"), argStr(call.Args, "detail"))
+		lbl := argStr(call.Args, "label")
+		if lbl != "" {
+			env.emitProgress("Checking " + lbl)
+		}
+		return env.opRecordCheck(argStr(call.Args, "kind"), lbl, argBool(call.Args, "passed"), argStr(call.Args, "detail"))
 
 	case "_vsh_check_rows":
-		return env.opCheckRows(argStr(call.Args, "kind"), call.Args["target"], argInt(call.Args, "expected"), argStr(call.Args, "key"), argStr(call.Args, "label"))
+		lbl := argStr(call.Args, "label")
+		if lbl != "" {
+			env.emitProgress("Checking " + lbl)
+		}
+		target, err := decodeStrictJSONStringArg(ctx, call.Args, "target_json", vshMaxEvidenceStoredBytes)
+		if err != nil {
+			return nil, err
+		}
+		return env.opCheckRows(argStr(call.Args, "kind"), target, argInt(call.Args, "expected"), argStr(call.Args, "key"), lbl)
+
+	case "_vsh_emit":
+		if err := env.chargeHostCall(false); err != nil {
+			return nil, err
+		}
+		val, err := decodeStrictJSONStringArg(ctx, call.Args, "value_json", vshMaxExecOutputBytes*4)
+		if err != nil {
+			return nil, err
+		}
+		env.emittedResult = val
+		env.hasEmitted = true
+		return map[string]any{"emitted": true}, nil
 
 	case "_vsh_help":
 		if err := env.chargeHostCall(false); err != nil {
@@ -723,6 +890,11 @@ func parseCellScalar(s string) any {
 		return s
 	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+		// Preserve integers >= 2^53 (e.g. 64-bit Snowflake/database IDs) as exact strings so
+		// float64 conversion never silently rounds them.
+		if i >= (1<<53) || i <= -(1<<53) {
+			return s
+		}
 		return float64(i)
 	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
@@ -741,10 +913,12 @@ type boundedJSONState struct {
 	estBytes int
 }
 
-// decodeBoundedJSON decodes JSON token-by-token enforcing depth, node count, estimated
-// retained bytes, and cancellation BEFORE full structures are allocated on the Go heap.
+// decodeBoundedJSON decodes JSON token-by-token using dec.UseNumber() (preserving exact
+// 64-bit integers >= 2^53) while enforcing depth, node count, estimated retained bytes,
+// and cancellation BEFORE full structures are allocated on the Go heap.
 func decodeBoundedJSON(ctx context.Context, raw string, maxDepth, maxNodes, maxBytes int) (any, int, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
 	st := &boundedJSONState{
 		ctx:      ctx,
 		dec:      dec,
@@ -1379,7 +1553,38 @@ func parseSortSpecStrict(raw any) (string, bool, error) {
 	}
 }
 
+func asExactInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int:
+		return int64(x), true
+	case int64:
+		return x, true
+	case json.Number:
+		i, err := strconv.ParseInt(string(x), 10, 64)
+		return i, err == nil
+	case float64:
+		if !math.IsNaN(x) && !math.IsInf(x, 0) && math.Trunc(x) == x && math.Abs(x) < vshMaxExactFloat64Int {
+			return int64(x), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
 func compareRowValues(a, b any) int {
+	if ai, aok := asExactInt64(a); aok {
+		if bi, bok := asExactInt64(b); bok {
+			switch {
+			case ai < bi:
+				return -1
+			case ai > bi:
+				return 1
+			default:
+				return 0
+			}
+		}
+	}
 	af, aok := asFloat(a)
 	bf, bok := asFloat(b)
 	if aok && bok {
@@ -1494,8 +1699,14 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 			if ev.Rows == nil {
 				return nil, fmt.Errorf("check.row_count: evidence %q is not tabular", ev.EvidenceID)
 			}
+			if ev.Truncated {
+				return nil, fmt.Errorf("check.row_count: evidence %q is truncated and cannot verify total row count", ev.EvidenceID)
+			}
 			actual = len(ev.Rows)
 		case hasList:
+			if completeKnown && !completeVal {
+				return nil, errors.New("check.row_count: target page is truncated/incomplete")
+			}
 			actual = len(listItems)
 		default:
 			return nil, errors.New("check.row_count: target is not tabular evidence or a list")
@@ -1506,8 +1717,18 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 		if ev == nil && !hasList {
 			return nil, errors.New("check.unique: target is not tabular evidence or a list")
 		}
-		if ev != nil && ev.Rows == nil {
-			return nil, fmt.Errorf("check.unique: evidence %q is not tabular", ev.EvidenceID)
+		if ev != nil {
+			if ev.Rows == nil {
+				return nil, fmt.Errorf("check.unique: evidence %q is not tabular", ev.EvidenceID)
+			}
+			if ev.Truncated {
+				return nil, fmt.Errorf("check.unique: evidence %q is truncated and cannot prove uniqueness", ev.EvidenceID)
+			}
+			if keyField != "" && len(ev.Columns) > 0 && !slices.Contains(ev.Columns, keyField) {
+				return nil, fmt.Errorf("check.unique: column %q not found in %s (columns: %s)", keyField, ev.EvidenceID, strings.Join(ev.Columns, ", "))
+			}
+		} else if completeKnown && !completeVal {
+			return nil, errors.New("check.unique: target page is truncated/incomplete")
 		}
 		seen := make(map[string]bool)
 		dups := 0
@@ -1519,21 +1740,31 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 			seen[k] = true
 		}
 		if ev != nil {
-			for _, r := range ev.Rows {
+			for idx, r := range ev.Rows {
 				if keyField != "" {
-					checkKey(r[keyField])
+					val, exists := r[keyField]
+					if !exists {
+						return nil, fmt.Errorf("check.unique: column %q missing in row %d", keyField, idx)
+					}
+					checkKey(val)
 				} else {
 					b, _ := json.Marshal(r)
 					checkKey(string(b))
 				}
 			}
 		} else {
-			for _, item := range listItems {
+			for idx, item := range listItems {
 				if keyField != "" {
-					if m, ok := item.(map[string]any); ok {
-						checkKey(m[keyField])
-						continue
+					m, ok := item.(map[string]any)
+					if !ok {
+						return nil, fmt.Errorf("check.unique: row %d is not an object (cannot read key %q)", idx, keyField)
 					}
+					val, exists := m[keyField]
+					if !exists {
+						return nil, fmt.Errorf("check.unique: key %q missing in row %d", keyField, idx)
+					}
+					checkKey(val)
+					continue
 				}
 				checkKey(item)
 			}
@@ -1553,9 +1784,11 @@ func (env *vshExecEnv) buildHelp(topic string) string {
 	var b strings.Builder
 	b.WriteString("DXH Work VSH (Python 3 sandbox)\n\n")
 	b.WriteString("VFS roots:\n")
-	b.WriteString("  vfs.ls(path='/', cursor='', limit=50)     # /files, /tools, /skills, /evidence, /work\n")
+	b.WriteString("  vfs.ls(path='/', cursor='', limit=50)     # /files, /tools, /skills[/<name>], /evidence, /work\n")
 	b.WriteString("  vfs.read(path, start_line=0, end_line=0)  # reads file/tool/skill/evidence/work\n")
 	b.WriteString("  vfs.find(path='/files', query='...')      # search workspace files, tools, or skills\n\n")
+	b.WriteString("Exact return helper:\n")
+	b.WriteString("  emit(value)                               # return structured data with exact 64-bit ints\n\n")
 	b.WriteString("Scratchpad (disposable per session):\n")
 	b.WriteString("  work.ls() / work.read(path) / work.write('/work/...', text) / work.rm(path)\n\n")
 	b.WriteString("Read-only Ops & Derived Evidence:\n")

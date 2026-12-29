@@ -2315,3 +2315,316 @@ func TestVSHCSVExtraFieldsCloneAndDefaultMutation4xxUnknown(t *testing.T) {
 		t.Fatalf("default POST 400 retried! count=%d", postCount.Load())
 	}
 }
+
+func TestVSHInt64PrecisionEmitAndStrictHostJSON(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var seenQueryID atomic.Value
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenQueryID.Store(r.URL.Query().Get("id"))
+		fmt.Fprint(w, `[{"id": 9007199254740993, "name": "exact"}]`)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Int64 Precision",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{{
+				Name: "lookup", Method: "GET", Path: "/lookup",
+				Params: []HTTPParamConfig{{Name: "id", In: "query", Required: true}},
+			}},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "ids.csv"), []byte("id,label\n9007199254740993,big\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bare trailing return with integer >= 2^53 must fail closed instead of silently rounding.
+	bareOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `{"id": 9007199254740993}`)
+	if !strings.Contains(bareOut, `"ok":false`) || !strings.Contains(bareOut, "emit(value)") {
+		t.Fatalf("expected bare 64-bit int return to fail closed, got %s", bareOut)
+	}
+
+	// 2. emit(value) preserves exact 9007199254740993 through JSON output AND ops.http sends exact ID!
+	emitOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+res = ops.http("crm", "lookup", {"id": 9007199254740993})
+tbl = ops.parse_json(res["evidence_id"])
+csv_tbl = ops.parse_csv("/files/ids.csv")
+c0 = check.equal(9007199254740993, 9007199254740992.0, "exact_int_vs_float")
+c1 = check.equal(9007199254740993, 9007199254740992.0, "tol_int_vs_float", tol=0.5)
+emit({
+    "http_id": tbl["preview_rows"][0]["id"],
+    "csv_id": csv_tbl["preview_rows"][0]["id"],
+    "c0": c0["passed"],
+    "c1": c1["passed"],
+})
+`)
+	if !strings.Contains(emitOut, `"ok":true`) {
+		t.Fatalf("emit script failed: %s", emitOut)
+	}
+	if !strings.Contains(emitOut, `"http_id":9007199254740993`) || !strings.Contains(emitOut, `"csv_id":"9007199254740993"`) {
+		t.Fatalf("64-bit integer precision lost in emit/CSV output: %s", emitOut)
+	}
+	if !strings.Contains(emitOut, `"c0":false`) || !strings.Contains(emitOut, `"c1":false`) {
+		t.Fatalf("check.equal falsely passed 9007199254740993 vs 9007199254740992.0: %s", emitOut)
+	}
+	if gotID, _ := seenQueryID.Load().(string); gotID != "9007199254740993" {
+		t.Fatalf("ops.http rounded 64-bit int query param: got %q, want 9007199254740993", gotID)
+	}
+
+	// 3. Direct bypass call passing non-string dict to _vsh_ops_http must be rejected.
+	bypassOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `_vsh_ops_http(integration="crm", endpoint="lookup", params_json={"id": 1})`)
+	if !strings.Contains(bypassOut, `"ok":false`) || !strings.Contains(bypassOut, "JSON string") {
+		t.Fatalf("expected non-string direct host payload rejection, got %s", bypassOut)
+	}
+}
+
+func TestVSHVFSSubpathsStrictChecksAndPreviewByteCap(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "skills", "reporting")
+	refDir := filepath.Join(skillDir, "references")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: reporting\ndescription: Reporting SOP\n---\nMain SOP.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(refDir, "metrics.md"), []byte("# Metrics\nARR formula.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{
+		Title:      "VSH VFS & Checks",
+		Harness:    HarnessVSH,
+		DataDir:    filepath.Join(dir, "data"),
+		SkillsDirs: []string{filepath.Join(dir, "skills")},
+		LLM:        LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "echo", Label: "Echo", Type: "cli", Command: "echo", ReadOnlySubcommands: []string{"hi"},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Single row whose serialized size exceeds vshMaxPreviewTextBytes (32 KiB).
+	hugeRowCSV := "id,blob\n1," + strings.Repeat("X", 40<<10) + "\n2,small\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "huge_row.csv"), []byte(hugeRowCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. vfs.ls('/skills/reporting') and subpath '/skills/reporting/references' list real skill files.
+	subOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+p1 = vfs.ls("/skills/reporting")
+p2 = vfs.ls("/skills/reporting/references")
+huge = ops.parse_csv("/files/huge_row.csv")
+{
+    "skill_entries": [e["path"] for e in p1["entries"]],
+    "ref_entries": [e["path"] for e in p2["entries"]],
+    "huge_shown": huge["shown_rows"],
+    "huge_total": huge["total_rows"],
+    "huge_preview_trunc": huge["preview_truncated"],
+    "huge_preview_len": len(huge["preview_rows"]),
+}
+`)
+	var sr struct {
+		OK     bool           `json:"ok"`
+		Error  string         `json:"error"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(subOut), &sr); err != nil || !sr.OK {
+		t.Fatalf("subpath/preview exec failed: %s", subOut)
+	}
+	if !strings.Contains(subOut, "/skills/reporting/SKILL.md") || !strings.Contains(subOut, "/skills/reporting/references/metrics.md") {
+		t.Fatalf("expected skill files in vfs.ls('/skills/reporting'), got %s", subOut)
+	}
+	// Oversized row (>32 KiB) must produce shown_rows=0, preview_truncated=true (NO len>0 bypass!).
+	if sr.Result["huge_shown"] != float64(0) || sr.Result["huge_total"] != float64(2) || sr.Result["huge_preview_trunc"] != true || sr.Result["huge_preview_len"] != float64(0) {
+		t.Fatalf("oversized row preview not capped properly: %+v", sr.Result)
+	}
+
+	// 2. vfs.ls on non-directory /tools/<name> must fail clearly instead of returning root.
+	badLs, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `vfs.ls("/tools/echo")`)
+	if !strings.Contains(badLs, `"ok":false`) || !strings.Contains(badLs, "not a directory") {
+		t.Fatalf("expected non-dir error on vfs.ls('/tools/echo'), got %s", badLs)
+	}
+
+	// 3. check.unique must reject missing column names AND truncated/limited handles.
+	for _, script := range []string{
+		`check.unique([{"sku": 1}], "missing", "u")`,
+		`t = ops.parse_csv("/files/huge_row.csv"); check.unique(t, "nonexistent", "u")`,
+		`t = ops.parse_csv("/files/huge_row.csv"); lim = ops.query_rows(t["evidence_id"], {"limit": 1}); check.unique(lim, "id", "u")`,
+		`t = ops.parse_csv("/files/huge_row.csv"); lim = ops.query_rows(t["evidence_id"], {"limit": 1}); check.row_count(lim, 1, "rc")`,
+	} {
+		o, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, script)
+		if !strings.Contains(o, `"ok":false`) {
+			t.Fatalf("expected strict check rejection for %q, got %s", script, o)
+		}
+	}
+}
+
+func TestVSHStrictPrepareKeysReplayRevocationAndLiveProgress(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"created":true}`)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Strict Keys & Progress",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{{
+				Name: "push", Method: "POST", Path: "/push", Confirm: true,
+				Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}},
+			}},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := NewRegistry(cfg)
+	ag := NewAgent(cfg, reg, st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Capture live EventToolActivity updates and auto-approve commit prompt.
+	var progressMu sync.Mutex
+	var progressInfos []string
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventToolActivity && ev.ToolID == "exec_progress_1" {
+					progressMu.Lock()
+					progressInfos = append(progressInfos, ev.ToolInfo)
+					progressMu.Unlock()
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// 1. Undeclared keys (typos like 'body' instead of 'params' or 'text' instead of 'content') must fail immediately.
+	for _, typoScript := range []string{
+		`ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","body":{"msg":"hi"}}])`,
+		`ops.prepare_changes([{"kind":"file","operation":"write","path":"x.md","text":"hi"}])`,
+		`ops.prepare_changes([{"kind":"cli","integration":"crm","command":["ls"]}])`,
+	} {
+		o, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, typoScript)
+		if !strings.Contains(o, `"ok":false`) || !strings.Contains(o, "undeclared key") {
+			t.Fatalf("expected undeclared key rejection for %q, got %s", typoScript, o)
+		}
+	}
+
+	// 2. Live step-by-step progress inside exec emits real-time EventToolActivity updates on the active callID.
+	stageOut, err := ag.runVSHExecWithCallID(ctx, "exec_progress_1", wfs, core.PermAuto, `
+vfs.ls("/files")
+vfs.read("/files/a.txt")
+ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","params":{"msg":"ok"}}])
+`)
+	if err != nil || !strings.Contains(stageOut, `"ok":true`) {
+		t.Fatalf("progress stage failed: err=%v out=%s", err, stageOut)
+	}
+	// Briefly wait for drain goroutine to observe queued events.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		progressMu.Lock()
+		n := len(progressInfos)
+		progressMu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	progressMu.Lock()
+	joined := strings.Join(progressInfos, " | ")
+	progressMu.Unlock()
+	if !strings.Contains(joined, "Listing /files") || !strings.Contains(joined, "Reading /files/a.txt") || !strings.Contains(joined, "Staging changes") {
+		t.Fatalf("missing live exec progress updates: %q", joined)
+	}
+
+	// 3. Commit succeeds, then admin revokes the integration -> replay MUST fail closed instead of returning cached output!
+	var sr struct{ Result map[string]any `json:"result"` }
+	_ = json.Unmarshal([]byte(stageOut), &sr)
+	propID := sr.Result["proposal_id"].(string)
+	cOut, err := ag.runVSHCommitChanges(ctx, "c_rep_1", wfs, core.PermAuto, propID, "revoke-replay-key")
+	if err != nil || !strings.Contains(cOut, `"status":"committed"`) {
+		t.Fatalf("initial commit failed: err=%v out=%s", err, cOut)
+	}
+	reg.UpdateCatalog([]IntegrationConfig{}, nil)
+	if _, err := ag.runVSHCommitChanges(ctx, "c_rep_2", wfs, core.PermAuto, propID, "revoke-replay-key"); err == nil || !strings.Contains(err.Error(), "cannot replay cached HTTP receipt") {
+		t.Fatalf("expected replay failure after integration revocation, got %v", err)
+	}
+}

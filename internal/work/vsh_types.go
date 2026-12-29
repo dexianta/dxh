@@ -454,6 +454,8 @@ func estimateValueBytes(v any, depth int) int {
 		return 8
 	case bool, float64, int, int64:
 		return 16
+	case json.Number:
+		return 24 + len(x)
 	case string:
 		return 24 + len(x)
 	case []any:
