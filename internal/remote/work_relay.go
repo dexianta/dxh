@@ -23,7 +23,8 @@ type WorkRelayConfig struct {
 	HostName      string
 	AllowInsecure bool
 	// AgentForUser resolves (lazily creating if needed) the isolated per-user Agent for userID.
-	AgentForUser func(userID string) (*Agent, error)
+	// userEmail is the verified account email forwarded by `dxh server` when available.
+	AgentForUser func(userID, userEmail string) (*Agent, error)
 	// OnActiveUsers is invoked whenever `dxh server` sends the authoritative list of active user IDs
 	// (on registration and whenever accounts are enabled/disabled/removed), or with nil when this
 	// host is revoked (HTTP 401) or its authorization lease expires during a disconnect.
@@ -295,7 +296,7 @@ func (c *WorkRelayClient) runOnce() (connected bool, revoked bool, err error) {
 				}
 				continue
 			}
-			ag, err := c.cfg.AgentForUser(uid)
+			ag, err := c.cfg.AgentForUser(uid, strings.TrimSpace(env.UserEmail))
 			if err != nil {
 				if c.cfg.LogWriter != nil {
 					fmt.Fprintf(c.cfg.LogWriter, "dxh work user workspace error (%s): %v\n", env.UserEmail, err)

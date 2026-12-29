@@ -25,6 +25,7 @@ A job is named by its ID, or by its name if only one job has it. All commands ac
 
 Schedules (quote them):
   "0 9 * * 1-5"         minute hour day month weekday; names (MON-FRI, JAN), lists, ranges, */15
+  "0 9 * * *; 30 14 * * *; 0 19 * * *"   multiple schedules on one job (or repeat --schedule)
   @hourly @daily @weekly @monthly @yearly
   "every 30m"           an interval of at least 1m
   "2026-01-31 09:00"    once (or RFC 3339)
@@ -207,7 +208,13 @@ func cronInputFlags(fs *flag.FlagSet, in *core.CronJobInput, add bool) {
 		})
 	}
 	text("name", "Job name", &in.Name)
-	text("schedule", "When to run", &in.Schedule)
+	var schedules []string
+	fs.Func("schedule", "When to run (repeatable, or separate with ';')", func(s string) error {
+		schedules = append(schedules, s)
+		joined := strings.Join(schedules, "; ")
+		in.Schedule = &joined
+		return nil
+	})
 	text("prompt", "What to ask the agent", &in.Prompt)
 	text("model", "Model override", &in.Model)
 	text("effort", "Reasoning effort override", &in.Effort)

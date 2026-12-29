@@ -265,7 +265,7 @@ func (f *cronForm) checkSchedule(now time.Time) (string, error) {
 		return text + " · next " + next.In(loc).Format("Mon Jan 2 15:04"), nil
 	case expr == f.base.Schedule: // a job that has had its run can still be edited
 		return text, nil
-	case s.OneShot():
+	case s.AllOneShot():
 		return "", fmt.Errorf("%q has already passed", expr)
 	}
 	return "", fmt.Errorf("%q never comes round", expr)
@@ -504,7 +504,7 @@ func (m *Model) renderInlineCronForm(width int) []string {
 	rows = append(rows, "  "+styleDrawerTitle.Render("◷ "+title)+styleDim.Render("  ("+hqOneLine(shortenPath(f.base.Cwd))+")"))
 
 	text(cronFieldName, "Name:", "(optional, taken from the prompt)", &f.name)
-	text(cronFieldSchedule, "Schedule:", "0 9 * * 1-5 · every 30m · @daily · 2027-01-31 09:00", &f.when)
+	text(cronFieldSchedule, "Schedule:", "0 9 * * 1-5 (multiple: ; ) · every 30m · @daily", &f.when)
 	switch preview, err := f.checkSchedule(m.currentNow()); {
 	case f.when.value() == "":
 		under(styleDim.Render(truncateDisplay("minute hour day month weekday", valueW)))

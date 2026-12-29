@@ -1412,7 +1412,7 @@ func (a *Agent) toolSchemas() []map[string]any {
 	}
 	if a.reg.HasCLIIntegrations() {
 		tools = append(tools, fnTool("run_cli", "Run an allowlisted command on a configured server integration (arguments are passed directly without a shell).", map[string]any{
-			"integration": map[string]any{"type": "string", "description": "Configured integration name (e.g. markfile)."},
+			"integration": map[string]any{"type": "string", "description": "Configured integration name."},
 			"args":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Subcommand and flags as separate strings."},
 		}, []string{"integration", "args"}))
 	}

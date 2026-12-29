@@ -3,6 +3,7 @@ package cron
 import (
 	"fmt"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ func describe(expr string, now time.Time) string {
 		return expr
 	}
 	switch s.kind {
+	case kindMulti:
+		return describeMulti(expr, s.parts, now)
 	case kindEvery:
 		return "Every " + shortDuration(s.every)
 	case kindOnce:
@@ -49,6 +52,69 @@ func describe(expr string, now time.Time) string {
 	default:
 		return days + ", " + at
 	}
+}
+
+func describeMulti(expr string, parts []Schedule, now time.Time) string {
+	// If every entry shares the exact same day filter and specifies explicit HH:MM clock times,
+	// merge them into one clean phrase like "Daily at 09:00, 14:30, 19:00".
+	if merged, ok := describeMergedClockTimes(parts); ok {
+		return merged
+	}
+	rawParts := SplitSchedules(expr)
+	if len(rawParts) != len(parts) {
+		return expr
+	}
+	descs := make([]string, len(rawParts))
+	for i, raw := range rawParts {
+		descs[i] = describe(raw, now)
+	}
+	return strings.Join(descs, " · ")
+}
+
+func describeMergedClockTimes(parts []Schedule) (string, bool) {
+	if len(parts) < 2 {
+		return "", false
+	}
+	first := parts[0]
+	if first.kind != kindCron {
+		return "", false
+	}
+	days, ok := first.describeDays()
+	if !ok {
+		return "", false
+	}
+	var minsOfDay []int
+	seen := make(map[int]bool)
+	for _, p := range parts {
+		if p.kind != kindCron {
+			return "", false
+		}
+		if p.dom != first.dom || p.month != first.month || p.dow != first.dow || p.domStar != first.domStar || p.dowStar != first.dowStar {
+			return "", false
+		}
+		minutes, hours := values(p.minute), values(p.hour)
+		if len(minutes) == 0 || len(hours) == 0 || len(minutes) > 4 || len(hours) > 6 || len(hours) == 24 || len(minutes) == 60 {
+			return "", false
+		}
+		for _, h := range hours {
+			for _, m := range minutes {
+				t := h*60 + m
+				if !seen[t] {
+					seen[t] = true
+					minsOfDay = append(minsOfDay, t)
+				}
+			}
+		}
+	}
+	if len(minsOfDay) == 0 || len(minsOfDay) > 8 {
+		return "", false
+	}
+	slices.Sort(minsOfDay)
+	formatted := make([]string, len(minsOfDay))
+	for i, t := range minsOfDay {
+		formatted[i] = fmt.Sprintf("%02d:%02d", t/60, t%60)
+	}
+	return days + " at " + strings.Join(formatted, ", "), true
 }
 
 // describeTime returns "at 09:00" or a repetition such as "every 15m", "hourly at :05".

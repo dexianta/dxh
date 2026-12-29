@@ -111,6 +111,28 @@ func TestParseNatural(t *testing.T) {
 			wantMatch: false,
 			wantText:  "check why the worker sat idle under the sun",
 		},
+		{
+			name:      "multiple times per day with mixed minutes",
+			in:        "daily at 9am, 2:30pm and 7pm Barcelona time check Microset agent activity",
+			wantSched: "0 9 * * *; 30 14 * * *; 0 19 * * *",
+			wantTZ:    "Europe/Madrid",
+			wantMatch: true,
+			wantText:  "check Microset agent activity",
+		},
+		{
+			name:      "multiple 24h times on weekdays",
+			in:        "weekdays at 09:00, 14:30, 19:15 check agent queues",
+			wantSched: "0 9 * * 1-5; 30 14 * * 1-5; 15 19 * * 1-5",
+			wantMatch: true,
+			wantText:  "check agent queues",
+		},
+		{
+			name:      "three times a day natural phrase",
+			in:        "3 times a day check Microset agent health",
+			wantSched: "0 9 * * *; 0 14 * * *; 0 19 * * *",
+			wantMatch: true,
+			wantText:  "check Microset agent health",
+		},
 	}
 
 	for _, tc := range cases {

@@ -198,6 +198,58 @@
   gap: 10px;
   flex-shrink: 0;
 }
+.work-tools-head-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.work-tools-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.work-admin-add {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+  color: var(--accent);
+  font: 650 12.5px/1 var(--sans);
+  min-height: 34px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.work-admin-add:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .work-admin-add:hover {
+    background: color-mix(in srgb, var(--accent) 20%, var(--surface-2));
+    border-color: var(--accent);
+  }
+}
+.work-admin-back {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 600 12px/1 var(--sans);
+  padding: 4px 2px;
+  cursor: pointer;
+  transition: color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.work-admin-back:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .work-admin-back:hover { color: var(--bright); }
+}
+.work-admin-add[hidden],
+.work-admin-back[hidden],
+.work-admin-wrap[hidden] { display: none !important; }
+#workToolsDialog.admin-editing {
+  width: min(560px, calc(100vw - 24px));
+}
 .work-tools-head h2 {
   margin: 0;
   font-size: 18px;
@@ -283,57 +335,6 @@
   max-width: 100%;
   box-sizing: border-box;
 }
-.work-auth-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
-}
-.work-auth-label {
-  font-size: 12px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-.work-auth-code-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  flex: 1 1 180px;
-}
-.work-auth-code {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: .04em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 1;
-  color: var(--bright);
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-}
-.work-auth-copy {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  font: 600 11.5px/1 var(--sans);
-  min-height: 28px;
-  padding: 5px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: transform 110ms var(--ease-out);
-}
-.work-auth-copy:active { transform: scale(.96); }
 .work-auth-actions {
   display: flex;
   flex-wrap: wrap;
@@ -601,6 +602,185 @@
   font-size: 13px;
   color: var(--muted);
 }
+
+/* Bootstrap Admin tool controls & setup editor inside #workToolsDialog. */
+.work-tool-admin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+.work-tool-admin-tag {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.work-admin-wrap {
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-right: 2px;
+}
+.work-admin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.work-admin-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .work-admin-row { grid-template-columns: minmax(0, 1fr); }
+}
+.work-admin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.work-admin-field label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.work-admin-field input[type="text"],
+.work-admin-field input[type="url"],
+.work-admin-field input[type="number"],
+.work-admin-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--bright);
+  font: 400 13px/1.4 var(--sans);
+  outline: none;
+  transition: border-color 140ms var(--ease-out);
+}
+.work-admin-field textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  resize: vertical;
+  min-height: 76px;
+}
+.work-admin-field input:focus,
+.work-admin-field textarea:focus {
+  border-color: var(--accent);
+}
+.work-admin-field input[readonly] {
+  opacity: .7;
+  cursor: not-allowed;
+}
+.work-admin-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.work-admin-hint code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.work-admin-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  min-height: 32px;
+}
+.work-admin-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.work-admin-section {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 60%, var(--bg));
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.work-admin-section summary {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--bright);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.work-admin-section summary::-webkit-details-marker { display: none; }
+.work-admin-section summary::before {
+  content: '▸';
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 140ms var(--ease-out);
+}
+.work-admin-section[open] summary::before { transform: rotate(90deg); }
+.work-admin-feedback {
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.work-admin-feedback.error {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--bg));
+  color: var(--red);
+}
+.work-admin-feedback.ok {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+  background: color-mix(in srgb, var(--green) 10%, var(--bg));
+  color: var(--green);
+}
+.work-admin-output {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: 400 11.5px/1.45 var(--mono);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.work-admin-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+.work-admin-actions .opt-btn {
+  min-height: 38px;
+  padding: 7px 14px;
+  font-size: 13px;
+  transition: transform 120ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.work-admin-actions .opt-btn:active { transform: scale(0.97); }
 #btnHeaderTools.needs-auth, #btnDrawerTools.needs-auth { position: relative; }
 #btnHeaderTools.needs-auth::after, #btnDrawerTools.needs-auth::after {
   content: '';
@@ -617,9 +797,13 @@
 html[data-work-mode="1"] #btnNewDrawer { display: none; }
 /* Prevent iOS auto-zoom and enlarge touch targets on phones. */
 @media (max-width: 768px) {
-  #workNewProjInput, .work-tools-filter { font-size: 16px; min-height: 44px; }
-  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add { min-height: 40px; }
-  .work-auth-copy { min-height: 36px; padding: 6px 11px; }
+  #workNewProjInput,
+  .work-tools-filter,
+  .work-admin-field input[type="text"],
+  .work-admin-field input[type="url"],
+  .work-admin-field input[type="number"],
+  .work-admin-field textarea { font-size: 16px; min-height: 44px; }
+  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add, .work-admin-add { min-height: 40px; }
 }
 @media (max-width: 480px) {
   html[data-work-mode="1"] #sessModel { display: none; }

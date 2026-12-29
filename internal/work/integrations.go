@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,12 +59,18 @@ type pendingDeviceAuth struct {
 	cancel    context.CancelFunc
 }
 
+type catalogSnapshot struct {
+	byName map[string]IntegrationConfig
+	order  []string
+	skills *SkillStore
+}
+
 // Registry manages all configured CLI, HTTP, and skill integrations for a `dxh work` server.
+// The active tool/skill catalog is stored as an immutable atomic snapshot so admin updates
+// hot-reload across all active user runtimes without restarting or losing per-user auth state.
 type Registry struct {
 	cfg         Config
-	skills      *SkillStore
-	byName      map[string]IntegrationConfig
-	order       []string
+	cat         atomic.Pointer[catalogSnapshot]
 	httpClient  *http.Client
 	mu          sync.Mutex
 	gen         map[string]uint64
@@ -73,13 +80,35 @@ type Registry struct {
 	wg          sync.WaitGroup
 }
 
+func buildCatalogSnapshot(cfg Config) *catalogSnapshot {
+	snap := &catalogSnapshot{
+		byName: make(map[string]IntegrationConfig, len(cfg.Integrations)),
+		order:  make([]string, 0, len(cfg.Integrations)),
+		skills: LoadSkills(cfg),
+	}
+	for _, ig := range cfg.Integrations {
+		cp := cloneIntegration(ig)
+		snap.byName[cp.Name] = cp
+		snap.order = append(snap.order, cp.Name)
+	}
+	return snap
+}
+
+func deviceAuthEqual(a, b *DeviceAuthConfig) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 // NewRegistry builds an integration and skill registry from a validated Config.
 func NewRegistry(cfg Config) *Registry {
 	cctx, ccancel := context.WithCancel(context.Background())
 	r := &Registry{
 		cfg:         cfg,
-		skills:      LoadSkills(cfg),
-		byName:      make(map[string]IntegrationConfig, len(cfg.Integrations)),
 		gen:         make(map[string]uint64),
 		pending:     make(map[string]*pendingDeviceAuth),
 		closeCtx:    cctx,
@@ -98,11 +127,39 @@ func NewRegistry(cfg Config) *Registry {
 			},
 		},
 	}
-	for _, ig := range cfg.Integrations {
-		r.byName[ig.Name] = ig
-		r.order = append(r.order, ig.Name)
-	}
+	r.cat.Store(buildCatalogSnapshot(cfg))
 	return r
+}
+
+// UpdateCatalog atomically swaps the active integrations and skills while preserving this
+// registry's tenant-scoped DataDir and unchanged per-user device-auth state.
+func (r *Registry) UpdateCatalog(integrations []IntegrationConfig, skillsDirs []string) {
+	if r == nil {
+		return
+	}
+	snapCfg := r.cfg
+	snapCfg.Integrations = cloneIntegrations(integrations)
+	if skillsDirs != nil {
+		snapCfg.SkillsDirs = append([]string(nil), skillsDirs...)
+	}
+	next := buildCatalogSnapshot(snapCfg)
+	prev := r.cat.Swap(next)
+
+	// Cancel in-flight device-auth flows only for integrations removed or whose device_auth changed.
+	r.mu.Lock()
+	for name, p := range r.pending {
+		nextIg, ok := next.byName[name]
+		var prevIg IntegrationConfig
+		if prev != nil {
+			prevIg = prev.byName[name]
+		}
+		if !ok || nextIg.Type != "cli" || nextIg.DeviceAuth == nil || !deviceAuthEqual(prevIg.DeviceAuth, nextIg.DeviceAuth) {
+			r.gen[name]++
+			p.cancel()
+			delete(r.pending, name)
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Close cancels any in-flight device-auth polling goroutines cleanly.
@@ -114,11 +171,20 @@ func (r *Registry) Close() {
 	r.wg.Wait()
 }
 
-func (r *Registry) Skills() *SkillStore { return r.skills }
+func (r *Registry) Skills() *SkillStore {
+	if snap := r.cat.Load(); snap != nil {
+		return snap.skills
+	}
+	return nil
+}
 
 func (r *Registry) HasCLIIntegrations() bool {
-	for _, name := range r.order {
-		if r.byName[name].Type == "cli" {
+	snap := r.cat.Load()
+	if snap == nil {
+		return false
+	}
+	for _, name := range snap.order {
+		if snap.byName[name].Type == "cli" {
 			return true
 		}
 	}
@@ -126,29 +192,55 @@ func (r *Registry) HasCLIIntegrations() bool {
 }
 
 func (r *Registry) HasHTTPIntegrations() bool {
-	for _, name := range r.order {
-		if r.byName[name].Type == "http" {
+	snap := r.cat.Load()
+	if snap == nil {
+		return false
+	}
+	for _, name := range snap.order {
+		if snap.byName[name].Type == "http" {
 			return true
 		}
 	}
 	return false
 }
 
+func lookPathWithManagedBin(managedBinDir, command string) (string, error) {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return "", errors.New("empty command")
+	}
+	if managedBinDir != "" && !strings.ContainsAny(cmd, "/\\") {
+		cand := filepath.Join(managedBinDir, cmd)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
+			return cand, nil
+		}
+	}
+	return exec.LookPath(cmd)
+}
+
+func (r *Registry) lookPath(command string) (string, error) {
+	return lookPathWithManagedBin(r.cfg.ManagedBinDir(), command)
+}
+
 // Statuses probes each configured integration's readiness for `dxh work check` and the PWA sidebar.
 func (r *Registry) Statuses() []IntegrationStatus {
-	out := make([]IntegrationStatus, 0, len(r.order))
-	for _, name := range r.order {
-		ig := r.byName[name]
+	snap := r.cat.Load()
+	if snap == nil {
+		return nil
+	}
+	out := make([]IntegrationStatus, 0, len(snap.order))
+	for _, name := range snap.order {
+		ig := snap.byName[name]
 		st := IntegrationStatus{
 			Name:        ig.Name,
 			Label:       ig.Label,
 			Description: ig.Description,
 			Type:        ig.Type,
-			HasSkill:    r.skills.Has(ig.Name),
+			HasSkill:    snap.skills.Has(ig.Name),
 		}
 		switch ig.Type {
 		case "cli":
-			if _, err := exec.LookPath(ig.Command); err != nil {
+			if _, err := r.lookPath(ig.Command); err != nil {
 				st.Ready = false
 				st.StatusNote = fmt.Sprintf("command %q not found on PATH", ig.Command)
 			} else {
@@ -196,7 +288,12 @@ func (r *Registry) Statuses() []IntegrationStatus {
 // prefix (no leading flag smuggling). When both allow and confirm patterns match, the more
 // specific (longer) prefix wins; equal-length ties require confirmation.
 func (r *Registry) CLIConfirmationCheck(name string, args []string) (IntegrationConfig, bool, string, error) {
-	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	snap := r.cat.Load()
+	var ig IntegrationConfig
+	var ok bool
+	if snap != nil {
+		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
+	}
 	if !ok || ig.Type != "cli" {
 		return IntegrationConfig{}, false, "", fmt.Errorf("unknown CLI integration %q", name)
 	}
@@ -421,7 +518,7 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 			return "", fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label)
 		}
 	}
-	binPath, err := exec.LookPath(ig.Command)
+	binPath, err := r.lookPath(ig.Command)
 	if err != nil {
 		return "", fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
 	}
@@ -473,9 +570,26 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 	return outStr, nil
 }
 
+func prependPathEnv(managedBinDir, existing string) string {
+	dir := strings.TrimSpace(managedBinDir)
+	if dir == "" {
+		return existing
+	}
+	if existing == "" {
+		return dir + string(os.PathListSeparator) + "/usr/local/bin:/usr/bin:/bin"
+	}
+	for _, p := range filepath.SplitList(existing) {
+		if filepath.Clean(p) == filepath.Clean(dir) {
+			return existing
+		}
+	}
+	return dir + string(os.PathListSeparator) + existing
+}
+
 func (r *Registry) buildCLIEnv(ig IntegrationConfig, projectDir string) ([]string, []string) {
+	managedBin := r.cfg.ManagedBinDir()
 	if !ig.PerUserConfig {
-		return buildIntegrationEnv(ig.EnvPassthrough, projectDir)
+		return buildIntegrationEnv(ig.EnvPassthrough, projectDir, managedBin)
 	}
 	cfgDir := r.cfg.UserConfigDir()
 	homeDir := r.cfg.UserHomeDir()
@@ -484,7 +598,11 @@ func (r *Registry) buildCLIEnv(ig IntegrationConfig, projectDir string) ([]strin
 
 	var env []string
 	var secrets []string
-	for _, k := range []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} {
+	pathVal := prependPathEnv(managedBin, os.Getenv("PATH"))
+	if pathVal != "" {
+		env = append(env, "PATH="+pathVal)
+	}
+	for _, k := range []string{"TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
@@ -652,7 +770,12 @@ func (r *Registry) removeUserDeviceConfig(ig IntegrationConfig) error {
 // StartDeviceAuth initiates a browser device-code login for a per-user CLI integration and polls
 // in the background until approved, saving the credential strictly into this user's config dir.
 func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange func()) (DeviceAuthSession, error) {
-	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	snap := r.cat.Load()
+	var ig IntegrationConfig
+	var ok bool
+	if snap != nil {
+		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
+	}
 	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
 		return DeviceAuthSession{}, fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
@@ -824,7 +947,12 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 // DisconnectIntegration cancels any pending sign-in, runs optional server-side logout, and
 // deletes this user's local credential file for the named integration.
 func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error {
-	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	snap := r.cat.Load()
+	var ig IntegrationConfig
+	var ok bool
+	if snap != nil {
+		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
+	}
 	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
 		return fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
@@ -840,7 +968,7 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 	var logoutErr error
 	// Best-effort server-side token revocation via the CLI's logout command (e.g. `markfile logout`).
 	if ig.DeviceAuth.LogoutCommand != "" {
-		if binPath, err := exec.LookPath(ig.Command); err == nil {
+		if binPath, err := r.lookPath(ig.Command); err == nil {
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			cmd := exec.CommandContext(runCtx, binPath, strings.Fields(ig.DeviceAuth.LogoutCommand)...)
 			cmd.Env, _ = r.buildCLIEnv(ig, "")
@@ -863,7 +991,7 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 	return logoutErr
 }
 
-func buildIntegrationEnv(passthrough []string, projectDir string) ([]string, []string) {
+func buildIntegrationEnv(passthrough []string, projectDir, managedBinDir string) ([]string, []string) {
 	var env []string
 	var secrets []string
 	hasCustomHome := false
@@ -872,7 +1000,11 @@ func buildIntegrationEnv(passthrough []string, projectDir string) ([]string, []s
 			hasCustomHome = true
 		}
 	}
-	for _, k := range []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} {
+	pathVal := prependPathEnv(managedBinDir, os.Getenv("PATH"))
+	if pathVal != "" {
+		env = append(env, "PATH="+pathVal)
+	}
+	for _, k := range []string{"TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
@@ -939,7 +1071,12 @@ func (r *Registry) FormatHTTPConfirmation(ig IntegrationConfig, ep HTTPEndpointC
 
 // HTTPConfirmationCheck locates a configured HTTP endpoint and reports if confirmation is required.
 func (r *Registry) HTTPConfirmationCheck(name, endpoint string) (IntegrationConfig, HTTPEndpointConfig, bool, error) {
-	ig, ok := r.byName[strings.ToLower(strings.TrimSpace(name))]
+	snap := r.cat.Load()
+	var ig IntegrationConfig
+	var ok bool
+	if snap != nil {
+		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
+	}
 	if !ok || ig.Type != "http" {
 		return IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown HTTP integration %q", name)
 	}
@@ -1121,7 +1258,7 @@ func (r *Registry) SystemPromptCatalog() string {
 	}
 	// Standalone skills not already listed under an integration.
 	var standalone []SkillSummary
-	for _, sk := range r.skills.Summaries() {
+	for _, sk := range r.Skills().Summaries() {
 		if sk.Integration == "" {
 			standalone = append(standalone, sk)
 		}

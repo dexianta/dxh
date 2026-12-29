@@ -628,6 +628,7 @@ func (m *Manager) applyCronSession(job *core.CronJob, was core.CronJob, in core.
 }
 
 func applyCronSchedule(job *core.CronJob, was core.CronJob, in core.CronJobInput, now time.Time) error {
+	job.Schedule = cron.Canonicalize(job.Schedule)
 	s, err := cron.Parse(job.Schedule)
 	if err != nil {
 		return err
@@ -655,7 +656,7 @@ func applyCronSchedule(job *core.CronJob, was core.CronJob, in core.CronJobInput
 	}
 	job.NextRunAt = time.Time{} // an interval starts over
 	if job.NextRunAt, err = nextCronRun(*job, now); err != nil {
-		if s.OneShot() {
+		if s.AllOneShot() {
 			return fmt.Errorf("%q has already passed", job.Schedule)
 		}
 		return fmt.Errorf("%q never comes round", job.Schedule)

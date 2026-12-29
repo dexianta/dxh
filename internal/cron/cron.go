@@ -1,7 +1,8 @@
 // Package cron parses schedules and works out when they run next. It knows nothing of jobs.
 //
-// A schedule is a standard 5-field cron expression, a macro (@daily), an interval
-// (@every 30m, every 2h) or a one-shot time (2026-12-26 18:00, at 2026-12-26T18:00:00Z).
+// A schedule is one or more entries (separated by ';' or newlines), where each entry is a
+// standard 5-field cron expression, a macro (@daily), an interval (@every 30m, every 2h) or
+// a one-shot time (2026-12-26 18:00, at 2026-12-26T18:00:00Z).
 package cron
 
 import (
@@ -15,6 +16,9 @@ import (
 // MinInterval is the shortest interval `every` accepts.
 const MinInterval = time.Minute
 
+// MaxSchedulesPerJob caps how many combined schedules one cron entry may carry.
+const MaxSchedulesPerJob = 24
+
 // maxSearchDays bounds the search for the next match. 29 February on a given weekday can be 40
 // years away (it skips 2100); only impossible dates like 31 February run to the end.
 const maxSearchDays = 41 * 366
@@ -25,11 +29,13 @@ const (
 	kindCron kind = iota + 1
 	kindEvery
 	kindOnce
+	kindMulti
 )
 
 // Schedule is a parsed schedule. The zero value never runs.
 type Schedule struct {
-	kind kind
+	kind  kind
+	parts []Schedule // kindMulti: 2+ sub-schedules; Next returns the earliest across all parts
 
 	// kindCron: the allowed values of each field as bits.
 	minute, hour, dom, month, dow uint64
@@ -75,8 +81,56 @@ var (
 	wallLayouts  = []string{"2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02T15:04:05"}
 )
 
-// Parse reads a schedule.
+// SplitSchedules splits a single or multi-schedule expression on ';' or newlines, trimming
+// whitespace and skipping empty segments.
+func SplitSchedules(expr string) []string {
+	var parts []string
+	for _, chunk := range strings.FieldsFunc(expr, func(r rune) bool {
+		return r == ';' || r == '\n' || r == '\r'
+	}) {
+		if s := strings.TrimSpace(chunk); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return parts
+}
+
+// Canonicalize normalizes whitespace and joins multi-schedule entries with "; ".
+func Canonicalize(expr string) string {
+	parts := SplitSchedules(expr)
+	if len(parts) == 0 {
+		return strings.TrimSpace(expr)
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return strings.Join(parts, "; ")
+}
+
+// Parse reads a single schedule or multiple schedules separated by ';' or newlines.
 func Parse(expr string) (Schedule, error) {
+	parts := SplitSchedules(expr)
+	if len(parts) == 0 {
+		return Schedule{}, errors.New("schedule is empty")
+	}
+	if len(parts) == 1 {
+		return parseSingle(parts[0])
+	}
+	if len(parts) > MaxSchedulesPerJob {
+		return Schedule{}, fmt.Errorf("too many schedules in one job (%d; max %d)", len(parts), MaxSchedulesPerJob)
+	}
+	parsed := make([]Schedule, len(parts))
+	for i, part := range parts {
+		s, err := parseSingle(part)
+		if err != nil {
+			return Schedule{}, fmt.Errorf("schedule %d (%q): %w", i+1, part, err)
+		}
+		parsed[i] = s
+	}
+	return Schedule{kind: kindMulti, parts: parsed}, nil
+}
+
+func parseSingle(expr string) (Schedule, error) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
 		return Schedule{}, errors.New("schedule is empty")
@@ -259,7 +313,24 @@ func number(s string) (int, bool) {
 }
 
 // OneShot reports whether the schedule is a single point in time.
+// Multi-schedule entries return false so every configured time runs until none remain.
 func (s Schedule) OneShot() bool { return s.kind == kindOnce }
+
+// AllOneShot reports whether every entry in the schedule is a one-shot timestamp.
+func (s Schedule) AllOneShot() bool {
+	if s.kind == kindOnce {
+		return true
+	}
+	if s.kind != kindMulti || len(s.parts) == 0 {
+		return false
+	}
+	for _, p := range s.parts {
+		if !p.AllOneShot() {
+			return false
+		}
+	}
+	return true
+}
 
 // Interval is the period of an `every` schedule, or 0.
 func (s Schedule) Interval() time.Duration { return s.every }
@@ -285,6 +356,16 @@ func (s Schedule) Next(after time.Time, loc *time.Location) (next time.Time, ok 
 		return at.In(loc), at.After(after)
 	case kindCron:
 		return s.nextCron(after, loc)
+	case kindMulti:
+		var earliest time.Time
+		var found bool
+		for _, p := range s.parts {
+			t, pok := p.Next(after, loc)
+			if pok && (!found || t.Before(earliest)) {
+				earliest, found = t, true
+			}
+		}
+		return earliest, found
 	}
 	return time.Time{}, false
 }

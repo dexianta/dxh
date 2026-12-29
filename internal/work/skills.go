@@ -90,7 +90,25 @@ func LoadSkills(cfg Config) *SkillStore {
 		}
 	}
 
+	seenDirs := make(map[string]bool, len(cfg.SkillsDirs)+1)
+	scanDirs := make([]string, 0, len(cfg.SkillsDirs)+1)
 	for _, dir := range cfg.SkillsDirs {
+		clean := filepath.Clean(strings.TrimSpace(dir))
+		if clean == "" || clean == "." || seenDirs[clean] {
+			continue
+		}
+		seenDirs[clean] = true
+		scanDirs = append(scanDirs, clean)
+	}
+	if managedDir := strings.TrimSpace(cfg.ManagedSkillsDir()); managedDir != "" {
+		clean := filepath.Clean(managedDir)
+		if !seenDirs[clean] {
+			seenDirs[clean] = true
+			scanDirs = append(scanDirs, clean)
+		}
+	}
+
+	for _, dir := range scanDirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue

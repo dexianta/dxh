@@ -29,8 +29,9 @@ var (
 	reEveryWeekday  = regexp.MustCompile(`(?i)\b(?:(?:every|each)\s+weekday|weekdays|mon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?)\b`)
 	reEveryWeekend  = regexp.MustCompile(`(?i)\b(?:(?:every|each)\s+weekend|weekends|sat(?:urday)?\s*(?:-|to|and|&)\s*sun(?:day)?)\b`)
 	reEveryDay      = regexp.MustCompile(`(?i)\b(?:(?:every|each)\s+(?:day|morning|evening|night)|daily)\b`)
+	reTimesPerDay   = regexp.MustCompile(`(?i)\b(?:(twice|two|2|three|3)\s+times\s+(?:a|per)\s+day|(twice)\s+daily)\b`)
 	reDayNames      = regexp.MustCompile(`(?i)\b(?:(?:every|each|on)\s+)?((?:(?:sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)s?)(?:\s*(?:,|and|&)\s*(?:sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)s?)*)\b`)
-	reTimeOfDay     = regexp.MustCompile(`(?i)\b(?:at\s+)?(?:(noon|midnight)|(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)|(?:at\s+)(\d{1,2}):(\d{2}))\b`)
+	reTimeOfDay     = regexp.MustCompile(`(?i)(?:\b(?:at|and)\s+|,\s*)?(?:(\bnoon\b|\bmidnight\b)|\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b)|(?:\b(?:at|and)\s+|,\s*)(\d{1,2}):(\d{2})\b`)
 	reIANA          = regexp.MustCompile(`\b((?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)?|UTC|GMT)\b`)
 	reCityTZ        *regexp.Regexp
 	cityTZMap       map[string]string
@@ -238,9 +239,28 @@ func ParseNatural(raw string) NaturalDraft {
 		return draft
 	}
 
-	// 5. Try time-of-day + cadence ("each day at 6pm", "weekdays at 9am", "every Monday at 8:30").
-	hour, minute, hasTime, timeSpan := extractTimeOfDay(text)
+	// 5. Try time(s)-of-day + cadence ("each day at 6pm", "daily at 9am, 2:30pm and 7pm",
+	//    "weekdays at 9am", "3 times a day", "every Monday at 8:30").
+	times, timeSpans := extractTimesOfDay(text)
+	hasTime := len(times) > 0
 	dow, hasCadence, cadenceSpan := extractCadence(text, hasTime)
+	timesPerDaySpan := [2]int{-1, -1}
+	if !hasTime {
+		if loc := reTimesPerDay.FindStringSubmatchIndex(text); loc != nil {
+			timesPerDaySpan = [2]int{loc[0], loc[1]}
+			word := strings.ToLower(strings.TrimSpace(text[loc[0]:loc[1]]))
+			if strings.HasPrefix(word, "3") || strings.HasPrefix(word, "three") {
+				times = []wallClock{{9, 0}, {14, 0}, {19, 0}}
+			} else {
+				times = []wallClock{{9, 0}, {18, 0}}
+			}
+			hasTime = true
+			if !hasCadence {
+				dow = "*"
+				hasCadence = true
+			}
+		}
+	}
 
 	if hasTime || hasCadence {
 		if !hasTime {
@@ -248,23 +268,30 @@ func ParseNatural(raw string) NaturalDraft {
 			low := strings.ToLower(text[cadenceSpan[0]:cadenceSpan[1]])
 			switch {
 			case strings.Contains(low, "evening"):
-				hour, minute = 18, 0
+				times = []wallClock{{18, 0}}
 			case strings.Contains(low, "night"):
-				hour, minute = 21, 0
+				times = []wallClock{{21, 0}}
 			default:
-				hour, minute = 9, 0
+				times = []wallClock{{9, 0}}
 			}
 		}
 		if dow == "" {
 			dow = "*"
 		}
-		spec := fmt.Sprintf("%d %d * * %s", minute, hour, dow)
+		exprs := make([]string, len(times))
+		for i, tc := range times {
+			exprs[i] = fmt.Sprintf("%d %d * * %s", tc.minute, tc.hour, dow)
+		}
+		spec := strings.Join(exprs, "; ")
 		if _, err := Parse(spec); err == nil {
 			draft.Schedule = spec
 			draft.ScheduleDesc = Describe(spec)
 			draft.Matched = true
-			draft.Prompt = stripEdgeSpans(text, [][2]int{cadenceSpan, timeSpan, tzSpan})
-			draft.Name = suggestCronName(stripAllSpans(text, [][2]int{cadenceSpan, timeSpan, tzSpan}))
+			spans := make([][2]int, 0, len(timeSpans)+3)
+			spans = append(spans, cadenceSpan, timesPerDaySpan, tzSpan)
+			spans = append(spans, timeSpans...)
+			draft.Prompt = stripEdgeSpans(text, spans)
+			draft.Name = suggestCronName(stripAllSpans(text, spans))
 			return draft
 		}
 	}
@@ -304,44 +331,66 @@ func extractTimezone(text string) (string, [2]int) {
 	return "", [2]int{-1, -1}
 }
 
-func extractTimeOfDay(text string) (hour, minute int, ok bool, span [2]int) {
-	loc := reTimeOfDay.FindStringSubmatchIndex(text)
-	if loc == nil {
-		return 0, 0, false, [2]int{-1, -1}
+type wallClock struct {
+	hour   int
+	minute int
+}
+
+func extractTimesOfDay(text string) ([]wallClock, [][2]int) {
+	locs := reTimeOfDay.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return nil, nil
 	}
-	span = [2]int{loc[0], loc[1]}
-	if loc[2] >= 0 {
-		if strings.EqualFold(text[loc[2]:loc[3]], "noon") {
-			return 12, 0, true, span
+	var out []wallClock
+	var spans [][2]int
+	seen := make(map[wallClock]bool)
+	for _, loc := range locs {
+		var wc wallClock
+		var ok bool
+		if loc[2] >= 0 {
+			if strings.EqualFold(text[loc[2]:loc[3]], "noon") {
+				wc, ok = wallClock{12, 0}, true
+			} else {
+				wc, ok = wallClock{0, 0}, true
+			}
+		} else if loc[4] >= 0 {
+			h, _ := strconv.Atoi(text[loc[4]:loc[5]])
+			m := 0
+			if loc[6] >= 0 {
+				m, _ = strconv.Atoi(text[loc[6]:loc[7]])
+			}
+			ampm := strings.ToLower(strings.ReplaceAll(text[loc[8]:loc[9]], ".", ""))
+			if h >= 1 && h <= 12 && m >= 0 && m <= 59 {
+				if ampm == "pm" && h != 12 {
+					h += 12
+				} else if ampm == "am" && h == 12 {
+					h = 0
+				}
+				wc, ok = wallClock{h, m}, true
+			}
+		} else if loc[10] >= 0 && loc[12] >= 0 {
+			h, _ := strconv.Atoi(text[loc[10]:loc[11]])
+			m, _ := strconv.Atoi(text[loc[12]:loc[13]])
+			if h >= 0 && h <= 23 && m >= 0 && m <= 59 {
+				wc, ok = wallClock{h, m}, true
+			}
 		}
-		return 0, 0, true, span
+		if !ok {
+			continue
+		}
+		spans = append(spans, [2]int{loc[0], loc[1]})
+		if !seen[wc] {
+			seen[wc] = true
+			out = append(out, wc)
+		}
 	}
-	if loc[4] >= 0 {
-		h, _ := strconv.Atoi(text[loc[4]:loc[5]])
-		m := 0
-		if loc[6] >= 0 {
-			m, _ = strconv.Atoi(text[loc[6]:loc[7]])
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].hour != out[j].hour {
+			return out[i].hour < out[j].hour
 		}
-		ampm := strings.ToLower(strings.ReplaceAll(text[loc[8]:loc[9]], ".", ""))
-		if h < 1 || h > 12 || m < 0 || m > 59 {
-			return 0, 0, false, [2]int{-1, -1}
-		}
-		if ampm == "pm" && h != 12 {
-			h += 12
-		} else if ampm == "am" && h == 12 {
-			h = 0
-		}
-		return h, m, true, span
-	}
-	if loc[10] >= 0 && loc[12] >= 0 {
-		h, _ := strconv.Atoi(text[loc[10]:loc[11]])
-		m, _ := strconv.Atoi(text[loc[12]:loc[13]])
-		if h < 0 || h > 23 || m < 0 || m > 59 {
-			return 0, 0, false, [2]int{-1, -1}
-		}
-		return h, m, true, span
-	}
-	return 0, 0, false, [2]int{-1, -1}
+		return out[i].minute < out[j].minute
+	})
+	return out, spans
 }
 
 func extractCadence(text string, hasTime bool) (dow string, ok bool, span [2]int) {

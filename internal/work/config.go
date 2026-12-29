@@ -47,18 +47,21 @@ type Config struct {
 	SystemPrompt    string              `json:"system_prompt,omitempty"`
 	SkillsDirs      []string            `json:"skills_dirs,omitempty"`
 	Integrations    []IntegrationConfig `json:"integrations,omitempty"`
-	DefaultProjects []string            `json:"default_projects,omitempty"`
-	ServerURL       string              `json:"server_url,omitempty"`
-	ServerTokenEnv  string              `json:"server_token_env,omitempty"`
-	GatewayURL      string              `json:"gateway_url,omitempty"`
-	GatewayTokenEnv string              `json:"gateway_token_env,omitempty"`
-	AllowInsecure   bool                `json:"allow_insecure,omitempty"`
+	DefaultProjects      []string            `json:"default_projects,omitempty"`
+	ServerURL            string              `json:"server_url,omitempty"`
+	ServerTokenEnv       string              `json:"server_token_env,omitempty"`
+	GatewayURL           string              `json:"gateway_url,omitempty"`
+	GatewayTokenEnv      string              `json:"gateway_token_env,omitempty"`
+	AllowInsecure        bool                `json:"allow_insecure,omitempty"`
+	BootstrapAdminUserID string              `json:"bootstrap_admin_user_id,omitempty"`
+	BootstrapAdminEmail  string              `json:"bootstrap_admin_email,omitempty"`
 
-	// Runtime-resolved secrets (never serialized into config JSON).
-	APIKey       string `json:"-"`
-	ServerToken  string `json:"-"`
-	GatewayToken string `json:"-"`
-	ConfigDir    string `json:"-"`
+	// Runtime-resolved secrets and server-root paths (never serialized into config JSON).
+	APIKey        string `json:"-"`
+	ServerToken   string `json:"-"`
+	GatewayToken  string `json:"-"`
+	ConfigDir     string `json:"-"`
+	ServerDataDir string `json:"-"`
 }
 
 // AuthConfig enables built-in multi-user sign-in (Google OAuth and/or email OTP) directly
@@ -192,6 +195,11 @@ func (c *Config) ApplyDefaults() {
 			c.DataDir = filepath.Join(os.TempDir(), "dxh-work")
 		}
 	}
+	if strings.TrimSpace(c.ServerDataDir) == "" {
+		c.ServerDataDir = c.DataDir
+	}
+	c.BootstrapAdminUserID = strings.TrimSpace(c.BootstrapAdminUserID)
+	c.BootstrapAdminEmail = strings.ToLower(strings.TrimSpace(c.BootstrapAdminEmail))
 	c.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(c.LLM.BaseURL), "/")
 	c.LLM.Model = strings.TrimSpace(c.LLM.Model)
 	c.LLM.APIKeyEnv = strings.TrimSpace(c.LLM.APIKeyEnv)
@@ -261,59 +269,103 @@ func (c *Config) ApplyDefaults() {
 		c.SkillsDirs[i] = resolveConfigPath(c.ConfigDir, c.SkillsDirs[i])
 	}
 	for i := range c.Integrations {
-		ig := &c.Integrations[i]
-		ig.Name = strings.ToLower(strings.TrimSpace(ig.Name))
-		ig.Type = strings.ToLower(strings.TrimSpace(ig.Type))
-		if ig.Type == "" {
-			if ig.Command != "" {
-				ig.Type = "cli"
-			} else if ig.BaseURL != "" {
-				ig.Type = "http"
-			} else {
-				ig.Type = "skill"
-			}
-		}
-		if ig.Label == "" {
-			ig.Label = ig.Name
-		}
-		if ig.Skill != "" {
-			ig.Skill = resolveConfigPath(c.ConfigDir, ig.Skill)
-		}
-		if ig.TimeoutSeconds <= 0 {
-			ig.TimeoutSeconds = DefaultCLITimeoutSec
-		}
-		ig.BaseURL = strings.TrimRight(strings.TrimSpace(ig.BaseURL), "/")
-		for j, sub := range ig.AllowSubcommands {
-			ig.AllowSubcommands[j] = strings.Join(strings.Fields(sub), " ")
-		}
-		for j, sub := range ig.ConfirmSubcommands {
-			ig.ConfirmSubcommands[j] = strings.Join(strings.Fields(sub), " ")
-		}
-		if ig.DeviceAuth != nil {
-			ig.PerUserConfig = true
-			da := ig.DeviceAuth
-			da.ServerURL = strings.TrimRight(strings.TrimSpace(da.ServerURL), "/")
-			da.StartPath = strings.TrimSpace(da.StartPath)
-			if da.StartPath == "" {
-				da.StartPath = "/api/v1/auth/cli/start"
-			}
-			da.TokenPath = strings.TrimSpace(da.TokenPath)
-			if da.TokenPath == "" {
-				da.TokenPath = "/api/v1/auth/cli/token"
-			}
-			da.VerifyPath = strings.TrimSpace(da.VerifyPath)
-			if da.VerifyPath == "" {
-				da.VerifyPath = "/?cli={code}"
-			}
-			da.ConfigRelPath = filepath.ToSlash(filepath.Clean(strings.TrimSpace(da.ConfigRelPath)))
-			if da.ConfigRelPath == "" || da.ConfigRelPath == "." {
-				da.ConfigRelPath = ig.Name + "/config.json"
-			}
-			da.LogoutCommand = strings.Join(strings.Fields(da.LogoutCommand), " ")
-		}
+		NormalizeIntegration(c.ConfigDir, &c.Integrations[i])
 	}
 	if len(c.DefaultProjects) == 0 {
 		c.DefaultProjects = []string{"General"}
+	}
+}
+
+// NormalizeIntegration canonicalizes one IntegrationConfig (shared by startup config loading
+// and live Admin UI tool management).
+func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
+	if ig == nil {
+		return
+	}
+	ig.Name = strings.ToLower(strings.TrimSpace(ig.Name))
+	ig.Label = strings.TrimSpace(ig.Label)
+	ig.Description = strings.TrimSpace(ig.Description)
+	ig.Command = strings.TrimSpace(ig.Command)
+	ig.Type = strings.ToLower(strings.TrimSpace(ig.Type))
+	if ig.Type == "" {
+		if ig.Command != "" {
+			ig.Type = "cli"
+		} else if ig.BaseURL != "" {
+			ig.Type = "http"
+		} else {
+			ig.Type = "skill"
+		}
+	}
+	if ig.Label == "" {
+		ig.Label = ig.Name
+	}
+	if ig.Skill != "" {
+		ig.Skill = resolveConfigPath(baseDir, ig.Skill)
+	}
+	if ig.TimeoutSeconds <= 0 {
+		ig.TimeoutSeconds = DefaultCLITimeoutSec
+	}
+	ig.BaseURL = strings.TrimRight(strings.TrimSpace(ig.BaseURL), "/")
+	ig.AuthHeader = strings.TrimSpace(ig.AuthHeader)
+	ig.AuthEnv = strings.TrimSpace(ig.AuthEnv)
+	cleanSubs := func(in []string) []string {
+		if len(in) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(in))
+		for _, sub := range in {
+			s := strings.Join(strings.Fields(sub), " ")
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	ig.AllowSubcommands = cleanSubs(ig.AllowSubcommands)
+	ig.ConfirmSubcommands = cleanSubs(ig.ConfirmSubcommands)
+	if len(ig.EnvPassthrough) > 0 {
+		out := make([]string, 0, len(ig.EnvPassthrough))
+		for _, envName := range ig.EnvPassthrough {
+			e := strings.TrimSpace(envName)
+			if e != "" {
+				out = append(out, e)
+			}
+		}
+		ig.EnvPassthrough = out
+	}
+	for i := range ig.Endpoints {
+		ep := &ig.Endpoints[i]
+		ep.Name = strings.ToLower(strings.TrimSpace(ep.Name))
+		ep.Method = strings.ToUpper(strings.TrimSpace(ep.Method))
+		ep.Path = strings.TrimSpace(ep.Path)
+		ep.Description = strings.TrimSpace(ep.Description)
+		for j := range ep.Params {
+			ep.Params[j].Name = strings.TrimSpace(ep.Params[j].Name)
+			ep.Params[j].In = strings.ToLower(strings.TrimSpace(ep.Params[j].In))
+			ep.Params[j].Description = strings.TrimSpace(ep.Params[j].Description)
+		}
+	}
+	if ig.DeviceAuth != nil {
+		ig.PerUserConfig = true
+		da := ig.DeviceAuth
+		da.ServerURL = strings.TrimRight(strings.TrimSpace(da.ServerURL), "/")
+		da.StartPath = strings.TrimSpace(da.StartPath)
+		if da.StartPath == "" {
+			da.StartPath = "/api/v1/auth/cli/start"
+		}
+		da.TokenPath = strings.TrimSpace(da.TokenPath)
+		if da.TokenPath == "" {
+			da.TokenPath = "/api/v1/auth/cli/token"
+		}
+		da.VerifyPath = strings.TrimSpace(da.VerifyPath)
+		if da.VerifyPath == "" {
+			da.VerifyPath = "/?cli={code}"
+		}
+		da.ConfigRelPath = filepath.ToSlash(filepath.Clean(strings.TrimSpace(da.ConfigRelPath)))
+		if da.ConfigRelPath == "" || da.ConfigRelPath == "." {
+			da.ConfigRelPath = ig.Name + "/config.json"
+		}
+		da.LogoutCommand = strings.Join(strings.Fields(da.LogoutCommand), " ")
 	}
 }
 
@@ -395,93 +447,108 @@ func (c Config) Validate() error {
 	}
 	seen := make(map[string]bool, len(c.Integrations))
 	for _, ig := range c.Integrations {
-		if !integrationNameRe.MatchString(ig.Name) {
-			return fmt.Errorf("integration name %q must match [a-z0-9][a-z0-9_-]*", ig.Name)
+		if err := ValidateIntegration(ig); err != nil {
+			return err
 		}
 		if seen[ig.Name] {
 			return fmt.Errorf("duplicate integration name %q", ig.Name)
 		}
 		seen[ig.Name] = true
-		switch ig.Type {
-		case "cli":
-			if strings.TrimSpace(ig.Command) == "" {
-				return fmt.Errorf("integration %q: command is required for type=cli", ig.Name)
+	}
+	return nil
+}
+
+// ValidateIntegration checks one normalized IntegrationConfig (used by both startup validation
+// and the bootstrap-admin UI setup endpoint).
+func ValidateIntegration(ig IntegrationConfig) error {
+	if !integrationNameRe.MatchString(ig.Name) {
+		return fmt.Errorf("integration name %q must match [a-z0-9][a-z0-9_-]*", ig.Name)
+	}
+	if ig.TimeoutSeconds < 0 || ig.TimeoutSeconds > 600 {
+		return fmt.Errorf("integration %q: timeout_seconds must be between 0 and 600", ig.Name)
+	}
+	switch ig.Type {
+	case "cli":
+		if strings.TrimSpace(ig.Command) == "" {
+			return fmt.Errorf("integration %q: command is required for type=cli", ig.Name)
+		}
+		if strings.ContainsAny(ig.Command, " \t\r\n\x00") {
+			return fmt.Errorf("integration %q: command %q must be a single executable name or path (no spaces)", ig.Name, ig.Command)
+		}
+		if len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
+			return fmt.Errorf("integration %q: at least one allow_subcommands or confirm_subcommands entry is required", ig.Name)
+		}
+		for _, sub := range append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...) {
+			if !validSubcommandPattern(sub) {
+				return fmt.Errorf("integration %q: invalid subcommand pattern %q", ig.Name, sub)
 			}
-			if len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
-				return fmt.Errorf("integration %q: at least one allow_subcommands or confirm_subcommands entry is required", ig.Name)
+		}
+		for _, envName := range ig.EnvPassthrough {
+			if !envVarNameRe.MatchString(envName) {
+				return fmt.Errorf("integration %q: invalid env_passthrough name %q", ig.Name, envName)
 			}
-			for _, sub := range append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...) {
-				if !validSubcommandPattern(sub) {
-					return fmt.Errorf("integration %q: invalid subcommand pattern %q", ig.Name, sub)
-				}
+			if ig.PerUserConfig && isSecretEnvName(envName) {
+				return fmt.Errorf("integration %q: shared secret env_passthrough %q is forbidden when per_user_config is enabled", ig.Name, envName)
 			}
-			for _, envName := range ig.EnvPassthrough {
-				if !envVarNameRe.MatchString(envName) {
-					return fmt.Errorf("integration %q: invalid env_passthrough name %q", ig.Name, envName)
-				}
-				if ig.PerUserConfig && isSecretEnvName(envName) {
-					return fmt.Errorf("integration %q: shared secret env_passthrough %q is forbidden when per_user_config is enabled", ig.Name, envName)
-				}
+		}
+		if ig.DeviceAuth != nil {
+			da := ig.DeviceAuth
+			du, err := url.Parse(da.ServerURL)
+			if err != nil || du.Host == "" || !(du.Scheme == "https" || (du.Scheme == "http" && (strings.EqualFold(du.Hostname(), "localhost") || du.Hostname() == "127.0.0.1"))) {
+				return fmt.Errorf("integration %q: device_auth.server_url must be https:// (or loopback http://), got %q", ig.Name, da.ServerURL)
 			}
-			if ig.DeviceAuth != nil {
-				da := ig.DeviceAuth
-				du, err := url.Parse(da.ServerURL)
-				if err != nil || du.Host == "" || !(du.Scheme == "https" || (du.Scheme == "http" && (strings.EqualFold(du.Hostname(), "localhost") || du.Hostname() == "127.0.0.1"))) {
-					return fmt.Errorf("integration %q: device_auth.server_url must be https:// (or loopback http://), got %q", ig.Name, da.ServerURL)
-				}
-				if !strings.HasPrefix(da.StartPath, "/") || !strings.HasPrefix(da.TokenPath, "/") || !strings.HasPrefix(da.VerifyPath, "/") {
-					return fmt.Errorf("integration %q: device_auth paths must start with /", ig.Name)
-				}
-				if !strings.Contains(da.VerifyPath, "{code}") {
-					return fmt.Errorf("integration %q: device_auth.verify_path must contain {code}", ig.Name)
-				}
-				cleanRel := filepath.Clean(filepath.FromSlash(da.ConfigRelPath))
-				if !filepath.IsLocal(cleanRel) || cleanRel == "." || strings.HasPrefix(cleanRel, ".") {
+			if !strings.HasPrefix(da.StartPath, "/") || !strings.HasPrefix(da.TokenPath, "/") || !strings.HasPrefix(da.VerifyPath, "/") {
+				return fmt.Errorf("integration %q: device_auth paths must start with /", ig.Name)
+			}
+			if !strings.Contains(da.VerifyPath, "{code}") {
+				return fmt.Errorf("integration %q: device_auth.verify_path must contain {code}", ig.Name)
+			}
+			cleanRel := filepath.Clean(filepath.FromSlash(da.ConfigRelPath))
+			if !filepath.IsLocal(cleanRel) || cleanRel == "." || strings.HasPrefix(cleanRel, ".") {
+				return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
+			}
+			for _, seg := range strings.Split(filepath.ToSlash(cleanRel), "/") {
+				if seg == "" || strings.HasPrefix(seg, ".") {
 					return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
 				}
-				for _, seg := range strings.Split(filepath.ToSlash(cleanRel), "/") {
-					if seg == "" || strings.HasPrefix(seg, ".") {
-						return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
-					}
-				}
-				if da.LogoutCommand != "" && !validSubcommandPattern(da.LogoutCommand) {
-					return fmt.Errorf("integration %q: invalid device_auth.logout_command %q", ig.Name, da.LogoutCommand)
-				}
 			}
-		case "http":
-			if ig.DeviceAuth != nil {
-				return fmt.Errorf("integration %q: device_auth is only supported for type=cli", ig.Name)
+			if da.LogoutCommand != "" && !validSubcommandPattern(da.LogoutCommand) {
+				return fmt.Errorf("integration %q: invalid device_auth.logout_command %q", ig.Name, da.LogoutCommand)
 			}
-			bu, err := url.Parse(ig.BaseURL)
-			if err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
-				return fmt.Errorf("integration %q: valid http(s) base_url is required", ig.Name)
-			}
-			if ig.AuthEnv != "" && !envVarNameRe.MatchString(ig.AuthEnv) {
-				return fmt.Errorf("integration %q: invalid auth_env %q", ig.Name, ig.AuthEnv)
-			}
-			if len(ig.Endpoints) == 0 {
-				return fmt.Errorf("integration %q: at least one endpoint is required for type=http", ig.Name)
-			}
-			epSeen := make(map[string]bool, len(ig.Endpoints))
-			for _, ep := range ig.Endpoints {
-				if !integrationNameRe.MatchString(ep.Name) {
-					return fmt.Errorf("integration %q: invalid endpoint name %q", ig.Name, ep.Name)
-				}
-				if epSeen[ep.Name] {
-					return fmt.Errorf("integration %q: duplicate endpoint %q", ig.Name, ep.Name)
-				}
-				epSeen[ep.Name] = true
-				if strings.TrimSpace(ep.Path) == "" {
-					return fmt.Errorf("integration %q endpoint %q: path is required", ig.Name, ep.Name)
-				}
-			}
-		case "skill":
-			if strings.TrimSpace(ig.Skill) == "" {
-				return fmt.Errorf("integration %q: skill path is required for type=skill", ig.Name)
-			}
-		default:
-			return fmt.Errorf("integration %q: unsupported type %q (want cli, http, or skill)", ig.Name, ig.Type)
 		}
+	case "http":
+		if ig.DeviceAuth != nil {
+			return fmt.Errorf("integration %q: device_auth is only supported for type=cli", ig.Name)
+		}
+		bu, err := url.Parse(ig.BaseURL)
+		if err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
+			return fmt.Errorf("integration %q: valid http(s) base_url is required", ig.Name)
+		}
+		if ig.AuthEnv != "" && !envVarNameRe.MatchString(ig.AuthEnv) {
+			return fmt.Errorf("integration %q: invalid auth_env %q", ig.Name, ig.AuthEnv)
+		}
+		if len(ig.Endpoints) == 0 {
+			return fmt.Errorf("integration %q: at least one endpoint is required for type=http", ig.Name)
+		}
+		epSeen := make(map[string]bool, len(ig.Endpoints))
+		for _, ep := range ig.Endpoints {
+			if !integrationNameRe.MatchString(ep.Name) {
+				return fmt.Errorf("integration %q: invalid endpoint name %q", ig.Name, ep.Name)
+			}
+			if epSeen[ep.Name] {
+				return fmt.Errorf("integration %q: duplicate endpoint %q", ig.Name, ep.Name)
+			}
+			epSeen[ep.Name] = true
+			if strings.TrimSpace(ep.Path) == "" {
+				return fmt.Errorf("integration %q endpoint %q: path is required", ig.Name, ep.Name)
+			}
+		}
+	case "skill":
+		if strings.TrimSpace(ig.Skill) == "" {
+			return fmt.Errorf("integration %q: skill path is required for type=skill", ig.Name)
+		}
+	default:
+		return fmt.Errorf("integration %q: unsupported type %q (want cli, http, or skill)", ig.Name, ig.Type)
 	}
 	return nil
 }
@@ -523,6 +590,38 @@ func (c Config) ServerTokenPath() string {
 // UsersRoot returns <DataDir>/users where isolated per-user workspaces live.
 func (c Config) UsersRoot() string {
 	return filepath.Join(c.DataDir, "users")
+}
+
+func (c Config) serverRootDataDir() string {
+	if strings.TrimSpace(c.ServerDataDir) != "" {
+		return c.ServerDataDir
+	}
+	return c.DataDir
+}
+
+// ManagedBinDir returns <ServerDataDir>/bin where admin-installed CLI binaries live.
+func (c Config) ManagedBinDir() string {
+	return filepath.Join(c.serverRootDataDir(), "bin")
+}
+
+// ManagedSkillsDir returns <ServerDataDir>/skills where admin-installed skills live.
+func (c Config) ManagedSkillsDir() string {
+	return filepath.Join(c.serverRootDataDir(), "skills")
+}
+
+// AdminStorePath returns <ServerDataDir>/managed_integrations.json (separate from work.json).
+func (c Config) AdminStorePath() string {
+	return filepath.Join(c.serverRootDataDir(), "managed_integrations.json")
+}
+
+// AdminAuditPath returns <ServerDataDir>/admin_setup_audit.jsonl (append-only admin audit log).
+func (c Config) AdminAuditPath() string {
+	return filepath.Join(c.serverRootDataDir(), "admin_setup_audit.jsonl")
+}
+
+// AdminPinPath returns <ServerDataDir>/bootstrap_admin.id (pinned user ID on first email match).
+func (c Config) AdminPinPath() string {
+	return filepath.Join(c.serverRootDataDir(), "bootstrap_admin.id")
 }
 
 // UserDataDir validates userID and ensures a non-symlink directory <DataDir>/users/u_<userID>.
@@ -582,13 +681,56 @@ func (c Config) ForUser(userID string) (Config, error) {
 		return Config{}, err
 	}
 	uc := c
+	uc.ServerDataDir = c.serverRootDataDir()
 	uc.DataDir = dir
+	uc.SkillsDirs = append([]string(nil), c.SkillsDirs...)
+	uc.Integrations = cloneIntegrations(c.Integrations)
+	uc.DefaultProjects = append([]string(nil), c.DefaultProjects...)
+	uc.Models = append([]ModelSpec(nil), c.Models...)
 	uc.Auth = nil
 	uc.ServerURL = ""
 	uc.ServerToken = ""
 	uc.GatewayURL = ""
 	uc.GatewayToken = ""
 	return uc, nil
+}
+
+func cloneIntegration(ig IntegrationConfig) IntegrationConfig {
+	out := ig
+	if ig.AllowSubcommands != nil {
+		out.AllowSubcommands = append([]string(nil), ig.AllowSubcommands...)
+	}
+	if ig.ConfirmSubcommands != nil {
+		out.ConfirmSubcommands = append([]string(nil), ig.ConfirmSubcommands...)
+	}
+	if ig.EnvPassthrough != nil {
+		out.EnvPassthrough = append([]string(nil), ig.EnvPassthrough...)
+	}
+	if ig.DeviceAuth != nil {
+		da := *ig.DeviceAuth
+		out.DeviceAuth = &da
+	}
+	if ig.Endpoints != nil {
+		out.Endpoints = make([]HTTPEndpointConfig, len(ig.Endpoints))
+		for i, ep := range ig.Endpoints {
+			out.Endpoints[i] = ep
+			if ep.Params != nil {
+				out.Endpoints[i].Params = append([]HTTPParamConfig(nil), ep.Params...)
+			}
+		}
+	}
+	return out
+}
+
+func cloneIntegrations(in []IntegrationConfig) []IntegrationConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]IntegrationConfig, len(in))
+	for i, ig := range in {
+		out[i] = cloneIntegration(ig)
+	}
+	return out
 }
 
 // ChatCompletionsURL resolves the OpenAI-compatible chat completions endpoint URL.

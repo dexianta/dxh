@@ -307,9 +307,14 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	reg := work.NewRegistry(cfg)
-	if cfg.Auth != nil {
-		gwCfg, err := buildWorkGatewayConfig(cfg, nil, out)
+	adminMgr, err := work.NewAdminManager(cfg)
+	if err != nil {
+		return err
+	}
+	effCfg := adminMgr.EffectiveConfig()
+	reg := work.NewRegistry(effCfg)
+	if effCfg.Auth != nil {
+		gwCfg, err := buildWorkGatewayConfig(effCfg, nil, out)
 		if err != nil {
 			return err
 		}
@@ -317,29 +322,29 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 			if err := gwCfg.Validate(); err != nil {
 				return err
 			}
-			printWorkCheck(cfg, reg, out)
+			printWorkCheck(effCfg, reg, out)
 			return nil
 		}
-		return serveWorkAuth(cfg, reg, out)
+		return serveWorkAuth(effCfg, adminMgr, reg, out)
 	}
-	if cfg.ServerURL != "" {
-		if !strings.HasPrefix(cfg.ServerToken, "dxgs_") && !strings.HasPrefix(cfg.ServerToken, "dxgh_") {
-			return fmt.Errorf("server_url %q requires a valid dxgs_ or dxgh_ host credential", cfg.ServerURL)
+	if effCfg.ServerURL != "" {
+		if !strings.HasPrefix(effCfg.ServerToken, "dxgs_") && !strings.HasPrefix(effCfg.ServerToken, "dxgh_") {
+			return fmt.Errorf("server_url %q requires a valid dxgs_ or dxgh_ host credential", effCfg.ServerURL)
 		}
 		if checkOnly {
-			printWorkCheck(cfg, reg, out)
+			printWorkCheck(effCfg, reg, out)
 			return nil
 		}
-		if strings.HasPrefix(cfg.ServerToken, "dxgs_") {
-			return serveWorkConnected(cfg, reg, out)
+		if strings.HasPrefix(effCfg.ServerToken, "dxgs_") {
+			return serveWorkConnected(effCfg, adminMgr, reg, out)
 		}
 	}
 	if checkOnly {
-		printWorkCheck(cfg, reg, out)
+		printWorkCheck(effCfg, reg, out)
 		return nil
 	}
 
-	rt, err := startWorkRuntime(cfg, reg, false)
+	rt, err := startWorkRuntime(effCfg, reg, false)
 	if err != nil {
 		return err
 	}
@@ -353,7 +358,7 @@ func runWorkServeOrCheck(args []string, forceCheck bool, out io.Writer) error {
 		st = rt.agent.Status()
 	}
 
-	printWorkBanner(cfg, reg, st, out)
+	printWorkBanner(effCfg, reg, st, out)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -465,6 +470,7 @@ type pendingCloseEntry struct {
 // and cron is started only after winning ownership and revalidating authorization.
 type workUserPool struct {
 	baseCfg     work.Config
+	adminMgr    *work.AdminManager
 	reg         *work.Registry
 	logOut      io.Writer
 	requireAuth bool
@@ -472,8 +478,10 @@ type workUserPool struct {
 	mu            sync.Mutex
 	closed        bool
 	users         map[string]*workRuntime
+	userEmails    map[string]string
 	inFlight      map[string]chan struct{}
 	closing       map[string]chan struct{}
+	catalogGen    uint64
 	authKnown     bool
 	authGen       uint64
 	authorized    map[string]bool
@@ -487,16 +495,28 @@ type workUserPool struct {
 }
 
 func newWorkUserPool(cfg work.Config, reg *work.Registry, out io.Writer) *workUserPool {
-	return newWorkUserPoolWithAuth(cfg, reg, out, false)
+	return newWorkUserPoolWithAdmin(cfg, nil, reg, out, false)
 }
 
 func newWorkUserPoolWithAuth(cfg work.Config, reg *work.Registry, out io.Writer, requireAuth bool) *workUserPool {
+	return newWorkUserPoolWithAdmin(cfg, nil, reg, out, requireAuth)
+}
+
+func newWorkUserPoolWithAdmin(cfg work.Config, adminMgr *work.AdminManager, reg *work.Registry, out io.Writer, requireAuth bool) *workUserPool {
+	if adminMgr == nil {
+		if m, err := work.NewAdminManager(cfg); err == nil {
+			adminMgr = m
+			cfg = adminMgr.EffectiveConfig()
+		}
+	}
 	p := &workUserPool{
 		baseCfg:       cfg,
+		adminMgr:      adminMgr,
 		reg:           reg,
 		logOut:        out,
 		requireAuth:   requireAuth,
 		users:         make(map[string]*workRuntime),
+		userEmails:    make(map[string]string),
 		inFlight:      make(map[string]chan struct{}),
 		closing:       make(map[string]chan struct{}),
 		reconcileCh:   make(chan struct{}, 1),
@@ -504,6 +524,52 @@ func newWorkUserPoolWithAuth(cfg work.Config, reg *work.Registry, out io.Writer,
 	}
 	go p.reconcileLoop()
 	return p
+}
+
+func (p *workUserPool) recordUserEmail(userID, userEmail string) {
+	uid := strings.TrimSpace(userID)
+	email := strings.TrimSpace(userEmail)
+	if uid == "" || email == "" {
+		return
+	}
+	p.mu.Lock()
+	p.userEmails[uid] = email
+	p.mu.Unlock()
+}
+
+func (p *workUserPool) userEmail(userID string) string {
+	p.mu.Lock()
+	email := p.userEmails[strings.TrimSpace(userID)]
+	p.mu.Unlock()
+	return email
+}
+
+// ReloadCatalog atomically hot-reloads the effective integration & skill catalog across
+// all running per-user runtimes and broadcasts fresh state_sync snapshots without restart.
+func (p *workUserPool) ReloadCatalog() {
+	if p == nil || p.adminMgr == nil {
+		return
+	}
+	effCfg := p.adminMgr.EffectiveConfig()
+	if p.reg != nil {
+		p.reg.UpdateCatalog(effCfg.Integrations, effCfg.SkillsDirs)
+	}
+	p.mu.Lock()
+	p.baseCfg = effCfg
+	p.catalogGen++
+	rts := make([]*workRuntime, 0, len(p.users))
+	for _, rt := range p.users {
+		rts = append(rts, rt)
+	}
+	p.mu.Unlock()
+	for _, rt := range rts {
+		if rt.reg != nil {
+			rt.reg.UpdateCatalog(effCfg.Integrations, effCfg.SkillsDirs)
+		}
+		if rt.agent != nil {
+			rt.agent.BroadcastFullState()
+		}
+	}
 }
 
 // AuthorizeUser records a user whose active status was just verified directly by the in-process
@@ -553,6 +619,56 @@ func (p *workUserPool) GetOrStart(userID string) (*workRuntime, error) {
 	return rt, err
 }
 
+func (p *workUserPool) GetOrStartWithEmail(userID, userEmail string) (*workRuntime, error) {
+	p.recordUserEmail(userID, userEmail)
+	rt, _, err := p.ensureUserRuntime(userID, false, 0)
+	return rt, err
+}
+
+func (p *workUserPool) runtimeAdminHooks(userID string) *workRuntimeAdminHooks {
+	if p.adminMgr == nil {
+		return nil
+	}
+	uid := strings.TrimSpace(userID)
+	isAdmin := func() bool {
+		return p.adminMgr.IsAdmin(uid, p.userEmail(uid))
+	}
+	return &workRuntimeAdminHooks{
+		adminMgr: p.adminMgr,
+		isAdmin:  isAdmin,
+		saveIntegration: func(ctx context.Context, rawJSON json.RawMessage, setupScript string) (string, error) {
+			if !isAdmin() {
+				return "", errors.New("admin access required")
+			}
+			var ig work.IntegrationConfig
+			dec := json.NewDecoder(bytes.NewReader(rawJSON))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&ig); err != nil {
+				return "", fmt.Errorf("invalid tool configuration: %w", err)
+			}
+			res, err := p.adminMgr.SaveAndInstall(ctx, uid, p.userEmail(uid), work.AdminIntegrationInput{
+				Integration: ig,
+				SetupScript: setupScript,
+			})
+			if err != nil {
+				return res.ScriptOutput, err
+			}
+			p.ReloadCatalog()
+			return res.ScriptOutput, nil
+		},
+		deleteIntegration: func(_ context.Context, name string) error {
+			if !isAdmin() {
+				return errors.New("admin access required")
+			}
+			if err := p.adminMgr.DeleteIntegration(uid, p.userEmail(uid), name); err != nil {
+				return err
+			}
+			p.ReloadCatalog()
+			return nil
+		},
+	}
+}
+
 func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expectedGen uint64) (*workRuntime, bool, error) {
 	for {
 		p.mu.Lock()
@@ -585,15 +701,17 @@ func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expecte
 			continue
 		}
 		gen := p.authGen
+		startCatGen := p.catalogGen
+		baseCfg := p.baseCfg
 		initDone := make(chan struct{})
 		p.inFlight[userID] = initDone
 		p.mu.Unlock()
 
-		userCfg, err := p.baseCfg.ForUser(userID)
+		userCfg, err := baseCfg.ForUser(userID)
 		var rt *workRuntime
 		if err == nil {
 			// Build without starting cron until ownership + authorization are revalidated.
-			rt, err = buildWorkRuntime(userCfg, nil, true, false)
+			rt, err = buildWorkRuntimeWithAdmin(userCfg, nil, true, false, p.runtimeAdminHooks(userID))
 		}
 		if err != nil {
 			p.mu.Lock()
@@ -650,17 +768,22 @@ func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expecte
 			p.mu.Unlock()
 			return nil, false, errors.New("user authorization changed")
 		}
+		catChanged := p.catalogGen != startCatGen
+		latestCfg := p.baseCfg
 		p.users[userID] = rt
 		delete(p.inFlight, userID)
 		close(initDone)
 		p.mu.Unlock()
+		if catChanged && rt.reg != nil {
+			rt.reg.UpdateCatalog(latestCfg.Integrations, latestCfg.SkillsDirs)
+		}
 		return rt, true, nil
 	}
 }
 
 func (p *workUserPool) HandleClient(dc gateway.DirectClient) {
 	p.AuthorizeUser(dc.User.ID)
-	rt, err := p.GetOrStart(dc.User.ID)
+	rt, err := p.GetOrStartWithEmail(dc.User.ID, dc.User.Email)
 	if err != nil {
 		if p.logOut != nil {
 			fmt.Fprintf(p.logOut, "work user workspace error (%s): %v\n", dc.User.Email, err)
@@ -828,7 +951,10 @@ func (p *workUserPool) warmCronUsersForGen(gen uint64, allowed map[string]bool) 
 	p.warmMu.Lock()
 	defer p.warmMu.Unlock()
 
-	entries, err := os.ReadDir(p.baseCfg.UsersRoot())
+	p.mu.Lock()
+	usersRoot := p.baseCfg.UsersRoot()
+	p.mu.Unlock()
+	entries, err := os.ReadDir(usersRoot)
 	if err != nil {
 		return 0
 	}
@@ -854,7 +980,7 @@ func (p *workUserPool) warmCronUsersForGen(gen uint64, allowed map[string]bool) 
 		if skip {
 			continue
 		}
-		dbPath := filepath.Join(p.baseCfg.UsersRoot(), dirName, "work.db")
+		dbPath := filepath.Join(usersRoot, dirName, "work.db")
 		if _, err := os.Stat(dbPath); err != nil {
 			continue
 		}
@@ -919,11 +1045,11 @@ func (p *workUserPool) Close() {
 	}
 }
 
-func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) error {
+func serveWorkConnected(cfg work.Config, adminMgr *work.AdminManager, reg *work.Registry, out io.Writer) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create work data dir: %w", err)
 	}
-	pool := newWorkUserPoolWithAuth(cfg, reg, out, true)
+	pool := newWorkUserPoolWithAdmin(cfg, adminMgr, reg, out, true)
 	defer pool.Close()
 
 	// Fail closed on startup: wait for central `dxh server` to deliver the authoritative active
@@ -933,8 +1059,8 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 		HostToken:     cfg.ServerToken,
 		HostName:      cfg.Title,
 		AllowInsecure: cfg.AllowInsecure,
-		AgentForUser: func(userID string) (*remote.Agent, error) {
-			rt, err := pool.GetOrStart(userID)
+		AgentForUser: func(userID, userEmail string) (*remote.Agent, error) {
+			rt, err := pool.GetOrStartWithEmail(userID, userEmail)
 			if err != nil {
 				return nil, err
 			}
@@ -977,11 +1103,11 @@ func serveWorkConnected(cfg work.Config, reg *work.Registry, out io.Writer) erro
 	return nil
 }
 
-func serveWorkAuth(cfg work.Config, reg *work.Registry, out io.Writer) error {
+func serveWorkAuth(cfg work.Config, adminMgr *work.AdminManager, reg *work.Registry, out io.Writer) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create work data dir: %w", err)
 	}
-	pool := newWorkUserPool(cfg, reg, out)
+	pool := newWorkUserPoolWithAdmin(cfg, adminMgr, reg, out, false)
 	defer pool.Close()
 
 	gwCfg, err := buildWorkGatewayConfig(cfg, pool.HandleClient, out)
@@ -1061,11 +1187,22 @@ func (rt *workRuntime) StartCron() {
 	}
 }
 
+type workRuntimeAdminHooks struct {
+	adminMgr          *work.AdminManager
+	isAdmin           func() bool
+	saveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string) (string, error)
+	deleteIntegration func(ctx context.Context, name string) error
+}
+
 func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*workRuntime, error) {
-	return buildWorkRuntime(cfg, reg, directOnly, true)
+	return buildWorkRuntimeWithAdmin(cfg, reg, directOnly, true, nil)
 }
 
 func buildWorkRuntime(cfg work.Config, reg *work.Registry, directOnly, startCron bool) (*workRuntime, error) {
+	return buildWorkRuntimeWithAdmin(cfg, reg, directOnly, startCron, nil)
+}
+
+func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, startCron bool, adminHooks *workRuntimeAdminHooks) (*workRuntime, error) {
 	if reg == nil {
 		reg = work.NewRegistry(cfg)
 	}
@@ -1132,8 +1269,18 @@ func buildWorkRuntime(cfg work.Config, reg *work.Registry, directOnly, startCron
 		},
 		WorkModels: models,
 		WorkMode: func() *remote.WorkModeView {
-			return buildWorkModeView(cfg, reg, defaultCwd)
+			var mgr *work.AdminManager
+			isAdm := false
+			if adminHooks != nil && adminHooks.isAdmin != nil {
+				mgr = adminHooks.adminMgr
+				isAdm = adminHooks.isAdmin()
+			}
+			return buildWorkModeView(cfg, reg, defaultCwd, mgr, isAdm)
 		},
+	}
+	if adminHooks != nil {
+		agentCfg.WorkAdminSaveIntegration = adminHooks.saveIntegration
+		agentCfg.WorkAdminDeleteIntegration = adminHooks.deleteIntegration
 	}
 
 	if directOnly {
@@ -1189,7 +1336,7 @@ func workModelOptions(cfg work.Config) []discover.ModelOption {
 	return out
 }
 
-func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject string) *remote.WorkModeView {
+func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject string, adminMgr *work.AdminManager, isAdmin bool) *remote.WorkModeView {
 	statuses := reg.Statuses()
 	igs := make([]remote.WorkIntegrationView, 0, len(statuses))
 	for _, st := range statuses {
@@ -1218,7 +1365,7 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 			Integration: sk.Integration,
 		})
 	}
-	return &remote.WorkModeView{
+	wm := &remote.WorkModeView{
 		Enabled:        true,
 		Title:          cfg.Title,
 		ProjectsRoot:   cfg.ProjectsRoot(),
@@ -1227,6 +1374,11 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 		Integrations:   igs,
 		Skills:         skills,
 	}
+	if isAdmin && adminMgr != nil {
+		wm.IsAdmin = true
+		wm.AdminIntegrations = adminMgr.EffectiveRecords()
+	}
+	return wm
 }
 
 func loadWorkIdentity(path string) (remote.Identity, bool) {
@@ -1264,6 +1416,11 @@ func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 		fmt.Fprintf(out, "  API key env:   %s (%s)\n", cfg.LLM.APIKeyEnv, state)
 	}
 	fmt.Fprintf(out, "  Data dir:      %s\n", cfg.DataDir)
+	if cfg.BootstrapAdminUserID != "" {
+		fmt.Fprintf(out, "  Admin user ID: %s\n", cfg.BootstrapAdminUserID)
+	} else if cfg.BootstrapAdminEmail != "" {
+		fmt.Fprintf(out, "  Admin email:   %s (pins on first sign-in)\n", cfg.BootstrapAdminEmail)
+	}
 	if cfg.Auth != nil {
 		fmt.Fprintf(out, "  Users root:    %s (isolated per user)\n", cfg.UsersRoot())
 		fmt.Fprintf(out, "  Mode:          Multi-user Auth (%s on %s)\n", cfg.Auth.PublicURL, cfg.Listen)

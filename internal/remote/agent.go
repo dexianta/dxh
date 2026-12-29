@@ -96,9 +96,11 @@ type AgentConfig struct {
 	WorkProjectsRoot          string
 	WorkListProjects          func() []string
 	WorkCreateProject         func(name string) (string, error)
-	WorkConnectIntegration    func(ctx context.Context, name string) (verifyURL, userCode string, err error)
-	WorkDisconnectIntegration func(ctx context.Context, name string) error
-	WorkModels                []discover.ModelOption
+	WorkConnectIntegration     func(ctx context.Context, name string) (verifyURL, userCode string, err error)
+	WorkDisconnectIntegration  func(ctx context.Context, name string) error
+	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string) (output string, err error)
+	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
+	WorkModels                 []discover.ModelOption
 }
 
 // Identity is what makes a share link stable: the tunnel ID and secrets the relay knows this
@@ -1916,6 +1918,38 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			a.BroadcastFullState()
 		})
 
+	case "work_admin_save_integration":
+		if a.cfg.WorkAdminSaveIntegration == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "admin access required", "", "")
+			return
+		}
+		rawIg := append(json.RawMessage(nil), msg.WorkIntegration...)
+		setupScript := msg.SetupScript
+		reqID := msg.ReqID
+		a.spawn(func() {
+			out, err := a.cfg.WorkAdminSaveIntegration(a.ctx, rawIg, setupScript)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", out)
+				return
+			}
+			a.sendActionResult(clientID, reqID, true, "", "", out)
+		})
+
+	case "work_admin_delete_integration":
+		if a.cfg.WorkAdminDeleteIntegration == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "admin access required", "", "")
+			return
+		}
+		name := strings.TrimSpace(msg.Name)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			if err := a.cfg.WorkAdminDeleteIntegration(a.ctx, name); err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendActionResult(clientID, reqID, true, "", "", "Removed "+name)
+		})
+
 	case "create_task":
 		workMode := a.isWorkMode()
 		h := core.HarnessAgy
@@ -3414,6 +3448,7 @@ func isAllowedWorkWSAction(action string) bool {
 		"hq", "select_task", "send_prompt", "respond_input", "cancel_turn", "send_queued_now", "cancel_queued",
 		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
 		"create_project", "work_connect_integration", "work_disconnect_integration",
+		"work_admin_save_integration", "work_admin_delete_integration",
 		"create_task", "set_permission", "set_model", "rename_task", "kill_task",
 		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",
 		"get_models", "upload_file", "read_file", "download_file", "list_files", "refresh":

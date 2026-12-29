@@ -63,7 +63,7 @@ async function checkNoOverflow(page, label) {
     // Auto-titled from first user prompt!
     await page.locator('#sessTitle', { hasText: 'Quick note check' }).waitFor({ timeout: 10000 });
 
-    // Preserve existing composer draft when clicking "Ask in chat" inside Tools dialog.
+    // Tools are built in: no per-chat enable button, and closing the dialog keeps the composer draft.
     await page.fill('#promptInput', 'Draft line 1');
     await page.click('#btnHeaderTools');
     await page.waitForSelector('#workToolsDialog[open]');
@@ -71,8 +71,10 @@ async function checkNoOverflow(page, label) {
     assert.ok(await page.locator('#workToolsBody .work-tool-name', { hasText: 'weekly-report' }).isVisible(), 'weekly-report in Tools dialog');
     assert.ok((await page.locator('#workToolsBody').textContent()).includes('search'));
     await page.screenshot({ path: path.join(shotDir, 'desktop-tools.png') });
-    await page.locator('#workToolsBody [data-tool-ask="ig:0"]').click();
-    assert.strictEqual(await page.locator('#promptInput').inputValue(), 'Draft line 1\nUse Markfile to ');
+    assert.strictEqual(await page.locator('#workToolsBody', { hasText: 'Use in this chat' }).count(), 0, 'No per-chat enable button');
+    assert.strictEqual(await page.locator('#workToolsBody [data-tool-new]').count(), 0, 'No New session button on tool/skill cards');
+    await page.click('#btnCloseWorkTools');
+    assert.strictEqual(await page.locator('#promptInput').inputValue(), 'Draft line 1');
     await page.fill('#promptInput', '');
 
     // Open drawer, create a named project Finance-2026, and verify Hybrid layout.
@@ -88,10 +90,8 @@ async function checkNoOverflow(page, label) {
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(shotDir, 'desktop-drawer.png') });
 
-    // Start a project session in Finance-2026 via Tools -> New session.
-    await page.click('#btnDrawerTools');
-    await page.waitForSelector('#workToolsDialog[open]');
-    await page.locator('#workToolsBody [data-tool-new="ig:0"]').click();
+    // Start a project session in Finance-2026 directly from its project row in the drawer.
+    await page.locator('#sessList section', { hasText: 'Finance-2026' }).locator('.folder-new').click();
     await page.waitForSelector('#newSheet.open');
     assert.strictEqual(await page.locator('#newSheetTitle').textContent(), 'New Session');
     assert.ok(!(await page.locator('#newHarnessField').isVisible()), 'Harness picker hidden in Work Mode');
@@ -185,7 +185,8 @@ async function checkNoOverflow(page, label) {
     await phone.locator('.prose', { hasText: 'was deleted after your confirmation' }).waitFor({ timeout: 15000 });
     await phone.waitForTimeout(350);
     assert.ok(await phone.locator('#hqStrip').isVisible(), 'Upper-right Topics corner pill visible on phone in Work Mode');
-    assert.strictEqual(await phone.locator('#hqCount').textContent(), '◈ topics');
+    assert.strictEqual(await phone.locator('#hqLead').textContent(), '◈');
+    assert.strictEqual(await phone.locator('#hqCount').textContent(), 'topics');
     await checkNoOverflow(phone, 'phone-390-chat');
     await phone.screenshot({ path: path.join(shotDir, 'phone-chat.png') });
 

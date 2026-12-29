@@ -77,9 +77,10 @@ async function focus(p) {
       await peek(p);
     }
     // Standalone ZIP hosts serve the unmodified HTML with no launcher asset.
-    const flat = await browser.newPage({serviceWorkers:'block',permissions:['local-network-access']});
+    const flat = await browser.newPage({permissions:['local-network-access']});
     flat.setDefaultTimeout(7500);
     flat.on('pageerror',e=>errors.push(e.message));
+    await flat.route('**/sw.js',route=>route.abort());
     await flat.route('**/r/*',route=>route.fulfill({path:path.join(__dirname,'../web/index.html'),contentType:'text/html'}));
     await flat.goto(process.env.DXH_TEST_LINK);
     await flat.locator('#sessTitle',{hasText:'Reading room'}).waitFor();

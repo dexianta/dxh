@@ -209,11 +209,23 @@ const {chromium} = require('playwright');
     await row.getByText('Edit', {exact:true}).click();
     assert.equal(await desktop.inputValue('#cronPrompt'), prompt);
     await desktop.fill('#cronName', 'Morning review');
-    await desktop.getByText('Daily 9:00', {exact:true}).click();
+    // Test multi-schedule preset + editing one of the extra schedule rows (3x daily with custom minute).
+    await desktop.getByText('3× daily', {exact:true}).click();
+    assert.equal(await desktop.locator('#cronExtraSchedules .cron-sched-extra').count(), 2);
+    await desktop.locator('#cronExtraSchedules .cron-sched-extra').first().fill('30 14 * * *');
     await save(desktop);
     const edited = desktop.locator('.cron-job', {hasText:'Morning review'});
-    await edited.getByText('Daily at 09:00').waitFor();
+    await edited.getByText('Daily at 09:00, 14:30, 19:00').waitFor();
     await phone.locator('.cron-job', {hasText:'Morning review'}).waitFor();
+    // Re-open edit to verify all 3 schedule rows hydrate cleanly, then switch back to single Daily 9:00.
+    await edited.getByText('Edit', {exact:true}).click();
+    assert.equal(await desktop.inputValue('#cronSchedule'), '0 9 * * *');
+    assert.equal(await desktop.locator('#cronExtraSchedules .cron-sched-extra').count(), 2);
+    assert.equal(await desktop.locator('#cronExtraSchedules .cron-sched-extra').first().inputValue(), '30 14 * * *');
+    await desktop.getByText('Daily 9:00', {exact:true}).click();
+    assert.equal(await desktop.locator('#cronExtraSchedules .cron-sched-extra').count(), 0);
+    await save(desktop);
+    await edited.getByText('Daily at 09:00').waitFor();
     desktop.once('dialog', d => d.dismiss());
     await edited.getByText('Delete').click();
     await edited.waitFor();

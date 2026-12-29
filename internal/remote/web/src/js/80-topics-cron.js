@@ -413,17 +413,80 @@
     });
   };
 
+  function splitCronSchedules(raw) {
+    return String(raw || '')
+      .split(/[;\r\n]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
+
+  function combinedCronSchedule() {
+    const parts = [];
+    const first = ($('cronSchedule')?.value || '').trim();
+    if (first) parts.push(...splitCronSchedules(first));
+    for (const inp of document.querySelectorAll('#cronExtraSchedules .cron-sched-extra')) {
+      const v = (inp.value || '').trim();
+      if (v) parts.push(...splitCronSchedules(v));
+    }
+    return parts.join('; ');
+  }
+
+  function addCronScheduleRow(val = '', focus = false) {
+    const wrap = $('cronExtraSchedules');
+    if (!wrap) return;
+    if (wrap.children.length >= 23) {
+      showToast('Up to 24 schedules per job');
+      return;
+    }
+    const row = document.createElement('div');
+    row.className = 'cron-sched-row';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'cron-sched-extra';
+    inp.placeholder = '30 14 * * 1-5';
+    inp.spellcheck = false;
+    inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', 'Additional schedule');
+    inp.value = val;
+    inp.oninput = markCronPreset;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'cron-sched-rm';
+    rm.title = 'Remove schedule';
+    rm.setAttribute('aria-label', 'Remove schedule');
+    rm.textContent = '×';
+    rm.onclick = () => {
+      row.remove();
+      markCronPreset();
+    };
+    row.append(inp, rm);
+    wrap.append(row);
+    if (focus) inp.focus();
+  }
+
+  function setCronSchedules(raw) {
+    const wrap = $('cronExtraSchedules');
+    if (wrap) wrap.innerHTML = '';
+    const parts = splitCronSchedules(raw);
+    $('cronSchedule').value = parts[0] || '';
+    for (let i = 1; i < parts.length; i++) {
+      addCronScheduleRow(parts[i], false);
+    }
+    markCronPreset();
+  }
+
   function markCronPreset() {
+    const combined = combinedCronSchedule();
     for (const chip of document.querySelectorAll('[data-schedule]')) {
-      chip.setAttribute('aria-pressed', String(chip.dataset.schedule === $('cronSchedule').value.trim()));
+      chip.setAttribute('aria-pressed', String(chip.dataset.schedule === combined));
     }
   }
 
   $('cronSchedule').oninput = markCronPreset;
+  $('cronAddSched')?.addEventListener('click', () => addCronScheduleRow('', true));
   for (const chip of document.querySelectorAll('[data-schedule]')) {
     chip.onclick = () => {
-      $('cronSchedule').value = chip.dataset.schedule;
-      markCronPreset();
+      setCronSchedules(chip.dataset.schedule);
     };
   }
 
@@ -432,6 +495,7 @@
     cronSaveReq++;
     const form = $('cronForm');
     form.reset();
+    if ($('cronExtraSchedules')) $('cronExtraSchedules').innerHTML = '';
     $('cronHeading').textContent = cronEditing ? (isWorkMode() ? 'Edit schedule' : 'Edit cron job') : (isWorkMode() ? 'Add schedule' : 'Add cron job');
     $('cronCwd').value = state.task?.cwd || (isWorkMode() ? (state.selectedFolder || state.folders[0] || '') : '');
     if (isWorkMode()) {
@@ -446,7 +510,8 @@
     for (const field of form.elements) {
       if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
     }
-    cronEditValues = cronEditing ? Object.fromEntries(new FormData(form)) : null;
+    setCronSchedules(jobOrDraft?.schedule || '');
+    cronEditValues = cronEditing ? Object.assign(Object.fromEntries(new FormData(form)), { schedule: combinedCronSchedule() }) : null;
     const isDraft = !!jobOrDraft && !cronEditing;
     $('cronDraftHint').textContent = jobOrDraft?.matched ? 'Schedule detected. Review it before saving.' : 'Enter a schedule for this prompt.';
     $('cronDraftHint').hidden = !isDraft;
@@ -464,6 +529,7 @@
     ev.preventDefault();
     if ($('cronSave').disabled) return;
     const fields = Object.fromEntries(new FormData(ev.target));
+    fields.schedule = combinedCronSchedule();
     fields.timezone = fields.timezone.trim();
     if (cronEditing) {
       // Send only intentional edits, keeping a custom project root and

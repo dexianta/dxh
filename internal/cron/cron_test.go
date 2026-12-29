@@ -62,6 +62,18 @@ func TestNext(t *testing.T) {
 		{"at 2026-03-10 18:00", "2026-03-10 10:00:00", []string{"2026-03-10 18:00:00"}},
 		{"At 2026-03-10T18:00:00+02:00", "2026-03-10 10:00:00", []string{"2026-03-10 16:00:00", ""}},
 		{"2026-03-10T18:00:00Z", "2026-03-10 18:00:00", nil}, // not after
+
+		// Multi-schedule expressions: earliest upcoming run across all sub-schedules wins.
+		{"0 9 * * *; 30 14 * * *; 15 19 * * *", "2026-03-10 08:00:00", []string{
+			"2026-03-10 09:00:00", "2026-03-10 14:30:00", "2026-03-10 19:15:00", "2026-03-11 09:00:00",
+		}},
+		{"0 9 * * 1-5\n0 11 * * 0,6", "2026-03-13 10:00:00", []string{
+			"2026-03-14 11:00:00", "2026-03-15 11:00:00", "2026-03-16 09:00:00",
+		}},
+		// Multiple one-shot timestamps run each time in order, then stop.
+		{"2026-03-10 09:00; 2026-03-10 18:00", "2026-03-10 08:00:00", []string{
+			"2026-03-10 09:00:00", "2026-03-10 18:00:00", "",
+		}},
 	} {
 		s, err := Parse(tc.expr)
 		if err != nil {
@@ -149,6 +161,7 @@ func TestParseRejects(t *testing.T) {
 		"*/0 * * * *", "*/x * * * *", "5/15 * * * *", "1,,2 * * * *", "1- * * * *", "* * * MON *", "* * * * JAN",
 		"@fortnightly", "@every", "@every 30s", "every soon", "every -5m", "every 1d-5m",
 		"2026-02-30 09:00", "2026-13-01 09:00", "at tomorrow", "at", "2026-03-10",
+		";", "; ;", "0 9 * * *; not a schedule",
 	} {
 		if s, err := Parse(expr); err == nil {
 			t.Errorf("Parse(%q) accepted: %+v", expr, s)
@@ -161,17 +174,23 @@ func TestParseRejects(t *testing.T) {
 
 func TestScheduleKind(t *testing.T) {
 	for expr, want := range map[string]struct {
-		once  bool
-		every time.Duration
+		once    bool
+		allOnce bool
+		every   time.Duration
 	}{
-		"0 9 * * *":        {},
-		"every 30m":        {every: 30 * time.Minute},
-		"2026-03-10 18:00": {once: true},
+		"0 9 * * *":                          {},
+		"every 30m":                          {every: 30 * time.Minute},
+		"2026-03-10 18:00":                   {once: true, allOnce: true},
+		"0 9 * * *; 30 14 * * *; 0 19 * * *": {},
+		"2026-03-10 09:00; 2026-03-10 18:00": {once: false, allOnce: true},
 	} {
 		s, err := Parse(expr)
-		if err != nil || s.OneShot() != want.once || s.Interval() != want.every {
-			t.Errorf("%q: once %v, every %v, %v", expr, s.OneShot(), s.Interval(), err)
+		if err != nil || s.OneShot() != want.once || s.AllOneShot() != want.allOnce || s.Interval() != want.every {
+			t.Errorf("%q: once %v allOnce %v every %v err %v", expr, s.OneShot(), s.AllOneShot(), s.Interval(), err)
 		}
+	}
+	if got := Canonicalize(" 0 9 * * *\n30 14 * * * ; 0 19 * * * ; "); got != "0 9 * * *; 30 14 * * *; 0 19 * * *" {
+		t.Errorf("Canonicalize = %q", got)
 	}
 }
 
@@ -208,8 +227,11 @@ func TestDescribe(t *testing.T) {
 		"2026-12-26 18:00":          "Once on Dec 26 18:00",
 		"at 2027-01-02 08:05":       "Once on Jan 2, 2027 08:05",
 		"2026-12-26T18:00:00Z":      "Once on Dec 26 18:00 UTC",
-		"2026-12-26T18:00:00+02:00": "Once on Dec 26 18:00 +02:00",
-		"not a schedule":            "not a schedule",
+		"2026-12-26T18:00:00+02:00":         "Once on Dec 26 18:00 +02:00",
+		"0 9 * * *; 30 14 * * *; 0 19 * * *": "Daily at 09:00, 14:30, 19:00",
+		"0 9 * * 1-5; 30 14 * * 1-5; 15 19 * * 1-5": "Weekdays at 09:00, 14:30, 19:15",
+		"0 9 * * 1-5; 0 11 * * 0,6":         "Weekdays at 09:00 · Weekends at 11:00",
+		"not a schedule":                    "not a schedule",
 	} {
 		if got := describe(expr, now); got != want {
 			t.Errorf("Describe(%q) = %q, want %q", expr, got, want)

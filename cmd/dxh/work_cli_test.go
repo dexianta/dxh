@@ -599,8 +599,8 @@ async function signIn(browser, email) {
     await alice.page.click('#btnDrawerTools');
     await alice.page.waitForSelector('#workToolsDialog[open]');
     await alice.page.locator('#workToolsBody button[data-tool-connect="markfile"]').click();
-    await alice.page.locator('#workToolsBody .work-auth-code', { hasText: 'BR-4242' }).waitFor({ timeout: 10000 });
-    await alice.page.locator('#workToolsBody a.work-auth-link').waitFor({ timeout: 10000 });
+    await alice.page.locator('#workToolsBody a.work-auth-link[href*="BR-4242"]').waitFor({ timeout: 10000 });
+    assert.ok(!(await alice.page.locator('#workToolsBody').innerText()).includes('BR-4242'), 'Approval code travels in the link, not on screen');
     // Simulate Alice approving in her browser tab -> open dialog auto-flips to Connected!
     await fetch(process.env.MF_APPROVE_URL);
     await alice.page.locator('#workToolsBody .work-status-pill', { hasText: 'Connected' }).waitFor({ timeout: 10000 });
@@ -791,8 +791,8 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		HostName:       wCfg.Title,
 		AuthLeaseGrace: 10 * time.Second,
 		ReconnectBase:  50 * time.Millisecond,
-		AgentForUser: func(userID string) (*remote.Agent, error) {
-			rt, err := pool.GetOrStart(userID)
+		AgentForUser: func(userID, userEmail string) (*remote.Agent, error) {
+			rt, err := pool.GetOrStartWithEmail(userID, userEmail)
 			if err != nil {
 				return nil, err
 			}
@@ -999,8 +999,8 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		HostName:       "CF Work 2",
 		AuthLeaseGrace: 10 * time.Second,
 		ReconnectBase:  50 * time.Millisecond,
-		AgentForUser: func(userID string) (*remote.Agent, error) {
-			rt, err := pool2.GetOrStart(userID)
+		AgentForUser: func(userID, userEmail string) (*remote.Agent, error) {
+			rt, err := pool2.GetOrStartWithEmail(userID, userEmail)
 			if err != nil {
 				return nil, err
 			}
@@ -1111,8 +1111,8 @@ func TestWorkOverDXHServerIsolation(t *testing.T) {
 		HostName:       "CF Work 2",
 		AuthLeaseGrace: 200 * time.Millisecond,
 		ReconnectBase:  50 * time.Millisecond,
-		AgentForUser: func(userID string) (*remote.Agent, error) {
-			rt, err := pool2.GetOrStart(userID)
+		AgentForUser: func(userID, userEmail string) (*remote.Agent, error) {
+			rt, err := pool2.GetOrStartWithEmail(userID, userEmail)
 			if err != nil {
 				return nil, err
 			}
@@ -1264,4 +1264,277 @@ func bobUIDFromStore(t *testing.T, authDB string) string {
 	}
 	t.Fatal("bob user not found")
 	return ""
+}
+
+func TestWorkAdminWSFlowAndEnforcement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	// 1. Start central `dxh server` (domain mode for causalfoundry.ai).
+	srvDir := t.TempDir()
+	authDB := filepath.Join(srvDir, "server.db")
+	logBuf := &syncBuf{}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvURL := "http://" + ln.Addr().String()
+
+	gw, err := gateway.NewServer(gateway.Config{
+		Listen:           "127.0.0.1:0",
+		PublicURL:        srvURL,
+		DBPath:           authDB,
+		RegistrationMode: "domain",
+		AllowedDomains:   []string{"causalfoundry.ai"},
+		DevMailLog:       true,
+		LogWriter:        logBuf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	ts := httptest.NewUnstartedServer(gw.Handler())
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+
+	// 2. Mint shared host token and enroll `dxh work` with Alice configured as bootstrap admin by email
+	//    (exercising real gateway UserEmail forwarding + first-login ID pinning!).
+	var tokOut bytes.Buffer
+	if err := runGateway([]string{"host", "token", "--shared", "--name", "CF Work", "--db", authDB, "--public-url", srvURL}, &tokOut); err != nil {
+		t.Fatalf("host token --shared: %v", err)
+	}
+	joinTok := regexp.MustCompile(`dxgw_[A-Za-z0-9_-]+`).FindString(tokOut.String())
+	if joinTok == "" {
+		t.Fatalf("expected dxgw_ token in output:\n%s", tokOut.String())
+	}
+
+	workDir := filepath.Join(srvDir, "work-data")
+	if err := runWorkJoin([]string{srvURL, "--token", joinTok, "--data-dir", workDir, "--name", "CF Work", "--allow-insecure"}, io.Discard); err != nil {
+		t.Fatalf("runWorkJoin: %v", err)
+	}
+	wCfg := work.Config{
+		Title:               "CF Work",
+		DataDir:             workDir,
+		ServerURL:           srvURL,
+		AllowInsecure:       true,
+		DefaultProjects:     []string{"General"},
+		BootstrapAdminEmail: "alice@causalfoundry.ai",
+		LLM:                 work.LLMConfig{BaseURL: "http://127.0.0.1:18080/v1", Model: "company-llm"},
+	}
+	wCfg.ApplyDefaults()
+	if err := wCfg.ResolveServerToken(); err != nil {
+		t.Fatalf("ResolveServerToken: %v", err)
+	}
+	adminMgr, err := work.NewAdminManager(wCfg)
+	if err != nil {
+		t.Fatalf("NewAdminManager: %v", err)
+	}
+	pool := newWorkUserPoolWithAdmin(adminMgr.EffectiveConfig(), adminMgr, work.NewRegistry(adminMgr.EffectiveConfig()), io.Discard, true)
+	defer pool.Close()
+
+	relayCli, err := remote.StartWorkRelay(remote.WorkRelayConfig{
+		ServerURL:      srvURL,
+		HostToken:      wCfg.ServerToken,
+		HostName:       wCfg.Title,
+		AllowInsecure:  true,
+		AuthLeaseGrace: 10 * time.Second,
+		ReconnectBase:  50 * time.Millisecond,
+		AgentForUser: func(userID, userEmail string) (*remote.Agent, error) {
+			rt, err := pool.GetOrStartWithEmail(userID, userEmail)
+			if err != nil {
+				return nil, err
+			}
+			return rt.agent, nil
+		},
+		OnActiveUsers: func(activeUIDs []string) {
+			pool.SubmitActiveUsers(activeUIDs)
+		},
+		LogWriter: io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("StartWorkRelay: %v", err)
+	}
+	defer relayCli.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !relayCli.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !relayCli.Status().Connected {
+		t.Fatal("work relay failed to connect")
+	}
+	hostID := relayCli.Status().TunnelID
+
+	signInAndDial := func(email string) (*websocket.Conn, remote.ClientEnvelope) {
+		jar, _ := cookiejar.New(nil)
+		cli := &http.Client{Jar: jar}
+		post := func(path, body string) {
+			req, _ := http.NewRequest("POST", srvURL+path, strings.NewReader(body))
+			req.Header.Set("Origin", srvURL)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := cli.Do(req)
+			if err != nil || res.StatusCode != 200 {
+				t.Fatalf("POST %s (%s): err=%v res=%v", path, email, err, res)
+			}
+			res.Body.Close()
+		}
+		post("/api/gateway/auth/email/start", `{"email":"`+email+`"}`)
+		otp := waitForOTP(t, logBuf, email)
+		post("/api/gateway/auth/email/verify", `{"email":"`+email+`","code":"`+otp+`"}`)
+
+		// Wait briefly for active_users sync to propagate to the work pool.
+		time.Sleep(80 * time.Millisecond)
+
+		wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/ws/gateway/client?host=" + hostID
+		reqURL, _ := http.NewRequest("GET", srvURL+"/api/gateway/hosts", nil)
+		hdr := http.Header{"Origin": {srvURL}}
+		for _, c := range jar.Cookies(reqURL.URL) {
+			hdr.Add("Cookie", c.Name+"="+c.Value)
+		}
+		c, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+		if err != nil {
+			t.Fatalf("dial user WS (%s): %v", email, err)
+		}
+		authed := readWSFrame(t, ctx, c)
+		if authed.Type != "authed" || !authed.HostOnline {
+			t.Fatalf("unexpected authed (%s): %+v", email, authed)
+		}
+		syncFrame := readStateSync(t, ctx, c)
+		if syncFrame.Type != "state_sync" || syncFrame.WorkMode == nil {
+			t.Fatalf("expected initial work_mode state_sync (%s), got %+v", email, syncFrame)
+		}
+		return c, syncFrame
+	}
+
+	aliceWS, aliceInit := signInAndDial("alice@causalfoundry.ai")
+	defer aliceWS.CloseNow()
+	bobWS, bobInit := signInAndDial("bob@causalfoundry.ai")
+	defer bobWS.CloseNow()
+
+	if !aliceInit.WorkMode.IsAdmin {
+		t.Fatal("expected Alice to receive work_mode.is_admin=true")
+	}
+	if bobInit.WorkMode.IsAdmin || len(bobInit.WorkMode.AdminIntegrations) != 0 {
+		t.Fatalf("expected Bob to receive is_admin=false and no admin_integrations, got %+v", bobInit.WorkMode)
+	}
+
+	// 3. Bob sends forged admin save & delete WS actions -> both must be rejected server-side.
+	igBytes, _ := json.Marshal(work.IntegrationConfig{
+		Name:             "helloctl",
+		Label:            "HelloCTL",
+		Description:      "Shared CLI tool",
+		Type:             "cli",
+		Command:          "helloctl",
+		AllowSubcommands: []string{"ping"},
+	})
+	sendWS := func(c *websocket.Conn, env remote.ClientEnvelope) {
+		b, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(ctx, websocket.MessageText, b); err != nil {
+			t.Fatalf("ws write: %v", err)
+		}
+	}
+	readAction := func(c *websocket.Conn, reqID string) remote.ClientEnvelope {
+		for i := 0; i < 10; i++ {
+			f := readWSFrame(t, ctx, c)
+			if f.Type == "action_result" && f.ReqID == reqID {
+				return f
+			}
+		}
+		t.Fatalf("timed out waiting for action_result %s", reqID)
+		return remote.ClientEnvelope{}
+	}
+
+	sendWS(bobWS, remote.ClientEnvelope{
+		Type:            "work_admin_save_integration",
+		ReqID:           "bob-save-1",
+		WorkIntegration: igBytes,
+		SetupScript:     "echo pwned",
+	})
+	bobSaveRes := readAction(bobWS, "bob-save-1")
+	if bobSaveRes.OK || !strings.Contains(bobSaveRes.Error, "admin access required") {
+		t.Fatalf("expected Bob save rejected with admin access required, got %+v", bobSaveRes)
+	}
+
+	sendWS(bobWS, remote.ClientEnvelope{
+		Type:  "work_admin_delete_integration",
+		ReqID: "bob-del-1",
+		Name:  "helloctl",
+	})
+	bobDelRes := readAction(bobWS, "bob-del-1")
+	if bobDelRes.OK || !strings.Contains(bobDelRes.Error, "admin access required") {
+		t.Fatalf("expected Bob delete rejected with admin access required, got %+v", bobDelRes)
+	}
+
+	// 4. Alice installs `helloctl` + SKILL.md via bash setup script -> Bob immediately receives live state_sync!
+	installScript := `
+set -eu
+mkdir -p "$DXH_WORK_BIN_DIR" "$DXH_WORK_SKILL_DIR/helloctl"
+printf '#!/bin/sh\necho pong\n' > "$DXH_WORK_BIN_DIR/helloctl"
+chmod +x "$DXH_WORK_BIN_DIR/helloctl"
+printf -- '---\nname: helloctl\ndescription: Ping helper\n---\nRun helloctl ping.\n' > "$DXH_WORK_SKILL_DIR/helloctl/SKILL.md"
+echo "helloctl ready"
+`
+	sendWS(aliceWS, remote.ClientEnvelope{
+		Type:            "work_admin_save_integration",
+		ReqID:           "alice-save-1",
+		WorkIntegration: igBytes,
+		SetupScript:     installScript,
+	})
+	aliceSaveRes := readAction(aliceWS, "alice-save-1")
+	if !aliceSaveRes.OK || !strings.Contains(aliceSaveRes.Message, "helloctl ready") {
+		t.Fatalf("expected Alice save OK with script output, got %+v", aliceSaveRes)
+	}
+
+	// Bob must receive a pushed state_sync containing helloctl (Ready + HasSkill, still IsAdmin=false).
+	var bobSawTool bool
+	for i := 0; i < 10 && !bobSawTool; i++ {
+		f := readWSFrame(t, ctx, bobWS)
+		if f.Type == "state_sync" && f.WorkMode != nil {
+			if f.WorkMode.IsAdmin {
+				t.Fatal("Bob must NEVER become admin on catalog broadcast")
+			}
+			for _, ig := range f.WorkMode.Integrations {
+				if ig.Name == "helloctl" && ig.Ready && ig.HasSkill {
+					bobSawTool = true
+				}
+			}
+		}
+	}
+	if !bobSawTool {
+		t.Fatal("Bob did not receive live state_sync with newly installed helloctl tool")
+	}
+
+	// 5. Alice deletes helloctl -> Bob immediately receives updated state_sync without helloctl.
+	sendWS(aliceWS, remote.ClientEnvelope{
+		Type:  "work_admin_delete_integration",
+		ReqID: "alice-del-1",
+		Name:  "helloctl",
+	})
+	aliceDelRes := readAction(aliceWS, "alice-del-1")
+	if !aliceDelRes.OK {
+		t.Fatalf("expected Alice delete OK, got %+v", aliceDelRes)
+	}
+	var bobSawRemoved bool
+	for i := 0; i < 10 && !bobSawRemoved; i++ {
+		f := readWSFrame(t, ctx, bobWS)
+		if f.Type == "state_sync" && f.WorkMode != nil {
+			present := false
+			for _, ig := range f.WorkMode.Integrations {
+				if ig.Name == "helloctl" {
+					present = true
+				}
+			}
+			if !present {
+				bobSawRemoved = true
+			}
+		}
+	}
+	if !bobSawRemoved {
+		t.Fatal("Bob did not receive live state_sync removing helloctl")
+	}
 }

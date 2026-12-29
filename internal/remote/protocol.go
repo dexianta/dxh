@@ -8,6 +8,7 @@ import (
 	"github.com/dexianta/dxh/internal/cron"
 	"github.com/dexianta/dxh/internal/discover"
 	"github.com/dexianta/dxh/internal/hq"
+	"github.com/dexianta/dxh/internal/work"
 )
 
 const (
@@ -154,13 +155,15 @@ type WorkSkillView struct {
 
 // WorkModeView advertises DXH Work server capabilities so the PWA switches into Work Mode.
 type WorkModeView struct {
-	Enabled        bool                  `json:"enabled"`
-	Title          string                `json:"title,omitempty"`
-	ProjectsRoot   string                `json:"projects_root,omitempty"`
-	DefaultProject string                `json:"default_project,omitempty"`
-	DefaultModel   string                `json:"default_model,omitempty"`
-	Integrations   []WorkIntegrationView `json:"integrations,omitempty"`
-	Skills         []WorkSkillView       `json:"skills,omitempty"`
+	Enabled           bool                          `json:"enabled"`
+	Title             string                        `json:"title,omitempty"`
+	ProjectsRoot      string                        `json:"projects_root,omitempty"`
+	DefaultProject    string                        `json:"default_project,omitempty"`
+	DefaultModel      string                        `json:"default_model,omitempty"`
+	Integrations      []WorkIntegrationView         `json:"integrations,omitempty"`
+	Skills            []WorkSkillView               `json:"skills,omitempty"`
+	IsAdmin           bool                          `json:"is_admin,omitempty"`
+	AdminIntegrations []work.AdminIntegrationRecord `json:"admin_integrations,omitempty"`
 }
 
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
@@ -205,10 +208,12 @@ type ClientEnvelope struct {
 	Refresh     bool                `json:"refresh,omitempty"`
 	Action      string              `json:"action,omitempty"` // restart_server: "prompt" | "now" | "when_idle"
 	Decision    *core.InputDecision `json:"decision,omitempty"`
-	Attachments []ImageUpload       `json:"attachments,omitempty"`
-	Chunk       *FileChunk          `json:"chunk,omitempty"`
-	FileLimit   int64               `json:"file_limit,omitempty"` // state_sync, bytes per file
-	Audio       []byte              `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
+	Attachments     []ImageUpload   `json:"attachments,omitempty"`
+	Chunk           *FileChunk      `json:"chunk,omitempty"`
+	FileLimit       int64           `json:"file_limit,omitempty"` // state_sync, bytes per file
+	Audio           []byte          `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
+	WorkIntegration json.RawMessage `json:"integration,omitempty"`
+	SetupScript     string          `json:"setup_script,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

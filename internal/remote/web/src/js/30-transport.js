@@ -1358,6 +1358,16 @@
             }
             break;
           }
+          if (bgAct.kind === 'work_admin_save_integration') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkAdminSaveResult(msg, bgAct);
+            break;
+          }
+          if (bgAct.kind === 'work_admin_delete_integration') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkAdminDeleteResult(msg, bgAct);
+            break;
+          }
           if (bgAct.kind === 'kill_task' && bgAct.taskId) {
             const pend = state.pendingKillIds.get(bgAct.taskId);
             if (!msg.ok) {
