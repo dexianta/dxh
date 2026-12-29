@@ -1312,3 +1312,281 @@
     elBackdrop.classList.add('open');
   }
 
+  // --- Ctrl+/ Centered Quick Session Switcher ---
+  const qsState = {
+    results: [],
+    selectedIdx: 0,
+    usedFallback: false,
+    prevFocus: null,
+  };
+
+  function qsScoreText(primary, secondary, needle) {
+    if (!needle) return 0;
+    const p = String(primary || '').trim().toLowerCase();
+    const clean = p.replace(/^[^a-z0-9]+/i, '') || p;
+    if (p === needle || clean === needle) return 0;
+    if (p.startsWith(needle) || clean.startsWith(needle)) return 1;
+    const words = clean.split(/[^a-z0-9]+/).filter(Boolean);
+    if (words.some(w => w.startsWith(needle))) return 2;
+    if (p.includes(needle)) return 3;
+    if (secondary && String(secondary).toLowerCase().includes(needle)) return 4;
+    if (needle.length >= 2 && fuzzySubsequenceMatch(clean, needle)) return 5;
+    return -1;
+  }
+
+  function qsFolderInfo(s) {
+    const root = sessionProjectRoot(s);
+    if (isWorkMode() && workDefaultProject() && root === workDefaultProject()) {
+      return { label: 'Quick session', compact: compactFolderPath(root) };
+    }
+    return {
+      label: folderBaseLabel(root),
+      compact: compactFolderPath(root),
+    };
+  }
+
+  function filterQuickSwitchSessions(sessions, rawQuery) {
+    const tokens = String(rawQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = Array.isArray(sessions) ? sessions : [];
+
+    if (!tokens.length) {
+      const recent = list
+        .filter(s => {
+          const isSub = !!(s.hq_root && s.hq_root !== s.task_id);
+          if (!isSub) return true;
+          return isYourTurnSession(s) || (s.machine === tunnelId && s.task_id === state.selectedTaskId);
+        })
+        .sort(compareSessionRecency)
+        .slice(0, 10);
+      return { results: recent, usedFallback: false };
+    }
+
+    const sortScored = arr => {
+      arr.sort((a, b) => {
+        if (a.primary !== b.primary) return a.primary - b.primary;
+        if (a.second !== b.second) return a.second - b.second;
+        return compareSessionRecency(a.s, b.s);
+      });
+      return arr.map(x => x.s);
+    };
+
+    if (tokens.length === 1) {
+      const tok = tokens[0];
+      const matches = [];
+      for (const s of list) {
+        const f = qsFolderInfo(s);
+        const fs = qsScoreText(f.label, f.compact, tok);
+        const ts = qsScoreText(s.name || '', '', tok);
+        let best = -1;
+        if (fs >= 0 && (best < 0 || fs < best)) best = fs;
+        if (ts >= 0 && (best < 0 || ts < best)) best = ts;
+        if (best < 0) {
+          if (String(s.harness || '').toLowerCase().includes(tok) ||
+              String(s.machineName || '').toLowerCase().includes(tok)) {
+            best = 6;
+          }
+        }
+        if (best >= 0) matches.push({ s, primary: best, second: 0 });
+      }
+      return { results: sortScored(matches), usedFallback: false };
+    }
+
+    // 2+ tokens: first token searches folder, remaining tokens search session name.
+    const folderTok = tokens[0];
+    const nameToks = tokens.slice(1);
+    const primaryMatches = [];
+    for (const s of list) {
+      const f = qsFolderInfo(s);
+      const fs = qsScoreText(f.label, f.compact, folderTok);
+      if (fs < 0) continue;
+      let nameSum = 0;
+      let ok = true;
+      for (const nt of nameToks) {
+        let ns = qsScoreText(s.name || '', '', nt);
+        if (ns < 0) {
+          if (String(s.harness || '').toLowerCase().startsWith(nt) ||
+              String(s.machineName || '').toLowerCase().startsWith(nt)) {
+            ns = 4;
+          } else {
+            ok = false;
+            break;
+          }
+        }
+        nameSum += ns;
+      }
+      if (ok) primaryMatches.push({ s, primary: fs, second: nameSum });
+    }
+    if (primaryMatches.length > 0) {
+      return { results: sortScored(primaryMatches), usedFallback: false };
+    }
+
+    // Smart fallback: match all tokens against folder, session name, harness, or host.
+    const fallbackMatches = [];
+    for (const s of list) {
+      const f = qsFolderInfo(s);
+      let total = 0;
+      let ok = true;
+      for (const tok of tokens) {
+        let best = qsScoreText(s.name || '', '', tok);
+        const fs = qsScoreText(f.label, f.compact, tok);
+        if (fs >= 0 && (best < 0 || fs < best)) best = fs;
+        if (best < 0 && (String(s.harness || '').toLowerCase().includes(tok) ||
+            String(s.machineName || '').toLowerCase().includes(tok))) {
+          best = 6;
+        }
+        if (best < 0) { ok = false; break; }
+        total += best;
+      }
+      if (ok) fallbackMatches.push({ s, primary: total, second: 0 });
+    }
+    return { results: sortScored(fallbackMatches), usedFallback: fallbackMatches.length > 0 };
+  }
+
+  function renderQuickSwitch() {
+    const dlg = $('quickSwitchDialog');
+    const inp = $('qsInput');
+    const listEl = $('qsList');
+    const metaEl = $('qsMeta');
+    if (!dlg || !inp || !listEl) return;
+
+    const rawQ = inp.value || '';
+    const trimmed = rawQ.trim();
+    const { results, usedFallback } = filterQuickSwitchSessions(workspaceSessions(''), rawQ);
+    qsState.results = results;
+    qsState.usedFallback = usedFallback;
+    if (qsState.selectedIdx >= results.length) qsState.selectedIdx = Math.max(0, results.length - 1);
+    if (qsState.selectedIdx < 0) qsState.selectedIdx = 0;
+
+    if (metaEl) {
+      if (!trimmed) {
+        metaEl.textContent = results.length ? `recent ${results.length}` : '';
+      } else {
+        const countStr = results.length === 1 ? '1 match' : `${results.length} matches`;
+        const multi = trimmed.split(/\s+/).length >= 2;
+        metaEl.textContent = (multi && !usedFallback && results.length) ? `folder → session · ${countStr}` : countStr;
+      }
+    }
+
+    if (!results.length) {
+      listEl.innerHTML = `<div class="qs-empty">${trimmed ? 'No matching sessions' : 'No recent sessions yet'}</div>`;
+      return;
+    }
+
+    const multiHost = availableHosts().length > 1;
+    listEl.innerHTML = results.map((s, idx) => {
+      const f = qsFolderInfo(s);
+      const isCurrent = s.task_id && s.task_id === state.selectedTaskId && (!s.machine || s.machine === tunnelId);
+      let dotCls = '';
+      if (isYourTurnSession(s)) dotCls = 'attn';
+      else if (isWorkingSession(s)) dotCls = 'working';
+      else if (s.unread) dotCls = 'unread';
+      else if (isCurrent) dotCls = 'current';
+      const title = (s.name || '').trim() || '(untitled)';
+      const age = s.updated_at ? relTime(s.updated_at) : '';
+      const hTag = isWorkMode() ? '' : (s.harness || '');
+      const hostTag = (multiHost && s.machineName && s.machine !== tunnelId) ? `@${s.machineName}` : '';
+      return `<button type="button" class="qs-item" role="option" data-qs-idx="${idx}" aria-selected="${idx === qsState.selectedIdx}">` +
+        `<span class="qs-dot ${dotCls}" aria-hidden="true"></span>` +
+        `<span class="qs-folder">${esc(f.label)}</span>` +
+        `<span class="qs-title">${esc(title)}</span>` +
+        `<span class="qs-right">` +
+          (hostTag ? `<span class="qs-harness">${esc(hostTag)}</span>` : '') +
+          (hTag ? `<span class="qs-harness">${esc(hTag)}</span>` : '') +
+          (age ? `<span>${esc(age)}</span>` : '') +
+        `</span>` +
+      `</button>`;
+    }).join('');
+
+    listEl.querySelectorAll('.qs-item').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.qsIdx);
+        const chosen = qsState.results[idx];
+        closeQuickSwitch(false);
+        if (chosen) openSessionEntry(chosen);
+      };
+    });
+    const activeRow = listEl.querySelector('.qs-item[aria-selected="true"]');
+    activeRow?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateQuickSwitchSelection(nextIdx) {
+    if (!qsState.results.length) return;
+    const len = qsState.results.length;
+    qsState.selectedIdx = ((nextIdx % len) + len) % len;
+    const listEl = $('qsList');
+    if (!listEl) return;
+    listEl.querySelectorAll('.qs-item').forEach((btn, i) => {
+      const sel = i === qsState.selectedIdx;
+      btn.setAttribute('aria-selected', String(sel));
+      if (sel) btn.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function openQuickSwitch() {
+    const dlg = $('quickSwitchDialog');
+    const inp = $('qsInput');
+    if (!dlg || !inp) return;
+    qsState.prevFocus = document.activeElement;
+    qsState.selectedIdx = 0;
+    inp.value = '';
+    inp.placeholder = isWorkMode() ? 'project session  (e.g. finance q4)' : 'folder session  (e.g. micro agent)';
+    renderQuickSwitch();
+    if (!dlg.open) dlg.showModal();
+    inp.focus();
+  }
+
+  function closeQuickSwitch(restoreFocus = true) {
+    const dlg = $('quickSwitchDialog');
+    if (dlg?.open) dlg.close();
+    if (restoreFocus && qsState.prevFocus && typeof qsState.prevFocus.focus === 'function' && qsState.prevFocus.isConnected) {
+      qsState.prevFocus.focus();
+    }
+    qsState.prevFocus = null;
+  }
+
+  (function bindQuickSwitch() {
+    const dlg = $('quickSwitchDialog');
+    const inp = $('qsInput');
+    if (!dlg || !inp) return;
+
+    dlg.addEventListener('click', ev => {
+      if (ev.target === dlg) closeQuickSwitch(true);
+    });
+    dlg.addEventListener('cancel', ev => {
+      ev.preventDefault();
+      closeQuickSwitch(true);
+    });
+    inp.addEventListener('input', () => {
+      qsState.selectedIdx = 0;
+      renderQuickSwitch();
+    });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowDown' || (ev.ctrlKey && ev.key.toLowerCase() === 'n')) {
+        ev.preventDefault();
+        updateQuickSwitchSelection(qsState.selectedIdx + 1);
+      } else if (ev.key === 'ArrowUp' || (ev.ctrlKey && ev.key.toLowerCase() === 'p')) {
+        ev.preventDefault();
+        updateQuickSwitchSelection(qsState.selectedIdx - 1);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const chosen = qsState.results[qsState.selectedIdx];
+        if (chosen) {
+          closeQuickSwitch(false);
+          openSessionEntry(chosen);
+        }
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeQuickSwitch(true);
+      }
+    });
+    document.addEventListener('keydown', ev => {
+      if (ev.isComposing) return;
+      if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === '/' || (ev.code === 'Slash' && !ev.shiftKey))) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (dlg.open) closeQuickSwitch(true);
+        else openQuickSwitch();
+      }
+    }, true);
+  })();
+

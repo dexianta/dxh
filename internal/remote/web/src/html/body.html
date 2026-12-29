@@ -786,6 +786,7 @@
       <div><strong>Download</strong> — open a file link or choose Browse files in the session menu.</div>
       <div><strong>Queued bar</strong> — tap <strong>Send now</strong> to interrupt &amp; steer immediately</div>
       <div><strong>⌘/Ctrl + Enter</strong> — send message with hardware keyboard</div>
+      <div><strong>Ctrl + /</strong> — quick-jump to any session (type <code>folder session</code>; empty shows 10 recent)</div>
     </div>
   </div>
 </section>
@@ -839,6 +840,20 @@
   </div>
 </section>
 
+
+<dialog id="quickSwitchDialog" class="qs-dialog" aria-label="Jump to session">
+  <div class="qs-head">
+    <svg class="qs-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+    <input id="qsInput" type="search" autocomplete="off" spellcheck="false" placeholder="folder session  (e.g. micro agent)" aria-label="Search folder and session" aria-controls="qsList" aria-autocomplete="list">
+    <span class="qs-meta" id="qsMeta"></span>
+    <kbd class="qs-kbd">Esc</kbd>
+  </div>
+  <div id="qsList" class="qs-list" role="listbox" aria-label="Matching sessions"></div>
+  <div class="qs-foot">
+    <span><kbd class="qs-kbd">↑</kbd><kbd class="qs-kbd">↓</kbd> move · <kbd class="qs-kbd">Enter</kbd> open</span>
+    <span>Space splits folder → session</span>
+  </div>
+</dialog>
 
 <div class="toast" id="toast"></div>
 

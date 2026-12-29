@@ -1834,6 +1834,8 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		`id="pwaVersionMain"`,
 		`id="pwaVersionDrawer"`,
 		`id="pwaVersionMenu"`,
+		`id="quickSwitchDialog"`,
+		`filterQuickSwitchSessions`,
 		`PWA_VERSION`,
 		`acquireVoiceWakeLock`,
 		`navigator.wakeLock`,

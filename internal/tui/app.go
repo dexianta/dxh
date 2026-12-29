@@ -218,6 +218,7 @@ type questionOptHit struct {
 // Model is the root Bubble Tea model for dxh.
 type Model struct {
 	artifacts        *artifactPanel
+	quickSwitch      quickSwitchState
 	catalogAssistant catalogAssistantState
 	catalogAsk       catalogAssistantState
 	catalogTopics    catalogAssistantState
@@ -2088,6 +2089,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.resumeAfterReloadCmd()
 
 	case tea.MouseMsg:
+		if m.quickSwitch.open {
+			return m.updateQuickSwitchMouse(msg)
+		}
 		if m.mode == modeCatalog && m.catalogHostPicker {
 			return m.updateHostPickerMouse(msg)
 		}
@@ -2373,6 +2377,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.String() == "ctrl+q" {
 			return m.requestQuit("Ctrl+Q")
+		}
+		if m.quickSwitch.open {
+			return m.updateQuickSwitchKey(msg)
+		}
+		if isQuickSwitchKey(msg) {
+			m.openQuickSwitch()
+			return m, nil
 		}
 		switch m.mode {
 		case modeCatalog:
@@ -6748,6 +6759,9 @@ func (m *Model) View() string {
 		} else {
 			out = m.viewCatalog()
 		}
+	}
+	if m.quickSwitch.open {
+		out = m.overlayQuickSwitch(out)
 	}
 	lines := strings.Split(out, "\n")
 	if since, cut := m.cutOff(); cut && len(lines) > 0 {

@@ -113,6 +113,7 @@
     if (elHeaderActions.open) elHeaderActions.close();
     if (elSessionItemActions && elSessionItemActions.open) elSessionItemActions.close();
     if (elAttachmentPreview.open) elAttachmentPreview.close();
+    if ($('quickSwitchDialog')?.open) $('quickSwitchDialog').close();
     elDrawer.classList.remove('searching');
     if (!sideDocked()) elDrawer.classList.remove('open');
     // Beside the chat, folders may move up again, but never under the pointer.
