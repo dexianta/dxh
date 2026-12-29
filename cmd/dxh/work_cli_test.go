@@ -1451,15 +1451,23 @@ func TestWorkAdminWSFlowAndEnforcement(t *testing.T) {
 			t.Fatalf("ws write: %v", err)
 		}
 	}
-	readAction := func(c *websocket.Conn, reqID string) remote.ClientEnvelope {
+	readActionWithSync := func(c *websocket.Conn, reqID string) (remote.ClientEnvelope, *remote.WorkModeView) {
+		var latestWM *remote.WorkModeView
 		for i := 0; i < 10; i++ {
 			f := readWSFrame(t, ctx, c)
+			if f.Type == "state_sync" && f.WorkMode != nil {
+				latestWM = f.WorkMode
+			}
 			if f.Type == "action_result" && f.ReqID == reqID {
-				return f
+				return f, latestWM
 			}
 		}
 		t.Fatalf("timed out waiting for action_result %s", reqID)
-		return remote.ClientEnvelope{}
+		return remote.ClientEnvelope{}, nil
+	}
+	readAction := func(c *websocket.Conn, reqID string) remote.ClientEnvelope {
+		res, _ := readActionWithSync(c, reqID)
+		return res
 	}
 
 	sendWS(bobWS, remote.ClientEnvelope{
@@ -1498,18 +1506,41 @@ echo "helloctl ready"
 		WorkIntegration: igBytes,
 		SetupScript:     installScript,
 	})
-	aliceSaveRes := readAction(aliceWS, "alice-save-1")
+	aliceSaveRes, aliceWM := readActionWithSync(aliceWS, "alice-save-1")
 	if !aliceSaveRes.OK || !strings.Contains(aliceSaveRes.Message, "helloctl ready") {
 		t.Fatalf("expected Alice save OK with script output, got %+v", aliceSaveRes)
 	}
 
-	// Bob must receive a pushed state_sync containing helloctl (Ready + HasSkill, still IsAdmin=false).
+	// Alice receives pushed state_sync containing helloctl's saved admin-only setup_script.
+	hasHelloScript := func(wm *remote.WorkModeView, wantLabel, wantScript string) bool {
+		if wm == nil {
+			return false
+		}
+		for _, rec := range wm.AdminIntegrations {
+			if rec.Config.Name == "helloctl" && rec.Config.Label == wantLabel && rec.SetupScript == wantScript {
+				return true
+			}
+		}
+		return false
+	}
+	aliceSawScript := hasHelloScript(aliceWM, "HelloCTL", strings.TrimSpace(installScript))
+	for i := 0; i < 10 && !aliceSawScript; i++ {
+		f := readWSFrame(t, ctx, aliceWS)
+		if f.Type == "state_sync" && hasHelloScript(f.WorkMode, "HelloCTL", strings.TrimSpace(installScript)) {
+			aliceSawScript = true
+		}
+	}
+	if !aliceSawScript {
+		t.Fatal("Alice did not receive saved setup_script in admin_integrations state_sync")
+	}
+
+	// Bob must receive a pushed state_sync containing helloctl (Ready + HasSkill, still IsAdmin=false and NO admin_integrations).
 	var bobSawTool bool
 	for i := 0; i < 10 && !bobSawTool; i++ {
 		f := readWSFrame(t, ctx, bobWS)
 		if f.Type == "state_sync" && f.WorkMode != nil {
-			if f.WorkMode.IsAdmin {
-				t.Fatal("Bob must NEVER become admin on catalog broadcast")
+			if f.WorkMode.IsAdmin || len(f.WorkMode.AdminIntegrations) != 0 {
+				t.Fatal("Bob must NEVER become admin or receive admin_integrations on catalog broadcast")
 			}
 			for _, ig := range f.WorkMode.Integrations {
 				if ig.Name == "helloctl" && ig.Ready && ig.HasSkill {
@@ -1520,6 +1551,39 @@ echo "helloctl ready"
 	}
 	if !bobSawTool {
 		t.Fatal("Bob did not receive live state_sync with newly installed helloctl tool")
+	}
+
+	// 4b. Alice updates helloctl JSON with run_setup=false -> script is persisted without executing.
+	igV2Bytes, _ := json.Marshal(work.IntegrationConfig{
+		Name:             "helloctl",
+		Label:            "HelloCTL v2",
+		Description:      "Updated description",
+		Type:             "cli",
+		Command:          "helloctl",
+		AllowSubcommands: []string{"ping"},
+	})
+	runFalse := false
+	savedScriptV2 := "echo SHOULD_NOT_RUN && exit 42"
+	sendWS(aliceWS, remote.ClientEnvelope{
+		Type:            "work_admin_save_integration",
+		ReqID:           "alice-save-2",
+		WorkIntegration: igV2Bytes,
+		SetupScript:     savedScriptV2,
+		RunSetup:        &runFalse,
+	})
+	aliceSaveRes2, aliceWM2 := readActionWithSync(aliceWS, "alice-save-2")
+	if !aliceSaveRes2.OK || aliceSaveRes2.Message != "" {
+		t.Fatalf("expected Alice save with run_setup=false to succeed without running script, got %+v", aliceSaveRes2)
+	}
+	aliceSawV2 := hasHelloScript(aliceWM2, "HelloCTL v2", savedScriptV2)
+	for i := 0; i < 10 && !aliceSawV2; i++ {
+		f := readWSFrame(t, ctx, aliceWS)
+		if f.Type == "state_sync" && hasHelloScript(f.WorkMode, "HelloCTL v2", savedScriptV2) {
+			aliceSawV2 = true
+		}
+	}
+	if !aliceSawV2 {
+		t.Fatal("Alice did not receive updated HelloCTL v2 + persisted setup_script")
 	}
 
 	// 5. Alice deletes helloctl -> Bob immediately receives updated state_sync without helloctl.

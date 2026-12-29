@@ -2343,6 +2343,19 @@ label.ctl-row { cursor: pointer; }
   color: var(--muted); opacity: .82;
   font-variant-numeric: tabular-nums;
 }
+.pwa-ver-main {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: .55;
+  margin-left: 6px;
+  margin-right: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+@media (max-width: 350px) {
+  .pwa-ver-main { display: none; }
+}
 #headerActions .action-meta {
   margin-left: auto; font-size: 11.5px; font-weight: 500;
   color: var(--muted); font-variant-numeric: tabular-nums;
@@ -4214,14 +4227,20 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   font-size: 11px;
   color: var(--text);
 }
-.work-admin-check {
+.work-admin-check,
+.work-admin-field label.work-admin-check {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--text);
   cursor: pointer;
   min-height: 32px;
+}
+.work-admin-check:has(input:disabled) {
+  opacity: .55;
+  cursor: default;
 }
 .work-admin-check input {
   width: 16px;
@@ -4338,7 +4357,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v135';
+const PWA_VERSION = 'v136';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -4609,6 +4628,7 @@ const readingFont = (() => {
             </button>
             <button class="tool-pill-btn" id="btnHelpSheet" type="button" title="Commands &amp; shortcuts" aria-label="Commands &amp; shortcuts">?<span class="btn-word">help</span></button>
           </div>
+          <span class="pwa-ver pwa-ver-main" id="pwaVersionMain" title="DXH PWA version"></span>
           <div class="composer-right">
             <button class="stop-btn" id="btnStop" type="button" style="display:none" aria-label="Stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg><span class="action-label">Stop</span></button>
             <button id="btnVoice" type="button" aria-label="Dictate message" title="Dictate message" hidden>
@@ -7233,6 +7253,7 @@ function startRemote(gateway, distributed) {
   const elServerRestart = $('serverRestartSheet');
   const elFileSheet = $('fileSheet');
   const elToast = $('toast');
+  if ($('pwaVersionMain')) $('pwaVersionMain').textContent = PWA_VERSION;
   if ($('pwaVersionDrawer')) $('pwaVersionDrawer').textContent = PWA_VERSION;
   if ($('pwaVersionMenu')) $('pwaVersionMenu').textContent = PWA_VERSION;
   if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(location.search).has('_r')) {
@@ -12450,6 +12471,7 @@ function startRemote(gateway, distributed) {
     editingName: '', // non-empty when editing an existing integration
     type: 'cli',
     saving: false,
+    runningScript: false,
     error: '',
     output: '',
     banner: null, // { ok: boolean, text: string, output?: string }
@@ -12475,6 +12497,7 @@ function startRemote(gateway, distributed) {
     workAdminState.editingName = '';
     workAdminState.type = 'cli';
     workAdminState.saving = false;
+    workAdminState.runningScript = false;
     workAdminState.error = '';
     workAdminState.output = '';
     $('workToolsDialog')?.classList.remove('admin-editing');
@@ -12495,10 +12518,11 @@ function startRemote(gateway, distributed) {
     workAdminState.editingName = cfg ? cfg.name : '';
     workAdminState.type = cfg?.type || 'cli';
     workAdminState.saving = false;
+    workAdminState.runningScript = false;
     workAdminState.error = '';
     workAdminState.output = '';
     workAdminState.banner = null;
-    renderWorkAdminEditor(cfg);
+    renderWorkAdminEditor(rec);
   }
 
   const WORK_SKILL_TEMPLATES = {
@@ -12587,7 +12611,7 @@ function startRemote(gateway, distributed) {
     return { ok: true, msg: `Valid ${t.toUpperCase()} config`, obj };
   }
 
-  function renderWorkAdminEditor(initialCfg) {
+  function renderWorkAdminEditor(initialRec) {
     const dlg = $('workToolsDialog');
     const titleEl = $('workToolsTitle');
     const subEl = $('workToolsSub');
@@ -12606,7 +12630,9 @@ function startRemote(gateway, distributed) {
     wrapEl.hidden = false;
 
     const editing = !!workAdminState.editingName;
-    const cfg = initialCfg || null;
+    const cfg = initialRec?.config || null;
+    const savedScript = String(initialRec?.setup_script || '');
+    const hasSavedScript = !!savedScript.trim();
     const type = workAdminState.type || cfg?.type || 'cli';
     if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
     if (subEl) subEl.textContent = 'Published live to every user on this Work server';
@@ -12647,11 +12673,15 @@ function startRemote(gateway, distributed) {
           `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
         `</dl>` +
       `</details>` +
-      `<details class="work-admin-section" id="waScriptSection" ${editing ? '' : 'open'}>` +
-        `<summary>${editing ? 'Run install / update script (optional)' : 'One-time setup script (optional, bash)'}</summary>` +
+      `<details class="work-admin-section" id="waScriptSection" ${!editing || hasSavedScript ? 'open' : ''}>` +
+        `<summary>Setup script (bash, admin-only)</summary>` +
         `<div class="work-admin-field">` +
-          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false"></textarea>` +
-          `<div class="work-admin-hint">${editing ? 'Not saved in config — leave blank to save JSON changes only. Paste a bash command only if you want to install or upgrade files on the host now. ' : ''}Runs once with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
+          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false">${esc(savedScript)}</textarea>` +
+          `<label class="work-admin-check">` +
+            `<input type="checkbox" id="waRunSetup" ${!editing ? 'checked' : ''}>` +
+            `<span>Run setup script on save</span>` +
+          `</label>` +
+          `<div class="work-admin-hint">Saved for admin only (never exposed to teammates or the agent). Runs with a clean env — install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
         `</div>` +
       `</details>` +
       `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
@@ -12670,6 +12700,23 @@ function startRemote(gateway, distributed) {
       stEl.textContent = v.ok ? `✓ ${v.msg}` : v.msg;
     };
 
+    const syncRunToggle = (scriptEdited = false) => {
+      const ta = $('waScript');
+      const cb = $('waRunSetup');
+      if (!ta || !cb) return;
+      const trimmed = ta.value.trim();
+      if (!trimmed) {
+        cb.checked = false;
+        cb.disabled = true;
+      } else {
+        cb.disabled = false;
+        if (scriptEdited && trimmed !== savedScript.trim()) {
+          cb.checked = true;
+        }
+      }
+      renderWorkAdminFeedback();
+    };
+
     wrapEl.querySelectorAll('[data-admin-tpl]').forEach(b => {
       b.onclick = () => {
         const nextType = b.dataset.adminTpl || 'cli';
@@ -12685,6 +12732,8 @@ function startRemote(gateway, distributed) {
       };
     });
     $('waJson')?.addEventListener('input', updateLiveStatus);
+    $('waScript')?.addEventListener('input', () => syncRunToggle(true));
+    $('waRunSetup')?.addEventListener('change', () => renderWorkAdminFeedback());
     $('btnWorkAdminFmt')?.addEventListener('click', () => {
       const ta = $('waJson');
       if (!ta) return;
@@ -12712,7 +12761,7 @@ function startRemote(gateway, distributed) {
       renderWorkToolsDialog();
     });
     $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
-    renderWorkAdminFeedback();
+    syncRunToggle(false);
     updateLiveStatus();
     $('waJson')?.focus();
   }
@@ -12720,19 +12769,24 @@ function startRemote(gateway, distributed) {
   function renderWorkAdminFeedback() {
     const box = $('waFeedback');
     const saveBtn = $('btnWorkAdminSave');
+    const willRunScript = Boolean(($('waScript')?.value || '').trim() && $('waRunSetup')?.checked);
     if (saveBtn) {
       saveBtn.disabled = workAdminState.saving;
       if (workAdminState.saving) {
-        saveBtn.textContent = 'Running setup…';
+        saveBtn.textContent = workAdminState.runningScript ? 'Running setup…' : 'Saving…';
+      } else if (workAdminState.editingName) {
+        saveBtn.textContent = willRunScript ? 'Run script & save' : 'Save changes';
       } else {
-        saveBtn.textContent = workAdminState.editingName ? 'Save changes' : 'Install & publish';
+        saveBtn.textContent = 'Install & publish';
       }
     }
     if (!box) return;
     if (workAdminState.saving) {
       box.hidden = false;
       box.className = 'work-admin-feedback';
-      box.innerHTML = '<div>Running setup and verifying on server…</div>';
+      box.innerHTML = workAdminState.runningScript
+        ? '<div>Running setup script and verifying on server…</div>'
+        : '<div>Saving and verifying on server…</div>';
       return;
     }
     if (workAdminState.error) {
@@ -12776,8 +12830,10 @@ function startRemote(gateway, distributed) {
     }
     ig.name = name;
     const setupScript = ($('waScript')?.value || '').trim();
+    const runSetup = Boolean(setupScript && $('waRunSetup')?.checked);
 
     workAdminState.saving = true;
+    workAdminState.runningScript = runSetup;
     workAdminState.error = '';
     workAdminState.output = '';
     renderWorkAdminFeedback();
@@ -12786,6 +12842,7 @@ function startRemote(gateway, distributed) {
     const timer = setTimeout(() => {
       if (state.bgActionReqIds.delete(reqId)) {
         workAdminState.saving = false;
+        workAdminState.runningScript = false;
         workAdminState.error = 'Timed out waiting for server setup — check host logs and try again.';
         renderWorkAdminFeedback();
       }
@@ -12796,10 +12853,12 @@ function startRemote(gateway, distributed) {
       req_id: reqId,
       integration: ig,
       setup_script: setupScript,
+      run_setup: runSetup,
     })) {
       clearTimeout(timer);
       state.bgActionReqIds.delete(reqId);
       workAdminState.saving = false;
+      workAdminState.runningScript = false;
       workAdminState.error = 'Not connected to server.';
       renderWorkAdminFeedback();
     }

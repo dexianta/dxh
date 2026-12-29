@@ -655,7 +655,7 @@ func (p *workUserPool) runtimeAdminHooks(userID string) *workRuntimeAdminHooks {
 	return &workRuntimeAdminHooks{
 		adminMgr: p.adminMgr,
 		isAdmin:  isAdmin,
-		saveIntegration: func(ctx context.Context, rawJSON json.RawMessage, setupScript string) (string, error) {
+		saveIntegration: func(ctx context.Context, rawJSON json.RawMessage, setupScript string, runSetup *bool) (string, error) {
 			if !isAdmin() {
 				return "", errors.New("admin access required")
 			}
@@ -668,6 +668,7 @@ func (p *workUserPool) runtimeAdminHooks(userID string) *workRuntimeAdminHooks {
 			res, err := p.adminMgr.SaveAndInstall(ctx, uid, p.userEmail(uid), work.AdminIntegrationInput{
 				Integration: ig,
 				SetupScript: setupScript,
+				RunSetup:    runSetup,
 			})
 			if err != nil {
 				return res.ScriptOutput, err
@@ -1230,7 +1231,7 @@ func (rt *workRuntime) StartCron() {
 type workRuntimeAdminHooks struct {
 	adminMgr          *work.AdminManager
 	isAdmin           func() bool
-	saveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string) (string, error)
+	saveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (string, error)
 	deleteIntegration func(ctx context.Context, name string) error
 }
 

@@ -1831,6 +1831,7 @@ func TestHostsStatusAPIAndMobileHostUI(t *testing.T) {
 		`computeTimelineSig`,
 		`id="btnLoadEarlier"`,
 		`requestAnimationFrame`,
+		`id="pwaVersionMain"`,
 		`id="pwaVersionDrawer"`,
 		`id="pwaVersionMenu"`,
 		`PWA_VERSION`,

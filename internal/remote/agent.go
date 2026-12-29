@@ -98,7 +98,7 @@ type AgentConfig struct {
 	WorkCreateProject         func(name string) (string, error)
 	WorkConnectIntegration     func(ctx context.Context, name string) (verifyURL, userCode string, err error)
 	WorkDisconnectIntegration  func(ctx context.Context, name string) error
-	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string) (output string, err error)
+	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (output string, err error)
 	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
 	WorkModels                 []discover.ModelOption
 }
@@ -1925,9 +1925,14 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 		rawIg := append(json.RawMessage(nil), msg.WorkIntegration...)
 		setupScript := msg.SetupScript
+		var runSetup *bool
+		if msg.RunSetup != nil {
+			v := *msg.RunSetup
+			runSetup = &v
+		}
 		reqID := msg.ReqID
 		a.spawn(func() {
-			out, err := a.cfg.WorkAdminSaveIntegration(a.ctx, rawIg, setupScript)
+			out, err := a.cfg.WorkAdminSaveIntegration(a.ctx, rawIg, setupScript, runSetup)
 			if err != nil {
 				a.sendActionResult(clientID, reqID, false, err.Error(), "", out)
 				return

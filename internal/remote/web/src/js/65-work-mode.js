@@ -90,6 +90,7 @@
     editingName: '', // non-empty when editing an existing integration
     type: 'cli',
     saving: false,
+    runningScript: false,
     error: '',
     output: '',
     banner: null, // { ok: boolean, text: string, output?: string }
@@ -115,6 +116,7 @@
     workAdminState.editingName = '';
     workAdminState.type = 'cli';
     workAdminState.saving = false;
+    workAdminState.runningScript = false;
     workAdminState.error = '';
     workAdminState.output = '';
     $('workToolsDialog')?.classList.remove('admin-editing');
@@ -135,10 +137,11 @@
     workAdminState.editingName = cfg ? cfg.name : '';
     workAdminState.type = cfg?.type || 'cli';
     workAdminState.saving = false;
+    workAdminState.runningScript = false;
     workAdminState.error = '';
     workAdminState.output = '';
     workAdminState.banner = null;
-    renderWorkAdminEditor(cfg);
+    renderWorkAdminEditor(rec);
   }
 
   const WORK_SKILL_TEMPLATES = {
@@ -227,7 +230,7 @@
     return { ok: true, msg: `Valid ${t.toUpperCase()} config`, obj };
   }
 
-  function renderWorkAdminEditor(initialCfg) {
+  function renderWorkAdminEditor(initialRec) {
     const dlg = $('workToolsDialog');
     const titleEl = $('workToolsTitle');
     const subEl = $('workToolsSub');
@@ -246,7 +249,9 @@
     wrapEl.hidden = false;
 
     const editing = !!workAdminState.editingName;
-    const cfg = initialCfg || null;
+    const cfg = initialRec?.config || null;
+    const savedScript = String(initialRec?.setup_script || '');
+    const hasSavedScript = !!savedScript.trim();
     const type = workAdminState.type || cfg?.type || 'cli';
     if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
     if (subEl) subEl.textContent = 'Published live to every user on this Work server';
@@ -287,11 +292,15 @@
           `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
         `</dl>` +
       `</details>` +
-      `<details class="work-admin-section" id="waScriptSection" ${editing ? '' : 'open'}>` +
-        `<summary>${editing ? 'Run install / update script (optional)' : 'One-time setup script (optional, bash)'}</summary>` +
+      `<details class="work-admin-section" id="waScriptSection" ${!editing || hasSavedScript ? 'open' : ''}>` +
+        `<summary>Setup script (bash, admin-only)</summary>` +
         `<div class="work-admin-field">` +
-          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false"></textarea>` +
-          `<div class="work-admin-hint">${editing ? 'Not saved in config — leave blank to save JSON changes only. Paste a bash command only if you want to install or upgrade files on the host now. ' : ''}Runs once with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
+          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false">${esc(savedScript)}</textarea>` +
+          `<label class="work-admin-check">` +
+            `<input type="checkbox" id="waRunSetup" ${!editing ? 'checked' : ''}>` +
+            `<span>Run setup script on save</span>` +
+          `</label>` +
+          `<div class="work-admin-hint">Saved for admin only (never exposed to teammates or the agent). Runs with a clean env — install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
         `</div>` +
       `</details>` +
       `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
@@ -310,6 +319,23 @@
       stEl.textContent = v.ok ? `✓ ${v.msg}` : v.msg;
     };
 
+    const syncRunToggle = (scriptEdited = false) => {
+      const ta = $('waScript');
+      const cb = $('waRunSetup');
+      if (!ta || !cb) return;
+      const trimmed = ta.value.trim();
+      if (!trimmed) {
+        cb.checked = false;
+        cb.disabled = true;
+      } else {
+        cb.disabled = false;
+        if (scriptEdited && trimmed !== savedScript.trim()) {
+          cb.checked = true;
+        }
+      }
+      renderWorkAdminFeedback();
+    };
+
     wrapEl.querySelectorAll('[data-admin-tpl]').forEach(b => {
       b.onclick = () => {
         const nextType = b.dataset.adminTpl || 'cli';
@@ -325,6 +351,8 @@
       };
     });
     $('waJson')?.addEventListener('input', updateLiveStatus);
+    $('waScript')?.addEventListener('input', () => syncRunToggle(true));
+    $('waRunSetup')?.addEventListener('change', () => renderWorkAdminFeedback());
     $('btnWorkAdminFmt')?.addEventListener('click', () => {
       const ta = $('waJson');
       if (!ta) return;
@@ -352,7 +380,7 @@
       renderWorkToolsDialog();
     });
     $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
-    renderWorkAdminFeedback();
+    syncRunToggle(false);
     updateLiveStatus();
     $('waJson')?.focus();
   }
@@ -360,19 +388,24 @@
   function renderWorkAdminFeedback() {
     const box = $('waFeedback');
     const saveBtn = $('btnWorkAdminSave');
+    const willRunScript = Boolean(($('waScript')?.value || '').trim() && $('waRunSetup')?.checked);
     if (saveBtn) {
       saveBtn.disabled = workAdminState.saving;
       if (workAdminState.saving) {
-        saveBtn.textContent = 'Running setup…';
+        saveBtn.textContent = workAdminState.runningScript ? 'Running setup…' : 'Saving…';
+      } else if (workAdminState.editingName) {
+        saveBtn.textContent = willRunScript ? 'Run script & save' : 'Save changes';
       } else {
-        saveBtn.textContent = workAdminState.editingName ? 'Save changes' : 'Install & publish';
+        saveBtn.textContent = 'Install & publish';
       }
     }
     if (!box) return;
     if (workAdminState.saving) {
       box.hidden = false;
       box.className = 'work-admin-feedback';
-      box.innerHTML = '<div>Running setup and verifying on server…</div>';
+      box.innerHTML = workAdminState.runningScript
+        ? '<div>Running setup script and verifying on server…</div>'
+        : '<div>Saving and verifying on server…</div>';
       return;
     }
     if (workAdminState.error) {
@@ -416,8 +449,10 @@
     }
     ig.name = name;
     const setupScript = ($('waScript')?.value || '').trim();
+    const runSetup = Boolean(setupScript && $('waRunSetup')?.checked);
 
     workAdminState.saving = true;
+    workAdminState.runningScript = runSetup;
     workAdminState.error = '';
     workAdminState.output = '';
     renderWorkAdminFeedback();
@@ -426,6 +461,7 @@
     const timer = setTimeout(() => {
       if (state.bgActionReqIds.delete(reqId)) {
         workAdminState.saving = false;
+        workAdminState.runningScript = false;
         workAdminState.error = 'Timed out waiting for server setup — check host logs and try again.';
         renderWorkAdminFeedback();
       }
@@ -436,10 +472,12 @@
       req_id: reqId,
       integration: ig,
       setup_script: setupScript,
+      run_setup: runSetup,
     })) {
       clearTimeout(timer);
       state.bgActionReqIds.delete(reqId);
       workAdminState.saving = false;
+      workAdminState.runningScript = false;
       workAdminState.error = 'Not connected to server.';
       renderWorkAdminFeedback();
     }

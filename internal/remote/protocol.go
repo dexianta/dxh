@@ -214,6 +214,7 @@ type ClientEnvelope struct {
 	Audio           []byte          `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
 	WorkIntegration json.RawMessage `json:"integration,omitempty"`
 	SetupScript     string          `json:"setup_script,omitempty"`
+	RunSetup        *bool           `json:"run_setup,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

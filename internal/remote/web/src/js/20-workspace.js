@@ -850,6 +850,7 @@ function startRemote(gateway, distributed) {
   const elServerRestart = $('serverRestartSheet');
   const elFileSheet = $('fileSheet');
   const elToast = $('toast');
+  if ($('pwaVersionMain')) $('pwaVersionMain').textContent = PWA_VERSION;
   if ($('pwaVersionDrawer')) $('pwaVersionDrawer').textContent = PWA_VERSION;
   if ($('pwaVersionMenu')) $('pwaVersionMenu').textContent = PWA_VERSION;
   if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(location.search).has('_r')) {

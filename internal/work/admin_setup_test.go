@@ -320,3 +320,149 @@ func TestAdminManagerSetupScriptTimeout(t *testing.T) {
 		t.Fatalf("expected process-group timeout to finish promptly, took %s", time.Since(start))
 	}
 }
+
+func TestAdminManagerSetupScriptPersistenceAndRunToggle(t *testing.T) {
+	cfg := baseTestWorkConfig(t)
+	cfg.BootstrapAdminUserID = "u_admin"
+	mgr, err := NewAdminManager(cfg)
+	if err != nil {
+		t.Fatalf("NewAdminManager: %v", err)
+	}
+
+	// Verify MARKFILE_SKILL_DIR targets <ManagedSkillsDir>/markfile so markfile/skill.sh writes SKILL.md cleanly.
+	env := mgr.buildScrubbedSetupEnv(t.TempDir())
+	wantSkillDir := "MARKFILE_SKILL_DIR=" + filepath.Join(cfg.ManagedSkillsDir(), "markfile")
+	foundSkillDir := false
+	for _, kv := range env {
+		if kv == wantSkillDir {
+			foundSkillDir = true
+			break
+		}
+	}
+	if !foundSkillDir {
+		t.Fatalf("expected %q in scrubbed setup env, got %v", wantSkillDir, env)
+	}
+
+	markerFile := filepath.Join(t.TempDir(), "runs.log")
+	initialScript := `set -eu
+mkdir -p "$DXH_WORK_BIN_DIR" "$DXH_WORK_SKILL_DIR/democtl"
+printf '#!/bin/sh\necho ok\n' > "$DXH_WORK_BIN_DIR/democtl"
+chmod +x "$DXH_WORK_BIN_DIR/democtl"
+printf -- '---\nname: democtl\ndescription: Demo\n---\nDemo guide.\n' > "$DXH_WORK_SKILL_DIR/democtl/SKILL.md"
+echo "run" >> ` + markerFile
+
+	ig := IntegrationConfig{
+		Name:             "democtl",
+		Label:            "DemoCTL",
+		Description:      "v1",
+		Type:             "cli",
+		Command:          "democtl",
+		AllowSubcommands: []string{"ping"},
+	}
+
+	// 1. First save with RunSetup=nil executes script and persists it in managed_integrations.json.
+	res, err := mgr.SaveAndInstall(context.Background(), "u_admin", "admin@example.com", AdminIntegrationInput{
+		Integration: ig,
+		SetupScript: initialScript,
+	})
+	if err != nil {
+		t.Fatalf("initial SaveAndInstall failed: %v (output=%s)", err, res.ScriptOutput)
+	}
+	if !res.ScriptRan {
+		t.Fatal("expected initial script to run when RunSetup is nil")
+	}
+
+	// Reload manager from disk and verify SetupScript survives reload.
+	reloaded, err := NewAdminManager(cfg)
+	if err != nil {
+		t.Fatalf("NewAdminManager reload: %v", err)
+	}
+	findRec := func(m *AdminManager, name string) (AdminIntegrationRecord, bool) {
+		for _, r := range m.EffectiveRecords() {
+			if r.Config.Name == name {
+				return r, true
+			}
+		}
+		return AdminIntegrationRecord{}, false
+	}
+	rec, ok := findRec(reloaded, "democtl")
+	if !ok {
+		t.Fatal("expected democtl in reloaded EffectiveRecords")
+	}
+	if rec.SetupScript != strings.TrimSpace(initialScript) {
+		t.Fatalf("reloaded SetupScript mismatch:\ngot:  %q\nwant: %q", rec.SetupScript, strings.TrimSpace(initialScript))
+	}
+
+	// 2. Edit JSON with RunSetup=false: script must NOT run even if it would fail, yet script is persisted.
+	runFalse := false
+	ig.Description = "v2"
+	savedNoRunScript := "echo SHOULD_NOT_EXECUTE && exit 99"
+	res2, err := reloaded.SaveAndInstall(context.Background(), "u_admin", "admin@example.com", AdminIntegrationInput{
+		Integration: ig,
+		SetupScript: savedNoRunScript,
+		RunSetup:    &runFalse,
+	})
+	if err != nil {
+		t.Fatalf("SaveAndInstall with RunSetup=false failed: %v", err)
+	}
+	if res2.ScriptRan {
+		t.Fatal("expected ScriptRan=false when RunSetup=false")
+	}
+	rec2, _ := findRec(reloaded, "democtl")
+	if rec2.Config.Description != "v2" || rec2.SetupScript != savedNoRunScript {
+		t.Fatalf("expected updated description + persisted script, got %+v", rec2)
+	}
+
+	// 3. Explicit RunSetup=true re-runs the script and records another line in markerFile.
+	runTrue := true
+	res3, err := reloaded.SaveAndInstall(context.Background(), "u_admin", "admin@example.com", AdminIntegrationInput{
+		Integration: ig,
+		SetupScript: initialScript,
+		RunSetup:    &runTrue,
+	})
+	if err != nil {
+		t.Fatalf("SaveAndInstall with RunSetup=true failed: %v", err)
+	}
+	if !res3.ScriptRan {
+		t.Fatal("expected ScriptRan=true when RunSetup=true")
+	}
+	runsRaw, err := os.ReadFile(markerFile)
+	if err != nil {
+		t.Fatalf("read marker file: %v", err)
+	}
+	if got := len(strings.Split(strings.TrimSpace(string(runsRaw)), "\n")); got != 2 {
+		t.Fatalf("expected exactly 2 script executions (initial + explicit RunSetup=true), got %d (%q)", got, string(runsRaw))
+	}
+
+	// 4. Clearing SetupScript removes it from EffectiveRecords, and DeleteIntegration cleans up cleanly.
+	if _, err := reloaded.SaveAndInstall(context.Background(), "u_admin", "admin@example.com", AdminIntegrationInput{
+		Integration: ig,
+		SetupScript: "",
+		RunSetup:    &runFalse,
+	}); err != nil {
+		t.Fatalf("SaveAndInstall clearing script failed: %v", err)
+	}
+	rec4, _ := findRec(reloaded, "democtl")
+	if rec4.SetupScript != "" {
+		t.Fatalf("expected empty SetupScript after clearing, got %q", rec4.SetupScript)
+	}
+
+	// Re-attach a script then delete the integration and verify managed_integrations.json drops it.
+	if _, err := reloaded.SaveAndInstall(context.Background(), "u_admin", "admin@example.com", AdminIntegrationInput{
+		Integration: ig,
+		SetupScript: savedNoRunScript,
+		RunSetup:    &runFalse,
+	}); err != nil {
+		t.Fatalf("re-attach script: %v", err)
+	}
+	if err := reloaded.DeleteIntegration("u_admin", "admin@example.com", "democtl"); err != nil {
+		t.Fatalf("DeleteIntegration: %v", err)
+	}
+	rawStore, err := os.ReadFile(cfg.AdminStorePath())
+	if err != nil {
+		t.Fatalf("read admin store: %v", err)
+	}
+	if strings.Contains(string(rawStore), "SHOULD_NOT_EXECUTE") {
+		t.Fatalf("expected deleted integration's setup script to be removed from store, got:\n%s", string(rawStore))
+	}
+}

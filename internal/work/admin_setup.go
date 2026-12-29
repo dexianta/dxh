@@ -26,18 +26,23 @@ const (
 )
 
 // AdminIntegrationInput is the payload accepted from the bootstrap admin UI to install or update
-// a server-wide integration or skill. SetupScript is executed once on the host (never stored as
-// part of IntegrationConfig and never exposed to the LLM).
+// a server-wide integration or skill. SetupScript is stored exclusively in admin-only
+// managed_integrations.json (never on IntegrationConfig, never sent to non-admins, and never
+// exposed to the LLM). When RunSetup is nil, a non-empty SetupScript executes (backwards
+// compatible); when explicitly false, SetupScript is saved without executing.
 type AdminIntegrationInput struct {
 	Integration IntegrationConfig `json:"integration"`
 	SetupScript string            `json:"setup_script,omitempty"`
+	RunSetup    *bool             `json:"run_setup,omitempty"`
 }
 
-// AdminIntegrationRecord pairs an effective IntegrationConfig with its provenance for Admin UI display.
+// AdminIntegrationRecord pairs an effective IntegrationConfig with its provenance and admin-only
+// saved setup script for Admin UI display.
 type AdminIntegrationRecord struct {
-	Config  IntegrationConfig `json:"config"`
-	Managed bool              `json:"managed,omitempty"`
-	Base    bool              `json:"base,omitempty"`
+	Config      IntegrationConfig `json:"config"`
+	Managed     bool              `json:"managed,omitempty"`
+	Base        bool              `json:"base,omitempty"`
+	SetupScript string            `json:"setup_script,omitempty"`
 }
 
 // AdminSetupResult summarizes one completed SaveAndInstall run.
@@ -51,6 +56,7 @@ type adminStoreFile struct {
 	Version      int                 `json:"version"`
 	Integrations []IntegrationConfig `json:"integrations,omitempty"`
 	RemovedBase  []string            `json:"removed_base,omitempty"`
+	SetupScripts map[string]string   `json:"setup_scripts,omitempty"`
 }
 
 type adminAuditRecord struct {
@@ -208,6 +214,25 @@ func (m *AdminManager) loadStore() error {
 		}
 	}
 	sf.RemovedBase = cleanRemoved
+	if len(sf.SetupScripts) > 0 {
+		cleanScripts := make(map[string]string, len(sf.SetupScripts))
+		for rawName, rawScript := range sf.SetupScripts {
+			name := strings.ToLower(strings.TrimSpace(rawName))
+			script := strings.TrimSpace(rawScript)
+			if name == "" || script == "" || !integrationNameRe.MatchString(name) || remSeen[name] {
+				continue
+			}
+			if len(script) > maxAdminSetupScriptBytes || strings.ContainsRune(script, '\x00') {
+				continue
+			}
+			cleanScripts[name] = script
+		}
+		if len(cleanScripts) > 0 {
+			sf.SetupScripts = cleanScripts
+		} else {
+			sf.SetupScripts = nil
+		}
+	}
 	m.store = sf
 	return nil
 }
@@ -275,15 +300,17 @@ func (m *AdminManager) effectiveRecordsLocked() []AdminIntegrationRecord {
 		}
 		if override, ok := managedByName[baseIg.Name]; ok {
 			out = append(out, AdminIntegrationRecord{
-				Config:  cloneIntegration(override),
-				Managed: true,
-				Base:    true,
+				Config:      cloneIntegration(override),
+				Managed:     true,
+				Base:        true,
+				SetupScript: m.store.SetupScripts[baseIg.Name],
 			})
 		} else {
 			out = append(out, AdminIntegrationRecord{
-				Config:  cloneIntegration(baseIg),
-				Managed: false,
-				Base:    true,
+				Config:      cloneIntegration(baseIg),
+				Managed:     false,
+				Base:        true,
+				SetupScript: m.store.SetupScripts[baseIg.Name],
 			})
 		}
 		emitted[baseIg.Name] = true
@@ -293,9 +320,10 @@ func (m *AdminManager) effectiveRecordsLocked() []AdminIntegrationRecord {
 			continue
 		}
 		out = append(out, AdminIntegrationRecord{
-			Config:  cloneIntegration(mg),
-			Managed: true,
-			Base:    baseByName[mg.Name],
+			Config:      cloneIntegration(mg),
+			Managed:     true,
+			Base:        baseByName[mg.Name],
+			SetupScript: m.store.SetupScripts[mg.Name],
 		})
 	}
 	return out
@@ -349,7 +377,8 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 	}
 
 	res := AdminSetupResult{Integration: ig}
-	if script != "" {
+	shouldRun := script != "" && (in.RunSetup == nil || *in.RunSetup)
+	if shouldRun {
 		res.ScriptRan = true
 		out, err := m.runSetupScript(ctx, script)
 		res.ScriptOutput = out
@@ -393,7 +422,7 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 		return res, err
 	}
 
-	if err := m.persistUpsert(ig); err != nil {
+	if err := m.persistUpsert(ig, script); err != nil {
 		m.appendAudit(adminAuditRecord{
 			ActorUserID:   actorID,
 			ActorEmail:    actorEmail,
@@ -561,7 +590,7 @@ func (m *AdminManager) buildScrubbedSetupEnv(tmpDir string) []string {
 		"DXH_WORK_BIN_DIR=" + managedBin,
 		"DXH_WORK_SKILL_DIR=" + managedSkills,
 		"MARKFILE_BIN_DIR=" + managedBin,
-		"MARKFILE_SKILL_DIR=" + managedSkills,
+		"MARKFILE_SKILL_DIR=" + filepath.Join(managedSkills, "markfile"),
 		"BINDIR=" + managedBin,
 		"PREFIX=" + m.baseCfg.serverRootDataDir(),
 	}
@@ -580,7 +609,18 @@ func (m *AdminManager) buildScrubbedSetupEnv(tmpDir string) []string {
 	return env
 }
 
-func (m *AdminManager) persistUpsert(ig IntegrationConfig) error {
+func cloneSetupScripts(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (m *AdminManager) persistUpsert(ig IntegrationConfig, setupScript string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -588,6 +628,7 @@ func (m *AdminManager) persistUpsert(ig IntegrationConfig) error {
 		Version:      adminStoreSchemaVersion,
 		Integrations: cloneIntegrations(m.store.Integrations),
 		RemovedBase:  append([]string(nil), m.store.RemovedBase...),
+		SetupScripts: cloneSetupScripts(m.store.SetupScripts),
 	}
 	next.RemovedBase = slices.DeleteFunc(next.RemovedBase, func(s string) bool { return s == ig.Name })
 	replaced := false
@@ -600,6 +641,17 @@ func (m *AdminManager) persistUpsert(ig IntegrationConfig) error {
 	}
 	if !replaced {
 		next.Integrations = append(next.Integrations, cloneIntegration(ig))
+	}
+	if setupScript != "" {
+		if next.SetupScripts == nil {
+			next.SetupScripts = make(map[string]string)
+		}
+		next.SetupScripts[ig.Name] = setupScript
+	} else if next.SetupScripts != nil {
+		delete(next.SetupScripts, ig.Name)
+		if len(next.SetupScripts) == 0 {
+			next.SetupScripts = nil
+		}
 	}
 	if err := m.writeStoreLocked(next); err != nil {
 		return err
@@ -636,6 +688,13 @@ func (m *AdminManager) persistDelete(name string) error {
 		Version:      adminStoreSchemaVersion,
 		Integrations: slices.DeleteFunc(cloneIntegrations(m.store.Integrations), func(ig IntegrationConfig) bool { return ig.Name == name }),
 		RemovedBase:  append([]string(nil), m.store.RemovedBase...),
+		SetupScripts: cloneSetupScripts(m.store.SetupScripts),
+	}
+	if next.SetupScripts != nil {
+		delete(next.SetupScripts, name)
+		if len(next.SetupScripts) == 0 {
+			next.SetupScripts = nil
+		}
 	}
 	if inBase && !slices.Contains(next.RemovedBase, name) {
 		next.RemovedBase = append(next.RemovedBase, name)
