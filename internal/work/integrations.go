@@ -584,7 +584,10 @@ func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig In
 	if err != nil {
 		return "", wrapPreDispatch(fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command))
 	}
-	// Recheck catalog generation right before spawning subprocess.
+	// Recheck catalog generation and context cancellation right before spawning subprocess.
+	if err := ctx.Err(); err != nil {
+		return "", wrapPreDispatch(err)
+	}
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
 		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
@@ -596,6 +599,12 @@ func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig In
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, binPath, args...)
+	setAdminSetupProcGroup(cmd)
+	cmd.Cancel = func() error {
+		killAdminSetupProcGroup(cmd)
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
 	if projectDir != "" {
 		cmd.Dir = projectDir
 	}
@@ -611,8 +620,14 @@ func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig In
 	runErr := cmd.Run()
 	outStr := redactSecrets(strings.TrimSpace(stdout.String()), secrets)
 	errStr := redactSecrets(strings.TrimSpace(stderr.String()), secrets)
-	if runCtx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("%s timed out after %ds", ig.Name, ig.TimeoutSeconds)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return "", ctx.Err()
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("%s timed out: execution deadline exceeded", ig.Name)
+		}
+		return "", fmt.Errorf("%s timed out after %ds", ig.Name, int(timeout/time.Second))
 	}
 	if runErr != nil {
 		msg := errStr

@@ -801,24 +801,9 @@ func (a *Agent) runVSHCommitChanges(
 	}
 	if allCommitted {
 		for _, it := range prop.Items {
-			switch it.Kind {
-			case "cli":
-				_, ig, _, _, _, cerr := a.reg.CLIConfirmationCheckSnapshot(it.Integration, it.CLIArgs)
-				if cerr != nil {
-					emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
-					return "", fmt.Errorf("cannot replay cached CLI receipt for %s: %w", it.Target, cerr)
-				}
-				if ig.DeviceAuth != nil {
-					if _, _, _, ok := a.reg.readUserDeviceConfig(ig); !ok {
-						emitTool(fmt.Sprintf("replay blocked: %s disconnected", ig.Label), core.ToolFailed)
-						return "", fmt.Errorf("cannot replay cached receipt: %s is no longer connected for your account", ig.Label)
-					}
-				}
-			case "http":
-				if _, _, _, _, herr := a.reg.HTTPConfirmationCheckSnapshot(it.Integration, it.HTTPEndpoint); herr != nil {
-					emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
-					return "", fmt.Errorf("cannot replay cached HTTP receipt for %s: %w", it.Target, herr)
-				}
+			if rerr := a.verifyReplayAccess(it); rerr != nil {
+				emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
+				return "", rerr
 			}
 		}
 		outcomes := make([]vshCommitItemOutcome, 0, len(prop.Items))
@@ -856,6 +841,10 @@ func (a *Agent) runVSHCommitChanges(
 
 	for _, it := range prop.Items {
 		if _, done := committedByKey[it.ItemKey]; done {
+			if rerr := a.verifyReplayAccess(it); rerr != nil {
+				emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
+				return "", rerr
+			}
 			continue
 		}
 		remainingCount++
@@ -995,6 +984,16 @@ func (a *Agent) runVSHCommitChanges(
 	if !liveNeedsApproval && a.currentPermMode() == core.PermAsk {
 		return "", errors.New("session permission mode switched to Ask before commit; retry commit_changes for user approval")
 	}
+	// Re-verify live access for every already-committed external receipt after approval wait so
+	// an account disconnect or integration revocation during approval cannot replay cached output.
+	for _, it := range prop.Items {
+		if _, done := committedByKey[it.ItemKey]; done {
+			if rerr := a.verifyReplayAccess(it); rerr != nil {
+				emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
+				return "", rerr
+			}
+		}
+	}
 
 	emitTool(toolInfo, core.ToolRunning)
 
@@ -1006,6 +1005,10 @@ func (a *Agent) runVSHCommitChanges(
 
 	for _, it := range prop.Items {
 		if rec, done := committedByKey[it.ItemKey]; done {
+			if rerr := a.verifyReplayAccess(it); rerr != nil {
+				emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
+				return "", rerr
+			}
 			succeededCount++
 			outcomes = append(outcomes, vshCommitItemOutcome{
 				Index:   it.Index,
@@ -1174,6 +1177,33 @@ func (a *Agent) runVSHCommitChanges(
 		emitTool(fmt.Sprintf("%s: %s", finalStatus, summaryStr), core.ToolFailed)
 	}
 	return marshalVSHCommitResult(allOK, prop, idempKey, finalStatus, false, outcomes), nil
+}
+
+// verifyReplayAccess ensures an already-committed external receipt cannot be replayed if its
+// integration/endpoint/subcommand was revoked, its server auth became unavailable, or the
+// user disconnected their per-user device account.
+func (a *Agent) verifyReplayAccess(it vshProposalItem) error {
+	switch it.Kind {
+	case "cli":
+		_, ig, _, _, _, cerr := a.reg.CLIConfirmationCheckSnapshot(it.Integration, it.CLIArgs)
+		if cerr != nil {
+			return fmt.Errorf("cannot replay cached CLI receipt for %s: %w", it.Target, cerr)
+		}
+		if ig.DeviceAuth != nil {
+			if _, _, _, ok := a.reg.readUserDeviceConfig(ig); !ok {
+				return fmt.Errorf("cannot replay cached receipt: %s is no longer connected for your account", ig.Label)
+			}
+		}
+	case "http":
+		_, ig, ep, _, herr := a.reg.HTTPConfirmationCheckSnapshot(it.Integration, it.HTTPEndpoint)
+		if herr != nil {
+			return fmt.Errorf("cannot replay cached HTTP receipt for %s: %w", it.Target, herr)
+		}
+		if _, perr := a.reg.prepareHTTPRequest(ig, ep, it.HTTPParams); perr != nil {
+			return fmt.Errorf("cannot replay cached HTTP receipt for %s: %w", it.Target, perr)
+		}
+	}
+	return nil
 }
 
 func marshalVSHCommitResult(ok bool, prop *vshProposal, idempKey, status string, reusedAll bool, outcomes []vshCommitItemOutcome) string {

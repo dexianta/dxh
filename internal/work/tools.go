@@ -2,6 +2,7 @@ package work
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -673,6 +674,13 @@ func (w *WorkspaceFS) ReadFile(rawPath string, startLine, endLine int) (string, 
 }
 
 func (w *WorkspaceFS) SearchFiles(query, rawPath string) (string, error) {
+	return w.SearchFilesContext(context.Background(), query, rawPath)
+}
+
+func (w *WorkspaceFS) SearchFilesContext(ctx context.Context, query, rawPath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return "", errors.New("search query is required")
@@ -689,10 +697,15 @@ func (w *WorkspaceFS) SearchFiles(query, rawPath string) (string, error) {
 
 	needle := strings.ToLower(q)
 	var hits []string
+	var cancelErr error
 	visited := 0
 	var walk func(cur string)
 	walk = func(cur string) {
-		if len(hits) >= maxToolSearchHits || visited >= maxToolSearchFiles {
+		if cancelErr != nil || len(hits) >= maxToolSearchHits || visited >= maxToolSearchFiles {
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			cancelErr = err
 			return
 		}
 		f, err := root.Open(cur)
@@ -705,7 +718,11 @@ func (w *WorkspaceFS) SearchFiles(query, rawPath string) (string, error) {
 			return
 		}
 		for _, e := range entries {
-			if len(hits) >= maxToolSearchHits || visited >= maxToolSearchFiles {
+			if cancelErr != nil || len(hits) >= maxToolSearchHits || visited >= maxToolSearchFiles {
+				return
+			}
+			if err := ctx.Err(); err != nil {
+				cancelErr = err
 				return
 			}
 			if strings.HasPrefix(e.Name(), ".") || e.Type()&os.ModeSymlink != 0 {
@@ -735,6 +752,12 @@ func (w *WorkspaceFS) SearchFiles(query, rawPath string) (string, error) {
 			}
 			lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 			for i, line := range lines {
+				if i&255 == 0 {
+					if err := ctx.Err(); err != nil {
+						cancelErr = err
+						return
+					}
+				}
 				if strings.Contains(strings.ToLower(line), needle) {
 					snippet := strings.TrimSpace(line)
 					if len(snippet) > 160 {
@@ -749,6 +772,9 @@ func (w *WorkspaceFS) SearchFiles(query, rawPath string) (string, error) {
 		}
 	}
 	walk(rel)
+	if cancelErr != nil {
+		return "", cancelErr
+	}
 	if len(hits) == 0 {
 		return fmt.Sprintf("No matches for %q.", q), nil
 	}

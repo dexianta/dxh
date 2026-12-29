@@ -1,6 +1,7 @@
 package work
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -327,8 +328,16 @@ func (s *SkillStore) Read(name, relFile string) (string, error) {
 // When skillName is empty, all registered skills are searched; otherwise only skillName (and
 // optional subPath inside it) is searched.
 func (s *SkillStore) Search(skillName, subPath, query string, maxMatches int) ([]SkillSearchMatch, bool, error) {
+	return s.SearchContext(context.Background(), skillName, subPath, query, maxMatches)
+}
+
+// SearchContext performs Search while honoring context cancellation promptly.
+func (s *SkillStore) SearchContext(ctx context.Context, skillName, subPath, query string, maxMatches int) ([]SkillSearchMatch, bool, error) {
 	if s == nil {
 		return nil, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -352,6 +361,9 @@ func (s *SkillStore) Search(skillName, subPath, query string, maxMatches int) ([
 	var out []SkillSearchMatch
 	capped := false
 	for _, name := range targets {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		if len(out) >= maxMatches {
 			capped = true
 			break
@@ -367,6 +379,9 @@ func (s *SkillStore) Search(skillName, subPath, query string, maxMatches int) ([
 			capped = true
 		}
 		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
 			if e.IsDir || e.Size > maxSkillReadBytes {
 				continue
 			}
@@ -376,6 +391,11 @@ func (s *SkillStore) Search(skillName, subPath, query string, maxMatches int) ([
 			}
 			lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 			for i, ln := range lines {
+				if i&255 == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, false, err
+					}
+				}
 				if !strings.Contains(strings.ToLower(ln), needle) {
 					continue
 				}

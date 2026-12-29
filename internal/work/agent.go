@@ -1255,7 +1255,7 @@ func (a *Agent) executeToolCall(ctx context.Context, callID, name, rawArgs strin
 			return "", fmt.Errorf("invalid arguments for search_files: %v", err)
 		}
 		emitTool("search_files", args.Query, core.ToolRunning)
-		out, err := wfs.SearchFiles(args.Query, args.Path)
+		out, err := wfs.SearchFilesContext(ctx, args.Query, args.Path)
 		if err != nil {
 			emitTool("search_files", args.Query, core.ToolFailed)
 			return "", err

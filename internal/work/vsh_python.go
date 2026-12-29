@@ -110,7 +110,13 @@ class _VSH_Check:
         return _vsh_check(kind="ok", passed=bool(cond), label=label, detail="")
     def equal(self, actual, expected, label="", tol=0):
         passed = _vsh_within_tol(actual, expected, tol)
-        return _vsh_check(kind="equal", passed=passed, label=label, detail="actual=" + repr(actual) + " expected=" + repr(expected))
+        a_repr = repr(actual)
+        if len(a_repr) > 160:
+            a_repr = a_repr[:160] + "..."
+        e_repr = repr(expected)
+        if len(e_repr) > 160:
+            e_repr = e_repr[:160] + "..."
+        return _vsh_check(kind="equal", passed=passed, label=label, detail="actual=" + a_repr + " expected=" + e_repr)
     def row_count(self, target, expected, label=""):
         return _vsh_check_rows(kind="row_count", target_json=_vsh_json.dumps(target), expected=expected, key="", label=label)
     def unique(self, target, key="", label=""):

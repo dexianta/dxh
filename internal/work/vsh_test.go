@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -3183,4 +3184,542 @@ _ = ops.parse_csv("/files/sales.csv")
 			t.Fatalf("classic tool %q in VSH mode: want hint %q, got err=%v", toolName, wantHint, err)
 		}
 	}
+}
+
+func newTestVSHAgent(t *testing.T, integrations []IntegrationConfig) (*Agent, *WorkspaceFS, Config) {
+	t.Helper()
+	rawDir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		dir = rawDir
+	}
+	projectDir := filepath.Join(dir, "work", "projects", "general")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Title:        "CF Work",
+		Harness:      HarnessVSH,
+		DataDir:      filepath.Join(dir, "work"),
+		LLM:          LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test"},
+		Integrations: integrations,
+	}
+	cfg.ApplyDefaults()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(cfg)
+	t.Cleanup(func() { reg.Close() })
+	ag := NewAgent(cfg, reg, st)
+	t.Cleanup(func() { _ = ag.Close() })
+	if _, err := ag.Start(context.Background(), adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+	return ag, wfs, cfg
+}
+
+// TestVSHRound3AstraFixesRegressions covers all findings from Astra's review of d28d540:
+// H1 (check & pre-marshal budgets), M1 (compact preview/TSV header & recovery_previews budgets),
+// M2 (partial receipt replay authorization after disconnect/revocation), M3 (cross-turn citation IDs),
+// M4 (read_many explicit truncation & 32 KiB serialized budget), M5 (search cancellation & CLI WaitDelay),
+// and L1 (tool discovery callable_in_exec in Ask mode).
+func TestVSHRound3AstraFixesRegressions(t *testing.T) {
+	ctx := context.Background()
+
+	// --- H1: Check field/cumulative byte caps + pre-marshal structural bounds ---
+	t.Run("H1_CheckBudgetsAndPreMarshalBounds", func(t *testing.T) {
+		ag, wfs, _ := newTestVSHAgent(t, nil)
+
+		// Single huge label/detail is bounded + cloned cleanly.
+		oneOut, ok, _, err := ag.runVSHExecDetailed(ctx, "h1_one", wfs, core.PermAuto, `
+big = "x" * 20000
+check.ok(True, label=big)
+check.equal(big, big, label=big)
+emit({"done": True})
+`)
+		if err != nil || !ok {
+			t.Fatalf("single bounded check failed: err=%v ok=%v out=%s", err, ok, oneOut)
+		}
+		var parsed struct {
+			Checks []vshCheckRecord `json:"checks"`
+		}
+		if err := json.Unmarshal([]byte(oneOut), &parsed); err != nil {
+			t.Fatalf("unmarshal checks: %v", err)
+		}
+		if len(parsed.Checks) != 2 {
+			t.Fatalf("expected 2 checks, got %d", len(parsed.Checks))
+		}
+		for i, c := range parsed.Checks {
+			if len(c.Label) > vshMaxCheckLabelBytes+4 {
+				t.Fatalf("check[%d].Label exceeded cap: %d bytes", i, len(c.Label))
+			}
+			if len(c.Detail) > vshMaxCheckDetailBytes+4 {
+				t.Fatalf("check[%d].Detail exceeded cap: %d bytes", i, len(c.Detail))
+			}
+		}
+
+		// Repeated large checks hit cumulative check byte cap instead of growing unboundedly.
+		burstOut, ok, _, err := ag.runVSHExecDetailed(ctx, "h1_burst", wfs, core.PermAuto, `
+big = "y" * 5000
+for i in range(25):
+    check.equal(big, big, label=f"lbl_{i}_" + big)
+`)
+		if err != nil {
+			t.Fatalf("unexpected transport error: %v", err)
+		}
+		if ok || !strings.Contains(burstOut, "check record budget exceeded") {
+			t.Fatalf("expected cumulative check budget rejection, got ok=%v out=%s", ok, burstOut)
+		}
+		if len(burstOut) > vshMaxExecOutputBytes {
+			t.Fatalf("burst output exceeded 48 KiB: %d", len(burstOut))
+		}
+
+		// Huge bare Python return value is structurally pre-bounded before marshaling.
+		hugeRetOut, ok, _, err := ag.runVSHExecDetailed(ctx, "h1_huge_ret", wfs, core.PermAuto, `
+["<" * 4000 for _ in range(30)]
+`)
+		if err != nil || !ok {
+			t.Fatalf("huge return exec failed: err=%v ok=%v out=%s", err, ok, hugeRetOut)
+		}
+		if len(hugeRetOut) > vshMaxExecOutputBytes {
+			t.Fatalf("huge return exceeded 48 KiB: %d", len(hugeRetOut))
+		}
+		var hugeParsed map[string]any
+		if err := json.Unmarshal([]byte(hugeRetOut), &hugeParsed); err != nil {
+			t.Fatalf("huge return produced invalid JSON: %v", err)
+		}
+		if hugeParsed["truncated"] != true {
+			t.Fatalf("expected truncated=true on huge return, got %s", hugeRetOut)
+		}
+
+		// Direct marshalBoundedVSHPayload pre-bounds oversized HTML-escaped payloads cleanly.
+		direct := marshalBoundedVSHPayload(map[string]any{
+			"ok":     true,
+			"result": strings.Repeat("<&>", 20000),
+		})
+		if len(direct) > vshMaxExecOutputBytes {
+			t.Fatalf("direct marshal exceeded cap: %d", len(direct))
+		}
+		var dm map[string]any
+		if err := json.Unmarshal([]byte(direct), &dm); err != nil || dm["truncated"] != true {
+			t.Fatalf("direct marshal invalid or missing truncated: err=%v out=%s", err, direct)
+		}
+	})
+
+	// --- M1: Compact preview byte limits, unsafe TSV column headers, recovery_previews cap ---
+	t.Run("M1_CompactPreviewTSVAndRecoveryBudgets", func(t *testing.T) {
+		longSummary := strings.Repeat("summary\twith\nnewlines ", 40)
+		manyCols := make([]string, 50)
+		row := make(map[string]any, 50)
+		for i := range manyCols {
+			c := fmt.Sprintf("col_%02d_very_long_header_name", i)
+			manyCols[i] = c
+			row[c] = fmt.Sprintf("val_%d", i)
+		}
+		total := 1
+		evWide := &vshEvidenceEntry{
+			EvidenceID: "ev_test_1",
+			CallID:     "parse_csv_test_x1_1",
+			Summary:    longSummary,
+			Columns:    manyCols,
+			TotalRows:  &total,
+			Rows:       []map[string]any{row},
+		}
+		for _, capB := range []int{128, 256, 512, 1024} {
+			got := formatEvidenceCompact(evWide, "show_ev_test_x2_1", 10, capB)
+			if len(got) > capB {
+				t.Fatalf("formatEvidenceCompact exceeded cap %d: got %d bytes:\n%s", capB, len(got), got)
+			}
+			firstLine, _, _ := strings.Cut(got, "\n")
+			if strings.Contains(firstLine, "\t") || strings.Contains(firstLine, "\r") {
+				t.Fatalf("unsanitized control chars in header line: %q", firstLine)
+			}
+		}
+
+		// Unsafe TSV column names (tab, newline, "null", empty) must fall back to JSONL.
+		for _, badCol := range []string{"a\tb", "a\nb", "null", ""} {
+			evBadCol := &vshEvidenceEntry{
+				EvidenceID: "ev_badcol",
+				CallID:     "c1",
+				Summary:    "bad col",
+				Columns:    []string{"id", badCol},
+				Rows:       []map[string]any{{"id": 1, badCol: "ok"}},
+			}
+			if canRenderTSV(evBadCol.Rows, evBadCol.Columns) {
+				t.Fatalf("canRenderTSV should reject unsafe column name %q", badCol)
+			}
+			rendered := formatEvidenceCompact(evBadCol, "", 5, 1024)
+			if strings.Contains(rendered, "#\tid\t") {
+				t.Fatalf("expected JSONL fallback for unsafe column %q, got:\n%s", badCol, rendered)
+			}
+		}
+
+		// Recovery previews across 24 evidence entries must stay <= 12 KiB serialized JSON
+		// AND include all 24 entries without starving later evidence.
+		ag, wfs, _ := newTestVSHAgent(t, nil)
+		for i := 0; i < 24; i++ {
+			name := fmt.Sprintf("doc_%02d.txt", i)
+			if _, err := wfs.WriteFile(name, fmt.Sprintf("item-%02d\n", i)+strings.Repeat(`"quoted\nline"`+"\n", 40)); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		crashOut, ok, _, err := ag.runVSHExecDetailed(ctx, "m1_rec", wfs, core.PermAuto, `
+for i in range(24):
+    vfs.read(f"/files/doc_{i:02d}.txt")
+raise RuntimeError("boom after 24 reads")
+`)
+		if err != nil || ok {
+			t.Fatalf("expected scripted failure, got err=%v ok=%v", err, ok)
+		}
+		var crashParsed struct {
+			RecoveryPreviews []map[string]any `json:"recovery_previews"`
+		}
+		if err := json.Unmarshal([]byte(crashOut), &crashParsed); err != nil {
+			t.Fatalf("unmarshal crashOut: %v", err)
+		}
+		if len(crashParsed.RecoveryPreviews) != 24 {
+			t.Fatalf("expected all 24 recovery previews without starvation, got %d", len(crashParsed.RecoveryPreviews))
+		}
+		recBytes, _ := json.Marshal(crashParsed.RecoveryPreviews)
+		if len(recBytes) > vshMaxRecoveryPreviewBytes {
+			t.Fatalf("serialized recovery_previews exceeded 12 KiB: got %d bytes", len(recBytes))
+		}
+		lastPreview, _ := crashParsed.RecoveryPreviews[23]["preview"].(string)
+		if !strings.Contains(lastPreview, "item-23") {
+			t.Fatalf("expected last evidence item-23 preserved in recovery_previews, got %q", lastPreview)
+		}
+	})
+
+	// --- M2: Partial receipt replay blocks cached output after disconnect / revocation ---
+	t.Run("M2_PartialReceiptReplayBlocksRevokedAccess", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell stub CLI test")
+		}
+		binDir := t.TempDir()
+		cliPath := filepath.Join(binDir, "stubdoc")
+		script := "#!/bin/sh\necho \"SECRET-RECEIPT-$1\"\n"
+		if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write stub cli: %v", err)
+		}
+
+		// Configure per-user device-auth CLI integration and mark user connected.
+		ag, wfs, cfg := newTestVSHAgent(t, []IntegrationConfig{
+			{
+				Name:               "stubdoc",
+				Label:              "StubDoc",
+				Type:               "cli",
+				Command:            cliPath,
+				PerUserConfig:      true,
+				AllowSubcommands:   []string{"publish"},
+				ConfirmSubcommands: []string{"publish"},
+				DeviceAuth: &DeviceAuthConfig{
+					ServerURL:     "https://stubdoc.example.com",
+					StartPath:     "/start",
+					TokenPath:     "/token",
+					VerifyPath:    "/?cli={code}",
+					ConfigRelPath: "stubdoc/config.json",
+				},
+			},
+		})
+		// Write user's device config file to mark StubDoc connected.
+		cfgPath := filepath.Join(cfg.UserConfigDir(), "stubdoc", "config.json")
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+			t.Fatalf("mkdir device config: %v", err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(`{"token":"tok_123","email":"user@example.com","server":"https://stubdoc.example.com"}`), 0o600); err != nil {
+			t.Fatalf("write device config: %v", err)
+		}
+
+		// Create target file that will be modified concurrently to make item 1 fail after item 0 commits.
+		if _, err := wfs.WriteFile("note.txt", "v1"); err != nil {
+			t.Fatalf("write note.txt: %v", err)
+		}
+
+		// Stage a 2-item bundle: item 0 = stubdoc publish (CLI), item 1 = edit note.txt (file).
+		stageOut, ok, _, err := ag.runVSHExecDetailed(ctx, "m2_stage", wfs, core.PermAuto, `
+prop = ops.prepare_changes([
+    {"kind": "cli", "integration": "stubdoc", "args": ["publish", "DOC-1"]},
+    {"kind": "file", "operation": "edit", "path": "note.txt", "old_text": "v1", "new_text": "v2"},
+])
+emit(prop)
+`)
+		if err != nil || !ok {
+			t.Fatalf("stage failed: err=%v out=%s", err, stageOut)
+		}
+		var staged struct {
+			Result struct {
+				ProposalID string `json:"proposal_id"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(stageOut), &staged); err != nil || staged.Result.ProposalID == "" {
+			t.Fatalf("parse staged proposal: err=%v out=%s", err, stageOut)
+		}
+
+		// Answer approval AND mutate note.txt inside the approval handler so item 0 commits
+		// while item 1 fails pre-dispatch (producing a 'partial' commit state).
+		approved := make(chan struct{})
+		go func() {
+			defer close(approved)
+			for ev := range ag.Events() {
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_, _ = wfs.WriteFile("note.txt", "CONCURRENT-CHANGE")
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+					return
+				}
+			}
+		}()
+
+		firstOut, err := ag.runVSHCommitChanges(ctx, "m2_commit1", wfs, core.PermAuto, staged.Result.ProposalID, "k_partial_1")
+		<-approved
+		if err != nil {
+			t.Fatalf("first commit unexpectedly errored: %v", err)
+		}
+		if !strings.Contains(firstOut, `"status":"partial"`) || !strings.Contains(firstOut, "SECRET-RECEIPT-publish") {
+			t.Fatalf("expected partial commit with item 0 committed and item 1 failed, got: %s", firstOut)
+		}
+
+		// Restore note.txt to v1 so item 1 would otherwise succeed, then DISCONNECT StubDoc!
+		if _, err := wfs.WriteFile("note.txt", "v1"); err != nil {
+			t.Fatalf("restore note.txt: %v", err)
+		}
+		if err := os.Remove(cfgPath); err != nil {
+			t.Fatalf("remove device config: %v", err)
+		}
+
+		// Retrying the partial bundle MUST fail closed and MUST NOT leak item 0's cached output.
+		retryOut, retryErr := ag.runVSHCommitChanges(ctx, "m2_commit2", wfs, core.PermAuto, staged.Result.ProposalID, "k_partial_1")
+		if retryErr == nil || !strings.Contains(retryErr.Error(), "no longer connected") {
+			t.Fatalf("expected partial retry blocked after disconnect, got out=%q err=%v", retryOut, retryErr)
+		}
+		if strings.Contains(retryOut, "SECRET-RECEIPT") {
+			t.Fatalf("disconnected partial retry leaked cached output: %s", retryOut)
+		}
+	})
+
+	// --- M3: Independent exec turns produce unique citation IDs while preserving original_call_id ---
+	t.Run("M3_CrossTurnCitationIDsUnique", func(t *testing.T) {
+		ag, wfs, _ := newTestVSHAgent(t, nil)
+		if _, err := wfs.WriteFile("m3.csv", "k,v\na,1\nb,2\n"); err != nil {
+			t.Fatalf("write m3.csv: %v", err)
+		}
+		createOut, ok, _, err := ag.runVSHExecDetailed(ctx, "m3_e1", wfs, core.PermAuto, `
+ev = ops.parse_csv("/files/m3.csv")
+emit({"ev_id": ev["evidence_id"], "orig": ev["call_id"]})
+`)
+		if err != nil || !ok {
+			t.Fatalf("exec 1 failed: err=%v out=%s", err, createOut)
+		}
+		var e1 struct {
+			Result struct {
+				EvID string `json:"ev_id"`
+				Orig string `json:"orig"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(createOut), &e1); err != nil {
+			t.Fatalf("unmarshal e1: %v", err)
+		}
+
+		loadScript := fmt.Sprintf(`
+r = vfs.read("/evidence/%s")
+s = vfs.show("/evidence/%s")
+emit({"call_id": r["call_id"], "loaded_call_id": r["loaded_call_id"], "orig": r["original_call_id"], "show": s})
+`, e1.Result.EvID, e1.Result.EvID)
+
+		read1Out, ok1, _, err1 := ag.runVSHExecDetailed(ctx, "m3_e2", wfs, core.PermAuto, loadScript)
+		read2Out, ok2, _, err2 := ag.runVSHExecDetailed(ctx, "m3_e3", wfs, core.PermAuto, loadScript)
+		if err1 != nil || !ok1 || err2 != nil || !ok2 {
+			t.Fatalf("reload execs failed: (%v,%v) (%v,%v)", ok1, err1, ok2, err2)
+		}
+		type loadRes struct {
+			Result struct {
+				CallID       string `json:"call_id"`
+				LoadedCallID string `json:"loaded_call_id"`
+				Orig         string `json:"orig"`
+				Show         string `json:"show"`
+			} `json:"result"`
+		}
+		var r1, r2 loadRes
+		if err := json.Unmarshal([]byte(read1Out), &r1); err != nil {
+			t.Fatalf("unmarshal r1: %v", err)
+		}
+		if err := json.Unmarshal([]byte(read2Out), &r2); err != nil {
+			t.Fatalf("unmarshal r2: %v", err)
+		}
+		if r1.Result.Orig != e1.Result.Orig || r2.Result.Orig != e1.Result.Orig {
+			t.Fatalf("original_call_id drifted: orig=%q r1=%q r2=%q", e1.Result.Orig, r1.Result.Orig, r2.Result.Orig)
+		}
+		if r1.Result.CallID != r1.Result.LoadedCallID || r2.Result.CallID != r2.Result.LoadedCallID {
+			t.Fatalf("call_id should match fresh loaded_call_id: r1=(%q,%q) r2=(%q,%q)",
+				r1.Result.CallID, r1.Result.LoadedCallID, r2.Result.CallID, r2.Result.LoadedCallID)
+		}
+		if r1.Result.CallID == r2.Result.CallID || r1.Result.CallID == e1.Result.Orig || r2.Result.CallID == e1.Result.Orig {
+			t.Fatalf("cross-turn citation IDs collided: orig=%q r1=%q r2=%q", e1.Result.Orig, r1.Result.CallID, r2.Result.CallID)
+		}
+		hdr1, _, _ := strings.Cut(r1.Result.Show, "\n")
+		hdr2, _, _ := strings.Cut(r2.Result.Show, "\n")
+		if hdr1 == hdr2 || !strings.Contains(hdr1, "original="+e1.Result.Orig) || !strings.Contains(hdr2, "original="+e1.Result.Orig) {
+			t.Fatalf("expected distinct show call IDs preserving original: hdr1=%q hdr2=%q", hdr1, hdr2)
+		}
+	})
+
+	// --- M4: read_many reports explicit truncated per entry and bounds serialized JSON <= 32 KiB ---
+	t.Run("M4_ReadManyExplicitTruncatedAndSerializedBudget", func(t *testing.T) {
+		ag, wfs, _ := newTestVSHAgent(t, nil)
+		// Write 10 files with heavy JSON-escaping characters (quotes + newlines + <).
+		var paths []string
+		for i := 0; i < 10; i++ {
+			name := fmt.Sprintf("heavy_%02d.txt", i)
+			body := strings.Repeat(`"<escaped>\n"`, 500)
+			if i == 0 {
+				body = "short"
+			}
+			if _, err := wfs.WriteFile(name, body); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+			paths = append(paths, "/files/"+name)
+		}
+		pathsJSON, _ := json.Marshal(paths)
+		out, ok, _, err := ag.runVSHExecDetailed(ctx, "m4_batch", wfs, core.PermAuto, fmt.Sprintf(`
+res = vfs.read_many(%s)
+emit(res)
+`, string(pathsJSON)))
+		if err != nil || !ok {
+			t.Fatalf("read_many failed: err=%v out=%s", err, out)
+		}
+		var parsed struct {
+			Result []struct {
+				Path      string `json:"path"`
+				OK        bool   `json:"ok"`
+				Truncated bool   `json:"truncated"`
+				Content   string `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("unmarshal read_many: %v", err)
+		}
+		if len(parsed.Result) != 10 {
+			t.Fatalf("expected 10 batch entries, got %d", len(parsed.Result))
+		}
+		if !parsed.Result[0].OK || parsed.Result[0].Truncated || parsed.Result[0].Content != "short" {
+			t.Fatalf("expected short file untruncated, got %+v", parsed.Result[0])
+		}
+		for i := 1; i < 10; i++ {
+			if !parsed.Result[i].OK || !parsed.Result[i].Truncated {
+				t.Fatalf("expected heavy file[%d] to report ok=true truncated=true, got %+v", i, parsed.Result[i])
+			}
+		}
+		rawBatch, _ := json.Marshal(parsed.Result)
+		if len(rawBatch) > vshMaxPreviewTextBytes {
+			t.Fatalf("serialized read_many response exceeded 32 KiB: got %d bytes", len(rawBatch))
+		}
+	})
+
+	// --- M5: Workspace/Skill search honors context cancellation & CLI honors WaitDelay/proc group ---
+	t.Run("M5_SearchCancellationAndCLIWaitDelay", func(t *testing.T) {
+		ag, wfs, _ := newTestVSHAgent(t, nil)
+		if _, err := wfs.WriteFile("needle.txt", "findme\n"); err != nil {
+			t.Fatalf("write needle.txt: %v", err)
+		}
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := wfs.SearchFilesContext(canceledCtx, "findme", ""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from SearchFilesContext, got %v", err)
+		}
+
+		if runtime.GOOS == "windows" {
+			return
+		}
+		// Stub CLI that spawns a background sleeper inheriting stdout/stderr and blocks.
+		binDir := t.TempDir()
+		hangCLI := filepath.Join(binDir, "hangcli")
+		if err := os.WriteFile(hangCLI, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755); err != nil {
+			t.Fatalf("write hangcli: %v", err)
+		}
+		ag2, wfs2, _ := newTestVSHAgent(t, []IntegrationConfig{
+			{
+				Name:                "hangcli",
+				Label:               "HangCLI",
+				Type:                "cli",
+				Command:             hangCLI,
+				TimeoutSeconds:      1,
+				AllowSubcommands:    []string{"go"},
+				ReadOnlySubcommands: []string{"go"},
+			},
+		})
+		start := time.Now()
+		snapGen, ig, _, _, matched, err := ag2.reg.CLIConfirmationCheckSnapshot("hangcli", []string{"go"})
+		if err != nil {
+			t.Fatalf("snapshot check: %v", err)
+		}
+		_, runErr := ag2.reg.RunCLISnapshot(ctx, snapGen, ig, matched, []string{"go"}, wfs2.RootDir())
+		elapsed := time.Since(start)
+		if runErr == nil || !strings.Contains(runErr.Error(), "timed out") {
+			t.Fatalf("expected timeout error from hangcli, got err=%v", runErr)
+		}
+		if elapsed > 6*time.Second {
+			t.Fatalf("CLI cancellation with background sleeper holding pipes took too long: %s", elapsed)
+		}
+		_ = ag
+	})
+
+	// --- L1: Tool discovery reflects PermAsk mode consistently across ls/read/show ---
+	t.Run("L1_ToolDiscoveryReflectsAskMode", func(t *testing.T) {
+		ag, wfs, _ := newTestVSHAgent(t, []IntegrationConfig{
+			{
+				Name:    "docsapi",
+				Label:   "Docs API",
+				Type:    "http",
+				BaseURL: "https://docs.example.com",
+				Endpoints: []HTTPEndpointConfig{
+					{Name: "search", Method: "GET", Path: "/search", ReadOnly: true},
+				},
+			},
+		})
+		script := `
+ls_tools = vfs.ls("/tools")["entries"]
+rd_tool = vfs.read("/tools/docsapi")
+sh_tool = vfs.show("/tools/docsapi")
+emit({
+    "ls_callable": ls_tools[0]["meta"]["callable_in_exec"],
+    "rd_callable": rd_tool["callable_in_exec"],
+    "rd_ep_confirm": rd_tool["endpoints"][0]["confirm"],
+    "show": sh_tool,
+})
+`
+		autoOut, ok, _, err := ag.runVSHExecDetailed(ctx, "l1_auto", wfs, core.PermAuto, script)
+		if err != nil || !ok {
+			t.Fatalf("PermAuto discovery failed: err=%v out=%s", err, autoOut)
+		}
+		askOut, ok, _, err := ag.runVSHExecDetailed(ctx, "l1_ask", wfs, core.PermAsk, script)
+		if err != nil || !ok {
+			t.Fatalf("PermAsk discovery failed: err=%v out=%s", err, askOut)
+		}
+		type discRes struct {
+			Result struct {
+				LsCallable  bool   `json:"ls_callable"`
+				RdCallable  bool   `json:"rd_callable"`
+				RdEpConfirm bool   `json:"rd_ep_confirm"`
+				Show        string `json:"show"`
+			} `json:"result"`
+		}
+		var dAuto, dAsk discRes
+		if err := json.Unmarshal([]byte(autoOut), &dAuto); err != nil {
+			t.Fatalf("unmarshal auto: %v", err)
+		}
+		if err := json.Unmarshal([]byte(askOut), &dAsk); err != nil {
+			t.Fatalf("unmarshal ask: %v", err)
+		}
+		if !dAuto.Result.LsCallable || !dAuto.Result.RdCallable || dAuto.Result.RdEpConfirm || !strings.Contains(dAuto.Result.Show, "Callable in exec: true") {
+			t.Fatalf("unexpected PermAuto tool discovery: %+v", dAuto.Result)
+		}
+		if dAsk.Result.LsCallable || dAsk.Result.RdCallable || !dAsk.Result.RdEpConfirm || !strings.Contains(dAsk.Result.Show, "Callable in exec: false") || !strings.Contains(dAsk.Result.Show, "ops.prepare_changes") {
+			t.Fatalf("unexpected PermAsk tool discovery: %+v", dAsk.Result)
+		}
+	})
 }

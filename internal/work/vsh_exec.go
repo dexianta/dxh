@@ -32,6 +32,7 @@ type vshExecEnv struct {
 	fs            *WorkspaceFS
 	vshState      *vshSessionState
 	sessionID     string
+	execID        string
 	callID        string
 	permMode      core.PermissionMode
 	hostCalls     int
@@ -41,6 +42,7 @@ type vshExecEnv struct {
 	stdoutTrunc   bool
 	evidence      []vshEvidenceDescriptor
 	checks        []vshCheckRecord
+	checksBytes   int
 	hasEmitted    bool
 	emittedResult any
 }
@@ -51,7 +53,7 @@ func (env *vshExecEnv) emitProgress(detail string) {
 	}
 	if len(detail) > 96 {
 		prev, _ := truncateTextPreview(detail, 96)
-		detail = prev + "…"
+		detail = strings.Clone(prev) + "…"
 	}
 	env.agent.emit(core.Event{
 		Type:      core.EventToolActivity,
@@ -109,6 +111,7 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 		fs:        wfs,
 		vshState:  vshSt,
 		sessionID: sid,
+		execID:    vshSt.nextExecID(),
 		callID:    callID,
 		permMode:  permMode,
 	}
@@ -136,14 +139,24 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 	}
 
 	var finalResult any
+	resultPreTruncated := false
 	if runErr == nil {
 		if env.hasEmitted {
 			finalResult = env.emittedResult
 		} else if retVal != nil {
-			if hasUnsafeFloat64Int(retVal, 0) {
-				runErr = errors.New("exec return value contains integer >= 2^53 which loses precision across WASM return boundary; call emit(value) or return string IDs")
+			if _, over := estimateJSONBytesWithCap(retVal, 0, vshMaxExecOutputBytes); over {
+				finalResult = map[string]any{
+					"truncated": true,
+					"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
+				}
+				resultPreTruncated = true
 			} else {
-				finalResult = retVal
+				nodes := 0
+				if hasUnsafeFloat64Int(retVal, 0, &nodes) {
+					runErr = errors.New("exec return value contains integer >= 2^53 which loses precision across WASM return boundary; call emit(value) or return string IDs")
+				} else {
+					finalResult = retVal
+				}
 			}
 		}
 	}
@@ -174,6 +187,9 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 	if finalResult != nil {
 		payload["result"] = finalResult
 	}
+	if resultPreTruncated {
+		payload["truncated"] = true
+	}
 	errMsg := ""
 	if runErr != nil {
 		errMsg = runErr.Error()
@@ -193,56 +209,232 @@ func (env *vshExecEnv) buildRecoveryPreviews() []map[string]any {
 	if len(env.evidence) == 0 {
 		return nil
 	}
-	perCap := vshMaxRecoveryPreviewBytes / len(env.evidence)
-	if perCap > 4096 {
-		perCap = 4096
-	}
-	if perCap < 512 {
-		perCap = 512
-	}
-	out := make([]map[string]any, 0, len(env.evidence))
-	remaining := vshMaxRecoveryPreviewBytes
+	entries := make([]*vshEvidenceEntry, 0, len(env.evidence))
 	for _, desc := range env.evidence {
-		if remaining < 256 {
+		if ev, ok := env.vshState.getEvidence(desc.EvidenceID); ok {
+			entries = append(entries, ev)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(entries))
+	remaining := vshMaxRecoveryPreviewBytes - 2 // outer '[' and ']'
+	for i, ev := range entries {
+		left := len(entries) - i
+		share := remaining / left
+		if share > 4096 {
+			share = 4096
+		}
+		if share < 96 || remaining < 96 {
 			break
 		}
-		ev, ok := env.vshState.getEvidence(desc.EvidenceID)
-		if !ok {
+		summary := sanitizeSingleLine(ev.Summary, min(120, max(24, share/5)))
+		item := map[string]any{
+			"evidence_id": ev.EvidenceID,
+			"summary":     summary,
+			"preview":     "",
+		}
+		baseJSON, err := json.Marshal(item)
+		if err != nil || len(baseJSON)+1 > share {
 			continue
 		}
-		capBytes := min(perCap, remaining)
-		prev := formatEvidenceCompact(ev, "", 10, capBytes)
-		remaining -= len(prev)
-		out = append(out, map[string]any{
-			"evidence_id": ev.EvidenceID,
-			"summary":     ev.Summary,
-			"preview":     prev,
-		})
+		prevBudget := share - len(baseJSON) - 1
+		if prevBudget > 0 {
+			prev := formatEvidenceCompact(ev, "", 10, prevBudget)
+			item["preview"] = prev
+			if b, merr := json.Marshal(item); merr == nil && len(b)+1 > share {
+				excess := (len(b) + 1) - share
+				nextCap := max(0, len(prev)-excess-16)
+				for attempt := 0; attempt < 4 && nextCap > 0; attempt++ {
+					prev = formatEvidenceCompact(ev, "", 10, nextCap)
+					item["preview"] = prev
+					b, merr = json.Marshal(item)
+					if merr == nil && len(b)+1 <= share {
+						break
+					}
+					nextCap /= 2
+				}
+				if b, merr := json.Marshal(item); merr != nil || len(b)+1 > share {
+					for len(prev) > 0 {
+						prev, _ = truncateTextPreview(prev, len(prev)/2)
+						item["preview"] = prev
+						if b2, err2 := json.Marshal(item); err2 == nil && len(b2)+1 <= share {
+							break
+						}
+					}
+				}
+			}
+		}
+		finalJSON, merr := json.Marshal(item)
+		if merr != nil || len(finalJSON)+1 > remaining {
+			break
+		}
+		remaining -= len(finalJSON) + 1
+		out = append(out, item)
 	}
 	return out
 }
 
-func hasUnsafeFloat64Int(v any, depth int) bool {
-	if depth > vshMaxJSONDepth {
+func hasUnsafeFloat64Int(v any, depth int, nodes *int) bool {
+	if depth > vshMaxJSONDepth || *nodes >= vshMaxJSONNodes {
 		return false
 	}
+	*nodes++
 	switch x := v.(type) {
 	case float64:
 		return !math.IsNaN(x) && !math.IsInf(x, 0) && math.Trunc(x) == x && math.Abs(x) >= vshMaxExactFloat64Int
 	case []any:
 		for _, item := range x {
-			if hasUnsafeFloat64Int(item, depth+1) {
+			if hasUnsafeFloat64Int(item, depth+1, nodes) {
 				return true
 			}
 		}
 	case map[string]any:
 		for _, val := range x {
-			if hasUnsafeFloat64Int(val, depth+1) {
+			if hasUnsafeFloat64Int(val, depth+1, nodes) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// estimateJSONBytesWithCap estimates serialized JSON size with early exit once acc > limit
+// so oversized values are rejected structurally BEFORE allocating any json.Marshal buffer.
+func estimateJSONBytesWithCap(v any, depth, limit int) (int, bool) {
+	acc := 0
+	over := walkJSONBytesCap(v, depth, limit, &acc)
+	return acc, over
+}
+
+func addJSONStringBytes(s string, limit int, acc *int) bool {
+	*acc += 2 + len(s)
+	if *acc > limit {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' || c == '\\' || c < 0x20 || c == '<' || c == '>' || c == '&' {
+			if c == '<' || c == '>' || c == '&' || (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+				*acc += 5
+			} else {
+				*acc++
+			}
+			if *acc > limit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func walkJSONBytesCap(v any, depth, limit int, acc *int) bool {
+	if *acc > limit {
+		return true
+	}
+	if depth > vshMaxJSONDepth {
+		*acc += 64
+		return *acc > limit
+	}
+	switch x := v.(type) {
+	case nil:
+		*acc += 4
+	case bool:
+		*acc += 5
+	case int, int64, uint64, float64:
+		*acc += 20
+	case json.Number:
+		*acc += len(x)
+	case string:
+		return addJSONStringBytes(x, limit, acc)
+	case []string:
+		*acc += 2 + len(x)
+		if *acc > limit {
+			return true
+		}
+		for _, s := range x {
+			if addJSONStringBytes(s, limit, acc) {
+				return true
+			}
+		}
+	case []any:
+		*acc += 2 + len(x)
+		if *acc > limit {
+			return true
+		}
+		for _, item := range x {
+			if walkJSONBytesCap(item, depth+1, limit, acc) {
+				return true
+			}
+		}
+	case map[string]any:
+		*acc += 2 + len(x)*2
+		if *acc > limit {
+			return true
+		}
+		for k, val := range x {
+			if addJSONStringBytes(k, limit, acc) {
+				return true
+			}
+			if walkJSONBytesCap(val, depth+1, limit, acc) {
+				return true
+			}
+		}
+	case []map[string]any:
+		*acc += 2 + len(x)
+		if *acc > limit {
+			return true
+		}
+		for _, m := range x {
+			if walkJSONBytesCap(m, depth+1, limit, acc) {
+				return true
+			}
+		}
+	case []vshCheckRecord:
+		*acc += 2 + len(x)*48
+		if *acc > limit {
+			return true
+		}
+		for _, c := range x {
+			if addJSONStringBytes(c.Kind, limit, acc) || addJSONStringBytes(c.Label, limit, acc) || addJSONStringBytes(c.Detail, limit, acc) {
+				return true
+			}
+		}
+	case []vshEvidenceDescriptor:
+		*acc += 2 + len(x)*96
+		if *acc > limit {
+			return true
+		}
+		for _, e := range x {
+			if addJSONStringBytes(e.EvidenceID, limit, acc) || addJSONStringBytes(e.CallID, limit, acc) ||
+				addJSONStringBytes(e.Kind, limit, acc) || addJSONStringBytes(e.Source, limit, acc) ||
+				addJSONStringBytes(e.Summary, limit, acc) {
+				return true
+			}
+			for _, pid := range e.ParentIDs {
+				if addJSONStringBytes(pid, limit, acc) {
+					return true
+				}
+			}
+		}
+	case []vshCommitItemOutcome:
+		*acc += 2 + len(x)*96
+		if *acc > limit {
+			return true
+		}
+		for _, o := range x {
+			if addJSONStringBytes(o.ItemKey, limit, acc) || addJSONStringBytes(o.Kind, limit, acc) ||
+				addJSONStringBytes(o.Target, limit, acc) || addJSONStringBytes(o.Status, limit, acc) ||
+				addJSONStringBytes(o.Summary, limit, acc) || addJSONStringBytes(o.Output, limit, acc) ||
+				addJSONStringBytes(o.Error, limit, acc) {
+				return true
+			}
+		}
+	default:
+		*acc += 64
+	}
+	return *acc > limit
 }
 
 func decodeStrictJSONStringArg(ctx context.Context, args map[string]any, key string, maxBytes int) (any, error) {
@@ -254,46 +446,138 @@ func decodeStrictJSONStringArg(ctx context.Context, args map[string]any, key str
 	return val, err
 }
 
-// marshalBoundedVSHPayload guarantees valid, strictly bounded JSON output with explicit
-// truncation metadata — never raw byte-slicing JSON strings.
-func marshalBoundedVSHPayload(payload map[string]any) string {
-	b, err := json.Marshal(payload)
-	if err == nil && len(b) <= vshMaxExecOutputBytes {
-		return string(b)
+func trimCommitOutcomes(outcomes []vshCommitItemOutcome, maxOut, maxErr int) []vshCommitItemOutcome {
+	trimmed := make([]vshCommitItemOutcome, len(outcomes))
+	for i, o := range outcomes {
+		trimmed[i] = o
+		if len(trimmed[i].Output) > maxOut {
+			prev, _ := truncateTextPreview(trimmed[i].Output, maxOut)
+			trimmed[i].Output = strings.Clone(prev) + "…(truncated)"
+		}
+		if len(trimmed[i].Error) > maxErr {
+			prev, _ := truncateTextPreview(trimmed[i].Error, maxErr)
+			trimmed[i].Error = strings.Clone(prev) + "…(truncated)"
+		}
 	}
+	return trimmed
+}
 
-	// Copy top-level map so progressive trimming never mutates caller structures unexpectedly.
+// marshalBoundedVSHPayload enforces structural bounds BEFORE the first json.Marshal so
+// oversized return values, checks, or outcomes never allocate unbounded marshaling buffers,
+// and always returns valid JSON <= vshMaxExecOutputBytes with explicit truncation metadata.
+func marshalBoundedVSHPayload(payload map[string]any) string {
 	out := make(map[string]any, len(payload)+1)
 	for k, v := range payload {
 		out[k] = v
 	}
+	trimmed := false
+
+	// Structural pre-bounding pass BEFORE calling json.Marshal.
+	if s, ok := out["error"].(string); ok && len(s) > 4096 {
+		prev, _ := truncateTextPreview(s, 4096)
+		out["error"] = strings.Clone(prev) + "…(truncated)"
+		trimmed = true
+	}
+	if s, ok := out["stdout"].(string); ok && len(s) > vshMaxExecStdoutBytes+64 {
+		prev, _ := truncateTextPreview(s, vshMaxExecStdoutBytes)
+		out["stdout"] = strings.Clone(prev) + "\n…(truncated)"
+		trimmed = true
+	}
+	if checks, ok := out["checks"].([]vshCheckRecord); ok && len(checks) > 0 {
+		if _, over := estimateJSONBytesWithCap(checks, 0, vshMaxChecksBytes); over {
+			bounded := make([]vshCheckRecord, 0, min(len(checks), vshMaxChecksPerExec))
+			used := 0
+			for _, c := range checks {
+				if len(bounded) >= vshMaxChecksPerExec {
+					break
+				}
+				k, _ := truncateTextPreview(c.Kind, vshMaxCheckKindBytes)
+				lbl, lblT := truncateTextPreview(c.Label, vshMaxCheckLabelBytes)
+				if lblT {
+					lbl = strings.Clone(lbl) + "…"
+				} else {
+					lbl = strings.Clone(lbl)
+				}
+				det, detT := truncateTextPreview(c.Detail, vshMaxCheckDetailBytes)
+				if detT {
+					det = strings.Clone(det) + "…"
+				} else {
+					det = strings.Clone(det)
+				}
+				rec := vshCheckRecord{Kind: strings.Clone(k), Label: lbl, Passed: c.Passed, Detail: det}
+				sz := len(rec.Kind) + len(rec.Label) + len(rec.Detail) + 64
+				if used+sz > vshMaxChecksBytes {
+					break
+				}
+				used += sz
+				bounded = append(bounded, rec)
+			}
+			out["checks"] = bounded
+			trimmed = true
+		}
+	}
+	if _, hasRes := out["result"]; hasRes {
+		if _, over := estimateJSONBytesWithCap(out["result"], 0, vshMaxExecOutputBytes); over {
+			out["result"] = map[string]any{
+				"truncated": true,
+				"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
+			}
+			trimmed = true
+		}
+	}
+	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok && len(outcomes) > 0 {
+		if _, over := estimateJSONBytesWithCap(outcomes, 0, vshMaxExecOutputBytes-4096); over {
+			outcomes = trimCommitOutcomes(outcomes, 1024, 512)
+			if _, stillOver := estimateJSONBytesWithCap(outcomes, 0, vshMaxExecOutputBytes-4096); stillOver {
+				outcomes = trimCommitOutcomes(outcomes, 160, 256)
+			}
+			out["outcomes"] = outcomes
+			trimmed = true
+		}
+	}
+	if _, totalOver := estimateJSONBytesWithCap(out, 0, vshMaxExecOutputBytes); totalOver {
+		trimmed = true
+		if s, ok := out["stdout"].(string); ok && len(s) > 4096 {
+			prev, _ := truncateTextPreview(s, 4096)
+			out["stdout"] = strings.Clone(prev) + "\n…(truncated)"
+		}
+		if _, hasRes := out["result"]; hasRes {
+			if _, resOver := estimateJSONBytesWithCap(out["result"], 0, 12<<10); resOver {
+				out["result"] = map[string]any{
+					"truncated": true,
+					"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
+				}
+			}
+		}
+		if _, stillOver := estimateJSONBytesWithCap(out, 0, vshMaxExecOutputBytes); stillOver {
+			delete(out, "recovery_previews")
+		}
+		if _, stillOver := estimateJSONBytesWithCap(out, 0, vshMaxExecOutputBytes); stillOver {
+			delete(out, "stdout")
+			delete(out, "work_files")
+			if evs, ok := out["evidence"].([]vshEvidenceDescriptor); ok && len(evs) > 16 {
+				out["evidence"] = evs[len(evs)-16:]
+			}
+		}
+	}
+	if trimmed {
+		out["truncated"] = true
+	}
+
+	b, err := json.Marshal(out)
+	if err == nil && len(b) <= vshMaxExecOutputBytes {
+		return string(b)
+	}
+
 	out["truncated"] = true
 
 	// 1. Trim bulky per-item commit outputs first while preserving every item's status & error.
 	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok && len(outcomes) > 0 {
-		trimmed := make([]vshCommitItemOutcome, len(outcomes))
-		for i, o := range outcomes {
-			trimmed[i] = o
-			if len(trimmed[i].Output) > 1024 {
-				prev, _ := truncateTextPreview(trimmed[i].Output, 1024)
-				trimmed[i].Output = prev + "…(truncated)"
-			}
-			if len(trimmed[i].Error) > 512 {
-				prev, _ := truncateTextPreview(trimmed[i].Error, 512)
-				trimmed[i].Error = prev + "…(truncated)"
-			}
-		}
-		out["outcomes"] = trimmed
+		out["outcomes"] = trimCommitOutcomes(outcomes, 1024, 512)
 		if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
 			return string(b)
 		}
-		for i := range trimmed {
-			if len(trimmed[i].Output) > 160 {
-				prev, _ := truncateTextPreview(trimmed[i].Output, 160)
-				trimmed[i].Output = prev + "…(truncated)"
-			}
-		}
-		out["outcomes"] = trimmed
+		out["outcomes"] = trimCommitOutcomes(outcomes, 160, 256)
 		if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
 			return string(b)
 		}
@@ -302,10 +586,10 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 	// 2. Trim stdout, recovery_previews, and replace oversized result objects structurally.
 	if s, ok := out["stdout"].(string); ok && len(s) > 4096 {
 		prev, _ := truncateTextPreview(s, 4096)
-		out["stdout"] = prev + "\n…(truncated)"
+		out["stdout"] = strings.Clone(prev) + "\n…(truncated)"
 	}
 	if _, hasRes := out["result"]; hasRes {
-		if rawRes, merr := json.Marshal(out["result"]); merr != nil || len(rawRes) > 12<<10 {
+		if _, resOver := estimateJSONBytesWithCap(out["result"], 0, 12<<10); resOver {
 			out["result"] = map[string]any{
 				"truncated": true,
 				"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
@@ -339,7 +623,7 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 		if v, exists := out[k]; exists {
 			if s, ok := v.(string); ok && len(s) > 1024 {
 				prev, _ := truncateTextPreview(s, 1024)
-				fallback[k] = prev + "…(truncated)"
+				fallback[k] = strings.Clone(prev) + "…(truncated)"
 			} else {
 				fallback[k] = v
 			}
@@ -351,7 +635,7 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 			m := map[string]any{"index": o.Index, "item_key": o.ItemKey, "status": o.Status}
 			if o.Error != "" {
 				prev, _ := truncateTextPreview(o.Error, 160)
-				m["error"] = prev
+				m["error"] = strings.Clone(prev)
 			}
 			compact = append(compact, m)
 		}
@@ -366,7 +650,15 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 
 func (env *vshExecEnv) nextCallID(prefix string) string {
 	env.seq++
-	return fmt.Sprintf("%s_%d", prefix, env.seq)
+	epoch := ""
+	if env.vshState != nil && env.vshState.epoch != "" {
+		epoch = env.vshState.epoch + "_"
+	}
+	execID := env.execID
+	if execID == "" {
+		execID = "x0"
+	}
+	return fmt.Sprintf("%s_%s%s_%d", prefix, epoch, execID, env.seq)
 }
 
 func (env *vshExecEnv) chargeHostCall(external bool) error {
@@ -396,8 +688,12 @@ func (env *vshExecEnv) chargeHostCall(external bool) error {
 }
 
 func (env *vshExecEnv) recordEvidence(entry vshEvidenceEntry) (*vshEvidenceEntry, error) {
+	if len(entry.Summary) > 256 {
+		entry.Summary = sanitizeSingleLine(entry.Summary, 256)
+	}
 	if len(entry.RawText) > vshMaxEvidenceStoredBytes-512 {
-		entry.RawText, _ = truncateTextPreview(entry.RawText, vshMaxEvidenceStoredBytes-512)
+		prev, _ := truncateTextPreview(entry.RawText, vshMaxEvidenceStoredBytes-512)
+		entry.RawText = strings.Clone(prev)
 		entry.Truncated = true
 	}
 	ev, err := env.vshState.addEvidence(entry)
@@ -538,7 +834,7 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		p := argStr(call.Args, "path")
 		q := argStr(call.Args, "query")
 		env.emitProgress(fmt.Sprintf("Searching %s for %q", p, q))
-		return env.vfsFind(p, q, argStr(call.Args, "cursor"), argInt(call.Args, "limit"))
+		return env.vfsFind(ctx, p, q, argStr(call.Args, "cursor"), argInt(call.Args, "limit"))
 
 	case "_vsh_work_ls":
 		if err := env.chargeHostCall(false); err != nil {
@@ -643,20 +939,22 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 	case "_vsh_check":
 		lbl := argStr(call.Args, "label")
 		if lbl != "" {
-			env.emitProgress("Checking " + lbl)
+			prev, _ := truncateTextPreview(lbl, 80)
+			env.emitProgress("Checking " + strings.Clone(prev))
 		}
 		return env.opRecordCheck(argStr(call.Args, "kind"), lbl, argBool(call.Args, "passed"), argStr(call.Args, "detail"))
 
 	case "_vsh_check_rows":
 		lbl := argStr(call.Args, "label")
 		if lbl != "" {
-			env.emitProgress("Checking " + lbl)
+			prev, _ := truncateTextPreview(lbl, 80)
+			env.emitProgress("Checking " + strings.Clone(prev))
 		}
 		target, err := decodeStrictJSONStringArg(ctx, call.Args, "target_json", vshMaxEvidenceStoredBytes)
 		if err != nil {
 			return nil, err
 		}
-		return env.opCheckRows(argStr(call.Args, "kind"), target, argInt(call.Args, "expected"), argStr(call.Args, "key"), lbl)
+		return env.opCheckRows(ctx, argStr(call.Args, "kind"), target, argInt(call.Args, "expected"), argStr(call.Args, "key"), lbl)
 
 	case "_vsh_emit":
 		if err := env.chargeHostCall(false); err != nil {
@@ -699,7 +997,7 @@ func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string
 		return nil, fmt.Errorf("ops.cli only permits subcommands explicitly marked in read_only_subcommands (%s %q is not marked read-only); stage it via ops.prepare_changes and call commit_changes", ig.Name, matchedSub)
 	}
 	// Recheck live permission mode from Agent before dispatch.
-	if env.agent.currentPermMode() == core.PermAsk || env.permMode == core.PermAsk {
+	if env.isAskMode() {
 		return nil, fmt.Errorf("session is in Ask permission mode: external CLI call %s %s cannot run inside exec; stage it via ops.prepare_changes and call commit_changes for user approval", ig.Name, strings.Join(args, " "))
 	}
 	out, err := env.reg.RunCLISnapshot(ctx, snapGen, ig, matchedSub, args, env.fs.RootDir())
@@ -736,7 +1034,7 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	if needConfirm || ep.mutates() {
 		return nil, fmt.Errorf("ops.http only allows read-only endpoints inside exec (%s.%s is %s, confirm=%v); stage it via ops.prepare_changes and call commit_changes", ig.Name, ep.Name, method, needConfirm)
 	}
-	if env.agent.currentPermMode() == core.PermAsk || env.permMode == core.PermAsk {
+	if env.isAskMode() {
 		return nil, fmt.Errorf("session is in Ask permission mode: external HTTP call %s.%s cannot run inside exec; stage it via ops.prepare_changes and call commit_changes for user approval", ig.Name, ep.Name)
 	}
 	out, err := env.reg.CallHTTPSnapshot(ctx, snapGen, ig, ep, params, "")
@@ -1767,17 +2065,41 @@ func asFloat(v any) (float64, bool) {
 	}
 }
 
+func (env *vshExecEnv) appendCheck(kind, label string, passed bool, detail string) (map[string]any, error) {
+	k, _ := truncateTextPreview(strings.TrimSpace(kind), vshMaxCheckKindBytes)
+	k = strings.Clone(k)
+	lbl, lblTrunc := truncateTextPreview(label, vshMaxCheckLabelBytes)
+	lbl = strings.Clone(lbl)
+	if lblTrunc {
+		lbl += "…"
+	}
+	det, detTrunc := truncateTextPreview(detail, vshMaxCheckDetailBytes)
+	det = strings.Clone(det)
+	if detTrunc {
+		det += "…"
+	}
+	rec := vshCheckRecord{Kind: k, Label: lbl, Passed: passed, Detail: det}
+	entryBytes := len(rec.Kind) + len(rec.Label) + len(rec.Detail) + 64
+	if len(env.checks) >= vshMaxChecksPerExec || env.checksBytes+entryBytes > vshMaxChecksBytes {
+		return nil, fmt.Errorf("check record budget exceeded (max %d checks / %d bytes per exec)", vshMaxChecksPerExec, vshMaxChecksBytes)
+	}
+	env.checks = append(env.checks, rec)
+	env.checksBytes += entryBytes
+	return map[string]any{"kind": rec.Kind, "label": rec.Label, "passed": rec.Passed, "detail": rec.Detail}, nil
+}
+
 func (env *vshExecEnv) opRecordCheck(kind, label string, passed bool, detail string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
-	rec := vshCheckRecord{Kind: kind, Label: label, Passed: passed, Detail: detail}
-	env.checks = append(env.checks, rec)
-	return map[string]any{"kind": kind, "label": label, "passed": passed, "detail": detail}, nil
+	return env.appendCheck(kind, label, passed, detail)
 }
 
-func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyField, label string) (map[string]any, error) {
+func (env *vshExecEnv) opCheckRows(ctx context.Context, kind string, target any, expected int, keyField, label string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	// Resolve strictly: unresolved evidence handles fail closed instead of looking like empty lists.
@@ -1881,6 +2203,11 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 		}
 		if ev != nil {
 			for idx, r := range ev.Rows {
+				if idx&255 == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
 				if keyField != "" {
 					val, exists := r[keyField]
 					if !exists {
@@ -1894,6 +2221,11 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 			}
 		} else {
 			for idx, item := range listItems {
+				if idx&255 == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
 				if keyField != "" {
 					m, ok := item.(map[string]any)
 					if !ok {
@@ -1915,9 +2247,7 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 		return nil, fmt.Errorf("unknown check kind %q", kind)
 	}
 
-	rec := vshCheckRecord{Kind: kind, Label: label, Passed: passed, Detail: detail}
-	env.checks = append(env.checks, rec)
-	return map[string]any{"kind": kind, "label": label, "passed": passed, "detail": detail}, nil
+	return env.appendCheck(kind, label, passed, detail)
 }
 
 func (env *vshExecEnv) buildHelp(topic string) string {

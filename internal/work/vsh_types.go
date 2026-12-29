@@ -44,6 +44,11 @@ const (
 	vshMaxRecoveryPreviewBytes = 12 << 10          // Aggregate recovery preview budget on failed/silent exec
 	vshMaxExecStdoutBytes      = 16 << 10         // Max print() stdout returned to model
 	vshMaxExecOutputBytes      = 48 << 10         // Max valid JSON output returned from exec/commit tools
+	vshMaxCheckKindBytes       = 32               // Max bytes retained for one check kind
+	vshMaxCheckLabelBytes      = 160              // Max bytes retained for one check label
+	vshMaxCheckDetailBytes     = 320              // Max bytes retained for one check detail
+	vshMaxChecksPerExec        = 32               // Max check.* records retained per exec
+	vshMaxChecksBytes          = 6 << 10          // Max cumulative check record bytes retained per exec
 	vshMaxEvidenceStoredBytes  = 2 << 20          // Max estimated bytes held in one host evidence entry
 	vshMaxSessionEvidenceBytes = 8 << 20          // Max cumulative retained bytes across all session evidence
 	vshMaxProposalBytes        = 4 << 20          // Max estimated bytes in one frozen proposal
@@ -379,6 +384,7 @@ type vshSessionState struct {
 	execSem       chan struct{}
 	tenantKey     string
 	epoch         string
+	execSeq       uint64
 	work          *vshWorkStore
 	evidence      map[string]*vshEvidenceEntry
 	evidenceSeq   int
@@ -430,6 +436,13 @@ func (s *vshSessionState) releaseAll() {
 	if s.work != nil {
 		s.work.releaseAll()
 	}
+}
+
+func (s *vshSessionState) nextExecID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.execSeq++
+	return fmt.Sprintf("x%d", s.execSeq)
 }
 
 func (s *vshSessionState) resetTurnBudgets() {
