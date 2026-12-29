@@ -43,8 +43,13 @@ const (
 	vshMaxExecOutputBytes      = 48 << 10         // Max valid JSON output returned from exec/commit tools
 	vshMaxEvidenceStoredBytes  = 2 << 20          // Max estimated bytes held in one host evidence entry
 	vshMaxSessionEvidenceBytes = 8 << 20          // Max cumulative retained bytes across all session evidence
+	vshMaxProposalBytes        = 4 << 20          // Max estimated bytes in one frozen proposal
+	vshMaxSessionProposalBytes = 8 << 20          // Max cumulative retained bytes across session proposals
+	vshMaxTenantRetainedBytes  = 16 << 20         // Aggregate retained-memory cap per tenant across all sessions
 
-	// Strict host-side table/query allocation limits (enforced BEFORE allocation).
+	// Strict host-side table/JSON/query allocation limits (enforced BEFORE/DURING decoding).
+	vshMaxJSONDepth    = 32
+	vshMaxJSONNodes    = 100000
 	vshMaxCSVColumns   = 128
 	vshMaxCSVRows      = 10000
 	vshMaxCSVCells     = 200000
@@ -69,6 +74,43 @@ const (
 // vshGlobalExecSem caps concurrent VSH Python executions process-wide so no burst of tenants
 // can saturate shared server CPU or memory.
 var vshGlobalExecSem = make(chan struct{}, vshMaxGlobalConcurrentExec)
+
+// vshTenantMemory tracks aggregate retained VSH memory (evidence + proposals + /work) per
+// tenant DataDir across all open sessions so opening many sessions cannot multiply host RAM.
+type vshTenantMemory struct {
+	mu       sync.Mutex
+	byTenant map[string]int
+}
+
+var globalVSHTenantMemory = &vshTenantMemory{byTenant: make(map[string]int)}
+
+func (m *vshTenantMemory) reserve(tenant string, delta int) error {
+	if tenant == "" || delta <= 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.byTenant[tenant]
+	if cur+delta > vshMaxTenantRetainedBytes {
+		return fmt.Errorf("tenant VSH retained memory budget exceeded (max %d bytes across active sessions)", vshMaxTenantRetainedBytes)
+	}
+	m.byTenant[tenant] = cur + delta
+	return nil
+}
+
+func (m *vshTenantMemory) release(tenant string, delta int) {
+	if tenant == "" || delta <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := m.byTenant[tenant] - delta
+	if next <= 0 {
+		delete(m.byTenant, tenant)
+	} else {
+		m.byTenant[tenant] = next
+	}
+}
 
 // vshListEntry is one directory item returned by vfs.ls or vfs.find.
 type vshListEntry struct {
@@ -165,15 +207,16 @@ type vshProposalItem struct {
 // vshProposal is an immutable staged bundle frozen by ops.prepare_changes and bound
 // to the exact session, project root, catalog generation, and normalized content digest.
 type vshProposal struct {
-	ProposalID    string            `json:"proposal_id"`
-	Digest        string            `json:"digest"`
-	SessionID     string            `json:"session_id"`
-	ProjectRoot   string            `json:"project_root"`
-	CreatedAt     time.Time         `json:"created_at"`
-	NeedsApproval bool              `json:"needs_approval"`
-	Mandatory     bool              `json:"mandatory"`
-	Items         []vshProposalItem `json:"items"`
-	Warnings      []string          `json:"warnings,omitempty"`
+	ProposalID     string            `json:"proposal_id"`
+	Digest         string            `json:"digest"`
+	SessionID      string            `json:"session_id"`
+	ProjectRoot    string            `json:"project_root"`
+	CreatedAt      time.Time         `json:"created_at"`
+	NeedsApproval  bool              `json:"needs_approval"`
+	Mandatory      bool              `json:"mandatory"`
+	Items          []vshProposalItem `json:"items"`
+	EstimatedBytes int               `json:"-"`
+	Warnings       []string          `json:"warnings,omitempty"`
 }
 
 // vshCommitItemOutcome reports the explicit per-item result of commit_changes.
@@ -191,12 +234,13 @@ type vshCommitItemOutcome struct {
 // vshWorkStore holds disposable per-session scratch files strictly under /work/.
 type vshWorkStore struct {
 	mu         sync.Mutex
+	tenantKey  string
 	files      map[string]string
 	totalBytes int
 }
 
-func newVSHWorkStore() *vshWorkStore {
-	return &vshWorkStore{files: make(map[string]string)}
+func newVSHWorkStore(tenantKey string) *vshWorkStore {
+	return &vshWorkStore{tenantKey: tenantKey, files: make(map[string]string)}
 }
 
 func normalizeWorkScratchPath(raw string) (string, error) {
@@ -268,6 +312,14 @@ func (w *vshWorkStore) write(rawPath, content string) (string, error) {
 	if nextTotal > vshMaxWorkBytes {
 		return "", fmt.Errorf("/work byte limit reached (max %d bytes)", vshMaxWorkBytes)
 	}
+	delta := len(content) - len(existing)
+	if delta > 0 {
+		if err := globalVSHTenantMemory.reserve(w.tenantKey, delta); err != nil {
+			return "", err
+		}
+	} else if delta < 0 {
+		globalVSHTenantMemory.release(w.tenantKey, -delta)
+	}
 	w.files[norm] = content
 	w.totalBytes = nextTotal
 	return norm, nil
@@ -286,7 +338,18 @@ func (w *vshWorkStore) remove(rawPath string) (string, bool, error) {
 	}
 	delete(w.files, norm)
 	w.totalBytes -= len(existing)
+	globalVSHTenantMemory.release(w.tenantKey, len(existing))
 	return norm, true, nil
+}
+
+func (w *vshWorkStore) releaseAll() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.totalBytes > 0 {
+		globalVSHTenantMemory.release(w.tenantKey, w.totalBytes)
+		w.totalBytes = 0
+	}
+	clear(w.files)
 }
 
 func newVSHEpoch() string {
@@ -302,6 +365,7 @@ type vshSessionState struct {
 	mu            sync.Mutex
 	commitMu      sync.Mutex
 	execSem       chan struct{}
+	tenantKey     string
 	epoch         string
 	work          *vshWorkStore
 	evidence      map[string]*vshEvidenceEntry
@@ -311,6 +375,7 @@ type vshSessionState struct {
 	proposals     map[string]*vshProposal
 	proposalOrd   []string
 	proposalSeq   int
+	proposalBytes int
 	runHostCalls  int
 	runExtCalls   int
 	runProposals  int
@@ -320,15 +385,37 @@ type vshSessionState struct {
 	memReceipts   map[string]map[string]store.WorkVSHReceipt
 }
 
-func newVSHSessionState() *vshSessionState {
+func newVSHSessionState(tenantKey string) *vshSessionState {
+	tk := strings.TrimSpace(tenantKey)
 	return &vshSessionState{
 		execSem:       make(chan struct{}, 1),
+		tenantKey:     tk,
 		epoch:         newVSHEpoch(),
-		work:          newVSHWorkStore(),
+		work:          newVSHWorkStore(tk),
 		evidence:      make(map[string]*vshEvidenceEntry),
 		proposals:     make(map[string]*vshProposal),
 		memCommitKeys: make(map[string]*store.WorkVSHCommitKey),
 		memReceipts:   make(map[string]map[string]store.WorkVSHReceipt),
+	}
+}
+
+func (s *vshSessionState) releaseAll() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	evBytes := s.evidenceBytes
+	propBytes := s.proposalBytes
+	s.evidenceBytes = 0
+	s.proposalBytes = 0
+	clear(s.evidence)
+	s.evidenceOrd = nil
+	clear(s.proposals)
+	s.proposalOrd = nil
+	s.mu.Unlock()
+	globalVSHTenantMemory.release(s.tenantKey, evBytes+propBytes)
+	if s.work != nil {
+		s.work.releaseAll()
 	}
 }
 
@@ -348,31 +435,84 @@ func (s *vshSessionState) isStaleHandle(id, prefix string) bool {
 	return !strings.HasPrefix(trimmed, prefix+"_"+s.epoch+"_")
 }
 
+func estimateValueBytes(v any, depth int) int {
+	if depth > vshMaxJSONDepth {
+		return 64
+	}
+	switch x := v.(type) {
+	case nil:
+		return 8
+	case bool, float64, int, int64:
+		return 16
+	case string:
+		return 24 + len(x)
+	case []any:
+		n := 32 + len(x)*16
+		for _, item := range x {
+			n += estimateValueBytes(item, depth+1)
+		}
+		return n
+	case map[string]any:
+		n := 64
+		for k, val := range x {
+			n += 24 + len(k) + estimateValueBytes(val, depth+1)
+		}
+		return n
+	default:
+		return 32
+	}
+}
+
 func estimateEvidenceEntryBytes(e *vshEvidenceEntry) int {
 	if e.EstimatedBytes > 0 {
 		return e.EstimatedBytes
 	}
 	total := len(e.RawText) + len(e.Summary) + len(e.Source) + 128
 	for _, r := range e.Rows {
-		total += 64
-		for k, v := range r {
-			total += len(k) + 24
-			if s, ok := v.(string); ok {
-				total += len(s)
-			}
-		}
+		total += estimateValueBytes(r, 1)
 	}
 	if len(e.Rows) == 0 && e.Data != nil {
-		if b, err := json.Marshal(e.Data); err == nil {
-			total += len(b)
+		total += estimateValueBytes(e.Data, 1)
+	}
+	return total
+}
+
+func estimateProposalBytes(p *vshProposal) int {
+	total := 256 + len(p.SessionID) + len(p.ProjectRoot) + len(p.Digest)
+	for _, it := range p.Items {
+		total += 256 + len(it.ItemKey) + len(it.Target) + len(it.Summary) +
+			len(it.FilePath) + len(it.FileContent) + len(it.OldText) + len(it.NewText) +
+			len(it.ExpectedSHA256) + len(it.Integration) + len(it.MatchedSub) + len(it.HTTPEndpoint)
+		for _, a := range it.CLIArgs {
+			total += 16 + len(a)
+		}
+		if len(it.HTTPParams) > 0 {
+			total += estimateValueBytes(it.HTTPParams, 1)
 		}
 	}
 	return total
 }
 
-func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) *vshEvidenceEntry {
+func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) (*vshEvidenceEntry, error) {
+	entry.EstimatedBytes = estimateEvidenceEntryBytes(&entry)
+	if entry.EstimatedBytes > vshMaxEvidenceStoredBytes {
+		return nil, fmt.Errorf("evidence entry exceeds memory budget (max %d bytes)", vshMaxEvidenceStoredBytes)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Make room within this session's evidence cap before reserving against the tenant budget.
+	for (len(s.evidenceOrd) >= vshMaxEvidenceEntries || s.evidenceBytes+entry.EstimatedBytes > vshMaxSessionEvidenceBytes) && len(s.evidenceOrd) > 0 {
+		evict := s.evidenceOrd[0]
+		s.evidenceOrd = s.evidenceOrd[1:]
+		if old := s.evidence[evict]; old != nil {
+			s.evidenceBytes -= old.EstimatedBytes
+			globalVSHTenantMemory.release(s.tenantKey, old.EstimatedBytes)
+			delete(s.evidence, evict)
+		}
+	}
+	if err := globalVSHTenantMemory.reserve(s.tenantKey, entry.EstimatedBytes); err != nil {
+		return nil, err
+	}
 	s.evidenceSeq++
 	entry.EvidenceID = fmt.Sprintf("ev_%s_%d", s.epoch, s.evidenceSeq)
 	if entry.CreatedAt.IsZero() {
@@ -382,20 +522,11 @@ func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) *vshEvidenceEntry 
 		sum := sha256.Sum256([]byte(entry.RawText))
 		entry.SHA256 = hex.EncodeToString(sum[:])
 	}
-	entry.EstimatedBytes = estimateEvidenceEntryBytes(&entry)
 	cp := entry
 	s.evidence[cp.EvidenceID] = &cp
 	s.evidenceOrd = append(s.evidenceOrd, cp.EvidenceID)
 	s.evidenceBytes += cp.EstimatedBytes
-	for (len(s.evidenceOrd) > vshMaxEvidenceEntries || s.evidenceBytes > vshMaxSessionEvidenceBytes) && len(s.evidenceOrd) > 1 {
-		evict := s.evidenceOrd[0]
-		s.evidenceOrd = s.evidenceOrd[1:]
-		if old := s.evidence[evict]; old != nil {
-			s.evidenceBytes -= old.EstimatedBytes
-			delete(s.evidence, evict)
-		}
-	}
-	return &cp
+	return &cp, nil
 }
 
 func (s *vshSessionState) getEvidence(id string) (*vshEvidenceEntry, bool) {
@@ -418,21 +549,34 @@ func (s *vshSessionState) listEvidence() []*vshEvidenceEntry {
 }
 
 func (s *vshSessionState) saveProposal(p *vshProposal) error {
+	est := estimateProposalBytes(p)
+	if est > vshMaxProposalBytes {
+		return fmt.Errorf("staged proposal exceeds memory budget (max %d bytes)", vshMaxProposalBytes)
+	}
+	p.EstimatedBytes = est
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runProposals >= vshMaxProposalsPerRun {
 		return fmt.Errorf("run proposal limit reached (max %d proposals per turn)", vshMaxProposalsPerRun)
+	}
+	for (len(s.proposalOrd) >= vshMaxProposalsSession || s.proposalBytes+est > vshMaxSessionProposalBytes) && len(s.proposalOrd) > 0 {
+		evict := s.proposalOrd[0]
+		s.proposalOrd = s.proposalOrd[1:]
+		if old := s.proposals[evict]; old != nil {
+			s.proposalBytes -= old.EstimatedBytes
+			globalVSHTenantMemory.release(s.tenantKey, old.EstimatedBytes)
+			delete(s.proposals, evict)
+		}
+	}
+	if err := globalVSHTenantMemory.reserve(s.tenantKey, est); err != nil {
+		return err
 	}
 	s.proposalSeq++
 	s.runProposals++
 	p.ProposalID = fmt.Sprintf("prop_%s_%d", s.epoch, s.proposalSeq)
 	s.proposals[p.ProposalID] = p
 	s.proposalOrd = append(s.proposalOrd, p.ProposalID)
-	for len(s.proposalOrd) > vshMaxProposalsSession {
-		evict := s.proposalOrd[0]
-		s.proposalOrd = s.proposalOrd[1:]
-		delete(s.proposals, evict)
-	}
+	s.proposalBytes += est
 	return nil
 }
 

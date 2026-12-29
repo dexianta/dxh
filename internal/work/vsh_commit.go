@@ -36,12 +36,16 @@ func deepCloneJSONMap(in map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("item contains non-JSON-serializable values: %w", err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
+	if len(b) > vshMaxProposalBytes {
+		return nil, fmt.Errorf("item exceeds maximum proposal payload size (%d bytes)", vshMaxProposalBytes)
+	}
+	parsed, _, err := decodeBoundedJSON(context.Background(), string(b), vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
+	if err != nil {
 		return nil, fmt.Errorf("invalid item object: %w", err)
 	}
-	if out == nil {
-		out = map[string]any{}
+	out, ok := parsed.(map[string]any)
+	if !ok || out == nil {
+		return nil, errors.New("item must be a JSON object")
 	}
 	return out, nil
 }
@@ -165,9 +169,15 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 			if err != nil {
 				return nil, fmt.Errorf("item %d (%s): %w", idx, v, err)
 			}
-			if err := json.Unmarshal([]byte(content), &itemMap); err != nil {
+			parsed, _, err := decodeBoundedJSON(context.Background(), content, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
+			if err != nil {
 				return nil, fmt.Errorf("item %d (%s): invalid JSON draft: %w", idx, normWork, err)
 			}
+			m, ok := parsed.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("item %d (%s): draft must be a JSON object", idx, normWork)
+			}
+			itemMap = m
 		case map[string]any:
 			cloned, err := deepCloneJSONMap(v)
 			if err != nil {
@@ -610,8 +620,9 @@ func (a *Agent) listVSHReceipts(vshSt *vshSessionState, sessionID, idempotencyKe
 	return out, nil
 }
 
-// classifyCommitFailure decides whether an error is a deterministic non-applied failure
-// ("failed", safe to retry) or an uncertain outcome ("unknown", blocking blind retries).
+// classifyCommitFailure strictly uses typed pre-dispatch and HTTP status errors (never
+// substring matching against CLI stderr or HTTP response bodies) so an ambiguous failure
+// after dispatch can never be misclassified as retryable 'failed'.
 func classifyCommitFailure(ctx context.Context, kind string, err error) string {
 	if err == nil {
 		return "committed"
@@ -619,44 +630,39 @@ func classifyCommitFailure(ctx context.Context, kind string, err error) string {
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return "unknown"
 	}
-	switch kind {
-	case "file":
-		// WriteFileGuarded / EditFileGuarded fail before modifying disk on pre-commit conflicts.
-		if strings.Contains(err.Error(), "pre-commit conflict") ||
-			strings.Contains(err.Error(), "exceeds") ||
-			strings.Contains(err.Error(), "is not a regular file") {
-			return "failed"
-		}
-		return "unknown"
-	case "http":
-		// Explicit 4xx (except 408 Request Timeout) means the server rejected the request
-		// before applying a mutation. 408, 5xx, and transport errors are uncertain.
+	if isPreDispatchError(err) {
+		return "failed"
+	}
+	if kind == "http" {
+		// Explicit 4xx (except 408 Request Timeout) indicates a server rejection before
+		// committing a mutation; 408, 5xx, transport errors, and timeouts remain 'unknown'.
 		var httpErr *httpStatusError
 		if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 && httpErr.StatusCode != http.StatusRequestTimeout {
 			return "failed"
 		}
-		if strings.Contains(err.Error(), "integration catalog changed") ||
-			strings.Contains(err.Error(), "missing required parameter") ||
-			strings.Contains(err.Error(), "undeclared parameter") {
-			return "failed"
-		}
-		return "unknown"
-	case "cli":
-		// Deterministic pre-dispatch rejections never spawned the CLI binary.
-		msg := err.Error()
-		if strings.Contains(msg, "integration catalog changed") ||
-			strings.Contains(msg, "is not connected for your account") ||
-			strings.Contains(msg, "is not installed on this server") ||
-			strings.Contains(msg, "is not allowed") ||
-			strings.Contains(msg, "must stay inside your project workspace") {
-			return "failed"
-		}
-		// Any error after spawning an external CLI is treated as uncertain because partial
-		// remote mutations may already have occurred before the process exited non-zero.
-		return "unknown"
-	default:
-		return "unknown"
 	}
+	return "unknown"
+}
+
+// deriveDownstreamHTTPIdempotencyKey produces an opaque, collision-resistant key isolated
+// across server, tenant, project, session, caller idempotency key, proposal digest, and full
+// item digest so identical operations across tenants never collide on shared credentials.
+func deriveDownstreamHTTPIdempotencyKey(serverRoot, tenantDir, projectRoot, sessionID, idempKey, proposalDigest string, itemIndex int, itemDigest string) string {
+	h, err := sha256HexJSON(map[string]any{
+		"v":               1,
+		"server_root":     serverRoot,
+		"tenant_dir":      tenantDir,
+		"project_root":    projectRoot,
+		"session_id":      sessionID,
+		"idempotency_key": idempKey,
+		"proposal_digest": proposalDigest,
+		"item_index":      itemIndex,
+		"content_digest":  itemDigest,
+	})
+	if err != nil {
+		return "dxh-vsh-" + shortDigest(proposalDigest)
+	}
+	return "dxh-vsh-" + h[:48]
 }
 
 // runVSHCommitChanges applies one previously frozen proposal with write-ahead intent receipts,
@@ -1013,7 +1019,16 @@ func (a *Agent) runVSHCommitChanges(
 		case "cli":
 			out, execErr = a.reg.RunCLISnapshot(ctx, it.CatalogGen, *it.FrozenCLI, it.MatchedSub, it.CLIArgs, wfs.RootDir())
 		case "http":
-			downstreamKey := fmt.Sprintf("%s:%d:%s", idempKey, it.Index, shortDigest(it.ContentDigest))
+			downstreamKey := deriveDownstreamHTTPIdempotencyKey(
+				a.cfg.serverRootDataDir(),
+				a.cfg.DataDir,
+				wfs.RootDir(),
+				sid,
+				idempKey,
+				prop.Digest,
+				it.Index,
+				it.ContentDigest,
+			)
 			out, execErr = a.reg.CallHTTPSnapshot(ctx, it.CatalogGen, *it.FrozenHTTP, *it.FrozenEndpoint, it.HTTPParams, downstreamKey)
 		default:
 			execErr = fmt.Errorf("unsupported item kind %q", it.Kind)

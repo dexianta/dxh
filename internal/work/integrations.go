@@ -70,16 +70,18 @@ type catalogSnapshot struct {
 // The active tool/skill catalog is stored as an immutable atomic snapshot so admin updates
 // hot-reload across all active user runtimes without restarting or losing per-user auth state.
 type Registry struct {
-	cfg         Config
-	cat         atomic.Pointer[catalogSnapshot]
-	catGen      atomic.Uint64
-	httpClient  *http.Client
-	mu          sync.Mutex
-	gen         map[string]uint64
-	pending     map[string]*pendingDeviceAuth
-	closeCtx    context.Context
-	closeCancel context.CancelFunc
-	wg          sync.WaitGroup
+	cfg           Config
+	catMu         sync.Mutex
+	lastSourceGen uint64
+	cat           atomic.Pointer[catalogSnapshot]
+	catGen        atomic.Uint64
+	httpClient    *http.Client
+	mu            sync.Mutex
+	gen           map[string]uint64
+	pending       map[string]*pendingDeviceAuth
+	closeCtx      context.Context
+	closeCancel   context.CancelFunc
+	wg            sync.WaitGroup
 }
 
 func buildCatalogSnapshot(gen uint64, cfg Config) *catalogSnapshot {
@@ -145,8 +147,22 @@ func (r *Registry) CatalogGeneration() uint64 {
 // UpdateCatalog atomically swaps the active integrations and skills while preserving this
 // registry's tenant-scoped DataDir and unchanged per-user device-auth state.
 func (r *Registry) UpdateCatalog(integrations []IntegrationConfig, skillsDirs []string) {
+	r.UpdateCatalogVersioned(0, integrations, skillsDirs)
+}
+
+// UpdateCatalogVersioned serializes catalog publication and rejects stale source generations
+// so overlapping reload calls can never regress a newer catalog back to an older version.
+func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []IntegrationConfig, skillsDirs []string) {
 	if r == nil {
 		return
+	}
+	r.catMu.Lock()
+	defer r.catMu.Unlock()
+	if sourceGen > 0 && sourceGen < r.lastSourceGen {
+		return
+	}
+	if sourceGen > r.lastSourceGen {
+		r.lastSourceGen = sourceGen
 	}
 	snapCfg := r.cfg
 	snapCfg.Integrations = cloneIntegrations(integrations)
@@ -543,26 +559,27 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 
 // RunCLISnapshot executes an already-validated IntegrationConfig snapshot ONLY if the live
 // catalog generation still matches expectedGen, preventing TOCTOU catalog swaps after approval.
+// Errors occurring strictly before subprocess launch are wrapped as preDispatchError.
 func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, matchedSub string, args []string, projectDir string) (string, error) {
 	cur := r.cat.Load()
 	if cur == nil || cur.gen != expectedGen {
-		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
+		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
 	if err := validateCLIArgs(matchedSub, args, r.cfg.ProjectsRoot(), projectDir); err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if ig.DeviceAuth != nil {
 		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
-			return "", fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label)
+			return "", wrapPreDispatch(fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label))
 		}
 	}
 	binPath, err := r.lookPath(ig.Command)
 	if err != nil {
-		return "", fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
+		return "", wrapPreDispatch(fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command))
 	}
 	// Recheck catalog generation right before spawning subprocess.
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
+		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
 	timeout := time.Duration(ig.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -1265,19 +1282,20 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 // CallHTTPSnapshot executes an already-validated HTTP endpoint snapshot ONLY if the live
 // catalog generation still matches expectedGen. When idempotencyKey is set on non-GET
 // requests, it propagates an Idempotency-Key header for downstream deduplication.
+// Errors occurring strictly before network dispatch are wrapped as preDispatchError.
 func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any, idempotencyKey string) (string, error) {
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
+		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
 	prep, err := r.prepareHTTPRequest(ig, ep, params)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	var bodyReader io.Reader
 	if len(prep.bodyMap) > 0 && prep.method != http.MethodGet {
 		b, err := json.Marshal(prep.bodyMap)
 		if err != nil {
-			return "", err
+			return "", wrapPreDispatch(err)
 		}
 		bodyReader = bytes.NewReader(b)
 	}
@@ -1289,7 +1307,7 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.fullURL, bodyReader)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if bodyReader != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1303,7 +1321,7 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 	}
 	// Recheck catalog generation immediately before network dispatch.
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
+		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
 
 	resp, err := r.httpClient.Do(req)

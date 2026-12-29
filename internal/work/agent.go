@@ -83,7 +83,7 @@ func (a *Agent) isVSHMode() bool {
 
 func (a *Agent) ensureVSHStateLocked() *vshSessionState {
 	if a.vsh == nil {
-		a.vsh = newVSHSessionState()
+		a.vsh = newVSHSessionState(a.cfg.DataDir)
 	}
 	return a.vsh
 }
@@ -183,7 +183,8 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 	a.mu.Lock()
 	// Always allocate a fresh VSH runtime epoch on Start or Resume so historical
 	// ev_/prop_ handles from persisted transcripts can never collide with live state.
-	a.vsh = newVSHSessionState()
+	oldVSH := a.vsh
+	a.vsh = newVSHSessionState(a.cfg.DataDir)
 	a.sessionID = sessionID
 	a.cwd = wfs.RootDir()
 	a.model = model
@@ -192,6 +193,9 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 	a.appendSys = strings.TrimSpace(opts.AppendSystemPrompt)
 	a.fs = wfs
 	a.mu.Unlock()
+	if oldVSH != nil {
+		oldVSH.releaseAll()
+	}
 
 	a.emitCritical(core.Event{
 		Type:      core.EventSessionReady,
@@ -326,6 +330,8 @@ func (a *Agent) Close() error {
 		a.closing.Store(true)
 		cancel := a.turnCancel
 		done := a.turnDone
+		oldVSH := a.vsh
+		a.vsh = nil
 		a.mu.Unlock()
 		close(a.closedCh)
 		if cancel != nil {
@@ -336,6 +342,9 @@ func (a *Agent) Close() error {
 			case <-done:
 			case <-time.After(3 * time.Second):
 			}
+		}
+		if oldVSH != nil {
+			oldVSH.releaseAll()
 		}
 		a.emitMu.Lock()
 		a.closed = true

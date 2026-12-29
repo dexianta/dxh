@@ -1511,8 +1511,8 @@ p = ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","p
 	if !strings.Contains(out1, `"status":"unknown"`) {
 		t.Fatalf("expected status=unknown on HTTP 500, got %s", out1)
 	}
-	if dk, _ := sawDownstreamKey.Load().(string); !strings.HasPrefix(dk, "unk-key-1:0:") {
-		t.Fatalf("expected downstream Idempotency-Key header, got %q", dk)
+	if dk, _ := sawDownstreamKey.Load().(string); !strings.HasPrefix(dk, "dxh-vsh-") || len(dk) != len("dxh-vsh-")+48 {
+		t.Fatalf("expected opaque dxh-vsh-<48hex> downstream Idempotency-Key header, got %q", dk)
 	}
 	// Blind retry MUST fail closed without issuing a second HTTP POST!
 	if _, err := ag.runVSHCommitChanges(ctx, "c_unk_2", wfs, core.PermAuto, oldPropID, "unk-key-1"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
@@ -1566,5 +1566,415 @@ p = ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","p
 	}
 	if err := json.Unmarshal([]byte(newEvOut), &newEvRes); err != nil || !newEvRes.OK || newEvRes.Result == oldEvID {
 		t.Fatalf("expected fresh epoch evidence ID after Resume, old=%q new=%s", oldEvID, newEvOut)
+	}
+}
+
+func TestVSHNestedJSONProposalAndTenantMemoryBudgets(t *testing.T) {
+	ctx := t.Context()
+	tenantDir := filepath.Join(t.TempDir(), "tenant_a")
+	cfg := Config{
+		Title:   "VSH Memory Budgets",
+		Harness: HarnessVSH,
+		DataDir: tenantDir,
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Deeply nested JSON (>32 levels) must be rejected during streaming decode.
+	deepJSON := strings.Repeat("[", 45) + "1" + strings.Repeat("]", 45)
+	if err := os.WriteFile(filepath.Join(projectDir, "deep.json"), []byte(deepJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Non-tabular JSON array [1, 1, 2] must NOT falsely pass query_rows / check.unique / check.row_count.
+	if err := os.WriteFile(filepath.Join(projectDir, "nums.json"), []byte(`[1, 1, 2]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Nested-object JSON whose raw size is <2 MiB but whose recursive object/key overhead exceeds 2 MiB.
+	var nestBuf strings.Builder
+	nestBuf.WriteString("[")
+	for i := 0; i < 6000; i++ {
+		if i > 0 {
+			nestBuf.WriteString(",")
+		}
+		nestBuf.WriteString(`{"a":{"b":[1,2,3,4,5,6,7,8,9,10]}}`)
+	}
+	nestBuf.WriteString("]")
+	if err := os.WriteFile(filepath.Join(projectDir, "nested.json"), []byte(nestBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.parse_json("/files/deep.json")`)
+	if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "depth limit") {
+		t.Fatalf("expected deep JSON depth error, got %s", out)
+	}
+
+	out, _ = ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.parse_json("/files/nested.json")`)
+	if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "memory budget") {
+		t.Fatalf("expected nested JSON recursive memory budget error, got %s", out)
+	}
+
+	// M4: Non-tabular JSON array must fail explicitly on query_rows, check.unique, and check.row_count.
+	for _, script := range []string{
+		`e = ops.parse_json("/files/nums.json"); ops.query_rows(e["evidence_id"], {})`,
+		`e = ops.parse_json("/files/nums.json"); check.unique(e, "", "u")`,
+		`e = ops.parse_json("/files/nums.json"); check.row_count(e, 3, "rc")`,
+	} {
+		o, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, script)
+		if !strings.Contains(o, `"ok":false`) || !strings.Contains(o, "not tabular") {
+			t.Fatalf("expected non-tabular rejection for %q, got %s", script, o)
+		}
+	}
+
+	// 4. Oversized proposal (>4 MiB) rejected by proposal byte budget.
+	bigContent := strings.Repeat("Z", 1500000)
+	overProp := &vshProposal{
+		SessionID:   "s1",
+		ProjectRoot: projectDir,
+		Items: []vshProposalItem{
+			{Index: 0, ItemKey: "file:write:a.txt", Kind: "file", Operation: "write", FilePath: "a.txt", FileContent: bigContent},
+			{Index: 1, ItemKey: "file:write:b.txt", Kind: "file", Operation: "write", FilePath: "b.txt", FileContent: bigContent},
+			{Index: 2, ItemKey: "file:write:c.txt", Kind: "file", Operation: "write", FilePath: "c.txt", FileContent: bigContent},
+		},
+	}
+	if err := ag.vsh.saveProposal(overProp); err == nil || !strings.Contains(err.Error(), "memory budget") {
+		t.Fatalf("expected oversized proposal rejection, got %v", err)
+	}
+
+	// 5. Aggregate per-tenant retained-memory cap (16 MiB) across multiple sessions!
+	var agents []*Agent
+	defer func() {
+		for _, a := range agents {
+			a.Close()
+		}
+	}()
+	chunk := strings.Repeat("Q", 3<<20) // 3 MiB per proposal (under 4 MiB proposal cap)
+	hitTenantCap := false
+	for i := 0; i < 7; i++ {
+		a := NewAgent(cfg, NewRegistry(cfg), nil)
+		if _, err := a.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+			t.Fatal(err)
+		}
+		agents = append(agents, a)
+		p := &vshProposal{
+			SessionID:   fmt.Sprintf("s_%d", i),
+			ProjectRoot: projectDir,
+			Items:       []vshProposalItem{{Index: 0, ItemKey: "file:write:x.txt", FileContent: chunk}},
+		}
+		if err := a.vsh.saveProposal(p); err != nil {
+			if strings.Contains(err.Error(), "tenant VSH retained memory budget exceeded") {
+				hitTenantCap = true
+				break
+			}
+			t.Fatalf("unexpected error on session %d: %v", i, err)
+		}
+	}
+	if !hitTenantCap {
+		t.Fatal("expected multi-session tenant memory cap to trigger")
+	}
+	// Closing one session must release its retained bytes back to the tenant budget.
+	agents[0].Close()
+	agents = agents[1:]
+	reclaimed := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer reclaimed.Close()
+	if _, err := reclaimed.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reclaimed.vsh.saveProposal(&vshProposal{
+		SessionID:   "s_reclaimed",
+		ProjectRoot: projectDir,
+		Items:       []vshProposalItem{{Index: 0, ItemKey: "file:write:y.txt", FileContent: chunk}},
+	}); err != nil {
+		t.Fatalf("expected closed session bytes to be released, got err=%v", err)
+	}
+}
+
+func TestVSHUntrustedErrorBodyNeverClassifiedFailed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stub")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Stub CLI writes a side effect, prints a phrase that used to match pre-dispatch substrings, and exits 1!
+	cliRuns := filepath.Join(dir, "cli_runs.txt")
+	stub := fmt.Sprintf("#!/bin/sh\necho ran >> %q\necho 'integration catalog changed; is not installed on this server' >&2\nexit 1\n", cliRuns)
+	if err := os.WriteFile(filepath.Join(binDir, "tricky"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// HTTP 500 returns a body containing phrases that used to match pre-dispatch substrings!
+	var httpRuns atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpRuns.Add(1)
+		http.Error(w, "integration catalog changed: missing required parameter", http.StatusInternalServerError)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Typed Error Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{
+			{Name: "tricky", Label: "Tricky", Type: "cli", Command: "tricky", ConfirmSubcommands: []string{"push"}},
+			{
+				Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+				Endpoints: []HTTPEndpointConfig{{Name: "push", Method: "POST", Path: "/push", Confirm: true}},
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// 1. CLI post-dispatch failure with spoofed stderr MUST become status="unknown" and block retry.
+	s1, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"cli","integration":"tricky","args":["push"]}])`)
+	var r1 struct{ Result map[string]any `json:"result"` }
+	_ = json.Unmarshal([]byte(s1), &r1)
+	p1 := r1.Result["proposal_id"].(string)
+	out1, err := ag.runVSHCommitChanges(ctx, "c_cli_1", wfs, core.PermAuto, p1, "cli-spoof-key")
+	if err != nil || !strings.Contains(out1, `"status":"unknown"`) {
+		t.Fatalf("expected status=unknown for post-dispatch CLI failure, err=%v out=%s", err, out1)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_cli_2", wfs, core.PermAuto, p1, "cli-spoof-key"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
+		t.Fatalf("expected retry blocked after unknown CLI failure, got %v", err)
+	}
+	hits, _ := os.ReadFile(cliRuns)
+	if len(strings.Fields(string(hits))) != 1 {
+		t.Fatalf("CLI ran more than once! hits=%q", string(hits))
+	}
+
+	// 2. HTTP 500 with spoofed body MUST become status="unknown" and block retry.
+	s2, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","params":{}}])`)
+	var r2 struct{ Result map[string]any `json:"result"` }
+	_ = json.Unmarshal([]byte(s2), &r2)
+	p2 := r2.Result["proposal_id"].(string)
+	out2, err := ag.runVSHCommitChanges(ctx, "c_http_1", wfs, core.PermAuto, p2, "http-spoof-key")
+	if err != nil || !strings.Contains(out2, `"status":"unknown"`) {
+		t.Fatalf("expected status=unknown for spoofed HTTP 500, err=%v out=%s", err, out2)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_http_2", wfs, core.PermAuto, p2, "http-spoof-key"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
+		t.Fatalf("expected retry blocked after unknown HTTP 500, got %v", err)
+	}
+	if httpRuns.Load() != 1 {
+		t.Fatalf("HTTP 500 retried! count=%d", httpRuns.Load())
+	}
+}
+
+func TestVSHDownstreamHTTPIdempotencyKeyTenantIsolation(t *testing.T) {
+	ctx := t.Context()
+	rootDir := t.TempDir()
+
+	var mu sync.Mutex
+	var keys []string
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		mu.Unlock()
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer httpSrv.Close()
+
+	baseCfg := Config{
+		Title:         "Shared CF Work",
+		Harness:       HarnessVSH,
+		DataDir:       rootDir,
+		ServerDataDir: rootDir,
+		LLM:           LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{{Name: "create", Method: "POST", Path: "/items", Confirm: true, Params: []HTTPParamConfig{{Name: "title", In: "body", Required: true}}}},
+		}},
+	}
+	baseCfg.ApplyDefaults()
+
+	runIdenticalOp := func(userID string) {
+		uCfg, err := baseCfg.ForUser(userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projects, err := uCfg.EnsureProjects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wfs, err := NewWorkspaceFS(projects[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ag := NewAgent(uCfg, NewRegistry(uCfg), nil)
+		defer ag.Close()
+		if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projects[0]}); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for ev := range ag.Events() {
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+					return
+				}
+			}
+		}()
+		s, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"create","params":{"title":"Same"}}])`)
+		var r struct{ Result map[string]any `json:"result"` }
+		_ = json.Unmarshal([]byte(s), &r)
+		if _, err := ag.runVSHCommitChanges(ctx, "c", wfs, core.PermAuto, r.Result["proposal_id"].(string), "same-caller-key"); err != nil {
+			t.Fatalf("commit for %s failed: %v", userID, err)
+		}
+		<-done
+	}
+
+	runIdenticalOp("tenant_alice")
+	runIdenticalOp("tenant_bob")
+	runIdenticalOp("tenant_alice") // same tenant, new session
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 3 {
+		t.Fatalf("expected 3 downstream keys, got %v", keys)
+	}
+	if keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2] {
+		t.Fatalf("downstream HTTP Idempotency-Keys collided across tenants/sessions: %v", keys)
+	}
+	for _, k := range keys {
+		if strings.Contains(k, "tenant_") || strings.Contains(k, "same-caller-key") {
+			t.Fatalf("downstream key leaked internal/caller text: %q", k)
+		}
+	}
+}
+
+func TestVSHConcurrentFileReplacementAndModePreservation(t *testing.T) {
+	dir := t.TempDir()
+	wfs, err := NewWorkspaceFS(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "config.txt")
+	if err := os.WriteFile(target, []byte("initial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origSHA, exists, err := wfs.FileSHA256("config.txt")
+	if err != nil || !exists {
+		t.Fatalf("FileSHA256: exists=%v err=%v", exists, err)
+	}
+
+	// Launch two concurrent guarded overwrites against the same expectedSHA256.
+	// Canonical file lock must serialize them so exactly 1 succeeds and 1 fails cleanly.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var okCount, conflictCount atomic.Int32
+	for i := range 2 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			_, werr := wfs.WriteFileGuarded("config.txt", fmt.Sprintf("writer-%d", id), false, origSHA)
+			if werr == nil {
+				okCount.Add(1)
+			} else if isPreDispatchError(werr) && strings.Contains(werr.Error(), "pre-commit conflict") {
+				conflictCount.Add(1)
+			} else {
+				t.Errorf("unexpected error from writer %d: %v", id, werr)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if okCount.Load() != 1 || conflictCount.Load() != 1 {
+		t.Fatalf("expected 1 winner and 1 pre-commit conflict, got ok=%d conflict=%d", okCount.Load(), conflictCount.Load())
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected file mode 0600 preserved after atomic replace, got %04o", st.Mode().Perm())
+	}
+}
+
+func TestVSHCatalogVersionMonotonicity(t *testing.T) {
+	cfg := Config{
+		Title:   "Catalog Order",
+		DataDir: filepath.Join(t.TempDir(), "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "m"},
+	}
+	cfg.ApplyDefaults()
+	reg := NewRegistry(cfg)
+	v5 := IntegrationConfig{Name: "tool", Type: "cli", Command: "echo", ReadOnlySubcommands: []string{"v5"}}
+	v3 := IntegrationConfig{Name: "tool", Type: "cli", Command: "echo", ReadOnlySubcommands: []string{"v3"}}
+	NormalizeIntegration("", &v5)
+	NormalizeIntegration("", &v3)
+
+	reg.UpdateCatalogVersioned(5, []IntegrationConfig{v5}, nil)
+	genAfterV5 := reg.CatalogGeneration()
+	// Stale source generation (3 < 5) must be ignored without regressing catalog.
+	reg.UpdateCatalogVersioned(3, []IntegrationConfig{v3}, nil)
+	if reg.CatalogGeneration() != genAfterV5 {
+		t.Fatalf("stale catalog update changed generation: %d -> %d", genAfterV5, reg.CatalogGeneration())
+	}
+	if _, _, _, ro, sub, err := reg.CLIConfirmationCheckSnapshot("tool", []string{"v5"}); err != nil || !ro || sub != "v5" {
+		t.Fatalf("expected v5 catalog retained, got ro=%v sub=%q err=%v", ro, sub, err)
 	}
 }

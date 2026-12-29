@@ -218,7 +218,7 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 			return nil, err
 		}
 		callID := env.nextCallID("file_read")
-		ev := env.recordEvidence(vshEvidenceEntry{
+		ev, err := env.recordEvidence(vshEvidenceEntry{
 			CallID:    callID,
 			Kind:      "file",
 			Source:    "/files/" + relSlash,
@@ -227,6 +227,9 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 			Truncated: fileTrunc,
 			RawText:   fullText,
 		})
+		if err != nil {
+			return nil, err
+		}
 		preview, previewTrunc := sliceLinesPreview(fullText, startLine, endLine, vshMaxPreviewTextBytes)
 		totalLines := countTextLines(fullText)
 		return map[string]any{

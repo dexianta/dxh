@@ -13,8 +13,70 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
+
+// preDispatchError marks deterministic validation/conflict errors that happened strictly
+// BEFORE any persistent filesystem or external side effect was dispatched.
+type preDispatchError struct {
+	err error
+}
+
+func (e *preDispatchError) Error() string { return e.err.Error() }
+func (e *preDispatchError) Unwrap() error { return e.err }
+
+func wrapPreDispatch(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pe *preDispatchError
+	if errors.As(err, &pe) {
+		return err
+	}
+	return &preDispatchError{err: err}
+}
+
+func isPreDispatchError(err error) bool {
+	var pe *preDispatchError
+	return errors.As(err, &pe)
+}
+
+// canonicalFileLockPool serializes managed file writes per canonical file path across
+// sessions so check-hash -> temp-write -> rename cannot race between concurrent writers.
+type canonicalFileLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type canonicalFileLockPool struct {
+	mu    sync.Mutex
+	locks map[string]*canonicalFileLockEntry
+}
+
+var workspaceFileLocks = &canonicalFileLockPool{locks: make(map[string]*canonicalFileLockEntry)}
+
+func (p *canonicalFileLockPool) lock(canonicalPath string) func() {
+	p.mu.Lock()
+	e := p.locks[canonicalPath]
+	if e == nil {
+		e = &canonicalFileLockEntry{}
+		p.locks[canonicalPath] = e
+	}
+	e.refs++
+	p.mu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		p.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(p.locks, canonicalPath)
+		}
+		p.mu.Unlock()
+	}
+}
 
 const (
 	maxToolListEntries  = 250
@@ -276,11 +338,14 @@ func hashRegularInRoot(root *os.Root, rel, displayPath string) (string, bool, er
 	return hex.EncodeToString(h.Sum(nil)), true, nil
 }
 
-func writeAtomicInRoot(root *os.Root, rel, content string) error {
+func writeAtomicInRoot(root *os.Root, rel, content string, perm os.FileMode) error {
+	if perm == 0 {
+		perm = 0o644
+	}
 	var randBuf [8]byte
 	_, _ = rand.Read(randBuf[:])
 	tmpRel := rel + ".vsh-tmp." + hex.EncodeToString(randBuf[:])
-	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return fmt.Errorf("create temp file for %s: %w", filepath.ToSlash(rel), err)
 	}
@@ -302,38 +367,42 @@ func writeAtomicInRoot(root *os.Root, rel, content string) error {
 }
 
 // WriteFileGuarded writes content only if the live file matches the frozen expectation:
+// - Serialized per canonical file path across sessions.
 // - expectAbsent=true uses kernel-atomic O_CREATE|O_EXCL so concurrently created files are never clobbered.
-// - expectAbsent=false verifies full SHA-256 immediately before atomic temp-file replacement.
+// - expectAbsent=false verifies full SHA-256 immediately before atomic temp-file replacement and preserves existing mode bits.
 func (w *WorkspaceFS) WriteFileGuarded(rawPath, content string, expectAbsent bool, expectedSHA256 string) (string, error) {
 	rel, err := cleanWorkspaceRel(rawPath, false)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if len(content) > maxToolWriteBytes {
-		return "", fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20)
+		return "", wrapPreDispatch(fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20))
 	}
+	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	defer unlock()
+
 	root, err := os.OpenRoot(w.rootDir)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	defer root.Close()
 	if dir := filepath.Dir(rel); dir != "." {
 		if err := mkdirAllInRoot(root, dir); err != nil {
-			return "", fmt.Errorf("create directory %q: %w", dir, err)
+			return "", wrapPreDispatch(fmt.Errorf("create directory %q: %w", dir, err))
 		}
 	}
 	if expectAbsent {
 		if _, err := root.Lstat(rel); err == nil {
-			return "", fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel))
+			return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel)))
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+			return "", wrapPreDispatch(err)
 		}
 		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
-				return "", fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel))
+				return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel)))
 			}
-			return "", fmt.Errorf("create %q: %w", rawPath, err)
+			return "", wrapPreDispatch(fmt.Errorf("create %q: %w", rawPath, err))
 		}
 		_, wErr := io.WriteString(f, content)
 		cErr := f.Close()
@@ -349,85 +418,97 @@ func (w *WorkspaceFS) WriteFileGuarded(rawPath, content string, expectAbsent boo
 	}
 
 	if strings.TrimSpace(expectedSHA256) == "" {
-		return "", fmt.Errorf("pre-commit guard requires expected_sha256 for existing file %s", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit guard requires expected_sha256 for existing file %s", filepath.ToSlash(rel)))
 	}
+	lst, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel)))
+		}
+		return "", wrapPreDispatch(err)
+	}
+	perm := lst.Mode().Perm()
 	curSHA, exists, err := hashRegularInRoot(root, rel, rawPath)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if !exists {
-		return "", fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel)))
 	}
 	if !strings.EqualFold(curSHA, expectedSHA256) {
-		return "", fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel)))
 	}
-	if err := writeAtomicInRoot(root, rel, content); err != nil {
+	if err := writeAtomicInRoot(root, rel, content, perm); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Updated %s (%d bytes)", filepath.ToSlash(rel), len(content)), nil
 }
 
-// EditFileGuarded verifies full SHA-256 and unique old_text match inside os.OpenRoot before
-// applying an atomic temp-file replacement.
+// EditFileGuarded verifies full SHA-256 and unique old_text match inside os.OpenRoot under
+// the canonical file lock before applying an atomic mode-preserving replacement.
 func (w *WorkspaceFS) EditFileGuarded(rawPath, oldText, newText, expectedSHA256 string) (string, error) {
 	rel, err := cleanWorkspaceRel(rawPath, false)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if oldText == "" {
-		return "", errors.New("old_text is required")
+		return "", wrapPreDispatch(errors.New("old_text is required"))
 	}
 	if strings.TrimSpace(expectedSHA256) == "" {
-		return "", fmt.Errorf("pre-commit guard requires expected_sha256 for editing %s", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit guard requires expected_sha256 for editing %s", filepath.ToSlash(rel)))
 	}
+	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	defer unlock()
+
 	root, err := os.OpenRoot(w.rootDir)
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	defer root.Close()
 	lst, err := root.Lstat(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel))
+			return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel)))
 		}
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
-		return "", fmt.Errorf("%q is not a regular file", rawPath)
+		return "", wrapPreDispatch(fmt.Errorf("%q is not a regular file", rawPath))
 	}
 	if lst.Size() > maxToolEditFileSize {
-		return "", fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel)))
 	}
+	perm := lst.Mode().Perm()
 	f, err := root.Open(rel)
 	if err != nil {
-		return "", fmt.Errorf("open %q: %w", rawPath, err)
+		return "", wrapPreDispatch(fmt.Errorf("open %q: %w", rawPath, err))
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxToolEditFileSize+1))
 	_ = f.Close()
 	if err != nil {
-		return "", err
+		return "", wrapPreDispatch(err)
 	}
 	if len(raw) > maxToolEditFileSize {
-		return "", fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel)))
 	}
 	sum := sha256.Sum256(raw)
 	curSHA := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(curSHA, expectedSHA256) {
-		return "", fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel)))
 	}
 	src := string(raw)
 	count := strings.Count(src, oldText)
 	if count == 0 {
-		return "", fmt.Errorf("pre-commit conflict on %s: old_text not found", filepath.ToSlash(rel))
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: old_text not found", filepath.ToSlash(rel)))
 	}
 	if count > 1 {
-		return "", fmt.Errorf("pre-commit conflict on %s: old_text matched %d places", filepath.ToSlash(rel), count)
+		return "", wrapPreDispatch(fmt.Errorf("pre-commit conflict on %s: old_text matched %d places", filepath.ToSlash(rel), count))
 	}
 	updated := strings.Replace(src, oldText, newText, 1)
 	if len(updated) > maxToolWriteBytes {
-		return "", fmt.Errorf("edited file %s exceeds %d MB limit", filepath.ToSlash(rel), maxToolWriteBytes>>20)
+		return "", wrapPreDispatch(fmt.Errorf("edited file %s exceeds %d MB limit", filepath.ToSlash(rel), maxToolWriteBytes>>20))
 	}
-	if err := writeAtomicInRoot(root, rel, updated); err != nil {
+	if err := writeAtomicInRoot(root, rel, updated, perm); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Updated %s (%d bytes)", filepath.ToSlash(rel), len(updated)), nil
@@ -682,6 +763,9 @@ func (w *WorkspaceFS) WriteFile(rawPath, content string) (string, error) {
 	if len(content) > maxToolWriteBytes {
 		return "", fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20)
 	}
+	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	defer unlock()
+
 	root, err := os.OpenRoot(w.rootDir)
 	if err != nil {
 		return "", err
@@ -693,20 +777,15 @@ func (w *WorkspaceFS) WriteFile(rawPath, content string) (string, error) {
 		}
 	}
 	existed := false
-	if _, err := root.Lstat(rel); err == nil {
+	perm := os.FileMode(0o644)
+	if st, err := root.Lstat(rel); err == nil {
 		existed = true
+		if p := st.Mode().Perm(); p != 0 {
+			perm = p
+		}
 	}
-	f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
+	if err := writeAtomicInRoot(root, rel, content, perm); err != nil {
 		return "", fmt.Errorf("write %q: %w", rawPath, err)
-	}
-	_, wErr := io.WriteString(f, content)
-	cErr := f.Close()
-	if wErr != nil {
-		return "", wErr
-	}
-	if cErr != nil {
-		return "", cErr
 	}
 	verb := "Created"
 	if existed {
@@ -723,11 +802,20 @@ func (w *WorkspaceFS) EditFile(rawPath, oldText, newText string) (string, error)
 	if oldText == "" {
 		return "", errors.New("old_text is required")
 	}
+	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	defer unlock()
+
 	root, err := os.OpenRoot(w.rootDir)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
+	perm := os.FileMode(0o644)
+	if st, err := root.Lstat(rel); err == nil {
+		if p := st.Mode().Perm(); p != 0 {
+			perm = p
+		}
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return "", fmt.Errorf("open %q: %w", rawPath, err)
@@ -749,7 +837,13 @@ func (w *WorkspaceFS) EditFile(rawPath, oldText, newText string) (string, error)
 		return "", fmt.Errorf("old_text matched %d places in %s — include more surrounding context so it is unique", count, filepath.ToSlash(rel))
 	}
 	updated := strings.Replace(src, oldText, newText, 1)
-	return w.WriteFile(rel, updated)
+	if len(updated) > maxToolWriteBytes {
+		return "", fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20)
+	}
+	if err := writeAtomicInRoot(root, rel, updated, perm); err != nil {
+		return "", fmt.Errorf("write %q: %w", rawPath, err)
+	}
+	return fmt.Sprintf("Updated %s (%d bytes)", filepath.ToSlash(rel), len(updated)), nil
 }
 
 func mkdirAllInRoot(root *os.Root, relDir string) error {

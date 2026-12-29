@@ -494,6 +494,7 @@ type workUserPool struct {
 	pendingWarm   bool
 	reconcileCh   chan struct{}
 	reconcileDone chan struct{}
+	reloadMu      sync.Mutex
 	warmMu        sync.Mutex
 	warmedTotal   atomic.Int32
 }
@@ -507,10 +508,16 @@ func newWorkUserPoolWithAuth(cfg work.Config, reg *work.Registry, out io.Writer,
 }
 
 func newWorkUserPoolWithAdmin(cfg work.Config, adminMgr *work.AdminManager, reg *work.Registry, out io.Writer, requireAuth bool) *workUserPool {
+	var initCatGen uint64
 	if adminMgr == nil {
 		if m, err := work.NewAdminManager(cfg); err == nil {
 			adminMgr = m
-			cfg = adminMgr.EffectiveConfig()
+		}
+	}
+	if adminMgr != nil {
+		cfg, initCatGen = adminMgr.EffectiveConfigVersioned()
+		if reg != nil {
+			reg.UpdateCatalogVersioned(initCatGen, cfg.Integrations, cfg.SkillsDirs)
 		}
 	}
 	p := &workUserPool{
@@ -519,6 +526,7 @@ func newWorkUserPoolWithAdmin(cfg work.Config, adminMgr *work.AdminManager, reg 
 		reg:           reg,
 		logOut:        out,
 		requireAuth:   requireAuth,
+		catalogGen:    initCatGen,
 		users:         make(map[string]*workRuntime),
 		userEmails:    make(map[string]string),
 		inFlight:      make(map[string]chan struct{}),
@@ -548,19 +556,26 @@ func (p *workUserPool) userEmail(userID string) string {
 	return email
 }
 
-// ReloadCatalog atomically hot-reloads the effective integration & skill catalog across
-// all running per-user runtimes and broadcasts fresh state_sync snapshots without restart.
+// ReloadCatalog serializes and atomically hot-reloads the effective integration & skill
+// catalog across all running per-user runtimes without regressing under overlapping updates.
 func (p *workUserPool) ReloadCatalog() {
 	if p == nil || p.adminMgr == nil {
 		return
 	}
-	effCfg := p.adminMgr.EffectiveConfig()
+	p.reloadMu.Lock()
+	defer p.reloadMu.Unlock()
+
+	effCfg, srcGen := p.adminMgr.EffectiveConfigVersioned()
 	if p.reg != nil {
-		p.reg.UpdateCatalog(effCfg.Integrations, effCfg.SkillsDirs)
+		p.reg.UpdateCatalogVersioned(srcGen, effCfg.Integrations, effCfg.SkillsDirs)
 	}
 	p.mu.Lock()
-	p.baseCfg = effCfg
-	p.catalogGen++
+	if srcGen >= p.catalogGen {
+		p.baseCfg = effCfg
+		p.catalogGen = srcGen
+	}
+	appliedCfg := p.baseCfg
+	appliedGen := p.catalogGen
 	rts := make([]*workRuntime, 0, len(p.users))
 	for _, rt := range p.users {
 		rts = append(rts, rt)
@@ -568,7 +583,7 @@ func (p *workUserPool) ReloadCatalog() {
 	p.mu.Unlock()
 	for _, rt := range rts {
 		if rt.reg != nil {
-			rt.reg.UpdateCatalog(effCfg.Integrations, effCfg.SkillsDirs)
+			rt.reg.UpdateCatalogVersioned(appliedGen, appliedCfg.Integrations, appliedCfg.SkillsDirs)
 		}
 		if rt.agent != nil {
 			rt.agent.BroadcastFullState()
@@ -752,36 +767,43 @@ func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expecte
 		// and authorization is valid: start the cron scheduler now.
 		rt.StartCron()
 
-		p.mu.Lock()
-		stillAllowed = !p.closed &&
-			!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
-			!(p.authKnown && p.authGen != gen) &&
-			!(requireGen && p.authGen != expectedGen)
-		if !stillAllowed {
-			closeDone := make(chan struct{})
-			p.closing[userID] = closeDone
+		// Ensure the newly initialized runtime has the latest catalog BEFORE exposing it in p.users.
+		appliedCatGen := startCatGen
+		for {
+			p.mu.Lock()
+			stillAllowed = !p.closed &&
+				!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
+				!(p.authKnown && p.authGen != gen) &&
+				!(requireGen && p.authGen != expectedGen)
+			if !stillAllowed {
+				closeDone := make(chan struct{})
+				p.closing[userID] = closeDone
+				delete(p.inFlight, userID)
+				close(initDone)
+				p.mu.Unlock()
+
+				rt.Close()
+
+				p.mu.Lock()
+				delete(p.closing, userID)
+				close(closeDone)
+				p.mu.Unlock()
+				return nil, false, errors.New("user authorization changed")
+			}
+			if p.catalogGen != appliedCatGen && rt.reg != nil {
+				latestCfg := p.baseCfg
+				targetGen := p.catalogGen
+				p.mu.Unlock()
+				rt.reg.UpdateCatalogVersioned(targetGen, latestCfg.Integrations, latestCfg.SkillsDirs)
+				appliedCatGen = targetGen
+				continue
+			}
+			p.users[userID] = rt
 			delete(p.inFlight, userID)
 			close(initDone)
 			p.mu.Unlock()
-
-			rt.Close()
-
-			p.mu.Lock()
-			delete(p.closing, userID)
-			close(closeDone)
-			p.mu.Unlock()
-			return nil, false, errors.New("user authorization changed")
+			return rt, true, nil
 		}
-		catChanged := p.catalogGen != startCatGen
-		latestCfg := p.baseCfg
-		p.users[userID] = rt
-		delete(p.inFlight, userID)
-		close(initDone)
-		p.mu.Unlock()
-		if catChanged && rt.reg != nil {
-			rt.reg.UpdateCatalog(latestCfg.Integrations, latestCfg.SkillsDirs)
-		}
-		return rt, true, nil
 	}
 }
 

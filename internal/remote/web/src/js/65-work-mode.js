@@ -207,6 +207,10 @@
             `</div>` +
           `</div>` +
           `<div class="work-admin-field">` +
+            `<label for="waReadOnly">Read-only subcommands (safe in VSH exec, optional)</label>` +
+            `<input id="waReadOnly" type="text" placeholder="e.g. folders, tags, list, read" value="${esc((cfg.read_only_subcommands || []).join(', '))}" autocomplete="off" spellcheck="false">` +
+          `</div>` +
+          `<div class="work-admin-field">` +
             `<label for="waAllow">Allowed subcommands (comma or newline separated)</label>` +
             `<input id="waAllow" type="text" placeholder="e.g. search, get, list" value="${esc((cfg.allow_subcommands || []).join(', '))}" autocomplete="off" spellcheck="false">` +
           `</div>` +
@@ -374,8 +378,10 @@
       ig.command = ($('waCommand')?.value || '').trim();
       const skill = ($('waSkillCli')?.value || '').trim();
       if (skill) ig.skill = skill;
+      const readOnly = parseListInput($('waReadOnly')?.value || '');
       const allow = parseListInput($('waAllow')?.value || '');
       const confirm = parseListInput($('waConfirm')?.value || '');
+      if (readOnly.length) ig.read_only_subcommands = readOnly;
       if (allow.length) ig.allow_subcommands = allow;
       if (confirm.length) ig.confirm_subcommands = confirm;
       if ($('waPerUser')?.checked) ig.per_user_config = true;

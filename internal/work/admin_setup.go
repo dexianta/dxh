@@ -77,6 +77,7 @@ type AdminManager struct {
 	mu            sync.RWMutex
 	pinnedAdminID string
 	store         adminStoreFile
+	storeGen      uint64
 }
 
 // NewAdminManager initializes the admin manager from baseCfg, loading any existing
@@ -87,6 +88,7 @@ func NewAdminManager(baseCfg Config) (*AdminManager, error) {
 		baseCfg:      baseCfg,
 		setupTimeout: defaultAdminSetupTimeout,
 		store:        adminStoreFile{Version: adminStoreSchemaVersion},
+		storeGen:     1,
 	}
 	if err := m.loadStore(); err != nil {
 		return nil, err
@@ -216,20 +218,30 @@ func bytesTrimSpace(b []byte) []byte {
 
 // EffectiveConfig returns a copy of baseCfg merged with managed_integrations.json overrides.
 func (m *AdminManager) EffectiveConfig() Config {
+	cfg, _ := m.EffectiveConfigVersioned()
+	return cfg
+}
+
+// EffectiveConfigVersioned atomically returns the effective merged Config along with its
+// monotonic store generation so overlapping catalog reloads never regress.
+func (m *AdminManager) EffectiveConfigVersioned() (Config, uint64) {
 	cfg := m.baseCfg
 	cfg.SkillsDirs = append([]string(nil), m.baseCfg.SkillsDirs...)
 	cfg.DefaultProjects = append([]string(nil), m.baseCfg.DefaultProjects...)
 	cfg.Models = append([]ModelSpec(nil), m.baseCfg.Models...)
 	if m == nil {
 		cfg.Integrations = cloneIntegrations(m.baseCfg.Integrations)
-		return cfg
+		return cfg, 0
 	}
-	records := m.EffectiveRecords()
+	m.mu.RLock()
+	gen := m.storeGen
+	records := m.effectiveRecordsLocked()
+	m.mu.RUnlock()
 	cfg.Integrations = make([]IntegrationConfig, len(records))
 	for i, rec := range records {
 		cfg.Integrations[i] = cloneIntegration(rec.Config)
 	}
-	return cfg
+	return cfg, gen
 }
 
 // EffectiveRecords returns all active integrations in deterministic display order with provenance.
@@ -239,6 +251,10 @@ func (m *AdminManager) EffectiveRecords() []AdminIntegrationRecord {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.effectiveRecordsLocked()
+}
+
+func (m *AdminManager) effectiveRecordsLocked() []AdminIntegrationRecord {
 
 	removed := make(map[string]bool, len(m.store.RemovedBase))
 	for _, name := range m.store.RemovedBase {
@@ -589,6 +605,7 @@ func (m *AdminManager) persistUpsert(ig IntegrationConfig) error {
 		return err
 	}
 	m.store = next
+	m.storeGen++
 	return nil
 }
 
@@ -627,6 +644,7 @@ func (m *AdminManager) persistDelete(name string) error {
 		return err
 	}
 	m.store = next
+	m.storeGen++
 	return nil
 }
 

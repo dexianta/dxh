@@ -266,12 +266,15 @@ func (env *vshExecEnv) chargeHostCall(external bool) error {
 	return nil
 }
 
-func (env *vshExecEnv) recordEvidence(entry vshEvidenceEntry) *vshEvidenceEntry {
-	if len(entry.RawText) > vshMaxEvidenceStoredBytes {
-		entry.RawText, _ = truncateTextPreview(entry.RawText, vshMaxEvidenceStoredBytes)
+func (env *vshExecEnv) recordEvidence(entry vshEvidenceEntry) (*vshEvidenceEntry, error) {
+	if len(entry.RawText) > vshMaxEvidenceStoredBytes-512 {
+		entry.RawText, _ = truncateTextPreview(entry.RawText, vshMaxEvidenceStoredBytes-512)
 		entry.Truncated = true
 	}
-	ev := env.vshState.addEvidence(entry)
+	ev, err := env.vshState.addEvidence(entry)
+	if err != nil {
+		return nil, err
+	}
 	env.evidence = append(env.evidence, vshEvidenceDescriptor{
 		EvidenceID: ev.EvidenceID,
 		CallID:     ev.CallID,
@@ -282,7 +285,7 @@ func (env *vshExecEnv) recordEvidence(entry vshEvidenceEntry) *vshEvidenceEntry 
 		Truncated:  ev.Truncated,
 		Summary:    ev.Summary,
 	})
-	return ev
+	return ev, nil
 }
 
 func (env *vshExecEnv) evidenceHandleMap(e *vshEvidenceEntry) map[string]any {
@@ -448,7 +451,7 @@ func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string
 	}
 	callID := env.nextCallID("cli")
 	trunc := strings.Contains(out, "…(output truncated at 32 KB")
-	ev := env.recordEvidence(vshEvidenceEntry{
+	ev, err := env.recordEvidence(vshEvidenceEntry{
 		CallID:    callID,
 		Kind:      "cli",
 		Source:    fmt.Sprintf("cli:%s %s", ig.Name, matchedSub),
@@ -456,6 +459,9 @@ func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string
 		Truncated: trunc,
 		RawText:   out,
 	})
+	if err != nil {
+		return nil, err
+	}
 	return env.evidenceHandleMap(ev), nil
 }
 
@@ -485,7 +491,7 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	}
 	callID := env.nextCallID("http")
 	trunc := strings.Contains(out, "…(truncated at 64 KB")
-	ev := env.recordEvidence(vshEvidenceEntry{
+	ev, err := env.recordEvidence(vshEvidenceEntry{
 		CallID:    callID,
 		Kind:      "http",
 		Source:    fmt.Sprintf("http:%s.%s", ig.Name, ep.Name),
@@ -493,6 +499,9 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 		Truncated: trunc,
 		RawText:   out,
 	})
+	if err != nil {
+		return nil, err
+	}
 	return env.evidenceHandleMap(ev), nil
 }
 
@@ -544,7 +553,7 @@ func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs 
 		if err != nil {
 			return "", nil, "", false, err
 		}
-		ev := env.recordEvidence(vshEvidenceEntry{
+		ev, err := env.recordEvidence(vshEvidenceEntry{
 			CallID:    env.nextCallID("file_read"),
 			Kind:      "file",
 			Source:    "/files/" + relSlash,
@@ -553,6 +562,9 @@ func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs 
 			Truncated: fTrunc,
 			RawText:   raw,
 		})
+		if err != nil {
+			return "", nil, "", false, err
+		}
 		return raw, []string{ev.EvidenceID}, "/files/" + relSlash, fTrunc, nil
 	case "work":
 		norm, raw, err := env.vshState.work.read(clean)
@@ -585,7 +597,7 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			zero := 0
-			ev := env.recordEvidence(vshEvidenceEntry{
+			ev, rerr := env.recordEvidence(vshEvidenceEntry{
 				CallID:    env.nextCallID("parse_csv"),
 				Kind:      "derived",
 				Source:    "parse_csv:" + label,
@@ -593,7 +605,11 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 				Summary:   fmt.Sprintf("Parsed empty CSV from %s", label),
 				Truncated: srcTrunc,
 				TotalRows: &zero,
+				Rows:      []map[string]any{},
 			})
+			if rerr != nil {
+				return nil, rerr
+			}
 			return env.evidenceHandleMap(ev), nil
 		}
 		return nil, fmt.Errorf("parse CSV header: %w", err)
@@ -655,7 +671,10 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 		rows = append(rows, m)
 	}
 	total := len(rows)
-	ev := env.recordEvidence(vshEvidenceEntry{
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	ev, err := env.recordEvidence(vshEvidenceEntry{
 		CallID:         env.nextCallID("parse_csv"),
 		Kind:           "derived",
 		Source:         "parse_csv:" + label,
@@ -667,6 +686,9 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 		Rows:           rows,
 		EstimatedBytes: estBytes,
 	})
+	if err != nil {
+		return nil, err
+	}
 	return env.evidenceHandleMap(ev), nil
 }
 
@@ -694,6 +716,148 @@ func parseCellScalar(s string) any {
 	return s
 }
 
+type boundedJSONState struct {
+	ctx      context.Context
+	dec      *json.Decoder
+	maxDepth int
+	maxNodes int
+	maxBytes int
+	nodes    int
+	estBytes int
+}
+
+// decodeBoundedJSON decodes JSON token-by-token enforcing depth, node count, estimated
+// retained bytes, and cancellation BEFORE full structures are allocated on the Go heap.
+func decodeBoundedJSON(ctx context.Context, raw string, maxDepth, maxNodes, maxBytes int) (any, int, error) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	st := &boundedJSONState{
+		ctx:      ctx,
+		dec:      dec,
+		maxDepth: maxDepth,
+		maxNodes: maxNodes,
+		maxBytes: maxBytes,
+	}
+	val, err := st.readValue(0)
+	if err != nil {
+		return nil, 0, err
+	}
+	if tok, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, 0, err
+		}
+		return nil, 0, fmt.Errorf("unexpected trailing JSON token %v", tok)
+	}
+	return val, st.estBytes, nil
+}
+
+func (s *boundedJSONState) charge(nodes, bytes int) error {
+	s.nodes += nodes
+	if s.nodes&255 == 0 {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if s.nodes > s.maxNodes {
+		return fmt.Errorf("JSON exceeds node budget (max %d nodes)", s.maxNodes)
+	}
+	s.estBytes += bytes
+	if s.estBytes > s.maxBytes {
+		return fmt.Errorf("JSON exceeds parsed memory budget (max %d bytes)", s.maxBytes)
+	}
+	return nil
+}
+
+func (s *boundedJSONState) readValue(depth int) (any, error) {
+	if depth > s.maxDepth {
+		return nil, fmt.Errorf("JSON exceeds nesting depth limit (max %d)", s.maxDepth)
+	}
+	tok, err := s.dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	return s.parseToken(tok, depth)
+}
+
+func (s *boundedJSONState) parseToken(tok json.Token, depth int) (any, error) {
+	switch d := tok.(type) {
+	case json.Delim:
+		switch d {
+		case '{':
+			if depth+1 > s.maxDepth {
+				return nil, fmt.Errorf("JSON exceeds nesting depth limit (max %d)", s.maxDepth)
+			}
+			if err := s.charge(1, 64); err != nil {
+				return nil, err
+			}
+			obj := make(map[string]any)
+			for s.dec.More() {
+				kTok, err := s.dec.Token()
+				if err != nil {
+					return nil, err
+				}
+				key, ok := kTok.(string)
+				if !ok {
+					return nil, errors.New("JSON object key must be a string")
+				}
+				if err := s.charge(1, 24+len(key)); err != nil {
+					return nil, err
+				}
+				val, err := s.readValue(depth + 1)
+				if err != nil {
+					return nil, err
+				}
+				obj[key] = val
+			}
+			endTok, err := s.dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			if endTok != json.Delim('}') {
+				return nil, errors.New("expected closing '}'")
+			}
+			return obj, nil
+		case '[':
+			if depth+1 > s.maxDepth {
+				return nil, fmt.Errorf("JSON exceeds nesting depth limit (max %d)", s.maxDepth)
+			}
+			if err := s.charge(1, 32); err != nil {
+				return nil, err
+			}
+			arr := make([]any, 0)
+			for s.dec.More() {
+				if err := s.charge(0, 16); err != nil {
+					return nil, err
+				}
+				val, err := s.readValue(depth + 1)
+				if err != nil {
+					return nil, err
+				}
+				arr = append(arr, val)
+			}
+			endTok, err := s.dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			if endTok != json.Delim(']') {
+				return nil, errors.New("expected closing ']'")
+			}
+			return arr, nil
+		default:
+			return nil, fmt.Errorf("unexpected JSON delimiter %q", d)
+		}
+	case string:
+		if err := s.charge(1, 24+len(d)); err != nil {
+			return nil, err
+		}
+		return d, nil
+	default:
+		if err := s.charge(1, 16); err != nil {
+			return nil, err
+		}
+		return d, nil
+	}
+}
+
 func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
@@ -705,11 +869,8 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 	if len(raw) > vshMaxEvidenceStoredBytes {
 		return nil, fmt.Errorf("JSON source %s exceeds maximum size (%d bytes)", label, vshMaxEvidenceStoredBytes)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var parsed any
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+	parsed, estBytes, err := decodeBoundedJSON(ctx, raw, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxEvidenceStoredBytes)
+	if err != nil {
 		return nil, fmt.Errorf("parse JSON from %s: %w", label, err)
 	}
 	entry := vshEvidenceEntry{
@@ -719,9 +880,11 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 		ParentIDs:      parents,
 		Truncated:      srcTrunc,
 		Data:           parsed,
-		EstimatedBytes: len(raw)*2 + 256,
+		EstimatedBytes: estBytes + 128,
 	}
-	// If the JSON value is a list of objects within budgets, expose it as queryable Rows.
+	// If the JSON value is a list of objects within budgets, expose it as tabular Rows.
+	// Non-object arrays remain non-tabular (Rows=nil, TotalRows=nil) so query_rows /
+	// check.unique never treat them as empty 0-row tables.
 	if arr, ok := parsed.([]any); ok {
 		if len(arr) > vshMaxCSVRows {
 			return nil, fmt.Errorf("JSON array from %s exceeds row budget (max %d items)", label, vshMaxCSVRows)
@@ -730,7 +893,6 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 		colSet := make(map[string]bool)
 		allObjs := len(arr) > 0
 		totalCells := 0
-		estBytes := 128
 		for idx, item := range arr {
 			if idx&255 == 0 {
 				if err := ctx.Err(); err != nil {
@@ -746,19 +908,11 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 			if totalCells > vshMaxCSVCells {
 				return nil, fmt.Errorf("JSON records from %s exceed cell budget (max %d cells)", label, vshMaxCSVCells)
 			}
-			estBytes += 64
-			for k, v := range obj {
+			for k := range obj {
 				colSet[k] = true
-				estBytes += len(k) + 24
-				if s, ok := v.(string); ok {
-					estBytes += len(s)
-				}
 			}
 			if len(colSet) > vshMaxCSVColumns {
 				return nil, fmt.Errorf("JSON records from %s exceed column budget (max %d columns)", label, vshMaxCSVColumns)
-			}
-			if estBytes > vshMaxEvidenceStoredBytes {
-				return nil, fmt.Errorf("JSON records from %s exceed parsed memory budget (max %d bytes)", label, vshMaxEvidenceStoredBytes)
 			}
 			rows = append(rows, obj)
 		}
@@ -773,17 +927,17 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 			entry.Columns = cols
 			entry.TotalRows = &total
 			entry.Data = nil // avoid retaining duplicate Data + Rows in memory
-			entry.EstimatedBytes = estBytes
 			entry.Summary = fmt.Sprintf("Parsed %d JSON records from %s", total, label)
 		} else {
-			n := len(arr)
-			entry.TotalRows = &n
-			entry.Summary = fmt.Sprintf("Parsed JSON array (%d items) from %s", n, label)
+			entry.Summary = fmt.Sprintf("Parsed non-tabular JSON array (%d items) from %s", len(arr), label)
 		}
 	} else {
 		entry.Summary = fmt.Sprintf("Parsed JSON value from %s", label)
 	}
-	ev := env.recordEvidence(entry)
+	ev, err := env.recordEvidence(entry)
+	if err != nil {
+		return nil, err
+	}
 	return env.evidenceHandleMap(ev), nil
 }
 
@@ -797,8 +951,8 @@ func (env *vshExecEnv) opQueryRows(ctx context.Context, evidenceID string, spec 
 	if err != nil {
 		return nil, err
 	}
-	if len(src.Rows) == 0 && src.TotalRows == nil {
-		return nil, fmt.Errorf("evidence %q is not tabular (call ops.parse_csv or ops.parse_json first)", src.EvidenceID)
+	if src.Rows == nil {
+		return nil, fmt.Errorf("evidence %q is not tabular (call ops.parse_csv or ops.parse_json on an array of objects first)", src.EvidenceID)
 	}
 	if err := validateQuerySpec(spec); err != nil {
 		return nil, err
@@ -933,6 +1087,9 @@ func (env *vshExecEnv) opQueryRows(ctx context.Context, evidenceID string, spec 
 		truncated = true
 	}
 
+	if outRows == nil {
+		outRows = []map[string]any{}
+	}
 	total := len(outRows)
 	entry := vshEvidenceEntry{
 		CallID:    env.nextCallID("query_rows"),
@@ -949,7 +1106,10 @@ func (env *vshExecEnv) opQueryRows(ctx context.Context, evidenceID string, spec 
 	if entry.EstimatedBytes > vshMaxEvidenceStoredBytes {
 		return nil, fmt.Errorf("query_rows output exceeds memory budget (max %d bytes)", vshMaxEvidenceStoredBytes)
 	}
-	ev := env.recordEvidence(entry)
+	ev, err := env.recordEvidence(entry)
+	if err != nil {
+		return nil, err
+	}
 	return env.evidenceHandleMap(ev), nil
 }
 
@@ -1308,9 +1468,10 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 	case "row_count":
 		var actual int
 		switch {
-		case ev != nil && ev.TotalRows != nil:
-			actual = *ev.TotalRows
-		case ev != nil && ev.Rows != nil:
+		case ev != nil:
+			if ev.Rows == nil {
+				return nil, fmt.Errorf("check.row_count: evidence %q is not tabular", ev.EvidenceID)
+			}
 			actual = len(ev.Rows)
 		case hasList:
 			actual = len(listItems)
@@ -1323,7 +1484,7 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 		if ev == nil && !hasList {
 			return nil, errors.New("check.unique: target is not tabular evidence or a list")
 		}
-		if ev != nil && ev.Rows == nil && ev.TotalRows == nil {
+		if ev != nil && ev.Rows == nil {
 			return nil, fmt.Errorf("check.unique: evidence %q is not tabular", ev.EvidenceID)
 		}
 		seen := make(map[string]bool)
