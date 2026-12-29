@@ -134,8 +134,24 @@ type HTTPEndpointConfig struct {
 	Path         string            `json:"path"`
 	Description  string            `json:"description,omitempty"`
 	Confirm      bool              `json:"confirm,omitempty"`
+	ReadOnly     bool              `json:"read_only,omitempty"`     // POST that changes nothing (e.g. a search), so it may run inside exec like a GET
+	RowsField    string            `json:"rows_field,omitempty"`    // top-level response key holding a list of records, recorded as an evidence table
 	Retryable4xx bool              `json:"retryable_4xx,omitempty"` // opt-in: endpoint guarantees 400/401/403/404/405/422/429 did not apply any mutation
 	Params       []HTTPParamConfig `json:"params,omitempty"`
+}
+
+// methodName returns the endpoint's HTTP method, defaulting to GET.
+func (ep HTTPEndpointConfig) methodName() string {
+	if m := strings.ToUpper(strings.TrimSpace(ep.Method)); m != "" {
+		return m
+	}
+	return "GET"
+}
+
+// mutates reports whether calling the endpoint may change something. Anything but GET does,
+// unless the admin declared it read_only; confirm always wins.
+func (ep HTTPEndpointConfig) mutates() bool {
+	return ep.Confirm || (ep.methodName() != "GET" && !ep.ReadOnly)
 }
 
 // HTTPParamConfig describes a query or JSON body parameter for an HTTP endpoint.
@@ -350,6 +366,7 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 		ep.Method = strings.ToUpper(strings.TrimSpace(ep.Method))
 		ep.Path = strings.TrimSpace(ep.Path)
 		ep.Description = strings.TrimSpace(ep.Description)
+		ep.RowsField = strings.TrimSpace(ep.RowsField)
 		for j := range ep.Params {
 			ep.Params[j].Name = strings.TrimSpace(ep.Params[j].Name)
 			ep.Params[j].In = strings.ToLower(strings.TrimSpace(ep.Params[j].In))
@@ -583,6 +600,12 @@ func ValidateIntegration(ig IntegrationConfig) error {
 			epSeen[ep.Name] = true
 			if strings.TrimSpace(ep.Path) == "" {
 				return fmt.Errorf("integration %q endpoint %q: path is required", ig.Name, ep.Name)
+			}
+			if ep.ReadOnly && ep.Confirm {
+				return fmt.Errorf("integration %q endpoint %q: read_only and confirm cannot be combined", ig.Name, ep.Name)
+			}
+			if m := ep.methodName(); ep.ReadOnly && m != "GET" && m != "POST" {
+				return fmt.Errorf("integration %q endpoint %q: read_only is only supported for GET and POST, not %s", ig.Name, ep.Name, m)
 			}
 		}
 	case "skill":

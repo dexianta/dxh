@@ -4262,7 +4262,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v136';
+const PWA_VERSION = 'v137';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -12598,7 +12598,7 @@ function startRemote(gateway, distributed) {
     '- description: one-line summary for team members',
     '- type: "cli" | "http" | "skill"',
     'For type="cli": command, read_only_subcommands (safe inside VSH exec), allow_subcommands, confirm_subcommands (always require human approval), optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
-    'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, retryable_4xx, params:[{name, in:"query"|"path"|"body", required}]}]).',
+    'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, read_only (a POST that changes nothing, e.g. search), rows_field (response key holding the result list), retryable_4xx, params:[{name, in:"query"|"path"|"body", required}]}]).',
     'For type="skill": skill (path to SKILL.md).',
     'If a one-time bash setup script is needed, install binaries to $DXH_WORK_BIN_DIR and skills to $DXH_WORK_SKILL_DIR without interactive login.',
   ].join('\n');
@@ -12698,6 +12698,7 @@ function startRemote(gateway, distributed) {
           `<dt>confirm_subcommands</dt><dd>Mutating CLI commands that always require explicit human approval.</dd>` +
           `<dt>per_user_config / device_auth</dt><dd>Isolates each user's HOME/XDG credentials and enables browser Connect sign-in.</dd>` +
           `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
+          `<dt>read_only / rows_field</dt><dd>Per endpoint: a POST that changes nothing (e.g. a search) may run without approval, and the response key whose list becomes a table.</dd>` +
         `</dl>` +
       `</details>` +
       `<details class="work-admin-section" id="waScriptSection" ${!editing || hasSavedScript ? 'open' : ''}>` +

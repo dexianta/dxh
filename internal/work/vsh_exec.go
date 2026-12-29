@@ -5,7 +5,9 @@ package work
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -509,7 +511,6 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 	case "_vsh_ops_http":
 		igName := argStr(call.Args, "integration")
 		epName := argStr(call.Args, "endpoint")
-		env.emitProgress(fmt.Sprintf("Querying %s.%s", igName, epName))
 		decoded, err := decodeStrictJSONStringArg(ctx, call.Args, "params_json", vshMaxProposalBytes)
 		if err != nil {
 			return nil, err
@@ -518,6 +519,11 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		if !ok {
 			return nil, errors.New("ops.http params must be a JSON object")
 		}
+		progress := fmt.Sprintf("Querying %s.%s", igName, epName)
+		if q, ok := params["query"].(string); ok && strings.TrimSpace(q) != "" {
+			progress += ": " + strings.TrimSpace(q)
+		}
+		env.emitProgress(progress)
 		return env.opReadHTTP(ctx, igName, epName, params)
 
 	case "_vsh_ops_parse_csv":
@@ -642,8 +648,8 @@ func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string
 	return env.evidenceHandleMap(ev), nil
 }
 
-// opReadHTTP executes ONLY read-only (GET, confirm=false) HTTP endpoints inside exec,
-// bound to a single immutable catalog snapshot.
+// opReadHTTP executes ONLY read-only HTTP endpoints (GET, or POST declared read_only; never
+// confirm-gated) inside exec, bound to a single immutable catalog snapshot.
 func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, params map[string]any) (map[string]any, error) {
 	if err := env.chargeHostCall(true); err != nil {
 		return nil, err
@@ -652,12 +658,9 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	if err != nil {
 		return nil, err
 	}
-	method := strings.ToUpper(strings.TrimSpace(ep.Method))
-	if method == "" {
-		method = "GET"
-	}
-	if needConfirm || method != "GET" {
-		return nil, fmt.Errorf("ops.http only allows read-only GET endpoints inside exec (%s.%s is %s, confirm=%v); stage it via ops.prepare_changes and call commit_changes", ig.Name, ep.Name, method, needConfirm)
+	method := ep.methodName()
+	if needConfirm || ep.mutates() {
+		return nil, fmt.Errorf("ops.http only allows read-only endpoints inside exec (%s.%s is %s, confirm=%v); stage it via ops.prepare_changes and call commit_changes", ig.Name, ep.Name, method, needConfirm)
 	}
 	if env.agent.currentPermMode() == core.PermAsk || env.permMode == core.PermAsk {
 		return nil, fmt.Errorf("session is in Ask permission mode: external HTTP call %s.%s cannot run inside exec; stage it via ops.prepare_changes and call commit_changes for user approval", ig.Name, ep.Name)
@@ -666,20 +669,58 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	if err != nil {
 		return nil, err
 	}
-	callID := env.nextCallID("http")
-	trunc := strings.Contains(out, "…(truncated at 64 KB")
-	ev, err := env.recordEvidence(vshEvidenceEntry{
-		CallID:    callID,
+	entry := vshEvidenceEntry{
+		CallID:    env.nextCallID("http"),
 		Kind:      "http",
 		Source:    fmt.Sprintf("http:%s.%s", ig.Name, ep.Name),
-		Summary:   fmt.Sprintf("GET %s.%s (%d bytes)", ig.Name, ep.Name, len(out)),
-		Truncated: trunc,
+		Summary:   fmt.Sprintf("%s %s.%s (%d bytes)", method, ig.Name, ep.Name, len(out)),
+		Truncated: strings.Contains(out, "…(truncated at 64 KB"),
 		RawText:   out,
-	})
+	}
+	if ep.RowsField != "" {
+		if err := entry.useResponseRows(ctx, ep.RowsField); err != nil {
+			return nil, err
+		}
+		if q, ok := params["query"].(string); ok && entry.TotalRows != nil {
+			q, _ = truncateTextPreview(strings.TrimSpace(q), 160)
+			entry.Summary = fmt.Sprintf("%s.%s %q (%d results)", ig.Name, ep.Name, q, *entry.TotalRows)
+		}
+	}
+	ev, err := env.recordEvidence(entry)
 	if err != nil {
 		return nil, err
 	}
 	return env.evidenceHandleMap(ev), nil
+}
+
+// useResponseRows turns the list of records under field into the entry's table, so query_rows
+// and check.* work on it directly. A reply without such a list stays plain text.
+func (e *vshEvidenceEntry) useResponseRows(ctx context.Context, field string) error {
+	parsed, estBytes, err := decodeBoundedJSON(ctx, e.RawText, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxEvidenceStoredBytes)
+	if err != nil {
+		return ctx.Err()
+	}
+	obj, _ := parsed.(map[string]any)
+	arr, ok := obj[field].([]any)
+	if !ok {
+		return nil
+	}
+	rows, cols, err := tabulateJSONRecords(ctx, arr, e.Source)
+	if err != nil {
+		return err
+	}
+	if rows == nil && len(arr) > 0 {
+		return nil
+	}
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	total := len(rows)
+	e.Rows, e.Columns, e.TotalRows = rows, cols, &total
+	sum := sha256.Sum256([]byte(e.RawText))
+	e.SHA256 = hex.EncodeToString(sum[:]) // of the full reply, whose other fields are dropped here
+	e.RawText, e.EstimatedBytes = "", estBytes+128
+	return nil
 }
 
 func (env *vshExecEnv) lookupEvidence(rawID string) (*vshEvidenceEntry, error) {
@@ -707,8 +748,12 @@ func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs 
 		if err != nil {
 			return "", nil, "", false, err
 		}
-		if e.RawText == "" && e.Data != nil {
-			b, _ := json.Marshal(e.Data)
+		if e.RawText == "" && (e.Data != nil || e.Rows != nil) {
+			var src any = e.Data
+			if e.Rows != nil {
+				src = e.Rows
+			}
+			b, _ := json.Marshal(src)
 			return string(b), []string{e.EvidenceID}, e.EvidenceID, e.Truncated, nil
 		}
 		return e.RawText, []string{e.EvidenceID}, e.EvidenceID, e.Truncated, nil
@@ -1085,42 +1130,11 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 	// Non-object arrays remain non-tabular (Rows=nil, TotalRows=nil) so query_rows /
 	// check.unique never treat them as empty 0-row tables.
 	if arr, ok := parsed.([]any); ok {
-		if len(arr) > vshMaxCSVRows {
-			return nil, fmt.Errorf("JSON array from %s exceeds row budget (max %d items)", label, vshMaxCSVRows)
+		rows, cols, err := tabulateJSONRecords(ctx, arr, label)
+		if err != nil {
+			return nil, err
 		}
-		rows := make([]map[string]any, 0, len(arr))
-		colSet := make(map[string]bool)
-		allObjs := len(arr) > 0
-		totalCells := 0
-		for idx, item := range arr {
-			if idx&255 == 0 {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-			}
-			obj, ok := item.(map[string]any)
-			if !ok {
-				allObjs = false
-				break
-			}
-			totalCells += len(obj)
-			if totalCells > vshMaxCSVCells {
-				return nil, fmt.Errorf("JSON records from %s exceed cell budget (max %d cells)", label, vshMaxCSVCells)
-			}
-			for k := range obj {
-				colSet[k] = true
-			}
-			if len(colSet) > vshMaxCSVColumns {
-				return nil, fmt.Errorf("JSON records from %s exceed column budget (max %d columns)", label, vshMaxCSVColumns)
-			}
-			rows = append(rows, obj)
-		}
-		if allObjs {
-			cols := make([]string, 0, len(colSet))
-			for k := range colSet {
-				cols = append(cols, k)
-			}
-			sort.Strings(cols)
+		if rows != nil {
 			total := len(rows)
 			entry.Rows = rows
 			entry.Columns = cols
@@ -1138,6 +1152,48 @@ func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[stri
 		return nil, err
 	}
 	return env.evidenceHandleMap(ev), nil
+}
+
+// tabulateJSONRecords converts a list of JSON objects into bounded table rows and sorted
+// columns. It returns nil rows when the list is empty or holds anything but objects.
+func tabulateJSONRecords(ctx context.Context, arr []any, label string) ([]map[string]any, []string, error) {
+	if len(arr) > vshMaxCSVRows {
+		return nil, nil, fmt.Errorf("JSON array from %s exceeds row budget (max %d items)", label, vshMaxCSVRows)
+	}
+	if len(arr) == 0 {
+		return nil, nil, nil
+	}
+	rows := make([]map[string]any, 0, len(arr))
+	colSet := make(map[string]bool)
+	totalCells := 0
+	for idx, item := range arr {
+		if idx&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+		}
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, nil, nil
+		}
+		totalCells += len(obj)
+		if totalCells > vshMaxCSVCells {
+			return nil, nil, fmt.Errorf("JSON records from %s exceed cell budget (max %d cells)", label, vshMaxCSVCells)
+		}
+		for k := range obj {
+			colSet[k] = true
+		}
+		if len(colSet) > vshMaxCSVColumns {
+			return nil, nil, fmt.Errorf("JSON records from %s exceed column budget (max %d columns)", label, vshMaxCSVColumns)
+		}
+		rows = append(rows, obj)
+	}
+	cols := make([]string, 0, len(colSet))
+	for k := range colSet {
+		cols = append(cols, k)
+	}
+	sort.Strings(cols)
+	return rows, cols, nil
 }
 
 // opQueryRows runs deterministic, budget-bounded host-side filter, group_by, aggregate
@@ -1797,7 +1853,7 @@ func (env *vshExecEnv) buildHelp(topic string) string {
 		return strings.TrimSpace(`
 ops.query_rows(evidence_id, spec) -> derived evidence handle
 
-Runs host-side filter, group_by, aggregate, sort_by, and limit over ALL rows of a tabular evidence handle (from ops.parse_csv or ops.parse_json on an array of objects).
+Runs host-side filter, group_by, aggregate, sort_by, and limit over ALL rows of a tabular evidence handle (from ops.parse_csv, ops.parse_json on an array of objects, or an ops.http endpoint that returns rows such as a search).
 
 Allowed top-level keys (strict — unknown keys fail):
 - where: dict of exact equality {"col": "val"} OR list of {"field": "...", "op": "...", "value": ...}
@@ -1901,7 +1957,7 @@ Allowed keys (strict): kind, integration, endpoint, params.
 - integration: lowercase HTTP tool ID from vfs.ls("/tools")
 - endpoint: declared endpoint name from vfs.read("/tools/<name>")
 - params: object containing only declared query/path/body parameters for that endpoint
-- Read-only GET endpoints can run directly inside exec via ops.http(integration, endpoint, params).
+- Read-only endpoints (confirm=false in /tools/<name>) can run directly inside exec via ops.http(integration, endpoint, params).
 
 Example JSON:
 ` + "```json\n" + `{
@@ -1952,7 +2008,7 @@ Deterministic verification checks:
 	b.WriteString("  work.ls() / work.read(path) / work.write('/work/...', text) / work.rm(path)\n\n")
 	b.WriteString("Read-only Ops & Derived Evidence:\n")
 	b.WriteString("  ops.cli(integration, args)                # read_only_subcommands only -> ev_<epoch>_N\n")
-	b.WriteString("  ops.http(integration, endpoint, params)   # read-only GET endpoints only -> ev_<epoch>_N\n")
+	b.WriteString("  ops.http(integration, endpoint, params)   # read-only endpoints (GET, or read_only search) -> ev_<epoch>_N\n")
 	b.WriteString("  ops.parse_csv(source, delimiter=',')      # ev or /files/... -> derived ev\n")
 	b.WriteString("  ops.parse_json(source)                    # ev or /files/... -> derived ev\n")
 	b.WriteString("  ops.query_rows(ev_id, spec)               # see help('ops.query_rows')\n\n")

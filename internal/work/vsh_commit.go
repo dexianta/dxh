@@ -441,11 +441,10 @@ func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemM
 		if err != nil {
 			return vshProposalItem{}, err
 		}
-		prep, err := env.reg.prepareHTTPRequest(ig, ep, params)
-		if err != nil {
+		if _, err := env.reg.prepareHTTPRequest(ig, ep, params); err != nil {
 			return vshProposalItem{}, err
 		}
-		isMutating := needConfirm || prep.method != http.MethodGet
+		isMutating := needConfirm || ep.mutates()
 		clonedParams, err := deepCloneJSONMap(ctx, params)
 		if err != nil {
 			return vshProposalItem{}, err
@@ -674,6 +673,9 @@ func classifyCommitFailure(ctx context.Context, it vshProposalItem, err error) s
 	if it.Kind == "http" {
 		var httpErr *httpStatusError
 		if errors.As(err, &httpErr) {
+			if it.FrozenEndpoint != nil && !it.FrozenEndpoint.mutates() {
+				return "failed" // nothing to apply twice, whatever the status (e.g. a provider's 432 quota error)
+			}
 			allow4xx := strings.EqualFold(httpErr.Method, http.MethodGet) ||
 				(it.FrozenEndpoint != nil && it.FrozenEndpoint.Retryable4xx)
 			if allow4xx {
@@ -933,11 +935,10 @@ func (a *Agent) runVSHCommitChanges(
 			if snapGen != it.CatalogGen {
 				return "", fmt.Errorf("integration catalog changed while validating item %d (%s); restage with ops.prepare_changes", it.Index, it.Target)
 			}
-			prep, perr := a.reg.prepareHTTPRequest(ig, ep, it.HTTPParams)
-			if perr != nil {
+			if _, perr := a.reg.prepareHTTPRequest(ig, ep, it.HTTPParams); perr != nil {
 				return "", fmt.Errorf("revalidate HTTP item %d: %w", it.Index, perr)
 			}
-			isMutating := needConfirm || prep.method != http.MethodGet
+			isMutating := needConfirm || ep.mutates()
 			if isMutating {
 				liveNeedsApproval = true
 				liveMandatory = true

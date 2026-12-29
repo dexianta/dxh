@@ -326,17 +326,13 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 			eps := make([]map[string]any, 0, len(ig.Endpoints))
 			hasRO := false
 			for _, ep := range ig.Endpoints {
-				method := strings.ToUpper(strings.TrimSpace(ep.Method))
-				if method == "" {
-					method = "GET"
-				}
-				isConfirm := ep.Confirm || method != "GET"
+				isConfirm := ep.mutates()
 				if !isConfirm {
 					hasRO = true
 				}
 				eps = append(eps, map[string]any{
 					"name":        ep.Name,
-					"method":      method,
+					"method":      ep.methodName(),
 					"path":        ep.Path,
 					"description": ep.Description,
 					"confirm":     isConfirm,
@@ -526,11 +522,7 @@ func (env *vshExecEnv) toolListEntry(st IntegrationStatus) vshListEntry {
 			case "http":
 				var roEps, confirmEps []string
 				for _, ep := range ig.Endpoints {
-					m := strings.ToUpper(strings.TrimSpace(ep.Method))
-					if m == "" {
-						m = "GET"
-					}
-					if !ep.Confirm && m == "GET" {
+					if !ep.mutates() {
 						roEps = append(roEps, ep.Name)
 					} else {
 						confirmEps = append(confirmEps, ep.Name)

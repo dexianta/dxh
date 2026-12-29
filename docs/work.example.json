@@ -24,6 +24,31 @@
       "allow_subcommands": ["search", "list", "get", "export"],
       "confirm_subcommands": ["update", "delete"],
       "env_passthrough": ["MARKFILE_URL", "MARKFILE_TOKEN"]
+    },
+    {
+      "name": "web-search",
+      "label": "Web Search",
+      "description": "Search the public web for current or outside information. Link the pages you used. Queries leave the company, so never put confidential or personal details in them",
+      "type": "http",
+      "base_url": "https://api.tavily.com",
+      "auth_env": "TAVILY_API_KEY",
+      "endpoints": [
+        {
+          "name": "search",
+          "method": "POST",
+          "path": "/search",
+          "read_only": true,
+          "rows_field": "results",
+          "description": "Returns rows with title, url, content (excerpts) and score. Prefer one or two focused queries over many",
+          "params": [
+            {"name": "query", "in": "body", "required": true, "description": "A short search phrase, under 400 characters"},
+            {"name": "max_results", "in": "body", "description": "1-10; use 5 unless you need more"},
+            {"name": "topic", "in": "body", "description": "general (default), news or finance; news adds published_date"},
+            {"name": "time_range", "in": "body", "description": "Only recent pages: day, week, month or year"},
+            {"name": "include_domains", "in": "body", "description": "List of sites to limit the search to, e.g. [\"who.int\"]"}
+          ]
+        }
+      ]
     }
   ]
 }
