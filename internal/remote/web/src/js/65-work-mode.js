@@ -179,6 +179,54 @@
     },
   };
 
+  const WORK_SKILL_AGENT_PROMPT = [
+    'Generate a DXH Work skill JSON config (and optional bash setup script) for <TOOL_NAME>.',
+    'Required top-level fields:',
+    '- name: lowercase id ([a-z0-9_-]+)',
+    '- label: display name',
+    '- description: one-line summary for team members',
+    '- type: "cli" | "http" | "skill"',
+    'For type="cli": command, read_only_subcommands (safe inside VSH exec), allow_subcommands, confirm_subcommands (always require human approval), optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
+    'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, retryable_4xx, params:[{name, in:"query"|"path"|"body", required}]}]).',
+    'For type="skill": skill (path to SKILL.md).',
+    'If a one-time bash setup script is needed, install binaries to $DXH_WORK_BIN_DIR and skills to $DXH_WORK_SKILL_DIR without interactive login.',
+  ].join('\n');
+
+  function validateWorkSkillJSON(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return { ok: false, msg: 'JSON is empty' };
+    let obj;
+    try {
+      obj = JSON.parse(text);
+    } catch (err) {
+      return { ok: false, msg: err?.message || 'Invalid JSON' };
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return { ok: false, msg: 'Must be a JSON object { … }' };
+    }
+    const name = String(obj.name || '').trim();
+    if (!name) return { ok: false, msg: 'Missing "name"' };
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name.toLowerCase())) {
+      return { ok: false, msg: '"name" must be lowercase letters, numbers, - or _' };
+    }
+    const t = String(obj.type || (obj.command ? 'cli' : obj.base_url ? 'http' : obj.skill ? 'skill' : '')).trim().toLowerCase();
+    if (t === 'cli') {
+      if (!String(obj.command || '').trim()) return { ok: false, msg: 'CLI skill requires "command"' };
+      const ro = Array.isArray(obj.read_only_subcommands) ? obj.read_only_subcommands.length : 0;
+      const al = Array.isArray(obj.allow_subcommands) ? obj.allow_subcommands.length : 0;
+      const cf = Array.isArray(obj.confirm_subcommands) ? obj.confirm_subcommands.length : 0;
+      if (ro + al + cf === 0) return { ok: false, msg: 'Add read_only_subcommands, allow_subcommands, or confirm_subcommands' };
+    } else if (t === 'http') {
+      if (!String(obj.base_url || '').trim()) return { ok: false, msg: 'HTTP skill requires "base_url"' };
+      if (!Array.isArray(obj.endpoints) || obj.endpoints.length === 0) return { ok: false, msg: 'HTTP skill requires non-empty "endpoints"' };
+    } else if (t === 'skill') {
+      if (!String(obj.skill || '').trim()) return { ok: false, msg: 'Guide requires "skill" path' };
+    } else {
+      return { ok: false, msg: 'Set "type" to "cli", "http", or "skill"' };
+    }
+    return { ok: true, msg: `Valid ${t.toUpperCase()} config`, obj };
+  }
+
   function renderWorkAdminEditor(initialCfg) {
     const dlg = $('workToolsDialog');
     const titleEl = $('workToolsTitle');
@@ -219,16 +267,31 @@
       `<div class="work-admin-field">` +
         `<div class="work-admin-label-row">` +
           `<label for="waJson">Skill config (JSON)</label>` +
-          `<button type="button" class="work-tool-link-btn" id="btnWorkAdminFmt">Format JSON</button>` +
+          `<div class="work-admin-label-actions">` +
+            `<span id="waJsonStatus" class="work-admin-status"></span>` +
+            `<button type="button" class="work-tool-link-btn" id="btnWorkAdminFmt">Format</button>` +
+            `<button type="button" class="work-tool-link-btn" id="btnWorkAdminPrompt">Copy agent prompt</button>` +
+          `</div>` +
         `</div>` +
-        `<textarea id="waJson" class="work-admin-json" rows="15" spellcheck="false" autocomplete="off">${esc(initialJSON)}</textarea>` +
-        `<div class="work-admin-hint">Edit the JSON directly — supports CLI (<code>read_only_subcommands</code>, <code>allow_subcommands</code>, <code>confirm_subcommands</code>, <code>device_auth</code>), HTTP endpoints, or pure <code>SKILL.md</code> guides.</div>` +
+        `<textarea id="waJson" class="work-admin-json" rows="14" spellcheck="false" autocomplete="off">${esc(initialJSON)}</textarea>` +
       `</div>` +
+      `<details class="work-admin-section">` +
+        `<summary>Field reference</summary>` +
+        `<dl class="work-admin-schema">` +
+          `<dt>name / label / type</dt><dd>Lowercase ID, display name, and <code>"cli"</code>, <code>"http"</code>, or <code>"skill"</code>.</dd>` +
+          `<dt>command / skill</dt><dd>Executable name on server PATH (or <code>$DXH_WORK_BIN_DIR</code>) and optional <code>SKILL.md</code> path.</dd>` +
+          `<dt>read_only_subcommands</dt><dd>CLI commands safe to run directly inside VSH <code>exec</code> without approval.</dd>` +
+          `<dt>allow_subcommands</dt><dd>CLI commands allowed in classic mode (staged for approval in VSH unless also read-only).</dd>` +
+          `<dt>confirm_subcommands</dt><dd>Mutating CLI commands that always require explicit human approval.</dd>` +
+          `<dt>per_user_config / device_auth</dt><dd>Isolates each user's HOME/XDG credentials and enables browser Connect sign-in.</dd>` +
+          `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
+        `</dl>` +
+      `</details>` +
       `<details class="work-admin-section" id="waScriptSection" ${editing ? '' : 'open'}>` +
-        `<summary>One-time setup script (optional, bash)</summary>` +
+        `<summary>${editing ? 'Run install / update script (optional)' : 'One-time setup script (optional, bash)'}</summary>` +
         `<div class="work-admin-field">` +
           `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false"></textarea>` +
-          `<div class="work-admin-hint">Runs once on the Work host with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
+          `<div class="work-admin-hint">${editing ? 'Not saved in config — leave blank to save JSON changes only. Paste a bash command only if you want to install or upgrade files on the host now. ' : ''}Runs once with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
         `</div>` +
       `</details>` +
       `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
@@ -237,6 +300,15 @@
         `<button type="submit" class="opt-btn primary" id="btnWorkAdminSave">${editing ? 'Save changes' : 'Install & publish'}</button>` +
       `</div>` +
     `</form>`;
+
+    const updateLiveStatus = () => {
+      const stEl = $('waJsonStatus');
+      const ta = $('waJson');
+      if (!stEl || !ta) return;
+      const v = validateWorkSkillJSON(ta.value);
+      stEl.className = 'work-admin-status ' + (v.ok ? 'ok' : 'err');
+      stEl.textContent = v.ok ? `✓ ${v.msg}` : v.msg;
+    };
 
     wrapEl.querySelectorAll('[data-admin-tpl]').forEach(b => {
       b.onclick = () => {
@@ -249,8 +321,10 @@
         if (ta) ta.value = JSON.stringify(WORK_SKILL_TEMPLATES[nextType] || WORK_SKILL_TEMPLATES.cli, null, 2);
         workAdminState.error = '';
         renderWorkAdminFeedback();
+        updateLiveStatus();
       };
     });
+    $('waJson')?.addEventListener('input', updateLiveStatus);
     $('btnWorkAdminFmt')?.addEventListener('click', () => {
       const ta = $('waJson');
       if (!ta) return;
@@ -262,6 +336,16 @@
         workAdminState.error = 'Invalid JSON: ' + (err?.message || 'parse error');
       }
       renderWorkAdminFeedback();
+      updateLiveStatus();
+    });
+    $('btnWorkAdminPrompt')?.addEventListener('click', () => {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(WORK_SKILL_AGENT_PROMPT)
+          .then(() => showToast('Copied skill schema prompt for your agent'))
+          .catch(() => showToast('Could not copy to clipboard'));
+      } else {
+        showToast('Clipboard unavailable');
+      }
     });
     $('btnWorkAdminCancel')?.addEventListener('click', () => {
       resetWorkAdminEditor();
@@ -269,6 +353,7 @@
     });
     $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
     renderWorkAdminFeedback();
+    updateLiveStatus();
     $('waJson')?.focus();
   }
 

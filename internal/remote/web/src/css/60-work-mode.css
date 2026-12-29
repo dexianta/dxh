@@ -247,7 +247,8 @@
 .work-admin-add[hidden],
 .work-admin-back[hidden],
 .work-admin-wrap[hidden],
-.work-tools-body[hidden] { display: none !important; }
+.work-tools-body[hidden],
+.work-admin-feedback[hidden] { display: none !important; }
 #workToolsDialog.admin-editing {
   width: min(600px, calc(100vw - 24px));
 }
@@ -678,6 +679,37 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.work-admin-label-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.work-admin-status {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.work-admin-status.ok { color: var(--green); }
+.work-admin-status.err { color: var(--red); }
+.work-admin-schema {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  margin: 0;
+}
+.work-admin-schema dt {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.work-admin-schema dd {
+  margin: 0;
 }
 .work-admin-json {
   min-height: 260px !important;
