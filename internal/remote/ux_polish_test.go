@@ -241,6 +241,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 		"name: 'compact'",
 		"name: 'clear'",
 		"name: 'review'",
+		"name: 'grep'",
 		"name: 'find'",
 	} {
 		if !strings.Contains(html, needle) {

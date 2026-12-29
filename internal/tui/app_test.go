@@ -1737,8 +1737,8 @@ func TestGitStatusUnreadFloatCopyAndFind(t *testing.T) {
 	findView := m.View()
 	assertLayoutFits(t, "chat-find-drawer-140x30", findView, 140, 30)
 	plainFind := stripANSI(findView)
-	if !strings.Contains(plainFind, "/find") || !strings.Contains(plainFind, "1/2") {
-		t.Fatalf("expected inline /find bar with 1/2 match counter:\n%s", plainFind)
+	if !strings.Contains(plainFind, "/grep") || !strings.Contains(plainFind, "1/2") {
+		t.Fatalf("expected inline /grep bar with 1/2 match counter:\n%s", plainFind)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.findMatchIdx != 1 {

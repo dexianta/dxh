@@ -70,7 +70,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/voice` | `[send]` | Dictate into the composer using local Whisper (`Alt+M`; `Enter` stops, `Alt+S` sends immediately, `Esc` cancels). |
 | `/compact` | `[focus]` | Compact conversation context into a fresh thread on the same harness. |
 | `/copy` | `[code\|N]` | Copy last assistant reply (or fenced code block `#N`) to clipboard. |
-| `/find` | `[query]` | Search messages inside the current conversation (`n`/`N` jump). |
+| `/grep` | `[query]` | Search this chat: words in any order, close spellings when nothing matches exactly. `Enter`/`↑` older, `↓` newer (also `Ctrl+F`; `⌘F` in the PWA; alias `/find`). |
 | `/notify` | `[on\|off]` | Toggle unfocused desktop/bell notifications on turn finish or prompt. |
 | `/sessions` | — | Return to the unified Session Catalog. |
 | `/rename` | `<new-name>` | Rename the current session. |

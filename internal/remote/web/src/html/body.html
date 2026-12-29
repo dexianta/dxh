@@ -107,10 +107,10 @@
   <main class="main-area">
     <div class="timeline-wrap">
       <div class="chat-find-bar" id="chatFindBar" hidden>
-        <input id="chatFindInput" type="search" placeholder="Find in conversation…" aria-label="Find in conversation">
-        <span class="chat-find-count" id="chatFindCount"></span>
-        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Previous match" aria-label="Previous match">↑</button>
-        <button class="chat-find-btn" id="btnFindNext" type="button" title="Next match" aria-label="Next match">↓</button>
+        <input id="chatFindInput" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search this chat…" aria-label="Search this chat">
+        <span class="chat-find-count" id="chatFindCount" role="status"></span>
+        <button class="chat-find-btn" id="btnFindPrev" type="button" title="Older match (Enter)" aria-label="Older match">↑</button>
+        <button class="chat-find-btn" id="btnFindNext" type="button" title="Newer match (Shift+Enter)" aria-label="Newer match">↓</button>
         <button class="chat-find-btn" id="btnFindTurns" type="button" title="Jump to turn" aria-label="Jump to turn">≡</button>
         <button class="chat-find-btn" id="btnFindClose" type="button" title="Close search" aria-label="Close search">✕</button>
       </div>
@@ -358,7 +358,7 @@
 <dialog id="headerActions" aria-label="Session actions">
   <button id="btnFindTop" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    Find &amp; jump turns
+    Search this chat
   </button>
   <button id="btnBrowseFiles" type="button">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3Z"/></svg>

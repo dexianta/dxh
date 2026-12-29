@@ -231,18 +231,117 @@
     bodyEl.scrollTop = 0;
   }
 
+  // Search inside one conversation. The terminal follows the same rules (find_match.go):
+  // every word has to be there, in any order, and part of a word is enough. Only when nothing
+  // matches that way are close spellings accepted.
+  const FIND_BLOCKS = 'p,li,tr,h1,h2,h3,h4,h5,h6,pre,summary,blockquote,div';
+  const FIND_WORD = /[\p{L}\p{N}]+/gu;
+  const findMarks = typeof Highlight === 'function' && globalThis.CSS?.highlights;
+
+  function findLower(text) {
+    const low = text.toLowerCase();
+    return low.length === text.length ? low : Array.from(text, c => c.toLowerCase().length === c.length ? c.toLowerCase() : c).join('');
+  }
+
+  function findTerms(query, near) {
+    return near ? query.match(FIND_WORD) || [] : query.split(/\s+/).filter(Boolean);
+  }
+
+  // How much of word matches term with a mistake or two: a missing, extra or wrong letter, or
+  // two swapped ones. Short words must be right.
+  function nearPrefix(term, word) {
+    const typos = term.length >= 8 ? 2 : term.length >= 4 ? 1 : 0;
+    if (!typos || word.length < Math.max(4, term.length - typos) || word[0] !== term[0]) return 0;
+    const n = Math.min(word.length, term.length + typos);
+    let before = [], row = Array.from({length: n + 1}, (_, j) => j);
+    for (let i = 1; i <= term.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= n; j++) {
+        next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (term[i - 1] === word[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && term[i - 1] === word[j - 2] && term[i - 2] === word[j - 1]) next[j] = Math.min(next[j], before[j - 2] + 1);
+      }
+      before = row;
+      row = next;
+    }
+    let best = typos + 1, end = 0;
+    for (let j = 1; j <= n; j++) if (row[j] <= best) { best = row[j]; end = j; }
+    return best > typos ? 0 : end;
+  }
+
+  // Where the words are in text, or null unless all of them are there.
+  function findSpans(text, terms, near) {
+    if (!terms.length) return null;
+    const spans = [];
+    for (const term of terms) {
+      const had = spans.length;
+      for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + term.length)) spans.push([i, i + term.length]);
+      if (spans.length === had && near) {
+        for (const m of text.matchAll(FIND_WORD)) {
+          const n = nearPrefix(term, m[0]);
+          if (n) spans.push([m.index, m.index + n]);
+        }
+      }
+      if (spans.length === had) return null;
+    }
+    return spans.sort((x, y) => x[0] - y[0]);
+  }
+
+  // The matching paragraphs on the page, oldest first, each as the ranges to highlight.
+  function findOnPage(terms, near) {
+    const hits = [];
+    let nodes = [], text = '', block = null;
+    const flush = () => {
+      let from = 0;
+      for (const line of block?.matches('p,li,tr') ? [text] : text.split('\n')) {
+        const spans = findSpans(findLower(line), terms, near);
+        if (spans) hits.push(spans.map(([a, b]) => findRange(nodes, from + a, from + b)));
+        from += line.length + 1;
+      }
+      nodes = [];
+      text = '';
+    };
+    const walker = document.createTreeWalker(elTimelineInner, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node =>
+      node.nodeType === 3 ? NodeFilter.FILTER_ACCEPT
+        : node.matches('svg,style,.copy-btn,.code-copy,.empty-state') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const own = node.parentElement.closest(FIND_BLOCKS);
+      if (own !== block) { flush(); block = own; }
+      nodes.push([text.length, node]);
+      text += node.data;
+    }
+    flush();
+    return hits;
+  }
+
+  function findRange(nodes, a, b) {
+    const range = document.createRange();
+    const at = pos => {
+      let i = nodes.length - 1;
+      while (i > 0 && nodes[i][0] > pos) i--;
+      return [nodes[i][1], pos - nodes[i][0]];
+    };
+    range.setStart(...at(a));
+    const [node, offset] = at(b - 1);
+    range.setEnd(node, offset + 1);
+    return range;
+  }
+
   function clearFindHighlights() {
+    findMarks?.delete('find');
+    findMarks?.delete('find-now');
     elTimelineInner.querySelectorAll('.turn.turn-find-hit').forEach(el => el.classList.remove('turn-find-hit'));
   }
 
   function closeChatFind(redraw = true) {
     const bar = $('chatFindBar');
     if (bar) bar.hidden = true;
+    $('chatFindInput').blur();
     placeAttnPill();
     const pop = $('turnJumpPop');
     if (pop) pop.hidden = true;
     const ftb = $('btnFindTurns');
     if (ftb) ftb.classList.remove('active');
+    clearTimeout(findTimer);
     state.findQuery = '';
     state.findMatches = [];
     state.findIdx = -1;
@@ -299,41 +398,89 @@
     updateStickyPrompt();
   }
 
-  function runChatFind(query, jumpNow) {
+  // Bring in the turns that match but are still folded behind "Load earlier".
+  function showTurnsWith(terms, near) {
     const t = state.task;
-    const q = String(query || '').trim().toLowerCase();
-    state.findQuery = q;
-    const countEl = $('chatFindCount');
-    clearFindHighlights();
-    if (!t || !q) {
-      state.findMatches = [];
-      state.findIdx = -1;
-      if (countEl) countEl.textContent = '';
-      return;
-    }
     const turns = groupTurns(t.timeline);
-    const hits = [];
-    for (let i = 0; i < turns.length; i++) {
-      if (turnSearchableText(turns[i]).includes(q)) hits.push(i);
-    }
-    state.findMatches = hits;
-    if (hits.length === 0) {
-      state.findIdx = -1;
-      if (countEl) countEl.textContent = '0/0';
-      return;
-    }
-    state.findIdx = hits.length - 1;
-    if (countEl) countEl.textContent = `${state.findIdx + 1}/${hits.length}`;
-    if (jumpNow) jumpToTurnIndex(hits[state.findIdx], true);
+    const first = turns.findIndex(turn => findSpans(findLower(turnSearchableText(turn)), terms, near));
+    if (first < 0 || turns.length - first <= (state.turnLimitByTask[t.id] || INITIAL_VISIBLE_TURNS)) return;
+    const hadNew = state.hasNewBelow;
+    state.turnLimitByTask[t.id] = turns.length - first;
+    state.userScrolledUp = true;
+    state.renderedSignature = '';
+    renderTimeline();
+    state.hasNewBelow = hadNew; // older turns came in, nothing new
+    updateJumpBottomUI();
   }
 
-  function stepChatFind(delta) {
-    if (!state.findMatches.length) return;
+  let findTimer = 0;
+  function runChatFind(query, jumpNow) {
+    clearTimeout(findTimer);
+    const q = findLower(String(query || '').trim());
+    const fresh = q !== state.findQuery;
+    state.findQuery = q;
+    state.findMatches = [];
+    state.findNear = false;
+    // One letter is in every paragraph.
+    if (state.task && (q.length > 1 || /[^\x00-\x7f]/.test(q))) {
+      for (const near of [false, true]) {
+        const terms = findTerms(q, near);
+        if (jumpNow) showTurnsWith(terms, near);
+        state.findMatches = findOnPage(terms, near);
+        if (state.findMatches.length) { state.findNear = near; break; }
+      }
+    }
     const n = state.findMatches.length;
-    state.findIdx = (state.findIdx + delta + n) % n;
+    if (fresh || jumpNow || state.findIdx < 0 || state.findIdx >= n) state.findIdx = n - 1;
+    showFind(jumpNow);
+  }
+
+  // The page changed under an open search, as while a reply streams in: mark it again.
+  function refreshChatFind() {
+    clearTimeout(findTimer);
+    if (state.findQuery) findTimer = setTimeout(() => runChatFind(state.findQuery, false), 250);
+  }
+
+  function showFind(jump) {
+    const n = state.findMatches.length;
+    const now = state.findMatches[state.findIdx];
     const countEl = $('chatFindCount');
-    if (countEl) countEl.textContent = `${state.findIdx + 1}/${n}`;
-    jumpToTurnIndex(state.findMatches[state.findIdx], true);
+    const cut = !n && /^… \d+ earlier timeline/.test(state.task?.timeline?.[0]?.text || '');
+    // Counted from the newest, where the search starts.
+    countEl.textContent = n ? (state.findNear ? '≈ ' : '') + `${n - state.findIdx}/${n}` : state.findQuery.length > 1 ? 'none' : '';
+    countEl.title = state.findNear ? 'Nothing matches exactly. These are close spellings.' : cut ? 'The oldest part of this chat is not on this device.' : '';
+    if (cut && jump) countEl.textContent = 'none in the part loaded here';
+    clearFindHighlights();
+    if (!now) return;
+    if (findMarks) {
+      findMarks.set('find', new Highlight(...state.findMatches.filter(m => m !== now).flat()));
+      const mark = new Highlight(...now);
+      mark.priority = 1;
+      findMarks.set('find-now', mark);
+    }
+    const at = now[0].startContainer.parentElement;
+    if (!findMarks) at.closest('.turn')?.classList.add('turn-find-hit');
+    if (!jump) return;
+    for (let d = at.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+    state.userScrolledUp = true;
+    // Turns off screen only have a guessed height until they are shown, so aim twice.
+    const aim = () => {
+      if (state.findMatches[state.findIdx] !== now || !at.isConnected) return;
+      const top = now[0].getBoundingClientRect().top - elTimeline.getBoundingClientRect().top;
+      elTimeline.scrollTop += top - elTimeline.clientHeight * .35;
+    };
+    at.scrollIntoView({block: 'center'});
+    aim();
+    requestAnimationFrame(() => { aim(); requestAnimationFrame(() => { aim(); updateStickyPrompt(); }); });
+  }
+
+  // Up to older matches, down to newer ones, and round again.
+  function stepChatFind(delta) {
+    const n = state.findMatches.length;
+    if (!n) return;
+    if (state.findMatches.some(m => !m[0].startContainer.isConnected)) runChatFind(state.findQuery, false);
+    state.findIdx = (state.findIdx + delta + state.findMatches.length) % state.findMatches.length;
+    showFind(true);
   }
 
   function toggleTurnJumpPop(forceOpen) {

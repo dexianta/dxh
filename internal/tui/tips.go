@@ -30,7 +30,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/permission", Body: "tune per-provider permissions, sandbox & safety guard", IsCmd: true},
 	{Trigger: "/fork codex", Body: "continue on another harness (shares folder when clean, or add -w for a worktree)", IsCmd: true},
 	{Trigger: "/copy", Body: "copy the last reply (or /copy code) to clipboard", IsCmd: true},
-	{Trigger: "/find", Body: "search messages inside the current conversation", IsCmd: true},
+	{Trigger: "/grep", Body: "search this chat, typos and all (Ctrl+F)", IsCmd: true},
 	{Trigger: "/diff", Body: "inspect uncommitted git changes & file hunks inline", IsCmd: true},
 	{Trigger: "/skills", Body: "browse & insert skills across project and harnesses", IsCmd: true},
 	{Trigger: "/theme", Body: "switch color theme with live preview (Midnight, Tokyo, Synthwave, Catppuccin, Ember, Emerald)", IsCmd: true},

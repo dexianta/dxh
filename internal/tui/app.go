@@ -588,10 +588,11 @@ type Model struct {
 	parkInputPos      int
 	parkEditNoteID    string
 
-	// In-chat inline search (/find)
+	// In-chat inline search (/grep)
 	findInput        []rune
 	findMatchIdx     int
 	findTotalMatches int
+	findNear         bool // only close spellings matched
 
 	// Cached git branch + dirty status per directory (async, non-blocking)
 	gitCache map[string]gitStatusInfo
@@ -5293,7 +5294,7 @@ func (m *Model) executeSlashCommand(snap manager.TaskSnapshot, name, args string
 		m.executeCopyCommand(snap, args)
 		return m, nil
 
-	case "find":
+	case "grep", "find":
 		m.openFindDrawer(args)
 		return m, nil
 

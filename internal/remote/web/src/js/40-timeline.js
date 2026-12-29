@@ -1209,7 +1209,10 @@
       return;
     }
 
-    const hiddenCount = Math.max(0, turns.length - turnLimit);
+    let hiddenCount = Math.max(0, turns.length - turnLimit);
+    // While something further up is being read, a new turn doesn't push the oldest one off the
+    // page: everything would jump. The page is trimmed again once back at the bottom.
+    if (sameTask && !shouldFollow) hiddenCount = Math.min(hiddenCount, state.renderedWindowStart);
     const visibleTurns = hiddenCount > 0 ? turns.slice(hiddenCount) : turns;
     if (elLoadEarlierBar && elBtnLoadEarlier) {
       if (hiddenCount > 0) {
@@ -1326,6 +1329,7 @@
     }
     updateJumpBottomUI();
     updateStickyPrompt();
+    if (contentChanged) refreshChatFind();
   }
 
   function formatElapsedSince(iso) {

@@ -1031,6 +1031,7 @@
           clearComposerInput();
           previewCommand(arg);
           return;
+        case 'grep':
         case 'find':
           clearComposerInput();
           openChatFind(arg);
@@ -1332,11 +1333,17 @@
     }
   };
   if ($('chatFindInput')) {
-    $('chatFindInput').oninput = ev => runChatFind(ev.currentTarget.value, true);
+    $('chatFindInput').oninput = ev => {
+      const query = ev.currentTarget.value;
+      clearTimeout(findTimer);
+      findTimer = setTimeout(() => runChatFind(query, true), 120);
+    };
     $('chatFindInput').onkeydown = ev => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        stepChatFind(ev.shiftKey ? -1 : 1);
+        // Enter goes on to older matches; typed quickly, it may come before the search has run.
+        if (findLower(ev.currentTarget.value.trim()) !== state.findQuery) runChatFind(ev.currentTarget.value, true);
+        else stepChatFind(ev.shiftKey ? 1 : -1);
       } else if (ev.key === 'Escape') {
         closeChatFind();
       }
@@ -1344,6 +1351,15 @@
   }
   if ($('btnFindPrev')) $('btnFindPrev').onclick = () => stepChatFind(-1);
   if ($('btnFindNext')) $('btnFindNext').onclick = () => stepChatFind(1);
+  document.addEventListener('keydown', ev => {
+    // On a Mac, Ctrl+F moves the cursor in a text field.
+    const mod = /Mac/.test(navigator.platform) ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+    if (!mod || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== 'f') return;
+    // Pressed again, the browser's own search is still there.
+    if (!state.task || document.activeElement === $('chatFindInput') || document.querySelector('dialog[open], .sheet.open')) return;
+    ev.preventDefault();
+    openChatFind();
+  });
   if ($('btnFindTurns')) $('btnFindTurns').onclick = () => toggleTurnJumpPop();
   if ($('btnFindClose')) $('btnFindClose').onclick = () => closeChatFind();
   if ($('btnFindTop')) $('btnFindTop').onclick = () => { elHeaderActions.close(); openChatFind(); };

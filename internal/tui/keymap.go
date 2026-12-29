@@ -137,6 +137,7 @@ func chatKeymap() []keySection {
 		{"SESSION & VIEW", []keyBinding{
 			{Keys: "Ctrl+C", Desc: "Cancel the turn · clear input · quit (twice)"},
 			{Keys: "Ctrl+Y", Desc: "Toggle auto / ask permissions"},
+			{Keys: "Ctrl+F /grep", Desc: "Search this chat"},
 			{Keys: "Ctrl+T", Desc: "Full / compact thinking"},
 			{Keys: "Ctrl+E", Desc: "Expand tool calls and long session messages / group them again (empty input)"},
 			{Keys: "Ctrl+O", Desc: "Open in the native CLI"},

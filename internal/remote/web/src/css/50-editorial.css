@@ -164,6 +164,13 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 }
 .jump-bottom-btn:hover { color: var(--bright); }
 .jump-bottom-btn.has-new { border-radius: 12px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); color: var(--accent); }
+.chat-find-bar { gap: 2px; }
+.chat-find-bar input, .chat-find-bar input:focus { border: 0; outline: 0; background: none; box-shadow: none; padding: 0 8px 0 0; font-size: 14px; }
+.chat-find-bar input::-webkit-search-cancel-button { display: none; }
+.chat-find-count { margin-right: 6px; }
+.chat-find-btn { min-width: 34px; height: 32px; border: 0; background: none; color: var(--muted); font-weight: 500; }
+::highlight(find) { background-color: color-mix(in srgb, var(--amber) 38%, transparent); }
+::highlight(find-now) { background-color: var(--accent); color: var(--bg); }
 .sticky-q, .chat-find-bar { background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: none; }
 .sticky-q-tag, .sticky-q-btn { border: 0; background: none; }
 .sticky-q-text { font-weight: 700; }
@@ -417,7 +424,7 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
   .code-wrap pre { font-size: 12px; }
   .composer-wrap { padding-inline: 16px; }
   /* 16px keeps iOS from zooming the page when the field takes focus. */
-  .composer textarea, #notesContent .field textarea { font-size: 16px; }
+  .composer textarea, #notesContent .field textarea, .chat-find-bar input, .chat-find-bar input:focus { font-size: 16px; }
   .composer-bar .tool-pill-btn { font-size: 16px; }
   .composer-bar button svg { width: 19px; height: 19px; }
   .composer-left { margin-left: -10px; }
