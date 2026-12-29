@@ -1340,6 +1340,11 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		// Sanitize *url.Error URLs so malformed redirect targets or signed query strings never leak.
+		var uerr *url.Error
+		if errors.As(err, &uerr) && uerr.Err != nil {
+			return "", fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(uerr.Err.Error(), prep.secrets))
+		}
 		return "", fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), prep.secrets))
 	}
 	defer resp.Body.Close()
