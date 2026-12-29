@@ -3724,9 +3724,10 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 }
 .work-admin-add[hidden],
 .work-admin-back[hidden],
-.work-admin-wrap[hidden] { display: none !important; }
+.work-admin-wrap[hidden],
+.work-tools-body[hidden] { display: none !important; }
 #workToolsDialog.admin-editing {
-  width: min(560px, calc(100vw - 24px));
+  width: min(600px, calc(100vw - 24px));
 }
 .work-tools-head h2 {
   margin: 0;
@@ -4149,6 +4150,19 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
   font-size: 12px;
   resize: vertical;
   min-height: 76px;
+}
+.work-admin-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.work-admin-json {
+  min-height: 260px !important;
+  line-height: 1.48 !important;
+  tab-size: 2;
+  white-space: pre;
+  overflow-x: auto;
 }
 .work-admin-field input:focus,
 .work-admin-field textarea:focus {
@@ -12455,6 +12469,44 @@ function startRemote(gateway, distributed) {
     renderWorkAdminEditor(cfg);
   }
 
+  const WORK_SKILL_TEMPLATES = {
+    cli: {
+      name: 'my-skill',
+      label: 'My Skill',
+      description: 'What this skill lets teammates do',
+      type: 'cli',
+      command: 'my-cli',
+      read_only_subcommands: ['list', 'read'],
+      allow_subcommands: ['list', 'read'],
+      confirm_subcommands: ['create', 'update', 'delete'],
+      per_user_config: false,
+    },
+    http: {
+      name: 'my-api',
+      label: 'My API',
+      description: 'Query an internal REST API',
+      type: 'http',
+      base_url: 'https://api.example.com',
+      auth_header: 'Authorization',
+      auth_env: 'MY_API_TOKEN',
+      endpoints: [
+        {
+          name: 'list',
+          method: 'GET',
+          path: '/items',
+          description: 'List items',
+        },
+      ],
+    },
+    skill: {
+      name: 'weekly-report',
+      label: 'Weekly Report',
+      description: 'Step-by-step guide for generating weekly reports',
+      type: 'skill',
+      skill: 'weekly-report/SKILL.md',
+    },
+  };
+
   function renderWorkAdminEditor(initialCfg) {
     const dlg = $('workToolsDialog');
     const titleEl = $('workToolsTitle');
@@ -12474,140 +12526,39 @@ function startRemote(gateway, distributed) {
     wrapEl.hidden = false;
 
     const editing = !!workAdminState.editingName;
-    const cfg = initialCfg || {};
-    const type = workAdminState.type || cfg.type || 'cli';
-    if (titleEl) titleEl.textContent = editing ? `Edit ${cfg.label || cfg.name || workAdminState.editingName}` : 'Add skill';
+    const cfg = initialCfg || null;
+    const type = workAdminState.type || cfg?.type || 'cli';
+    if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
     if (subEl) subEl.textContent = 'Published live to every user on this Work server';
 
-    const da = cfg.device_auth || null;
-    const hasDeviceAuth = !!da;
-    const endpointsJSON = Array.isArray(cfg.endpoints) && cfg.endpoints.length
-      ? JSON.stringify(cfg.endpoints, null, 2)
-      : '[\n  {\n    "name": "list",\n    "method": "GET",\n    "path": "/items",\n    "description": "List items"\n  }\n]';
+    const initialJSON = JSON.stringify(cfg || WORK_SKILL_TEMPLATES[type] || WORK_SKILL_TEMPLATES.cli, null, 2);
 
     wrapEl.innerHTML = `<form id="workAdminForm" class="work-admin-form" novalidate>` +
+      (!editing
+        ? `<div class="work-admin-field">` +
+            `<label>Starter template</label>` +
+            `<div class="work-tools-tabs" role="group" aria-label="Skill template">` +
+              `<button type="button" class="work-tools-tab" data-admin-tpl="cli" aria-pressed="${type === 'cli'}">CLI skill</button>` +
+              `<button type="button" class="work-tools-tab" data-admin-tpl="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
+              `<button type="button" class="work-tools-tab" data-admin-tpl="skill" aria-pressed="${type === 'skill'}">Guide (SKILL.md)</button>` +
+            `</div>` +
+          `</div>`
+        : '') +
       `<div class="work-admin-field">` +
-        `<label>Type</label>` +
-        `<div class="work-tools-tabs" role="group" aria-label="Skill type">` +
-          `<button type="button" class="work-tools-tab" data-admin-type="cli" aria-pressed="${type === 'cli'}">CLI skill</button>` +
-          `<button type="button" class="work-tools-tab" data-admin-type="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
-          `<button type="button" class="work-tools-tab" data-admin-type="skill" aria-pressed="${type === 'skill'}">Guide (SKILL.md)</button>` +
+        `<div class="work-admin-label-row">` +
+          `<label for="waJson">Skill config (JSON)</label>` +
+          `<button type="button" class="work-tool-link-btn" id="btnWorkAdminFmt">Format JSON</button>` +
         `</div>` +
+        `<textarea id="waJson" class="work-admin-json" rows="15" spellcheck="false" autocomplete="off">${esc(initialJSON)}</textarea>` +
+        `<div class="work-admin-hint">Edit the JSON directly — supports CLI (<code>read_only_subcommands</code>, <code>allow_subcommands</code>, <code>confirm_subcommands</code>, <code>device_auth</code>), HTTP endpoints, or pure <code>SKILL.md</code> guides.</div>` +
       `</div>` +
-      `<div class="work-admin-row">` +
+      `<details class="work-admin-section" id="waScriptSection" ${editing ? '' : 'open'}>` +
+        `<summary>One-time setup script (optional, bash)</summary>` +
         `<div class="work-admin-field">` +
-          `<label for="waName">ID</label>` +
-          `<input id="waName" type="text" placeholder="e.g. acme" value="${esc(cfg.name || workAdminState.editingName || '')}" ${editing ? 'readonly' : ''} autocomplete="off" spellcheck="false" required>` +
+          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false"></textarea>` +
+          `<div class="work-admin-hint">Runs once on the Work host with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
         `</div>` +
-        `<div class="work-admin-field">` +
-          `<label for="waLabel">Display name</label>` +
-          `<input id="waLabel" type="text" placeholder="e.g. Acme" value="${esc(cfg.label || '')}" autocomplete="off">` +
-        `</div>` +
-      `</div>` +
-      `<div class="work-admin-field">` +
-        `<label for="waDesc">Description</label>` +
-        `<input id="waDesc" type="text" placeholder="What this skill lets teammates do" value="${esc(cfg.description || '')}">` +
-      `</div>` +
-      `<div id="waCliFields" ${type !== 'cli' ? 'hidden' : ''}>` +
-        `<div class="work-admin-form">` +
-          `<div class="work-admin-row">` +
-            `<div class="work-admin-field">` +
-              `<label for="waCommand">Executable command</label>` +
-              `<input id="waCommand" type="text" placeholder="e.g. acme" value="${esc(cfg.command || '')}" autocomplete="off" spellcheck="false">` +
-            `</div>` +
-            `<div class="work-admin-field">` +
-              `<label for="waSkillCli">Skill path (optional)</label>` +
-              `<input id="waSkillCli" type="text" placeholder="Auto-detects $DXH_WORK_SKILL_DIR/&lt;id&gt;/SKILL.md" value="${esc(cfg.skill || '')}" autocomplete="off" spellcheck="false">` +
-            `</div>` +
-          `</div>` +
-          `<div class="work-admin-field">` +
-            `<label for="waReadOnly">Read-only subcommands (safe in VSH exec, optional)</label>` +
-            `<input id="waReadOnly" type="text" placeholder="e.g. folders, tags, list, read" value="${esc((cfg.read_only_subcommands || []).join(', '))}" autocomplete="off" spellcheck="false">` +
-          `</div>` +
-          `<div class="work-admin-field">` +
-            `<label for="waAllow">Allowed subcommands (comma or newline separated)</label>` +
-            `<input id="waAllow" type="text" placeholder="e.g. search, get, list" value="${esc((cfg.allow_subcommands || []).join(', '))}" autocomplete="off" spellcheck="false">` +
-          `</div>` +
-          `<div class="work-admin-field">` +
-            `<label for="waConfirm">Require approval subcommands (optional)</label>` +
-            `<input id="waConfirm" type="text" placeholder="e.g. create, update, delete" value="${esc((cfg.confirm_subcommands || []).join(', '))}" autocomplete="off" spellcheck="false">` +
-          `</div>` +
-          `<label class="work-admin-check">` +
-            `<input id="waPerUser" type="checkbox" ${cfg.per_user_config ? 'checked' : ''}>` +
-            `<span>Each user signs in with their own isolated account &amp; config dir</span>` +
-          `</label>` +
-          `<details class="work-admin-section" id="waDeviceAuthDetails" ${hasDeviceAuth ? 'open' : ''}>` +
-            `<summary>Browser device sign-in &amp; advanced options</summary>` +
-            `<div class="work-admin-field">` +
-              `<label for="waDaServer">Device auth server URL (https://…)</label>` +
-              `<input id="waDaServer" type="url" placeholder="https://service.example.com" value="${esc(da?.server_url || '')}" autocomplete="off" spellcheck="false">` +
-            `</div>` +
-            `<div class="work-admin-row">` +
-              `<div class="work-admin-field">` +
-                `<label for="waDaStart">Start path</label>` +
-                `<input id="waDaStart" type="text" placeholder="/api/v1/auth/cli/start" value="${esc(da?.start_path || '')}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-              `<div class="work-admin-field">` +
-                `<label for="waDaToken">Token path</label>` +
-                `<input id="waDaToken" type="text" placeholder="/api/v1/auth/cli/token" value="${esc(da?.token_path || '')}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-            `</div>` +
-            `<div class="work-admin-row">` +
-              `<div class="work-admin-field">` +
-                `<label for="waDaVerify">Approve URL path (must include {code})</label>` +
-                `<input id="waDaVerify" type="text" placeholder="/?cli={code}" value="${esc(da?.verify_path || '')}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-              `<div class="work-admin-field">` +
-                `<label for="waDaRelPath">Config file path</label>` +
-                `<input id="waDaRelPath" type="text" placeholder="&lt;id&gt;/config.json" value="${esc(da?.config_rel_path || '')}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-            `</div>` +
-            `<div class="work-admin-row">` +
-              `<div class="work-admin-field">` +
-                `<label for="waDaLogout">Logout subcommand (optional)</label>` +
-                `<input id="waDaLogout" type="text" placeholder="logout" value="${esc(da?.logout_command || '')}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-              `<div class="work-admin-field">` +
-                `<label for="waEnvPass">Env passthrough (non-secret)</label>` +
-                `<input id="waEnvPass" type="text" placeholder="e.g. ACME_REGION" value="${esc((cfg.env_passthrough || []).join(', '))}" autocomplete="off" spellcheck="false">` +
-              `</div>` +
-            `</div>` +
-          `</details>` +
-        `</div>` +
-      `</div>` +
-      `<div id="waHttpFields" ${type !== 'http' ? 'hidden' : ''}>` +
-        `<div class="work-admin-form">` +
-          `<div class="work-admin-field">` +
-            `<label for="waBaseUrl">Base URL</label>` +
-            `<input id="waBaseUrl" type="url" placeholder="https://api.example.com" value="${esc(cfg.base_url || '')}" autocomplete="off" spellcheck="false">` +
-          `</div>` +
-          `<div class="work-admin-row">` +
-            `<div class="work-admin-field">` +
-              `<label for="waAuthHeader">Auth header (optional)</label>` +
-              `<input id="waAuthHeader" type="text" placeholder="Authorization" value="${esc(cfg.auth_header || '')}" autocomplete="off" spellcheck="false">` +
-            `</div>` +
-            `<div class="work-admin-field">` +
-              `<label for="waAuthEnv">Server env var for token (optional)</label>` +
-              `<input id="waAuthEnv" type="text" placeholder="ACME_API_TOKEN" value="${esc(cfg.auth_env || '')}" autocomplete="off" spellcheck="false">` +
-            `</div>` +
-          `</div>` +
-          `<div class="work-admin-field">` +
-            `<label for="waEndpoints">Endpoints (JSON array)</label>` +
-            `<textarea id="waEndpoints" rows="6" spellcheck="false">${esc(endpointsJSON)}</textarea>` +
-          `</div>` +
-        `</div>` +
-      `</div>` +
-      `<div id="waSkillFields" ${type !== 'skill' ? 'hidden' : ''}>` +
-        `<div class="work-admin-field">` +
-          `<label for="waSkillOnly">Skill path (SKILL.md or folder)</label>` +
-          `<input id="waSkillOnly" type="text" placeholder="my-skill/SKILL.md" value="${esc(cfg.skill || '')}" autocomplete="off" spellcheck="false">` +
-        `</div>` +
-      `</div>` +
-      `<div class="work-admin-field" id="waScriptWrap" ${type === 'http' ? 'hidden' : ''}>` +
-        `<label for="waScript">One-time setup script (optional, bash)</label>` +
-        `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false"></textarea>` +
-        `<div class="work-admin-hint">Runs once on the Work host with a clean env (no LLM or server secrets). Install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
-      `</div>` +
+      `</details>` +
       `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
       `<div class="work-admin-actions">` +
         `<button type="button" class="opt-btn" id="btnWorkAdminCancel">Cancel</button>` +
@@ -12615,18 +12566,30 @@ function startRemote(gateway, distributed) {
       `</div>` +
     `</form>`;
 
-    const updateTypeVisibility = nextType => {
-      workAdminState.type = nextType;
-      wrapEl.querySelectorAll('[data-admin-type]').forEach(b => {
-        b.setAttribute('aria-pressed', String(b.dataset.adminType === nextType));
-      });
-      if ($('waCliFields')) $('waCliFields').hidden = nextType !== 'cli';
-      if ($('waHttpFields')) $('waHttpFields').hidden = nextType !== 'http';
-      if ($('waSkillFields')) $('waSkillFields').hidden = nextType !== 'skill';
-      if ($('waScriptWrap')) $('waScriptWrap').hidden = nextType === 'http';
-    };
-    wrapEl.querySelectorAll('[data-admin-type]').forEach(b => {
-      b.onclick = () => updateTypeVisibility(b.dataset.adminType || 'cli');
+    wrapEl.querySelectorAll('[data-admin-tpl]').forEach(b => {
+      b.onclick = () => {
+        const nextType = b.dataset.adminTpl || 'cli';
+        workAdminState.type = nextType;
+        wrapEl.querySelectorAll('[data-admin-tpl]').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.adminTpl === nextType));
+        });
+        const ta = $('waJson');
+        if (ta) ta.value = JSON.stringify(WORK_SKILL_TEMPLATES[nextType] || WORK_SKILL_TEMPLATES.cli, null, 2);
+        workAdminState.error = '';
+        renderWorkAdminFeedback();
+      };
+    });
+    $('btnWorkAdminFmt')?.addEventListener('click', () => {
+      const ta = $('waJson');
+      if (!ta) return;
+      try {
+        const parsed = JSON.parse(ta.value);
+        ta.value = JSON.stringify(parsed, null, 2);
+        workAdminState.error = '';
+      } catch (err) {
+        workAdminState.error = 'Invalid JSON: ' + (err?.message || 'parse error');
+      }
+      renderWorkAdminFeedback();
     });
     $('btnWorkAdminCancel')?.addEventListener('click', () => {
       resetWorkAdminEditor();
@@ -12634,7 +12597,7 @@ function startRemote(gateway, distributed) {
     });
     $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
     renderWorkAdminFeedback();
-    if (!editing) $('waName')?.focus();
+    $('waJson')?.focus();
   }
 
   function renderWorkAdminFeedback() {
@@ -12674,69 +12637,28 @@ function startRemote(gateway, distributed) {
       renderWorkAdminFeedback();
       return;
     }
-    const type = workAdminState.type || 'cli';
-    const name = ($('waName')?.value || '').trim().toLowerCase();
-    const label = ($('waLabel')?.value || '').trim();
-    const description = ($('waDesc')?.value || '').trim();
-    const setupScript = type === 'http' ? '' : ($('waScript')?.value || '').trim();
-
-    if (!name) {
-      workAdminState.error = 'Skill ID is required (lowercase letters, numbers, dashes).';
+    const rawJSON = ($('waJson')?.value || '').trim();
+    let ig;
+    try {
+      ig = JSON.parse(rawJSON);
+      if (!ig || typeof ig !== 'object' || Array.isArray(ig)) {
+        throw new Error('Config must be a JSON object.');
+      }
+    } catch (err) {
+      workAdminState.error = 'Invalid JSON: ' + (err?.message || 'parse error');
       renderWorkAdminFeedback();
-      $('waName')?.focus();
+      $('waJson')?.focus();
       return;
     }
-
-    const ig = { name, label: label || name, description, type };
-    if (type === 'cli') {
-      ig.command = ($('waCommand')?.value || '').trim();
-      const skill = ($('waSkillCli')?.value || '').trim();
-      if (skill) ig.skill = skill;
-      const readOnly = parseListInput($('waReadOnly')?.value || '');
-      const allow = parseListInput($('waAllow')?.value || '');
-      const confirm = parseListInput($('waConfirm')?.value || '');
-      if (readOnly.length) ig.read_only_subcommands = readOnly;
-      if (allow.length) ig.allow_subcommands = allow;
-      if (confirm.length) ig.confirm_subcommands = confirm;
-      if ($('waPerUser')?.checked) ig.per_user_config = true;
-      const envPass = parseListInput($('waEnvPass')?.value || '');
-      if (envPass.length) ig.env_passthrough = envPass;
-      const daServer = ($('waDaServer')?.value || '').trim();
-      if (daServer) {
-        ig.per_user_config = true;
-        ig.device_auth = { server_url: daServer };
-        const daStart = ($('waDaStart')?.value || '').trim();
-        const daToken = ($('waDaToken')?.value || '').trim();
-        const daVerify = ($('waDaVerify')?.value || '').trim();
-        const daRel = ($('waDaRelPath')?.value || '').trim();
-        const daLogout = ($('waDaLogout')?.value || '').trim();
-        if (daStart) ig.device_auth.start_path = daStart;
-        if (daToken) ig.device_auth.token_path = daToken;
-        if (daVerify) ig.device_auth.verify_path = daVerify;
-        if (daRel) ig.device_auth.config_rel_path = daRel;
-        if (daLogout) ig.device_auth.logout_command = daLogout;
-      }
-    } else if (type === 'http') {
-      ig.base_url = ($('waBaseUrl')?.value || '').trim();
-      const ah = ($('waAuthHeader')?.value || '').trim();
-      const ae = ($('waAuthEnv')?.value || '').trim();
-      if (ah) ig.auth_header = ah;
-      if (ae) ig.auth_env = ae;
-      try {
-        const parsed = JSON.parse(($('waEndpoints')?.value || '').trim() || '[]');
-        if (!Array.isArray(parsed) || parsed.length === 0) {
-          throw new Error('Endpoints must be a non-empty JSON array.');
-        }
-        ig.endpoints = parsed;
-      } catch (err) {
-        workAdminState.error = 'Endpoints JSON: ' + (err?.message || 'invalid JSON');
-        renderWorkAdminFeedback();
-        $('waEndpoints')?.focus();
-        return;
-      }
-    } else if (type === 'skill') {
-      ig.skill = ($('waSkillOnly')?.value || '').trim();
+    const name = String(ig.name || '').trim().toLowerCase();
+    if (!name) {
+      workAdminState.error = 'JSON must include a non-empty "name" field (lowercase letters, numbers, dashes).';
+      renderWorkAdminFeedback();
+      $('waJson')?.focus();
+      return;
     }
+    ig.name = name;
+    const setupScript = ($('waScript')?.value || '').trim();
 
     workAdminState.saving = true;
     workAdminState.error = '';
@@ -12751,7 +12673,7 @@ function startRemote(gateway, distributed) {
         renderWorkAdminFeedback();
       }
     }, 130000);
-    state.bgActionReqIds.set(reqId, { kind: 'work_admin_save_integration', name: ig.name, label: ig.label, timer });
+    state.bgActionReqIds.set(reqId, { kind: 'work_admin_save_integration', name: ig.name, label: ig.label || ig.name, timer });
     if (!sendWS({
       type: 'work_admin_save_integration',
       req_id: reqId,
