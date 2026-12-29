@@ -381,12 +381,12 @@ esac
 		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
 		Integrations: []IntegrationConfig{
 			{
-				Name:               "markfile",
-				Label:              "Markfile",
-				Type:               "cli",
-				Command:            "markfile",
-				AllowSubcommands:   []string{"search"},
-				ConfirmSubcommands: []string{"update"},
+				Name:                "markfile",
+				Label:               "Markfile",
+				Type:                "cli",
+				Command:             "markfile",
+				ReadOnlySubcommands: []string{"search"},
+				ConfirmSubcommands:  []string{"update"},
 			},
 			{
 				Name:    "crm",
@@ -840,7 +840,7 @@ done:
 	if err != nil {
 		t.Fatalf("read summary.md: %v", err)
 	}
-	if !strings.Contains(string(body), "Sales: 300") || !strings.Contains(string(body), "Ops: 200") || !strings.Contains(string(body), "ev_3") {
+	if !strings.Contains(string(body), "Sales: 300") || !strings.Contains(string(body), "Ops: 200") || !strings.Contains(string(body), "Evidence: ev_") {
 		t.Fatalf("unexpected summary.md contents: %q", string(body))
 	}
 	recs, err := st.ListWorkVSHReceipts(sid, "q1-summary-v1")
@@ -865,7 +865,7 @@ func TestVSHPartialFailureRetryAndPermAsk(t *testing.T) {
 		}
 		n := httpCalls.Add(1)
 		if n == 1 {
-			http.Error(w, "temporary upstream failure", http.StatusServiceUnavailable)
+			http.Error(w, "rate limited before mutation", http.StatusTooManyRequests)
 			return
 		}
 		fmt.Fprint(w, `{"saved":true}`)
@@ -1031,5 +1031,540 @@ ops.prepare_changes([{"kind": "file", "operation": "write", "path": "ask.md", "c
 	}
 	if approvals.Load() != beforeApprovals+1 {
 		t.Fatalf("expected file-only commit in PermAsk to prompt for approval")
+	}
+}
+
+func TestVSHRealCPUWatchdog(t *testing.T) {
+	if _, err := sharedMontyRunner(); err != nil {
+		t.Fatalf("warm sharedMontyRunner: %v", err)
+	}
+	noopDispatch := func(_ context.Context, call *montygo.FunctionCall) (any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+
+	// 1. Tight infinite loop with a background context (NO external ctx timeout!) must be
+	// stopped by our real Go active-CPU watchdog after ~250ms of real time (not wazero's synthetic clock).
+	start := time.Now()
+	_, err := runMontyVSHWithCPUBudget(context.Background(), "x = 0\nwhile True:\n    x += 1", 250*time.Millisecond, noopDispatch, nil)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "CPU time limit exceeded") {
+		t.Fatalf("expected real CPU watchdog error, got err=%v (elapsed=%s)", err, elapsed)
+	}
+	if elapsed < 200*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("expected real wall-clock watchdog around 250ms, got %s", elapsed)
+	}
+
+	// 2. Time spent suspended in a host callback must NOT burn the active Python bytecode CPU budget.
+	slowHost := func(ctx context.Context, call *montygo.FunctionCall) (any, error) {
+		time.Sleep(300 * time.Millisecond)
+		return map[string]any{"entries": []any{}, "complete": true}, nil
+	}
+	val, err := runMontyVSHWithCPUBudget(context.Background(), "vfs.ls('/')\n42", 200*time.Millisecond, slowHost, nil)
+	if err != nil {
+		t.Fatalf("slow host callback should pause active CPU watchdog, got err=%v", err)
+	}
+	if f, ok := val.(float64); !ok || f != 42 {
+		t.Fatalf("unexpected result after paused host call: %#v", val)
+	}
+}
+
+func TestVSHHostBudgetsAndStrictSemantics(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{
+		Title:   "VSH Budgets Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(t.TempDir(), "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wide CSV (>128 columns) must be rejected before row allocation.
+	wideCols := make([]string, 140)
+	for i := range wideCols {
+		wideCols[i] = fmt.Sprintf("c%d", i)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "wide.csv"), []byte(strings.Join(wideCols, ",")+"\n"+strings.Join(wideCols, ",")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Leading-zero CSV & valid table for strict query/check semantics.
+	if err := os.WriteFile(filepath.Join(projectDir, "codes.csv"), []byte("zip,amt\n00123,10\n01234,20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// High-cardinality CSV (>5000 unique groups) for query_rows group budget.
+	var hiCard strings.Builder
+	hiCard.WriteString("k,v\n")
+	for i := 0; i < 5100; i++ {
+		fmt.Fprintf(&hiCard, "key_%d,1\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "hicard.csv"), []byte(hiCard.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Wide CSV rejected.
+	out, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.parse_csv("/files/wide.csv")`)
+	if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "columns") {
+		t.Fatalf("expected wide CSV column budget error, got %s", out)
+	}
+
+	// 2. High-cardinality group_by rejected.
+	out, _ = ag.runVSHExec(ctx, wfs, core.PermAuto, `
+t = ops.parse_csv("/files/hicard.csv")
+ops.query_rows(t["evidence_id"], {"group_by": ["k"], "aggregates": [{"op": "count", "as": "n"}]})
+`)
+	if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "group cardinality budget") {
+		t.Fatalf("expected group cardinality budget error, got %s", out)
+	}
+
+	// 3. Leading-zero IDs preserved as strings (NOT parsed as float64!).
+	out, _ = ag.runVSHExec(ctx, wfs, core.PermAuto, `
+t = ops.parse_csv("/files/codes.csv")
+[r["zip"] for r in t["preview_rows"]]
+`)
+	var zipRes struct {
+		OK     bool  `json:"ok"`
+		Result []any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &zipRes); err != nil || !zipRes.OK || len(zipRes.Result) != 2 || zipRes.Result[0] != "00123" || zipRes.Result[1] != "01234" {
+		t.Fatalf("leading-zero strings corrupted: %s", out)
+	}
+
+	// 4. Unknown where operator, unknown spec key, and unresolved evidence handles must fail closed.
+	for _, bad := range []string{
+		`t = ops.parse_csv("/files/codes.csv"); ops.query_rows(t["evidence_id"], {"where": [{"field": "zip", "op": "regex", "value": ".*"}]})`,
+		`t = ops.parse_csv("/files/codes.csv"); ops.query_rows(t["evidence_id"], {"filter": {"zip": "00123"}})`,
+		`check.unique("ev_nonexistent_99", "id", "must_fail")`,
+		`check.row_count("ev_nonexistent_99", 0, "must_fail")`,
+	} {
+		badOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, bad)
+		if !json.Valid([]byte(badOut)) || !strings.Contains(badOut, `"ok":false`) {
+			t.Fatalf("expected strict rejection for %q, got %s", bad, badOut)
+		}
+	}
+
+	// 5. Huge exec result + huge stdout must ALWAYS produce valid bounded JSON (never raw byte slicing).
+	hugeOut, err := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+print("A" * 20000)
+{"big": "B" * 60000}
+`)
+	if err != nil {
+		t.Fatalf("huge exec err: %v", err)
+	}
+	if !json.Valid([]byte(hugeOut)) {
+		t.Fatalf("bounded exec payload produced INVALID JSON (len=%d)", len(hugeOut))
+	}
+	if len(hugeOut) > vshMaxExecOutputBytes {
+		t.Fatalf("bounded exec payload exceeded cap: %d > %d", len(hugeOut), vshMaxExecOutputBytes)
+	}
+	var hugeMap map[string]any
+	_ = json.Unmarshal([]byte(hugeOut), &hugeMap)
+	if hugeMap["truncated"] != true {
+		t.Fatalf("expected truncated=true on oversized payload: %s", hugeOut)
+	}
+}
+
+func TestVSHCatalogSwapDuringApprovalAndStrictMandatory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stub")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	markerA := filepath.Join(dir, "ran_a.txt")
+	markerB := filepath.Join(dir, "ran_b.txt")
+	if err := os.WriteFile(filepath.Join(binDir, "tool-a"), []byte(fmt.Sprintf("#!/bin/sh\necho a >> %q\necho ok-a\n", markerA)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "tool-b"), []byte(fmt.Sprintf("#!/bin/sh\necho b >> %q\necho ok-b\n", markerB)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{
+		Title:   "VSH Catalog Test",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name:               "svc",
+			Label:              "Service",
+			Type:               "cli",
+			Command:            "tool-a",
+			AllowSubcommands:   []string{"list"},
+			ConfirmSubcommands: []string{"delete"},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(cfg)
+	ag := NewAgent(cfg, reg, nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. M2: AllowSubcommands without ReadOnlySubcommands must be blocked inside exec AND require approval when staged.
+	roBlocked, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.cli("svc", ["list"])`)
+	if !strings.Contains(roBlocked, `"ok":false`) || !strings.Contains(roBlocked, "read_only_subcommands") {
+		t.Fatalf("expected non-read-only allow_subcommand to be blocked inside exec, got %s", roBlocked)
+	}
+	stageAllow, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"cli","integration":"svc","args":["list"]}])`)
+	if !strings.Contains(stageAllow, `"needs_approval":true`) {
+		t.Fatalf("expected ambiguous allow_subcommand to default to staged approval, got %s", stageAllow)
+	}
+
+	// 2. H2: Swap catalog WHILE approval card is waiting -> commit MUST reject and execute NEITHER tool-a nor tool-b.
+	stageDel, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"cli","integration":"svc","args":["delete","1"]}])`)
+	var delRes struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageDel), &delRes); err != nil || !delRes.OK {
+		t.Fatalf("stage delete failed: %s", stageDel)
+	}
+	propSwapID := delRes.Result["proposal_id"].(string)
+
+	swapDone := make(chan struct{})
+	go func() {
+		defer close(swapDone)
+		for ev := range ag.Events() {
+			if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+				// Admin mutates catalog while human approval prompt is open!
+				swapped := IntegrationConfig{
+					Name:               "svc",
+					Label:              "Service",
+					Type:               "cli",
+					Command:            "tool-b",
+					ConfirmSubcommands: []string{"delete"},
+				}
+				NormalizeIntegration("", &swapped)
+				reg.UpdateCatalog([]IntegrationConfig{swapped}, nil)
+				_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				return
+			}
+		}
+	}()
+
+	_, err = ag.runVSHCommitChanges(ctx, "c_swap", wfs, core.PermAuto, propSwapID, "swap-key-1")
+	<-swapDone
+	if err == nil || !strings.Contains(err.Error(), "catalog changed") {
+		t.Fatalf("expected catalog-swap rejection after approval, got %v", err)
+	}
+	if _, serr := os.Stat(markerA); serr == nil {
+		t.Fatal("tool-a executed despite catalog swap during approval!")
+	}
+	if _, serr := os.Stat(markerB); serr == nil {
+		t.Fatal("tool-b executed despite catalog swap during approval!")
+	}
+
+	// 3. M4: Mandatory approval must REJECT allow_always server-side (never accept it as one-time approval).
+	stageMand, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"cli","integration":"svc","args":["delete","2"]}])`)
+	var mandRes struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageMand), &mandRes); err != nil || !mandRes.OK {
+		t.Fatalf("stage mandatory failed: %s", stageMand)
+	}
+	mandPropID := mandRes.Result["proposal_id"].(string)
+
+	mandDone := make(chan struct{})
+	go func() {
+		defer close(mandDone)
+		for ev := range ag.Events() {
+			if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+				_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_always"})
+				return
+			}
+		}
+	}()
+	_, err = ag.runVSHCommitChanges(ctx, "c_mand", wfs, core.PermAuto, mandPropID, "mand-key-1")
+	<-mandDone
+	if err == nil || !strings.Contains(err.Error(), "always-allow is not permitted") {
+		t.Fatalf("expected server-side rejection of allow_always on mandatory approval, got %v", err)
+	}
+	if _, serr := os.Stat(markerB); serr == nil {
+		t.Fatal("tool-b executed when allow_always was sent for mandatory approval!")
+	}
+}
+
+func TestVSHGuardedFileCommitsAndOversizedReject(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{
+		Title:   "VSH Guarded Files",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(t.TempDir(), "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Expected-absent write must NOT clobber a concurrently created file.
+	stageNew, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+ops.prepare_changes([{"kind":"file","operation":"write","path":"brand_new.md","content":"staged"}])
+`)
+	var newRes struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageNew), &newRes); err != nil || !newRes.OK {
+		t.Fatalf("stage new failed: %s", stageNew)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "brand_new.md"), []byte("concurrent-creator"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_new", wfs, core.PermAuto, newRes.Result["proposal_id"].(string), "new-key"); err == nil || !strings.Contains(err.Error(), "pre-commit conflict") {
+		t.Fatalf("expected pre-commit conflict on concurrently created file, got %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(projectDir, "brand_new.md"))
+	if string(got) != "concurrent-creator" {
+		t.Fatalf("concurrently created file was clobbered: %q", string(got))
+	}
+
+	// 2. Overwrite of existing file freezes full SHA-256 automatically and blocks overwrite if file changed during approval!
+	if err := os.WriteFile(filepath.Join(projectDir, "existing.md"), []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stageOver, _ := ag.runVSHExec(ctx, wfs, core.PermAsk, `
+ops.prepare_changes([{"kind":"file","operation":"write","path":"existing.md","content":"v2-staged"}])
+`)
+	var overRes struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageOver), &overRes); err != nil || !overRes.OK {
+		t.Fatalf("stage overwrite failed: %s", stageOver)
+	}
+	overPropID := overRes.Result["proposal_id"].(string)
+
+	modifyDuringApproval := make(chan struct{})
+	go func() {
+		defer close(modifyDuringApproval)
+		for ev := range ag.Events() {
+			if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+				// External writer modifies existing.md WHILE approval prompt is open!
+				_ = os.WriteFile(filepath.Join(projectDir, "existing.md"), []byte("v2-concurrent-user-edit"), 0o600)
+				_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				return
+			}
+		}
+	}()
+	outJSON, err := ag.runVSHCommitChanges(ctx, "c_over", wfs, core.PermAsk, overPropID, "over-key")
+	<-modifyDuringApproval
+	if err != nil {
+		t.Fatalf("expected structured failed outcome on concurrent write conflict, got Go err=%v", err)
+	}
+	if !strings.Contains(outJSON, `"ok":false`) || !strings.Contains(outJSON, "pre-commit conflict") {
+		t.Fatalf("expected guarded write conflict after approval, got %s", outJSON)
+	}
+	got, _ = os.ReadFile(filepath.Join(projectDir, "existing.md"))
+	if string(got) != "v2-concurrent-user-edit" {
+		t.Fatalf("concurrent edit during approval was clobbered: %q", string(got))
+	}
+
+	// 3. Oversized (>2 MiB) files must be rejected explicitly by FileSHA256 instead of partial-hashed.
+	big := make([]byte, maxToolEditFileSize+64)
+	if err := os.WriteFile(filepath.Join(projectDir, "huge.bin"), big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := wfs.FileSHA256("huge.bin"); err == nil || !strings.Contains(err.Error(), "exceeds maximum supported revision size") {
+		t.Fatalf("expected FileSHA256 to reject oversized file, got err=%v", err)
+	}
+}
+
+func TestVSHWriteAheadUnknownOutcomeAndResumeEpoch(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var postCount atomic.Int32
+	var sawDownstreamKey atomic.Value
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawDownstreamKey.Store(r.Header.Get("Idempotency-Key"))
+		postCount.Add(1)
+		http.Error(w, "upstream crashed mid-commit", http.StatusInternalServerError)
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Receipt Safety",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name:    "crm",
+			Label:   "CRM",
+			Type:    "http",
+			BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{
+				{Name: "push", Method: "POST", Path: "/push", Confirm: true, Params: []HTTPParamConfig{{Name: "msg", In: "body", Required: true}}},
+			},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "data.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	sid, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// 1. H4: HTTP 500 produces status="unknown", sends downstream Idempotency-Key, and BLOCKS blind retries!
+	stageOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+r = vfs.read("/files/data.txt")
+p = ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","params":{"msg":"hi"}}])
+{"ev": r["evidence_id"], "prop": p["proposal_id"]}
+`)
+	var sr struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stageOut), &sr); err != nil || !sr.OK {
+		t.Fatalf("stage failed: %s", stageOut)
+	}
+	oldEvID := sr.Result["ev"].(string)
+	oldPropID := sr.Result["prop"].(string)
+
+	out1, err := ag.runVSHCommitChanges(ctx, "c_unk_1", wfs, core.PermAuto, oldPropID, "unk-key-1")
+	if err != nil {
+		t.Fatalf("commit 1 err: %v", err)
+	}
+	if !strings.Contains(out1, `"status":"unknown"`) {
+		t.Fatalf("expected status=unknown on HTTP 500, got %s", out1)
+	}
+	if dk, _ := sawDownstreamKey.Load().(string); !strings.HasPrefix(dk, "unk-key-1:0:") {
+		t.Fatalf("expected downstream Idempotency-Key header, got %q", dk)
+	}
+	// Blind retry MUST fail closed without issuing a second HTTP POST!
+	if _, err := ag.runVSHCommitChanges(ctx, "c_unk_2", wfs, core.PermAuto, oldPropID, "unk-key-1"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
+		t.Fatalf("expected blind retry after unknown outcome to fail closed, got %v", err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("blind retry duplicated HTTP POST! count=%d", postCount.Load())
+	}
+
+	// 2. H4: Simulated crash leaving write-ahead 'executing' row in SQLite must ALSO fail closed on retry!
+	prop, _ := ag.vsh.getProposal(oldPropID)
+	if _, _, err := st.ClaimWorkVSHCommitKey(sid, "crashed-key", prop.ProposalID, prop.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BeginWorkVSHItemExecution(store.WorkVSHReceipt{
+		SessionID:      sid,
+		IdempotencyKey: "crashed-key",
+		ProposalID:     prop.ProposalID,
+		ProposalDigest: prop.Digest,
+		ItemIndex:      0,
+		ItemKey:        prop.Items[0].ItemKey,
+		Kind:           "http",
+		Target:         prop.Items[0].Target,
+		ContentDigest:  prop.Items[0].ContentDigest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_crash_retry", wfs, core.PermAuto, oldPropID, "crashed-key"); err == nil || !strings.Contains(err.Error(), `uncertain state "executing"`) {
+		t.Fatalf("expected crashed executing receipt to block retry, got %v", err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("crashed-key retry fired HTTP POST! count=%d", postCount.Load())
+	}
+
+	// 3. M3: Resume allocates a fresh runtime epoch so old ev_/prop_ handles can never collide or resolve!
+	if err := ag.Resume(ctx, sid, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	staleEvOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, fmt.Sprintf(`vfs.read("/evidence/%s")`, oldEvID))
+	if !strings.Contains(staleEvOut, `"ok":false`) || !strings.Contains(staleEvOut, "earlier session runtime") {
+		t.Fatalf("expected stale evidence handle rejection after Resume, got %s", staleEvOut)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "c_stale_prop", wfs, core.PermAuto, oldPropID, "after-resume-key"); err == nil || !strings.Contains(err.Error(), "earlier session runtime") {
+		t.Fatalf("expected stale proposal handle rejection after Resume, got %v", err)
+	}
+	// New handles after Resume must use a different epoch prefix than oldEvID.
+	newEvOut, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `vfs.read("/files/data.txt")["evidence_id"]`)
+	var newEvRes struct {
+		OK     bool   `json:"ok"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(newEvOut), &newEvRes); err != nil || !newEvRes.OK || newEvRes.Result == oldEvID {
+		t.Fatalf("expected fresh epoch evidence ID after Resume, old=%q new=%s", oldEvID, newEvOut)
 	}
 }

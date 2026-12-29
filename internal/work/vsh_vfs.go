@@ -270,7 +270,8 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 			"has_skill":      st.HasSkill,
 		}
 		if ig.Type == "cli" {
-			info["read_subcommands"] = ig.AllowSubcommands
+			info["read_only_subcommands"] = ig.ReadOnlySubcommands
+			info["allow_subcommands"] = ig.AllowSubcommands
 			info["confirm_subcommands"] = ig.ConfirmSubcommands
 		}
 		if ig.Type == "http" {
@@ -310,10 +311,9 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 		}, nil
 
 	case "evidence":
-		id := strings.TrimSuffix(parts[1], ".json")
-		e, ok := env.vshState.getEvidence(id)
-		if !ok {
-			return nil, fmt.Errorf("evidence %q not found", id)
+		e, err := env.lookupEvidence(parts[1])
+		if err != nil {
+			return nil, err
 		}
 		return env.evidenceHandleMap(e), nil
 

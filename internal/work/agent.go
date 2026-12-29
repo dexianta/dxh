@@ -88,6 +88,15 @@ func (a *Agent) ensureVSHStateLocked() *vshSessionState {
 	return a.vsh
 }
 
+func (a *Agent) currentPermMode() core.PermissionMode {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.permMode == "" {
+		return core.PermAuto
+	}
+	return a.permMode
+}
+
 func (a *Agent) Events() <-chan core.Event { return a.events }
 
 func (a *Agent) emit(ev core.Event) {
@@ -172,9 +181,9 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 	}
 
 	a.mu.Lock()
-	if a.sessionID != sessionID {
-		a.vsh = newVSHSessionState()
-	}
+	// Always allocate a fresh VSH runtime epoch on Start or Resume so historical
+	// ev_/prop_ handles from persisted transcripts can never collide with live state.
+	a.vsh = newVSHSessionState()
 	a.sessionID = sessionID
 	a.cwd = wfs.RootDir()
 	a.model = model
@@ -1062,11 +1071,12 @@ func (a *Agent) requestApproval(ctx context.Context, key, title, details string,
 	case "allow_once":
 		return true, nil
 	case "allow_always":
-		if !mandatory {
-			a.mu.Lock()
-			a.alwaysAllowed[key] = true
-			a.mu.Unlock()
+		if mandatory {
+			return false, errors.New("always-allow is not permitted for mandatory approval requests")
 		}
+		a.mu.Lock()
+		a.alwaysAllowed[key] = true
+		a.mu.Unlock()
 		return true, nil
 	default:
 		return false, nil

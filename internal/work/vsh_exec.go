@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	montygo "github.com/fugue-labs/monty-go"
 
@@ -45,6 +46,26 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 	vshSt := a.ensureVSHStateLocked()
 	a.mu.Unlock()
 
+	// Enforce per-session and global VSH execution concurrency limits.
+	select {
+	case vshSt.execSem <- struct{}{}:
+		defer func() { <-vshSt.execSem }()
+	case <-execCtx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", ctx.Err()
+		}
+		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": "timed out waiting for active VSH execution in this session"}), nil
+	}
+	select {
+	case vshGlobalExecSem <- struct{}{}:
+		defer func() { <-vshGlobalExecSem }()
+	case <-execCtx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", ctx.Err()
+		}
+		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": "server VSH execution capacity busy; retry shortly"}), nil
+	}
+
 	env := &vshExecEnv{
 		agent:     a,
 		reg:       a.reg,
@@ -61,7 +82,11 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 			return
 		}
 		if len(chunk) > rem {
-			env.stdout.WriteString(chunk[:rem])
+			cut := rem
+			for cut > 0 && !utf8.RuneStart(chunk[cut]) {
+				cut--
+			}
+			env.stdout.WriteString(chunk[:cut])
 			env.stdoutTrunc = true
 		} else {
 			env.stdout.WriteString(chunk)
@@ -104,30 +129,108 @@ func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.
 	return marshalBoundedVSHPayload(payload), nil
 }
 
+// marshalBoundedVSHPayload guarantees valid, strictly bounded JSON output with explicit
+// truncation metadata — never raw byte-slicing JSON strings.
 func marshalBoundedVSHPayload(payload map[string]any) string {
 	b, err := json.Marshal(payload)
 	if err == nil && len(b) <= vshMaxExecOutputBytes {
 		return string(b)
 	}
-	// Trim result/stdout first while keeping ok, error, evidence handles, and checks intact.
-	if s, ok := payload["stdout"].(string); ok && len(s) > 4096 {
-		payload["stdout"] = s[:4096] + "\n…(truncated)"
+
+	// Copy top-level map so progressive trimming never mutates caller structures unexpectedly.
+	out := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		out[k] = v
 	}
-	if _, hasRes := payload["result"]; hasRes {
-		rawRes, _ := json.Marshal(payload["result"])
-		if len(rawRes) > 12<<10 {
-			payload["result"] = map[string]any{
+	out["truncated"] = true
+
+	// 1. Trim bulky per-item commit outputs first while preserving every item's status & error.
+	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok && len(outcomes) > 0 {
+		trimmed := make([]vshCommitItemOutcome, len(outcomes))
+		for i, o := range outcomes {
+			trimmed[i] = o
+			if len(trimmed[i].Output) > 1024 {
+				prev, _ := truncateTextPreview(trimmed[i].Output, 1024)
+				trimmed[i].Output = prev + "…(truncated)"
+			}
+			if len(trimmed[i].Error) > 512 {
+				prev, _ := truncateTextPreview(trimmed[i].Error, 512)
+				trimmed[i].Error = prev + "…(truncated)"
+			}
+		}
+		out["outcomes"] = trimmed
+		if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
+			return string(b)
+		}
+		for i := range trimmed {
+			if len(trimmed[i].Output) > 160 {
+				prev, _ := truncateTextPreview(trimmed[i].Output, 160)
+				trimmed[i].Output = prev + "…(truncated)"
+			}
+		}
+		out["outcomes"] = trimmed
+		if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
+			return string(b)
+		}
+	}
+
+	// 2. Trim stdout and replace oversized result objects structurally.
+	if s, ok := out["stdout"].(string); ok && len(s) > 4096 {
+		prev, _ := truncateTextPreview(s, 4096)
+		out["stdout"] = prev + "\n…(truncated)"
+	}
+	if _, hasRes := out["result"]; hasRes {
+		if rawRes, merr := json.Marshal(out["result"]); merr != nil || len(rawRes) > 12<<10 {
+			out["result"] = map[string]any{
 				"truncated": true,
 				"note":      "exec return value exceeded output cap; inspect /evidence or return a compact summary",
 			}
 		}
 	}
-	b, err = json.Marshal(payload)
-	if err != nil {
-		return `{"ok":false,"error":"failed to encode exec output"}`
+	if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
+		return string(b)
 	}
-	if len(b) > vshMaxExecOutputBytes {
-		return string(b[:vshMaxExecOutputBytes]) + "…(truncated)"
+
+	// 3. Aggressive trim: drop stdout/work_files/descriptions while keeping exact ok/error/status/outcomes.
+	delete(out, "stdout")
+	delete(out, "work_files")
+	if evs, ok := out["evidence"].([]vshEvidenceDescriptor); ok && len(evs) > 16 {
+		out["evidence"] = evs[len(evs)-16:]
+	}
+	if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
+		return string(b)
+	}
+
+	// 4. Guaranteed-valid minimal structured fallback.
+	fallback := map[string]any{
+		"ok":        out["ok"],
+		"truncated": true,
+	}
+	for _, k := range []string{"error", "status", "proposal_id", "idempotency_key", "digest", "reused_all"} {
+		if v, exists := out[k]; exists {
+			if s, ok := v.(string); ok && len(s) > 1024 {
+				prev, _ := truncateTextPreview(s, 1024)
+				fallback[k] = prev + "…(truncated)"
+			} else {
+				fallback[k] = v
+			}
+		}
+	}
+	if outcomes, ok := out["outcomes"].([]vshCommitItemOutcome); ok {
+		compact := make([]map[string]any, 0, len(outcomes))
+		for _, o := range outcomes {
+			m := map[string]any{"index": o.Index, "item_key": o.ItemKey, "status": o.Status}
+			if o.Error != "" {
+				prev, _ := truncateTextPreview(o.Error, 160)
+				m["error"] = prev
+			}
+			compact = append(compact, m)
+		}
+		fallback["outcomes"] = compact
+	}
+	b, err = json.Marshal(fallback)
+	if err != nil {
+		return `{"ok":false,"truncated":true,"error":"failed to encode exec output"}`
 	}
 	return string(b)
 }
@@ -165,7 +268,7 @@ func (env *vshExecEnv) chargeHostCall(external bool) error {
 
 func (env *vshExecEnv) recordEvidence(entry vshEvidenceEntry) *vshEvidenceEntry {
 	if len(entry.RawText) > vshMaxEvidenceStoredBytes {
-		entry.RawText = entry.RawText[:vshMaxEvidenceStoredBytes]
+		entry.RawText, _ = truncateTextPreview(entry.RawText, vshMaxEvidenceStoredBytes)
 		entry.Truncated = true
 	}
 	ev := env.vshState.addEvidence(entry)
@@ -213,8 +316,9 @@ func (env *vshExecEnv) evidenceHandleMap(e *vshEvidenceEntry) map[string]any {
 		if len(raw) <= vshMaxPreviewTextBytes {
 			m["data"] = e.Data
 		} else {
+			prev, _ := truncateTextPreview(string(raw), vshMaxPreviewTextBytes)
 			m["truncated"] = true
-			m["preview_text"] = string(raw[:vshMaxPreviewTextBytes])
+			m["preview_text"] = prev
 		}
 	} else if e.RawText != "" {
 		prev, trunc := truncateTextPreview(e.RawText, vshMaxPreviewTextBytes)
@@ -227,6 +331,9 @@ func (env *vshExecEnv) evidenceHandleMap(e *vshEvidenceEntry) map[string]any {
 }
 
 func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionCall) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch call.Name {
 	case "_vsh_vfs_ls":
 		p := argStr(call.Args, "path")
@@ -283,13 +390,13 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		return env.opReadHTTP(ctx, argStr(call.Args, "integration"), argStr(call.Args, "endpoint"), argMap(call.Args, "params"))
 
 	case "_vsh_ops_parse_csv":
-		return env.opParseCSV(argStr(call.Args, "source"), argStr(call.Args, "delimiter"))
+		return env.opParseCSV(ctx, argStr(call.Args, "source"), argStr(call.Args, "delimiter"))
 
 	case "_vsh_ops_parse_json":
-		return env.opParseJSON(argStr(call.Args, "source"))
+		return env.opParseJSON(ctx, argStr(call.Args, "source"))
 
 	case "_vsh_ops_query_rows":
-		return env.opQueryRows(argStr(call.Args, "evidence_id"), argMap(call.Args, "spec"))
+		return env.opQueryRows(ctx, argStr(call.Args, "evidence_id"), argMap(call.Args, "spec"))
 
 	case "_vsh_ops_diff":
 		return env.opDiff(argStr(call.Args, "path"))
@@ -314,24 +421,28 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 	}
 }
 
-// opReadCLI executes ONLY non-confirm allowlisted CLI subcommands inside exec.
-// Any confirm-gated subcommand (or CLI call in PermAsk mode) is blocked inside exec
-// and must be staged via ops.prepare_changes -> commit_changes.
+// opReadCLI executes ONLY subcommands explicitly declared in read_only_subcommands,
+// bound to a single immutable catalog snapshot. Any non-read-only, confirm-gated, or
+// PermAsk CLI invocation is blocked inside exec and must be staged via ops.prepare_changes.
 func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string) (map[string]any, error) {
 	if err := env.chargeHostCall(true); err != nil {
 		return nil, err
 	}
-	ig, needConfirm, matchedSub, err := env.reg.CLIConfirmationCheck(name, args)
+	snapGen, ig, needConfirm, readOnly, matchedSub, err := env.reg.CLIConfirmationCheckSnapshot(name, args)
 	if err != nil {
 		return nil, err
 	}
 	if needConfirm {
 		return nil, fmt.Errorf("ops.cli cannot execute confirm-gated action %q (%s %s) inside exec; stage it via ops.prepare_changes and call commit_changes", matchedSub, ig.Name, strings.Join(args, " "))
 	}
-	if env.permMode == core.PermAsk {
+	if !readOnly {
+		return nil, fmt.Errorf("ops.cli only permits subcommands explicitly marked in read_only_subcommands (%s %q is not marked read-only); stage it via ops.prepare_changes and call commit_changes", ig.Name, matchedSub)
+	}
+	// Recheck live permission mode from Agent before dispatch.
+	if env.agent.currentPermMode() == core.PermAsk || env.permMode == core.PermAsk {
 		return nil, fmt.Errorf("session is in Ask permission mode: external CLI call %s %s cannot run inside exec; stage it via ops.prepare_changes and call commit_changes for user approval", ig.Name, strings.Join(args, " "))
 	}
-	out, err := env.reg.RunCLI(ctx, ig.Name, args, env.fs.RootDir())
+	out, err := env.reg.RunCLISnapshot(ctx, snapGen, ig, matchedSub, args, env.fs.RootDir())
 	if err != nil {
 		return nil, err
 	}
@@ -348,13 +459,13 @@ func (env *vshExecEnv) opReadCLI(ctx context.Context, name string, args []string
 	return env.evidenceHandleMap(ev), nil
 }
 
-// opReadHTTP executes ONLY read-only (GET, confirm=false) HTTP endpoints inside exec.
-// Any confirm-gated or mutating (POST/PUT/PATCH/DELETE) request must go through prepare_changes -> commit_changes.
+// opReadHTTP executes ONLY read-only (GET, confirm=false) HTTP endpoints inside exec,
+// bound to a single immutable catalog snapshot.
 func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, params map[string]any) (map[string]any, error) {
 	if err := env.chargeHostCall(true); err != nil {
 		return nil, err
 	}
-	ig, ep, needConfirm, err := env.reg.HTTPConfirmationCheck(name, endpoint)
+	snapGen, ig, ep, needConfirm, err := env.reg.HTTPConfirmationCheckSnapshot(name, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -365,10 +476,10 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	if needConfirm || method != "GET" {
 		return nil, fmt.Errorf("ops.http only allows read-only GET endpoints inside exec (%s.%s is %s, confirm=%v); stage it via ops.prepare_changes and call commit_changes", ig.Name, ep.Name, method, needConfirm)
 	}
-	if env.permMode == core.PermAsk {
+	if env.agent.currentPermMode() == core.PermAsk || env.permMode == core.PermAsk {
 		return nil, fmt.Errorf("session is in Ask permission mode: external HTTP call %s.%s cannot run inside exec; stage it via ops.prepare_changes and call commit_changes for user approval", ig.Name, ep.Name)
 	}
-	out, err := env.reg.CallHTTP(ctx, ig.Name, ep.Name, params)
+	out, err := env.reg.CallHTTPSnapshot(ctx, snapGen, ig, ep, params, "")
 	if err != nil {
 		return nil, err
 	}
@@ -385,15 +496,30 @@ func (env *vshExecEnv) opReadHTTP(ctx context.Context, name, endpoint string, pa
 	return env.evidenceHandleMap(ev), nil
 }
 
+func (env *vshExecEnv) lookupEvidence(rawID string) (*vshEvidenceEntry, error) {
+	id := strings.TrimPrefix(strings.TrimSpace(rawID), "/evidence/")
+	id = strings.TrimSuffix(id, ".json")
+	if id == "" {
+		return nil, errors.New("evidence_id is required")
+	}
+	if e, ok := env.vshState.getEvidence(id); ok {
+		return e, nil
+	}
+	if env.vshState.isStaleHandle(id, "ev") {
+		return nil, fmt.Errorf("evidence %q belongs to an earlier session runtime and is no longer live; re-read the source", id)
+	}
+	return nil, fmt.Errorf("evidence %q not found", id)
+}
+
 func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs []string, label string, trunc bool, err error) {
 	src := strings.TrimSpace(source)
 	if src == "" {
 		return "", nil, "", false, errors.New("source path or evidence_id is required")
 	}
 	if strings.HasPrefix(src, "ev_") {
-		e, ok := env.vshState.getEvidence(src)
-		if !ok {
-			return "", nil, "", false, fmt.Errorf("evidence %q not found", src)
+		e, err := env.lookupEvidence(src)
+		if err != nil {
+			return "", nil, "", false, err
 		}
 		if e.RawText == "" && e.Data != nil {
 			b, _ := json.Marshal(e.Data)
@@ -411,8 +537,7 @@ func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs 
 	}
 	switch parts[0] {
 	case "evidence":
-		id := strings.TrimSuffix(parts[1], ".json")
-		return env.resolveTextSource(id)
+		return env.resolveTextSource(strings.TrimSuffix(parts[1], ".json"))
 	case "files":
 		rel := strings.Join(parts[1:], "/")
 		relSlash, raw, shaHex, fTrunc, err := env.fs.ReadFileRaw(rel)
@@ -436,17 +561,20 @@ func (env *vshExecEnv) resolveTextSource(source string) (text string, parentIDs 
 		}
 		return raw, nil, norm, false, nil
 	default:
-		return "", nil, "", false, fmt.Errorf("source %q must be an evidence_id (ev_N), /files/..., or /work/...", source)
+		return "", nil, "", false, fmt.Errorf("source %q must be an evidence_id, /files/..., or /work/...", source)
 	}
 }
 
-func (env *vshExecEnv) opParseCSV(source, delimiter string) (map[string]any, error) {
+func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
 	raw, parents, label, srcTrunc, err := env.resolveTextSource(source)
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > vshMaxEvidenceStoredBytes {
+		return nil, fmt.Errorf("CSV source %s exceeds maximum size (%d bytes)", label, vshMaxEvidenceStoredBytes)
 	}
 	r := csv.NewReader(strings.NewReader(raw))
 	r.FieldsPerRecord = -1
@@ -470,6 +598,9 @@ func (env *vshExecEnv) opParseCSV(source, delimiter string) (map[string]any, err
 		}
 		return nil, fmt.Errorf("parse CSV header: %w", err)
 	}
+	if len(header) > vshMaxCSVColumns {
+		return nil, fmt.Errorf("CSV %s has %d columns (max %d)", label, len(header), vshMaxCSVColumns)
+	}
 	cols := make([]string, len(header))
 	for i, h := range header {
 		h = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))
@@ -478,10 +609,16 @@ func (env *vshExecEnv) opParseCSV(source, delimiter string) (map[string]any, err
 		}
 		cols[i] = h
 	}
-	const maxCSVRows = 25000
+
 	var rows []map[string]any
-	rowTrunc := false
+	totalCells := 0
+	estBytes := 128
 	for {
+		if len(rows)&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		rec, err := r.Read()
 		if errors.Is(err, io.EOF) {
 			break
@@ -489,44 +626,67 @@ func (env *vshExecEnv) opParseCSV(source, delimiter string) (map[string]any, err
 		if err != nil {
 			return nil, fmt.Errorf("parse CSV row %d: %w", len(rows)+2, err)
 		}
-		if len(rows) >= maxCSVRows {
-			rowTrunc = true
-			break
+		if len(rows) >= vshMaxCSVRows {
+			return nil, fmt.Errorf("CSV %s exceeds row budget (max %d rows)", label, vshMaxCSVRows)
 		}
-		m := make(map[string]any, len(cols))
-		for i, c := range cols {
-			val := ""
-			if i < len(rec) {
-				val = strings.TrimSpace(rec[i])
-			}
-			m[c] = parseCellScalar(val)
+		if len(rec) > vshMaxCSVColumns {
+			return nil, fmt.Errorf("CSV %s row %d exceeds column budget (max %d columns)", label, len(rows)+2, vshMaxCSVColumns)
+		}
+		fieldCount := min(len(rec), len(cols))
+		totalCells += fieldCount
+		if totalCells > vshMaxCSVCells {
+			return nil, fmt.Errorf("CSV %s exceeds cell budget (max %d cells)", label, vshMaxCSVCells)
+		}
+		// Estimate heap bytes BEFORE allocating the row map.
+		rowBytes := 64
+		for i := 0; i < fieldCount; i++ {
+			rowBytes += len(cols[i]) + len(rec[i]) + 24
+		}
+		estBytes += rowBytes
+		if estBytes > vshMaxEvidenceStoredBytes {
+			return nil, fmt.Errorf("CSV %s exceeds parsed memory budget (max %d bytes)", label, vshMaxEvidenceStoredBytes)
+		}
+
+		m := make(map[string]any, fieldCount)
+		for i := 0; i < fieldCount; i++ {
+			val := strings.TrimSpace(rec[i])
+			m[cols[i]] = parseCellScalar(val)
 		}
 		rows = append(rows, m)
 	}
 	total := len(rows)
 	ev := env.recordEvidence(vshEvidenceEntry{
-		CallID:    env.nextCallID("parse_csv"),
-		Kind:      "derived",
-		Source:    "parse_csv:" + label,
-		ParentIDs: parents,
-		Summary:   fmt.Sprintf("Parsed %d CSV rows (%d columns) from %s", total, len(cols), label),
-		Truncated: srcTrunc || rowTrunc,
-		TotalRows: &total,
-		Columns:   cols,
-		Rows:      rows,
+		CallID:         env.nextCallID("parse_csv"),
+		Kind:           "derived",
+		Source:         "parse_csv:" + label,
+		ParentIDs:      parents,
+		Summary:        fmt.Sprintf("Parsed %d CSV rows (%d columns) from %s", total, len(cols), label),
+		Truncated:      srcTrunc,
+		TotalRows:      &total,
+		Columns:        cols,
+		Rows:           rows,
+		EstimatedBytes: estBytes,
 	})
 	return env.evidenceHandleMap(ev), nil
 }
 
+// parseCellScalar converts clean numeric literals to float64 while strictly preserving
+// leading-zero identifiers (e.g. "00123", "0123", "+123") as strings.
 func parseCellScalar(s string) any {
 	if s == "" {
 		return ""
 	}
+	if strings.HasPrefix(s, "+") {
+		return s
+	}
+	if len(s) > 1 && s[0] == '0' && s[1] != '.' {
+		return s
+	}
+	if len(s) > 2 && s[0] == '-' && s[1] == '0' && s[2] != '.' {
+		return s
+	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		// Preserve leading-zero identifiers like "00123" as strings.
-		if len(s) == 1 || s[0] != '0' {
-			return float64(i)
-		}
+		return float64(i)
 	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 		return f
@@ -534,7 +694,7 @@ func parseCellScalar(s string) any {
 	return s
 }
 
-func (env *vshExecEnv) opParseJSON(source string) (map[string]any, error) {
+func (env *vshExecEnv) opParseJSON(ctx context.Context, source string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
@@ -542,33 +702,65 @@ func (env *vshExecEnv) opParseJSON(source string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(raw) > vshMaxEvidenceStoredBytes {
+		return nil, fmt.Errorf("JSON source %s exceeds maximum size (%d bytes)", label, vshMaxEvidenceStoredBytes)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var parsed any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return nil, fmt.Errorf("parse JSON from %s: %w", label, err)
 	}
 	entry := vshEvidenceEntry{
-		CallID:    env.nextCallID("parse_json"),
-		Kind:      "derived",
-		Source:    "parse_json:" + label,
-		ParentIDs: parents,
-		Truncated: srcTrunc,
-		Data:      parsed,
+		CallID:         env.nextCallID("parse_json"),
+		Kind:           "derived",
+		Source:         "parse_json:" + label,
+		ParentIDs:      parents,
+		Truncated:      srcTrunc,
+		Data:           parsed,
+		EstimatedBytes: len(raw)*2 + 256,
 	}
-	// If the JSON value is a list of objects, also expose it as queryable Rows!
+	// If the JSON value is a list of objects within budgets, expose it as queryable Rows.
 	if arr, ok := parsed.([]any); ok {
+		if len(arr) > vshMaxCSVRows {
+			return nil, fmt.Errorf("JSON array from %s exceeds row budget (max %d items)", label, vshMaxCSVRows)
+		}
 		rows := make([]map[string]any, 0, len(arr))
 		colSet := make(map[string]bool)
 		allObjs := len(arr) > 0
-		for _, item := range arr {
+		totalCells := 0
+		estBytes := 128
+		for idx, item := range arr {
+			if idx&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			obj, ok := item.(map[string]any)
 			if !ok {
 				allObjs = false
 				break
 			}
-			rows = append(rows, obj)
-			for k := range obj {
-				colSet[k] = true
+			totalCells += len(obj)
+			if totalCells > vshMaxCSVCells {
+				return nil, fmt.Errorf("JSON records from %s exceed cell budget (max %d cells)", label, vshMaxCSVCells)
 			}
+			estBytes += 64
+			for k, v := range obj {
+				colSet[k] = true
+				estBytes += len(k) + 24
+				if s, ok := v.(string); ok {
+					estBytes += len(s)
+				}
+			}
+			if len(colSet) > vshMaxCSVColumns {
+				return nil, fmt.Errorf("JSON records from %s exceed column budget (max %d columns)", label, vshMaxCSVColumns)
+			}
+			if estBytes > vshMaxEvidenceStoredBytes {
+				return nil, fmt.Errorf("JSON records from %s exceed parsed memory budget (max %d bytes)", label, vshMaxEvidenceStoredBytes)
+			}
+			rows = append(rows, obj)
 		}
 		if allObjs {
 			cols := make([]string, 0, len(colSet))
@@ -580,6 +772,8 @@ func (env *vshExecEnv) opParseJSON(source string) (map[string]any, error) {
 			entry.Rows = rows
 			entry.Columns = cols
 			entry.TotalRows = &total
+			entry.Data = nil // avoid retaining duplicate Data + Rows in memory
+			entry.EstimatedBytes = estBytes
 			entry.Summary = fmt.Sprintf("Parsed %d JSON records from %s", total, label)
 		} else {
 			n := len(arr)
@@ -593,33 +787,53 @@ func (env *vshExecEnv) opParseJSON(source string) (map[string]any, error) {
 	return env.evidenceHandleMap(ev), nil
 }
 
-// opQueryRows runs deterministic host-side filter, group_by, aggregate (count/sum/avg/min/max),
-// sort_by, and limit over the FULL row set of an evidence table — never limited to the 200-row preview.
-func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[string]any, error) {
+// opQueryRows runs deterministic, budget-bounded host-side filter, group_by, aggregate
+// (count/sum/avg/min/max), sort_by, and limit over the FULL row set of an evidence table.
+func (env *vshExecEnv) opQueryRows(ctx context.Context, evidenceID string, spec map[string]any) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
-	id := strings.TrimPrefix(strings.TrimSpace(evidenceID), "/evidence/")
-	src, ok := env.vshState.getEvidence(id)
-	if !ok {
-		return nil, fmt.Errorf("evidence %q not found", evidenceID)
+	src, err := env.lookupEvidence(evidenceID)
+	if err != nil {
+		return nil, err
 	}
 	if len(src.Rows) == 0 && src.TotalRows == nil {
-		return nil, fmt.Errorf("evidence %q is not tabular (call ops.parse_csv or ops.parse_json first)", id)
+		return nil, fmt.Errorf("evidence %q is not tabular (call ops.parse_csv or ops.parse_json first)", src.EvidenceID)
+	}
+	if err := validateQuerySpec(spec); err != nil {
+		return nil, err
+	}
+	groupBy := argStringSlice(spec, "group_by")
+	if len(groupBy) > vshMaxQueryGroupBy {
+		return nil, fmt.Errorf("query_rows group_by supports at most %d fields (got %d)", vshMaxQueryGroupBy, len(groupBy))
+	}
+	aggs, err := parseAggSpecsStrict(spec["aggregates"])
+	if err != nil {
+		return nil, err
+	}
+	if len(aggs) > vshMaxQueryAggs {
+		return nil, fmt.Errorf("query_rows supports at most %d aggregates (got %d)", vshMaxQueryAggs, len(aggs))
+	}
+	sortField, sortDesc, err := parseSortSpecStrict(spec["sort_by"])
+	if err != nil {
+		return nil, err
 	}
 
-	// 1. Optional filter (`where`: map[field]value or list of {field, op, value}).
+	// 1. Filter rows with cancellation checks.
 	filtered := make([]map[string]any, 0, len(src.Rows))
 	where := spec["where"]
-	for _, row := range src.Rows {
+	for i, row := range src.Rows {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if matchesWhere(row, where) {
 			filtered = append(filtered, row)
 		}
 	}
 
-	// 2. Optional group_by + aggregates.
-	groupBy := argStringSlice(spec, "group_by")
-	aggs := parseAggSpecs(spec["aggregates"])
+	// 2. Optional group_by + aggregates with group-count and retained-byte budgets.
 	var outRows []map[string]any
 	var outCols []string
 
@@ -630,11 +844,16 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 		}
 		buckets := make(map[string]*bucket)
 		var order []string
-		for _, row := range filtered {
+		for i, row := range filtered {
+			if i&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			var kb strings.Builder
 			kv := make(map[string]any, len(groupBy))
-			for i, g := range groupBy {
-				if i > 0 {
+			for j, g := range groupBy {
+				if j > 0 {
 					kb.WriteByte('\x1f')
 				}
 				v := row[g]
@@ -644,6 +863,9 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 			k := kb.String()
 			b := buckets[k]
 			if b == nil {
+				if len(buckets) >= vshMaxQueryGroups {
+					return nil, fmt.Errorf("query_rows exceeded group cardinality budget (max %d groups)", vshMaxQueryGroups)
+				}
 				b = &bucket{keyVals: kv}
 				buckets[k] = b
 				order = append(order, k)
@@ -651,7 +873,6 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 			b.rows = append(b.rows, row)
 		}
 		if len(order) == 0 && len(groupBy) == 0 {
-			// Global aggregate over 0 rows still yields 1 summary row.
 			order = []string{""}
 			buckets[""] = &bucket{keyVals: map[string]any{}}
 		}
@@ -660,14 +881,29 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 			outCols = append(outCols, ag.as)
 		}
 		outRows = make([]map[string]any, 0, len(order))
-		for _, k := range order {
+		estBytes := 128
+		for i, k := range order {
+			if i&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			b := buckets[k]
 			rec := make(map[string]any, len(outCols))
+			estBytes += 64
 			for _, g := range groupBy {
 				rec[g] = b.keyVals[g]
+				estBytes += len(g) + 24
+				if s, ok := rec[g].(string); ok {
+					estBytes += len(s)
+				}
 			}
 			for _, ag := range aggs {
 				rec[ag.as] = evalAgg(ag, b.rows)
+				estBytes += len(ag.as) + 24
+			}
+			if estBytes > vshMaxEvidenceStoredBytes {
+				return nil, fmt.Errorf("query_rows result exceeds memory budget (max %d bytes)", vshMaxEvidenceStoredBytes)
 			}
 			outRows = append(outRows, rec)
 		}
@@ -676,11 +912,14 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 		outCols = append([]string(nil), src.Columns...)
 	}
 
-	// 3. Optional sort_by (string or {field, desc}).
-	if sortField, desc := parseSortSpec(spec["sort_by"]); sortField != "" {
+	// 3. Optional sort_by.
+	if sortField != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		sort.SliceStable(outRows, func(i, j int) bool {
 			cmp := compareRowValues(outRows[i][sortField], outRows[j][sortField])
-			if desc {
+			if sortDesc {
 				return cmp > 0
 			}
 			return cmp < 0
@@ -695,7 +934,7 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 	}
 
 	total := len(outRows)
-	ev := env.recordEvidence(vshEvidenceEntry{
+	entry := vshEvidenceEntry{
 		CallID:    env.nextCallID("query_rows"),
 		Kind:      "derived",
 		Source:    "query_rows:" + src.EvidenceID,
@@ -705,8 +944,74 @@ func (env *vshExecEnv) opQueryRows(evidenceID string, spec map[string]any) (map[
 		TotalRows: &total,
 		Columns:   outCols,
 		Rows:      outRows,
-	})
+	}
+	entry.EstimatedBytes = estimateEvidenceEntryBytes(&entry)
+	if entry.EstimatedBytes > vshMaxEvidenceStoredBytes {
+		return nil, fmt.Errorf("query_rows output exceeds memory budget (max %d bytes)", vshMaxEvidenceStoredBytes)
+	}
+	ev := env.recordEvidence(entry)
 	return env.evidenceHandleMap(ev), nil
+}
+
+func validateQuerySpec(spec map[string]any) error {
+	for k := range spec {
+		switch k {
+		case "where", "group_by", "aggregates", "sort_by", "limit":
+		default:
+			return fmt.Errorf("unknown query_rows spec key %q (allowed: where, group_by, aggregates, sort_by, limit)", k)
+		}
+	}
+	if gb, exists := spec["group_by"]; exists && gb != nil {
+		arr, ok := gb.([]any)
+		if !ok {
+			return errors.New("query_rows group_by must be a list of column names")
+		}
+		for _, item := range arr {
+			if s, ok := item.(string); !ok || strings.TrimSpace(s) == "" {
+				return errors.New("query_rows group_by entries must be non-empty strings")
+			}
+		}
+	}
+	if lim, exists := spec["limit"]; exists && lim != nil {
+		f, ok := asFloat(lim)
+		if !ok || f < 0 {
+			return errors.New("query_rows limit must be a non-negative integer")
+		}
+	}
+	return validateWhere(spec["where"])
+}
+
+func validateWhere(where any) error {
+	if where == nil {
+		return nil
+	}
+	switch w := where.(type) {
+	case map[string]any:
+		return nil
+	case []any:
+		for i, item := range w {
+			cond, ok := item.(map[string]any)
+			if !ok {
+				return fmt.Errorf("where[%d] must be a dict {field, op, value}", i)
+			}
+			field, ok := cond["field"].(string)
+			if !ok || strings.TrimSpace(field) == "" {
+				return fmt.Errorf("where[%d] requires a non-empty string 'field'", i)
+			}
+			op := strings.ToLower(strings.TrimSpace(argStr(cond, "op")))
+			if op == "" {
+				op = "=="
+			}
+			switch op {
+			case "==", "eq", "!=", "ne", ">", "gt", ">=", "gte", "<", "lt", "<=", "lte", "contains":
+			default:
+				return fmt.Errorf("where[%d] has unsupported operator %q", i, op)
+			}
+		}
+		return nil
+	default:
+		return errors.New("query_rows where must be a dict or a list of {field, op, value} conditions")
+	}
 }
 
 type aggSpec struct {
@@ -715,22 +1020,30 @@ type aggSpec struct {
 	as    string
 }
 
-func parseAggSpecs(raw any) []aggSpec {
+func parseAggSpecsStrict(raw any) ([]aggSpec, error) {
+	if raw == nil {
+		return nil, nil
+	}
 	arr, ok := raw.([]any)
 	if !ok {
-		return nil
+		return nil, errors.New("query_rows aggregates must be a list of {op, field, as} objects")
 	}
-	var out []aggSpec
-	for _, item := range arr {
+	out := make([]aggSpec, 0, len(arr))
+	for i, item := range arr {
 		m, ok := item.(map[string]any)
 		if !ok {
-			continue
+			return nil, fmt.Errorf("aggregates[%d] must be an object", i)
 		}
-		op := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["op"])))
+		op := strings.ToLower(strings.TrimSpace(argStr(m, "op")))
 		field := strings.TrimSpace(argStr(m, "field"))
 		as := strings.TrimSpace(argStr(m, "as"))
-		if op == "" {
-			continue
+		switch op {
+		case "count", "sum", "avg", "min", "max":
+		default:
+			return nil, fmt.Errorf("aggregates[%d] has unsupported op %q (allowed: count, sum, avg, min, max)", i, op)
+		}
+		if op != "count" && field == "" {
+			return nil, fmt.Errorf("aggregates[%d] (%s) requires 'field'", i, op)
 		}
 		if as == "" {
 			if field != "" {
@@ -741,7 +1054,7 @@ func parseAggSpecs(raw any) []aggSpec {
 		}
 		out = append(out, aggSpec{op: op, field: field, as: as})
 	}
-	return out
+	return out, nil
 }
 
 func evalAgg(ag aggSpec, rows []map[string]any) any {
@@ -817,10 +1130,7 @@ func matchesWhere(row map[string]any, where any) bool {
 		return true
 	case []any:
 		for _, item := range w {
-			cond, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
+			cond := item.(map[string]any)
 			field := argStr(cond, "field")
 			op := strings.ToLower(strings.TrimSpace(argStr(cond, "op")))
 			if op == "" {
@@ -861,22 +1171,29 @@ func matchesWhere(row map[string]any, where any) bool {
 		}
 		return true
 	default:
-		return true
+		return false
 	}
 }
 
-func parseSortSpec(raw any) (string, bool) {
+func parseSortSpecStrict(raw any) (string, bool, error) {
+	if raw == nil {
+		return "", false, nil
+	}
 	switch s := raw.(type) {
 	case string:
 		t := strings.TrimSpace(s)
 		if strings.HasPrefix(t, "-") {
-			return strings.TrimPrefix(t, "-"), true
+			return strings.TrimPrefix(t, "-"), true, nil
 		}
-		return t, false
+		return t, false, nil
 	case map[string]any:
-		return strings.TrimSpace(argStr(s, "field")), argBool(s, "desc")
+		f := strings.TrimSpace(argStr(s, "field"))
+		if f == "" {
+			return "", false, errors.New("query_rows sort_by object requires non-empty 'field'")
+		}
+		return f, argBool(s, "desc"), nil
 	default:
-		return "", false
+		return "", false, errors.New("query_rows sort_by must be a string or {field, desc} object")
 	}
 }
 
@@ -909,7 +1226,14 @@ func asFloat(v any) (float64, bool) {
 		f, err := x.Float64()
 		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		s := strings.TrimSpace(x)
+		if len(s) > 1 && s[0] == '0' && s[1] != '.' {
+			return 0, false
+		}
+		if len(s) > 2 && s[0] == '-' && s[1] == '0' && s[2] != '.' {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
 		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 	default:
 		return 0, false
@@ -929,30 +1253,41 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
-	// Resolve either an evidence ID string, an evidence handle dict, a list_page dict, or a plain list.
+	// Resolve strictly: unresolved evidence handles fail closed instead of looking like empty lists.
 	var ev *vshEvidenceEntry
 	var listItems []any
+	var hasList bool
 	var completeKnown, completeVal bool
 
 	switch t := target.(type) {
 	case string:
-		id := strings.TrimPrefix(strings.TrimSpace(t), "/evidence/")
-		if found, ok := env.vshState.getEvidence(id); ok {
-			ev = found
+		found, err := env.lookupEvidence(t)
+		if err != nil {
+			return nil, fmt.Errorf("check.%s: %w", kind, err)
 		}
+		ev = found
 	case map[string]any:
-		if id, ok := t["evidence_id"].(string); ok && id != "" {
-			if found, ok := env.vshState.getEvidence(id); ok {
-				ev = found
+		if id, ok := t["evidence_id"].(string); ok && strings.TrimSpace(id) != "" {
+			found, err := env.lookupEvidence(id)
+			if err != nil {
+				return nil, fmt.Errorf("check.%s: %w", kind, err)
 			}
+			ev = found
 		}
 		if c, ok := t["complete"].(bool); ok {
 			completeKnown, completeVal = true, c
 		} else if tr, ok := t["truncated"].(bool); ok {
 			completeKnown, completeVal = true, !tr
 		}
+		if entries, ok := t["entries"].([]any); ok {
+			listItems = entries
+			hasList = true
+		}
 	case []any:
 		listItems = t
+		hasList = true
+	default:
+		return nil, fmt.Errorf("check.%s: target must be an evidence_id, evidence handle, list page, or list", kind)
 	}
 
 	var passed bool
@@ -968,22 +1303,29 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 			passed = completeVal
 			detail = fmt.Sprintf("complete=%v", completeVal)
 		default:
-			passed = false
-			detail = "target does not carry completeness metadata"
+			return nil, errors.New("check.complete: target does not carry completeness metadata")
 		}
 	case "row_count":
 		var actual int
 		switch {
 		case ev != nil && ev.TotalRows != nil:
 			actual = *ev.TotalRows
-		case ev != nil:
+		case ev != nil && ev.Rows != nil:
 			actual = len(ev.Rows)
-		default:
+		case hasList:
 			actual = len(listItems)
+		default:
+			return nil, errors.New("check.row_count: target is not tabular evidence or a list")
 		}
 		passed = actual == expected
 		detail = fmt.Sprintf("actual=%d expected=%d", actual, expected)
 	case "unique":
+		if ev == nil && !hasList {
+			return nil, errors.New("check.unique: target is not tabular evidence or a list")
+		}
+		if ev != nil && ev.Rows == nil && ev.TotalRows == nil {
+			return nil, fmt.Errorf("check.unique: evidence %q is not tabular", ev.EvidenceID)
+		}
 		seen := make(map[string]bool)
 		dups := 0
 		checkKey := func(v any) {
@@ -993,7 +1335,7 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 			}
 			seen[k] = true
 		}
-		if ev != nil && len(ev.Rows) > 0 {
+		if ev != nil {
 			for _, r := range ev.Rows {
 				if keyField != "" {
 					checkKey(r[keyField])
@@ -1034,11 +1376,11 @@ func (env *vshExecEnv) buildHelp(topic string) string {
 	b.WriteString("Scratchpad (disposable per session):\n")
 	b.WriteString("  work.ls() / work.read(path) / work.write('/work/...', text) / work.rm(path)\n\n")
 	b.WriteString("Read-only Ops & Derived Evidence:\n")
-	b.WriteString("  ops.cli(integration, args)                # read-only allow_subcommands only -> ev_N\n")
-	b.WriteString("  ops.http(integration, endpoint, params)   # read-only GET endpoints only -> ev_N\n")
-	b.WriteString("  ops.parse_csv(source, delimiter=',')      # ev_N or /files/... -> derived ev_M\n")
-	b.WriteString("  ops.parse_json(source)                    # ev_N or /files/... -> derived ev_M\n")
-	b.WriteString("  ops.query_rows(ev_id, {where, group_by, aggregates, sort_by, limit}) -> ev_M\n\n")
+	b.WriteString("  ops.cli(integration, args)                # read_only_subcommands only -> ev_<epoch>_N\n")
+	b.WriteString("  ops.http(integration, endpoint, params)   # read-only GET endpoints only -> ev_<epoch>_N\n")
+	b.WriteString("  ops.parse_csv(source, delimiter=',')      # ev or /files/... -> derived ev\n")
+	b.WriteString("  ops.parse_json(source)                    # ev or /files/... -> derived ev\n")
+	b.WriteString("  ops.query_rows(ev_id, {where, group_by, aggregates, sort_by, limit}) -> ev\n\n")
 	b.WriteString("Verification & Staged Writes:\n")
 	b.WriteString("  check.ok(cond, label) / check.equal(a, b, label)\n")
 	b.WriteString("  check.row_count(ev_or_list, n, label) / check.unique(ev_or_list, key, label) / check.complete(ev, label)\n")
@@ -1046,8 +1388,8 @@ func (env *vshExecEnv) buildHelp(topic string) string {
 	b.WriteString("  ops.prepare_changes([item_or_work_path, ...]) -> {proposal_id, digest, needs_approval, items}\n")
 	b.WriteString("    file write: {'kind':'file','operation':'write','path':'report.md','content':'...'}\n")
 	b.WriteString("    file edit:  {'kind':'file','operation':'edit','path':'report.md','old_text':'...','new_text':'...','expected_sha256':'...'}\n")
-	b.WriteString("    cli write:  {'kind':'cli','integration':'markfile','args':['create','Title','Body']}\n")
-	b.WriteString("    http write: {'kind':'http','integration':'crm','endpoint':'update','params':{...}}\n")
+	b.WriteString("    cli action: {'kind':'cli','integration':'markfile','args':['create','Title','Body']}\n")
+	b.WriteString("    http call:  {'kind':'http','integration':'crm','endpoint':'update','params':{...}}\n")
 	b.WriteString("  Then call top-level tool commit_changes(proposal_id, idempotency_key) outside exec.\n\n")
 	if cat := env.reg.SystemPromptVSHCatalog(); cat != "" {
 		b.WriteString(cat)

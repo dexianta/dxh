@@ -1,6 +1,6 @@
-// Staged change diffing, frozen proposals (ops.prepare_changes), live pre-commit
-// re-validation, single human approval gate, and durable SQLite receipts (commit_changes)
-// for DXH Work's VSH harness.
+// Staged change diffing, frozen proposals (ops.prepare_changes), catalog-snapshot-bound
+// pre-commit & post-approval re-validation, single human approval gate, write-ahead intent
+// receipts, and guarded atomic commits (commit_changes) for DXH Work's VSH harness.
 
 package work
 
@@ -139,8 +139,8 @@ func (env *vshExecEnv) opDiff(workPath string) (map[string]any, error) {
 }
 
 // opPrepareChanges validates 1..16 staged file/CLI/HTTP items side-effect-free, deep-clones
-// their normalized payloads into an immutable host-stored proposal bound to a SHA-256 digest,
-// and returns the proposal handle for commit_changes.
+// their normalized payloads and immutable integration catalog snapshots into a frozen host
+// proposal bound to a SHA-256 digest, and returns the proposal handle for commit_changes.
 func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
@@ -211,15 +211,16 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 	previewItems := make([]map[string]any, 0, len(prop.Items))
 	for _, it := range prop.Items {
 		previewItems = append(previewItems, map[string]any{
-			"index":          it.Index,
-			"item_key":       it.ItemKey,
-			"kind":           it.Kind,
-			"operation":      it.Operation,
-			"target":         it.Target,
-			"summary":        it.Summary,
-			"content_digest": it.ContentDigest,
-			"needs_approval": it.NeedsApproval,
-			"mandatory":      it.Mandatory,
+			"index":           it.Index,
+			"item_key":        it.ItemKey,
+			"kind":            it.Kind,
+			"operation":       it.Operation,
+			"target":          it.Target,
+			"summary":         it.Summary,
+			"content_digest":  it.ContentDigest,
+			"needs_approval":  it.NeedsApproval,
+			"mandatory":       it.Mandatory,
+			"expected_absent": it.ExpectedAbsent,
 		})
 	}
 	return map[string]any{
@@ -233,6 +234,10 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 }
 
 func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, seenFiles map[string]bool) (vshProposalItem, error) {
+	livePerm := env.agent.currentPermMode()
+	if env.permMode == core.PermAsk {
+		livePerm = core.PermAsk
+	}
 	kind := strings.ToLower(strings.TrimSpace(argStr(itemMap, "kind")))
 	switch kind {
 	case "file":
@@ -269,7 +274,7 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 			Kind:           "file",
 			Operation:      op,
 			Target:         relSlash,
-			NeedsApproval:  env.permMode == core.PermAsk,
+			NeedsApproval:  livePerm == core.PermAsk,
 			Mandatory:      false,
 			FilePath:       relSlash,
 			ExpectedSHA256: expectedSHA,
@@ -284,11 +289,17 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 				return vshProposalItem{}, fmt.Errorf("file content exceeds %d bytes", maxToolWriteBytes)
 			}
 			it.FileContent = content
-			verb := "Create"
-			if exists {
-				verb = "Overwrite"
+			// Always freeze existence or full SHA-256 revision so commit_changes can never
+			// silently clobber a concurrently created or updated file.
+			if !exists {
+				it.ExpectedAbsent = true
+				it.ExpectedSHA256 = ""
+				it.Summary = fmt.Sprintf("Create %s (%d bytes)", relSlash, len(content))
+			} else {
+				it.ExpectedAbsent = false
+				it.ExpectedSHA256 = liveSHA
+				it.Summary = fmt.Sprintf("Overwrite %s (%d bytes)", relSlash, len(content))
 			}
-			it.Summary = fmt.Sprintf("%s %s (%d bytes)", verb, relSlash, len(content))
 		case "edit":
 			oldText, ok1 := itemMap["old_text"].(string)
 			newText, ok2 := itemMap["new_text"].(string)
@@ -312,9 +323,8 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 			if count > 1 {
 				return vshProposalItem{}, fmt.Errorf("old_text matched %d places in %s; include more surrounding context", count, relSlash)
 			}
-			if it.ExpectedSHA256 == "" {
-				it.ExpectedSHA256 = liveReadSHA
-			}
+			it.ExpectedAbsent = false
+			it.ExpectedSHA256 = liveReadSHA
 			it.OldText = oldText
 			it.NewText = newText
 			it.Summary = fmt.Sprintf("Edit %s", relSlash)
@@ -332,7 +342,7 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 		if integration == "" || len(args) == 0 {
 			return vshProposalItem{}, errors.New("cli item requires 'integration' and non-empty 'args'")
 		}
-		ig, needConfirm, matchedSub, err := env.reg.CLIConfirmationCheck(integration, args)
+		snapGen, ig, needConfirm, readOnly, matchedSub, err := env.reg.CLIConfirmationCheckSnapshot(integration, args)
 		if err != nil {
 			return vshProposalItem{}, err
 		}
@@ -348,6 +358,9 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 			return vshProposalItem{}, fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
 		}
 		argsCopy := append([]string(nil), args...)
+		frozenIG := cloneIntegration(ig)
+		// Any CLI subcommand NOT explicitly declared read_only_subcommands defaults to
+		// staged approval; confirm_subcommands remain strictly mandatory (no allow_always).
 		it := vshProposalItem{
 			Index:         idx,
 			ItemKey:       fmt.Sprintf("cli:%s:%d", ig.Name, idx),
@@ -355,11 +368,13 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 			Operation:     "run",
 			Target:        "cli:" + ig.Name,
 			Summary:       fmt.Sprintf("%s %s", ig.Name, strings.Join(argsCopy, " ")),
-			NeedsApproval: needConfirm || env.permMode == core.PermAsk,
+			NeedsApproval: needConfirm || !readOnly || livePerm == core.PermAsk,
 			Mandatory:     needConfirm,
 			Integration:   ig.Name,
 			CLIArgs:       argsCopy,
 			MatchedSub:    matchedSub,
+			CatalogGen:    snapGen,
+			FrozenCLI:     &frozenIG,
 		}
 		digest, err := computeProposalItemDigest(it)
 		if err != nil {
@@ -375,7 +390,7 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 		if integration == "" || endpoint == "" {
 			return vshProposalItem{}, errors.New("http item requires 'integration' and 'endpoint'")
 		}
-		ig, ep, needConfirm, err := env.reg.HTTPConfirmationCheck(integration, endpoint)
+		snapGen, ig, ep, needConfirm, err := env.reg.HTTPConfirmationCheckSnapshot(integration, endpoint)
 		if err != nil {
 			return vshProposalItem{}, err
 		}
@@ -388,18 +403,26 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 		if err != nil {
 			return vshProposalItem{}, err
 		}
+		frozenIG := cloneIntegration(ig)
+		frozenEP := ep
+		if ep.Params != nil {
+			frozenEP.Params = append([]HTTPParamConfig(nil), ep.Params...)
+		}
 		it := vshProposalItem{
-			Index:         idx,
-			ItemKey:       fmt.Sprintf("http:%s.%s:%d", ig.Name, ep.Name, idx),
-			Kind:          "http",
-			Operation:     "call",
-			Target:        fmt.Sprintf("http:%s.%s", ig.Name, ep.Name),
-			Summary:       env.reg.FormatHTTPConfirmation(ig, ep, clonedParams),
-			NeedsApproval: isMutating || env.permMode == core.PermAsk,
-			Mandatory:     isMutating,
-			Integration:   ig.Name,
-			HTTPEndpoint:  ep.Name,
-			HTTPParams:    clonedParams,
+			Index:          idx,
+			ItemKey:        fmt.Sprintf("http:%s.%s:%d", ig.Name, ep.Name, idx),
+			Kind:           "http",
+			Operation:      "call",
+			Target:         fmt.Sprintf("http:%s.%s", ig.Name, ep.Name),
+			Summary:        env.reg.FormatHTTPConfirmation(ig, ep, clonedParams),
+			NeedsApproval:  isMutating || livePerm == core.PermAsk,
+			Mandatory:      isMutating,
+			Integration:    ig.Name,
+			HTTPEndpoint:   ep.Name,
+			HTTPParams:     clonedParams,
+			CatalogGen:     snapGen,
+			FrozenHTTP:     &frozenIG,
+			FrozenEndpoint: &frozenEP,
 		}
 		digest, err := computeProposalItemDigest(it)
 		if err != nil {
@@ -414,6 +437,17 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 }
 
 func computeProposalItemDigest(it vshProposalItem) (string, error) {
+	var cliCmd, httpBase, httpMethod, httpPath string
+	if it.FrozenCLI != nil {
+		cliCmd = it.FrozenCLI.Command
+	}
+	if it.FrozenHTTP != nil {
+		httpBase = it.FrozenHTTP.BaseURL
+	}
+	if it.FrozenEndpoint != nil {
+		httpMethod = it.FrozenEndpoint.Method
+		httpPath = it.FrozenEndpoint.Path
+	}
 	return sha256HexJSON(map[string]any{
 		"item_key":        it.ItemKey,
 		"kind":            it.Kind,
@@ -423,11 +457,17 @@ func computeProposalItemDigest(it vshProposalItem) (string, error) {
 		"file_content":    it.FileContent,
 		"old_text":        it.OldText,
 		"new_text":        it.NewText,
+		"expected_absent": it.ExpectedAbsent,
 		"expected_sha256": it.ExpectedSHA256,
 		"integration":     it.Integration,
+		"cli_command":     cliCmd,
 		"cli_args":        it.CLIArgs,
+		"http_base_url":   httpBase,
+		"http_method":     httpMethod,
+		"http_path":       httpPath,
 		"http_endpoint":   it.HTTPEndpoint,
 		"http_params":     it.HTTPParams,
+		"catalog_gen":     it.CatalogGen,
 	})
 }
 
@@ -511,6 +551,30 @@ func (a *Agent) updateVSHCommitKey(vshSt *vshSessionState, sessionID, idempotenc
 	return nil
 }
 
+func (a *Agent) beginVSHItemExecution(vshSt *vshSessionState, r store.WorkVSHReceipt) error {
+	if a.store != nil {
+		return a.store.BeginWorkVSHItemExecution(r)
+	}
+	vshSt.mu.Lock()
+	defer vshSt.mu.Unlock()
+	m := vshSt.memReceipts[r.IdempotencyKey]
+	if m == nil {
+		m = make(map[string]store.WorkVSHReceipt)
+		vshSt.memReceipts[r.IdempotencyKey] = m
+	}
+	if prev, ok := m[r.ItemKey]; ok && prev.Status != "failed" {
+		return fmt.Errorf("item %q already has receipt status %q (manual reconciliation required)", r.ItemKey, prev.Status)
+	}
+	r.Status = "executing"
+	r.Output = ""
+	r.Error = ""
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now()
+	}
+	m[r.ItemKey] = r
+	return nil
+}
+
 func (a *Agent) recordVSHReceipt(vshSt *vshSessionState, r store.WorkVSHReceipt) error {
 	if a.store != nil {
 		return a.store.RecordWorkVSHReceipt(r)
@@ -546,8 +610,57 @@ func (a *Agent) listVSHReceipts(vshSt *vshSessionState, sessionID, idempotencyKe
 	return out, nil
 }
 
-// runVSHCommitChanges applies one previously frozen proposal with idempotent durable receipts,
-// live pre-commit re-validation, and a single human approval gate when policy requires it.
+// classifyCommitFailure decides whether an error is a deterministic non-applied failure
+// ("failed", safe to retry) or an uncertain outcome ("unknown", blocking blind retries).
+func classifyCommitFailure(ctx context.Context, kind string, err error) string {
+	if err == nil {
+		return "committed"
+	}
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "unknown"
+	}
+	switch kind {
+	case "file":
+		// WriteFileGuarded / EditFileGuarded fail before modifying disk on pre-commit conflicts.
+		if strings.Contains(err.Error(), "pre-commit conflict") ||
+			strings.Contains(err.Error(), "exceeds") ||
+			strings.Contains(err.Error(), "is not a regular file") {
+			return "failed"
+		}
+		return "unknown"
+	case "http":
+		// Explicit 4xx (except 408 Request Timeout) means the server rejected the request
+		// before applying a mutation. 408, 5xx, and transport errors are uncertain.
+		var httpErr *httpStatusError
+		if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 && httpErr.StatusCode != http.StatusRequestTimeout {
+			return "failed"
+		}
+		if strings.Contains(err.Error(), "integration catalog changed") ||
+			strings.Contains(err.Error(), "missing required parameter") ||
+			strings.Contains(err.Error(), "undeclared parameter") {
+			return "failed"
+		}
+		return "unknown"
+	case "cli":
+		// Deterministic pre-dispatch rejections never spawned the CLI binary.
+		msg := err.Error()
+		if strings.Contains(msg, "integration catalog changed") ||
+			strings.Contains(msg, "is not connected for your account") ||
+			strings.Contains(msg, "is not installed on this server") ||
+			strings.Contains(msg, "is not allowed") ||
+			strings.Contains(msg, "must stay inside your project workspace") {
+			return "failed"
+		}
+		// Any error after spawning an external CLI is treated as uncertain because partial
+		// remote mutations may already have occurred before the process exited non-zero.
+		return "unknown"
+	default:
+		return "unknown"
+	}
+}
+
+// runVSHCommitChanges applies one previously frozen proposal with write-ahead intent receipts,
+// immutable catalog-snapshot binding, guarded atomic file writes, and a single human approval gate.
 func (a *Agent) runVSHCommitChanges(
 	ctx context.Context,
 	callID string,
@@ -575,6 +688,9 @@ func (a *Agent) runVSHCommitChanges(
 
 	prop, ok := vshSt.getProposal(propID)
 	if !ok {
+		if vshSt.isStaleHandle(propID, "prop") {
+			return "", fmt.Errorf("proposal %q belongs to an earlier session runtime and is no longer live; restage with ops.prepare_changes", propID)
+		}
 		return "", fmt.Errorf("unknown proposal %q (stage changes inside exec via ops.prepare_changes first)", propID)
 	}
 	if prop.SessionID != sid || prop.ProjectRoot != wfs.RootDir() {
@@ -598,8 +714,11 @@ func (a *Agent) runVSHCommitChanges(
 	}
 	committedByKey := make(map[string]store.WorkVSHReceipt, len(existingReceipts))
 	for _, r := range existingReceipts {
-		if r.Status == "committed" {
+		switch r.Status {
+		case "committed":
 			committedByKey[r.ItemKey] = r
+		case "executing", "unknown":
+			return "", fmt.Errorf("commit key %q has item %d (%s) in uncertain state %q from a previous interrupted or ambiguous run; verify external state manually before retrying with a new proposal and idempotency_key", idempKey, r.ItemIndex, r.ItemKey, r.Status)
 		}
 	}
 
@@ -628,14 +747,21 @@ func (a *Agent) runVSHCommitChanges(
 		return marshalVSHCommitResult(true, prop, idempKey, "reused", true, outcomes), nil
 	}
 
-	// Live pre-commit re-validation of every remaining uncommitted item BEFORE requesting
-	// user approval or executing any side effect.
+	// Combine explicit permMode and live Agent permMode (strictest policy wins).
+	effectivePerm := a.currentPermMode()
+	if permMode == core.PermAsk {
+		effectivePerm = core.PermAsk
+	}
+
+	// Pre-approval live validation of every remaining uncommitted item against live workspace
+	// state and the immutable catalog generation frozen at prepare_changes time.
 	liveNeedsApproval := false
 	liveMandatory := false
 	allRemainingFilesOnly := true
 	var remainingLabels []string
 	var singleExtLabel string
 	remainingCount := 0
+	liveCatGen := a.reg.CatalogGeneration()
 
 	for _, it := range prop.Items {
 		if _, done := committedByKey[it.ItemKey]; done {
@@ -648,18 +774,19 @@ func (a *Agent) runVSHCommitChanges(
 			if ferr != nil {
 				return "", fmt.Errorf("revalidate item %d (%s): %w", it.Index, it.FilePath, ferr)
 			}
-			if it.ExpectedSHA256 != "" {
+			if it.ExpectedAbsent {
+				if exists {
+					return "", fmt.Errorf("pre-commit conflict on %s: file was created concurrently since prepare_changes", it.FilePath)
+				}
+			} else {
 				if !exists {
 					return "", fmt.Errorf("pre-commit conflict on %s: file no longer exists", it.FilePath)
 				}
-				if !strings.EqualFold(it.ExpectedSHA256, liveSHA) {
+				if it.ExpectedSHA256 == "" || !strings.EqualFold(it.ExpectedSHA256, liveSHA) {
 					return "", fmt.Errorf("pre-commit conflict on %s: file changed since prepare_changes (expected %s, live %s)", it.FilePath, shortDigest(it.ExpectedSHA256), shortDigest(liveSHA))
 				}
 			}
 			if it.Operation == "edit" {
-				if !exists {
-					return "", fmt.Errorf("pre-commit conflict on %s: file does not exist", it.FilePath)
-				}
 				_, liveText, _, trunc, rerr := wfs.ReadFileRaw(it.FilePath)
 				if rerr != nil {
 					return "", fmt.Errorf("revalidate edit %s: %w", it.FilePath, rerr)
@@ -668,16 +795,22 @@ func (a *Agent) runVSHCommitChanges(
 					return "", fmt.Errorf("pre-commit conflict on %s: old_text is no longer uniquely matched", it.FilePath)
 				}
 			}
-			if permMode == core.PermAsk {
+			if effectivePerm == core.PermAsk {
 				liveNeedsApproval = true
 			}
 			remainingLabels = append(remainingLabels, fmt.Sprintf("%d. %s", remainingCount, it.Summary))
 
 		case "cli":
 			allRemainingFilesOnly = false
-			ig, needConfirm, matchedSub, cerr := a.reg.CLIConfirmationCheck(it.Integration, it.CLIArgs)
+			if it.FrozenCLI == nil || liveCatGen != it.CatalogGen {
+				return "", fmt.Errorf("integration catalog changed since prepare_changes for item %d (%s); restage with ops.prepare_changes", it.Index, it.Target)
+			}
+			snapGen, ig, needConfirm, readOnly, matchedSub, cerr := a.reg.CLIConfirmationCheckSnapshot(it.Integration, it.CLIArgs)
 			if cerr != nil {
 				return "", fmt.Errorf("revalidate CLI item %d: %w", it.Index, cerr)
+			}
+			if snapGen != it.CatalogGen {
+				return "", fmt.Errorf("integration catalog changed while validating item %d (%s); restage with ops.prepare_changes", it.Index, it.Target)
 			}
 			if verr := validateCLIArgs(matchedSub, it.CLIArgs, a.reg.cfg.ProjectsRoot(), wfs.RootDir()); verr != nil {
 				return "", fmt.Errorf("revalidate CLI item %d: %w", it.Index, verr)
@@ -693,7 +826,7 @@ func (a *Agent) runVSHCommitChanges(
 			if needConfirm {
 				liveNeedsApproval = true
 				liveMandatory = true
-			} else if permMode == core.PermAsk {
+			} else if !readOnly || effectivePerm == core.PermAsk {
 				liveNeedsApproval = true
 			}
 			singleExtLabel = ig.Label
@@ -701,9 +834,15 @@ func (a *Agent) runVSHCommitChanges(
 
 		case "http":
 			allRemainingFilesOnly = false
-			ig, ep, needConfirm, herr := a.reg.HTTPConfirmationCheck(it.Integration, it.HTTPEndpoint)
+			if it.FrozenHTTP == nil || it.FrozenEndpoint == nil || liveCatGen != it.CatalogGen {
+				return "", fmt.Errorf("integration catalog changed since prepare_changes for item %d (%s); restage with ops.prepare_changes", it.Index, it.Target)
+			}
+			snapGen, ig, ep, needConfirm, herr := a.reg.HTTPConfirmationCheckSnapshot(it.Integration, it.HTTPEndpoint)
 			if herr != nil {
 				return "", fmt.Errorf("revalidate HTTP item %d: %w", it.Index, herr)
+			}
+			if snapGen != it.CatalogGen {
+				return "", fmt.Errorf("integration catalog changed while validating item %d (%s); restage with ops.prepare_changes", it.Index, it.Target)
 			}
 			prep, perr := a.reg.prepareHTTPRequest(ig, ep, it.HTTPParams)
 			if perr != nil {
@@ -713,7 +852,7 @@ func (a *Agent) runVSHCommitChanges(
 			if isMutating {
 				liveNeedsApproval = true
 				liveMandatory = true
-			} else if permMode == core.PermAsk {
+			} else if effectivePerm == core.PermAsk {
 				liveNeedsApproval = true
 			}
 			singleExtLabel = ig.Label
@@ -755,18 +894,34 @@ func (a *Agent) runVSHCommitChanges(
 			return "", aerr
 		}
 		if !ok {
-			_ = a.updateVSHCommitKey(vshSt, sid, idempKey, "denied", "user denied staged changes", "")
+			if uerr := a.updateVSHCommitKey(vshSt, sid, idempKey, "denied", "user denied staged changes", ""); uerr != nil {
+				emitTool(toolInfo, core.ToolFailed)
+				return "", fmt.Errorf("user denied staged changes (and failed to persist denial: %w)", uerr)
+			}
 			emitTool(toolInfo, core.ToolFailed)
 			return "", errors.New("user denied staged changes")
 		}
 	}
 
+	// Post-approval recheck: reject immediately if catalog changed or session tightened to Ask
+	// while waiting for human approval.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !allRemainingFilesOnly && a.reg.CatalogGeneration() != liveCatGen {
+		return "", errors.New("integration catalog changed while waiting for approval; restage with ops.prepare_changes and reapprove")
+	}
+	if !liveNeedsApproval && a.currentPermMode() == core.PermAsk {
+		return "", errors.New("session permission mode switched to Ask before commit; retry commit_changes for user approval")
+	}
+
 	emitTool(toolInfo, core.ToolRunning)
 
 	outcomes := make([]vshCommitItemOutcome, 0, len(prop.Items))
-	failedSoFar := false
+	stopRemaining := false
 	succeededCount := 0
 	failedCount := 0
+	unknownCount := 0
 
 	for _, it := range prop.Items {
 		if rec, done := committedByKey[it.ItemKey]; done {
@@ -782,7 +937,7 @@ func (a *Agent) runVSHCommitChanges(
 			})
 			continue
 		}
-		if failedSoFar {
+		if stopRemaining {
 			outcomes = append(outcomes, vshCommitItemOutcome{
 				Index:   it.Index,
 				ItemKey: it.ItemKey,
@@ -793,28 +948,41 @@ func (a *Agent) runVSHCommitChanges(
 			})
 			continue
 		}
-
-		var out string
-		var execErr error
-		switch it.Kind {
-		case "file":
-			switch it.Operation {
-			case "write":
-				out, execErr = wfs.WriteFile(it.FilePath, it.FileContent)
-			case "edit":
-				out, execErr = wfs.EditFile(it.FilePath, it.OldText, it.NewText)
-			default:
-				execErr = fmt.Errorf("unsupported file operation %q", it.Operation)
-			}
-		case "cli":
-			out, execErr = a.reg.RunCLI(ctx, it.Integration, it.CLIArgs, wfs.RootDir())
-		case "http":
-			out, execErr = a.reg.CallHTTP(ctx, it.Integration, it.HTTPEndpoint, it.HTTPParams)
-		default:
-			execErr = fmt.Errorf("unsupported item kind %q", it.Kind)
+		if err := ctx.Err(); err != nil {
+			stopRemaining = true
+			failedCount++
+			outcomes = append(outcomes, vshCommitItemOutcome{
+				Index:   it.Index,
+				ItemKey: it.ItemKey,
+				Kind:    it.Kind,
+				Target:  it.Target,
+				Status:  "skipped",
+				Summary: "cancelled before execution",
+				Error:   err.Error(),
+			})
+			continue
+		}
+		if !liveNeedsApproval && a.currentPermMode() == core.PermAsk {
+			emitTool(toolInfo, core.ToolFailed)
+			return "", errors.New("session permission mode switched to Ask during commit; remaining items aborted")
+		}
+		if (it.Kind == "cli" || it.Kind == "http") && a.reg.CatalogGeneration() != it.CatalogGen {
+			stopRemaining = true
+			failedCount++
+			outcomes = append(outcomes, vshCommitItemOutcome{
+				Index:   it.Index,
+				ItemKey: it.ItemKey,
+				Kind:    it.Kind,
+				Target:  it.Target,
+				Status:  "failed",
+				Summary: it.Summary,
+				Error:   "integration catalog changed before dispatch; restage and reapprove",
+			})
+			continue
 		}
 
-		rec := store.WorkVSHReceipt{
+		// Write-ahead execution intent BEFORE performing any filesystem or external side effect.
+		baseRec := store.WorkVSHReceipt{
 			SessionID:      sid,
 			IdempotencyKey: idempKey,
 			ProposalID:     prop.ProposalID,
@@ -825,23 +993,55 @@ func (a *Agent) runVSHCommitChanges(
 			Target:         it.Target,
 			ContentDigest:  it.ContentDigest,
 		}
+		if berr := a.beginVSHItemExecution(vshSt, baseRec); berr != nil {
+			emitTool(toolInfo, core.ToolFailed)
+			return "", fmt.Errorf("record write-ahead intent for item %d (%s): %w", it.Index, it.ItemKey, berr)
+		}
+
+		var out string
+		var execErr error
+		switch it.Kind {
+		case "file":
+			switch it.Operation {
+			case "write":
+				out, execErr = wfs.WriteFileGuarded(it.FilePath, it.FileContent, it.ExpectedAbsent, it.ExpectedSHA256)
+			case "edit":
+				out, execErr = wfs.EditFileGuarded(it.FilePath, it.OldText, it.NewText, it.ExpectedSHA256)
+			default:
+				execErr = fmt.Errorf("unsupported file operation %q", it.Operation)
+			}
+		case "cli":
+			out, execErr = a.reg.RunCLISnapshot(ctx, it.CatalogGen, *it.FrozenCLI, it.MatchedSub, it.CLIArgs, wfs.RootDir())
+		case "http":
+			downstreamKey := fmt.Sprintf("%s:%d:%s", idempKey, it.Index, shortDigest(it.ContentDigest))
+			out, execErr = a.reg.CallHTTPSnapshot(ctx, it.CatalogGen, *it.FrozenHTTP, *it.FrozenEndpoint, it.HTTPParams, downstreamKey)
+		default:
+			execErr = fmt.Errorf("unsupported item kind %q", it.Kind)
+		}
+
+		finalRec := baseRec
 		if execErr != nil {
-			rec.Status = "failed"
-			rec.Error = execErr.Error()
-			failedSoFar = true
-			failedCount++
+			status := classifyCommitFailure(ctx, it.Kind, execErr)
+			finalRec.Status = status
+			finalRec.Error = execErr.Error()
+			stopRemaining = true
+			if status == "unknown" {
+				unknownCount++
+			} else {
+				failedCount++
+			}
 			outcomes = append(outcomes, vshCommitItemOutcome{
 				Index:   it.Index,
 				ItemKey: it.ItemKey,
 				Kind:    it.Kind,
 				Target:  it.Target,
-				Status:  "failed",
+				Status:  status,
 				Summary: it.Summary,
 				Error:   execErr.Error(),
 			})
 		} else {
-			rec.Status = "committed"
-			rec.Output = out
+			finalRec.Status = "committed"
+			finalRec.Output = out
 			succeededCount++
 			outcomes = append(outcomes, vshCommitItemOutcome{
 				Index:   it.Index,
@@ -853,23 +1053,30 @@ func (a *Agent) runVSHCommitChanges(
 				Output:  out,
 			})
 		}
-		if rerr := a.recordVSHReceipt(vshSt, rec); rerr != nil {
+		if rerr := a.recordVSHReceipt(vshSt, finalRec); rerr != nil {
+			// Leave the write-ahead 'executing' row in place and surface the persistence failure
+			// immediately so retries fail closed instead of duplicating side effects.
 			emitTool(toolInfo, core.ToolFailed)
-			return "", fmt.Errorf("record durable receipt for item %d (%s): %w", it.Index, it.ItemKey, rerr)
+			return "", fmt.Errorf("persist final receipt for item %d (%s): %w", it.Index, it.ItemKey, rerr)
 		}
 	}
 
 	finalStatus := "committed"
-	allOK := failedCount == 0
-	if failedCount > 0 {
-		if succeededCount > 0 {
-			finalStatus = "partial"
-		} else {
-			finalStatus = "failed"
-		}
+	allOK := failedCount == 0 && unknownCount == 0
+	switch {
+	case unknownCount > 0:
+		finalStatus = "unknown"
+	case failedCount > 0 && succeededCount > 0:
+		finalStatus = "partial"
+	case failedCount > 0:
+		finalStatus = "failed"
 	}
 	outcomesBytes, _ := json.Marshal(outcomes)
-	_ = a.updateVSHCommitKey(vshSt, sid, idempKey, finalStatus, fmt.Sprintf("%d committed, %d failed", succeededCount, failedCount), string(outcomesBytes))
+	summaryStr := fmt.Sprintf("%d committed, %d failed, %d unknown", succeededCount, failedCount, unknownCount)
+	if uerr := a.updateVSHCommitKey(vshSt, sid, idempKey, finalStatus, summaryStr, string(outcomesBytes)); uerr != nil {
+		emitTool(toolInfo, core.ToolFailed)
+		return "", fmt.Errorf("persist commit key status: %w", uerr)
+	}
 
 	if allOK {
 		emitTool(toolInfo, core.ToolCompleted)

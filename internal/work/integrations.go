@@ -60,6 +60,7 @@ type pendingDeviceAuth struct {
 }
 
 type catalogSnapshot struct {
+	gen    uint64
 	byName map[string]IntegrationConfig
 	order  []string
 	skills *SkillStore
@@ -71,6 +72,7 @@ type catalogSnapshot struct {
 type Registry struct {
 	cfg         Config
 	cat         atomic.Pointer[catalogSnapshot]
+	catGen      atomic.Uint64
 	httpClient  *http.Client
 	mu          sync.Mutex
 	gen         map[string]uint64
@@ -80,8 +82,9 @@ type Registry struct {
 	wg          sync.WaitGroup
 }
 
-func buildCatalogSnapshot(cfg Config) *catalogSnapshot {
+func buildCatalogSnapshot(gen uint64, cfg Config) *catalogSnapshot {
 	snap := &catalogSnapshot{
+		gen:    gen,
 		byName: make(map[string]IntegrationConfig, len(cfg.Integrations)),
 		order:  make([]string, 0, len(cfg.Integrations)),
 		skills: LoadSkills(cfg),
@@ -127,8 +130,16 @@ func NewRegistry(cfg Config) *Registry {
 			},
 		},
 	}
-	r.cat.Store(buildCatalogSnapshot(cfg))
+	r.cat.Store(buildCatalogSnapshot(r.catGen.Add(1), cfg))
 	return r
+}
+
+// CatalogGeneration returns the monotonically increasing generation of the active catalog.
+func (r *Registry) CatalogGeneration() uint64 {
+	if snap := r.cat.Load(); snap != nil {
+		return snap.gen
+	}
+	return 0
 }
 
 // UpdateCatalog atomically swaps the active integrations and skills while preserving this
@@ -142,7 +153,7 @@ func (r *Registry) UpdateCatalog(integrations []IntegrationConfig, skillsDirs []
 	if skillsDirs != nil {
 		snapCfg.SkillsDirs = append([]string(nil), skillsDirs...)
 	}
-	next := buildCatalogSnapshot(snapCfg)
+	next := buildCatalogSnapshot(r.catGen.Add(1), snapCfg)
 	prev := r.cat.Swap(next)
 
 	// Cancel in-flight device-auth flows only for integrations removed or whose device_auth changed.
@@ -246,7 +257,13 @@ func (r *Registry) Statuses() []IntegrationStatus {
 			} else {
 				st.Ready = true
 			}
-			st.Subcommands = append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
+			seenSub := make(map[string]bool)
+			for _, sub := range append(append(append([]string(nil), ig.ReadOnlySubcommands...), ig.AllowSubcommands...), ig.ConfirmSubcommands...) {
+				if !seenSub[sub] {
+					seenSub[sub] = true
+					st.Subcommands = append(st.Subcommands, sub)
+				}
+			}
 			if ig.DeviceAuth != nil {
 				st.AuthSupported = true
 				if _, _, email, ok := r.readUserDeviceConfig(ig); ok {
@@ -284,10 +301,15 @@ func (r *Registry) Statuses() []IntegrationStatus {
 
 // CLIConfirmationCheck validates an integration + argv list before execution and reports
 // whether user confirmation is required (for confirm_subcommands) and the exact matched pattern.
-// Leading tokens must match an allowlisted/confirm-gated single- or multi-word subcommand
-// prefix (no leading flag smuggling). When both allow and confirm patterns match, the more
-// specific (longer) prefix wins; equal-length ties require confirmation.
 func (r *Registry) CLIConfirmationCheck(name string, args []string) (IntegrationConfig, bool, string, error) {
+	_, ig, needConfirm, _, matched, err := r.CLIConfirmationCheckSnapshot(name, args)
+	return ig, needConfirm, matched, err
+}
+
+// CLIConfirmationCheckSnapshot loads one immutable catalog snapshot and validates name+args
+// against it, returning the catalog generation, cloned IntegrationConfig, whether confirmation
+// is required, whether the matched prefix is explicitly declared read-only, and matched pattern.
+func (r *Registry) CLIConfirmationCheckSnapshot(name string, args []string) (uint64, IntegrationConfig, bool, bool, string, error) {
 	snap := r.cat.Load()
 	var ig IntegrationConfig
 	var ok bool
@@ -295,38 +317,46 @@ func (r *Registry) CLIConfirmationCheck(name string, args []string) (Integration
 		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
 	}
 	if !ok || ig.Type != "cli" {
-		return IntegrationConfig{}, false, "", fmt.Errorf("unknown CLI integration %q", name)
+		return 0, IntegrationConfig{}, false, false, "", fmt.Errorf("unknown CLI integration %q", name)
 	}
+	ig = cloneIntegration(ig)
 	for _, a := range args {
 		if strings.ContainsRune(a, 0) {
-			return IntegrationConfig{}, false, "", errors.New("invalid NUL byte in CLI argument")
+			return 0, IntegrationConfig{}, false, false, "", errors.New("invalid NUL byte in CLI argument")
 		}
 	}
-	// Fail closed: CLI integrations must explicitly allow or confirm-gate subcommands.
-	if len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
-		return IntegrationConfig{}, false, "", fmt.Errorf("integration %q has no allowed subcommands configured", ig.Name)
+	// Fail closed: CLI integrations must explicitly declare allowed/read-only/confirm subcommands.
+	if len(ig.ReadOnlySubcommands) == 0 && len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
+		return 0, IntegrationConfig{}, false, false, "", fmt.Errorf("integration %q has no allowed subcommands configured", ig.Name)
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "--version") {
-		return ig, false, args[0], nil
+		return snap.gen, ig, false, true, args[0], nil
 	}
+	roPat, roLen := matchSubcommandPrefix(args, ig.ReadOnlySubcommands)
 	allowPat, allowLen := matchSubcommandPrefix(args, ig.AllowSubcommands)
 	confPat, confLen := matchSubcommandPrefix(args, ig.ConfirmSubcommands)
+
 	matched := ""
 	needConfirm := false
-	if confLen > 0 && confLen >= allowLen {
+	readOnly := false
+	bestNonConf := max(roLen, allowLen)
+	if confLen > 0 && confLen >= bestNonConf {
 		matched = confPat
 		needConfirm = true
+	} else if roLen > 0 && roLen >= allowLen {
+		matched = roPat
+		readOnly = true
 	} else if allowLen > 0 {
 		matched = allowPat
 	} else {
 		sub := firstSubcommand(args)
-		allowed := append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
-		return IntegrationConfig{}, false, "", fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
+		allowed := append(append(append([]string(nil), ig.ReadOnlySubcommands...), ig.AllowSubcommands...), ig.ConfirmSubcommands...)
+		return 0, IntegrationConfig{}, false, false, "", fmt.Errorf("subcommand %q is not allowed for %s (must start with one of: %s)", sub, ig.Name, strings.Join(allowed, ", "))
 	}
 	if err := validateCLIArgs(matched, args, r.cfg.ProjectsRoot(), ""); err != nil {
-		return IntegrationConfig{}, false, "", err
+		return 0, IntegrationConfig{}, false, false, "", err
 	}
-	return ig, needConfirm, matched, nil
+	return snap.gen, ig, needConfirm, readOnly, matched, nil
 }
 
 // validateCLIArgs blocks config/server override flags, parent directory traversal, and symlink
@@ -504,14 +534,22 @@ func firstSubcommand(args []string) string {
 // RunCLI executes an allowlisted CLI integration directly via exec.CommandContext (never a shell),
 // locked to projectDir with a minimal isolated environment + explicit env_passthrough keys.
 func (r *Registry) RunCLI(ctx context.Context, name string, args []string, projectDir string) (string, error) {
-	ig, _, matched, err := r.CLIConfirmationCheck(name, args)
+	snapGen, ig, _, _, matched, err := r.CLIConfirmationCheckSnapshot(name, args)
 	if err != nil {
 		return "", err
 	}
-	if projectDir != "" {
-		if err := validateCLIArgs(matched, args, r.cfg.ProjectsRoot(), projectDir); err != nil {
-			return "", err
-		}
+	return r.RunCLISnapshot(ctx, snapGen, ig, matched, args, projectDir)
+}
+
+// RunCLISnapshot executes an already-validated IntegrationConfig snapshot ONLY if the live
+// catalog generation still matches expectedGen, preventing TOCTOU catalog swaps after approval.
+func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, matchedSub string, args []string, projectDir string) (string, error) {
+	cur := r.cat.Load()
+	if cur == nil || cur.gen != expectedGen {
+		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
+	}
+	if err := validateCLIArgs(matchedSub, args, r.cfg.ProjectsRoot(), projectDir); err != nil {
+		return "", err
 	}
 	if ig.DeviceAuth != nil {
 		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
@@ -521,6 +559,10 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 	binPath, err := r.lookPath(ig.Command)
 	if err != nil {
 		return "", fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
+	}
+	// Recheck catalog generation right before spawning subprocess.
+	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
+		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
 	}
 	timeout := time.Duration(ig.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -1071,6 +1113,13 @@ func (r *Registry) FormatHTTPConfirmation(ig IntegrationConfig, ep HTTPEndpointC
 
 // HTTPConfirmationCheck locates a configured HTTP endpoint and reports if confirmation is required.
 func (r *Registry) HTTPConfirmationCheck(name, endpoint string) (IntegrationConfig, HTTPEndpointConfig, bool, error) {
+	_, ig, ep, needConfirm, err := r.HTTPConfirmationCheckSnapshot(name, endpoint)
+	return ig, ep, needConfirm, err
+}
+
+// HTTPConfirmationCheckSnapshot loads one immutable catalog snapshot and returns its generation,
+// cloned IntegrationConfig, cloned HTTPEndpointConfig, and confirmation flag.
+func (r *Registry) HTTPConfirmationCheckSnapshot(name, endpoint string) (uint64, IntegrationConfig, HTTPEndpointConfig, bool, error) {
 	snap := r.cat.Load()
 	var ig IntegrationConfig
 	var ok bool
@@ -1078,19 +1127,20 @@ func (r *Registry) HTTPConfirmationCheck(name, endpoint string) (IntegrationConf
 		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
 	}
 	if !ok || ig.Type != "http" {
-		return IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown HTTP integration %q", name)
+		return 0, IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown HTTP integration %q", name)
 	}
+	ig = cloneIntegration(ig)
 	epName := strings.ToLower(strings.TrimSpace(endpoint))
 	for _, ep := range ig.Endpoints {
 		if ep.Name == epName {
-			return ig, ep, ep.Confirm, nil
+			return snap.gen, ig, ep, ep.Confirm, nil
 		}
 	}
 	var names []string
 	for _, ep := range ig.Endpoints {
 		names = append(names, ep.Name)
 	}
-	return IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown endpoint %q on %s (available: %s)", endpoint, ig.Name, strings.Join(names, ", "))
+	return 0, IntegrationConfig{}, HTTPEndpointConfig{}, false, fmt.Errorf("unknown endpoint %q on %s (available: %s)", endpoint, ig.Name, strings.Join(names, ", "))
 }
 
 type preparedHTTPRequest struct {
@@ -1191,11 +1241,33 @@ func (r *Registry) prepareHTTPRequest(ig IntegrationConfig, ep HTTPEndpointConfi
 	return out, nil
 }
 
+// httpStatusError records an explicit HTTP >= 400 response status so VSH receipts can
+// distinguish deterministic 4xx rejections from ambiguous 5xx/network/timeout outcomes.
+type httpStatusError struct {
+	Integration string
+	StatusCode  int
+	Body        string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("%s HTTP %d: %s", e.Integration, e.StatusCode, e.Body)
+}
+
 // CallHTTP invokes one configured REST endpoint on an HTTP integration with server-held auth.
 func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params map[string]any) (string, error) {
-	ig, ep, _, err := r.HTTPConfirmationCheck(name, endpoint)
+	snapGen, ig, ep, _, err := r.HTTPConfirmationCheckSnapshot(name, endpoint)
 	if err != nil {
 		return "", err
+	}
+	return r.CallHTTPSnapshot(ctx, snapGen, ig, ep, params, "")
+}
+
+// CallHTTPSnapshot executes an already-validated HTTP endpoint snapshot ONLY if the live
+// catalog generation still matches expectedGen. When idempotencyKey is set on non-GET
+// requests, it propagates an Idempotency-Key header for downstream deduplication.
+func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any, idempotencyKey string) (string, error) {
+	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
+		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
 	}
 	prep, err := r.prepareHTTPRequest(ig, ep, params)
 	if err != nil {
@@ -1223,8 +1295,15 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if idempotencyKey != "" && prep.method != http.MethodGet {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
 	if prep.authHeader != "" {
 		req.Header.Set(prep.authHeader, prep.authValue)
+	}
+	// Recheck catalog generation immediately before network dispatch.
+	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
+		return "", errors.New("integration catalog changed since validation/approval; restage and reapprove")
 	}
 
 	resp, err := r.httpClient.Do(req)
@@ -1242,7 +1321,7 @@ func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params m
 	}
 	text := redactSecrets(strings.TrimSpace(string(raw)), prep.secrets)
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("%s HTTP %d: %s", ig.Name, resp.StatusCode, text)
+		return "", &httpStatusError{Integration: ig.Name, StatusCode: resp.StatusCode, Body: text}
 	}
 	if truncated {
 		text += "\n…(truncated at 64 KB)"

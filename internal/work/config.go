@@ -109,11 +109,12 @@ type IntegrationConfig struct {
 	Name               string               `json:"name"`
 	Label              string               `json:"label,omitempty"`
 	Description        string               `json:"description,omitempty"`
-	Type               string               `json:"type"` // "cli" | "http" | "skill"
-	Command            string               `json:"command,omitempty"`
-	Skill              string               `json:"skill,omitempty"`
-	AllowSubcommands   []string             `json:"allow_subcommands,omitempty"`
-	ConfirmSubcommands []string             `json:"confirm_subcommands,omitempty"`
+	Type                string               `json:"type"` // "cli" | "http" | "skill"
+	Command             string               `json:"command,omitempty"`
+	Skill               string               `json:"skill,omitempty"`
+	ReadOnlySubcommands []string             `json:"read_only_subcommands,omitempty"`
+	AllowSubcommands    []string             `json:"allow_subcommands,omitempty"`
+	ConfirmSubcommands  []string             `json:"confirm_subcommands,omitempty"`
 	EnvPassthrough     []string             `json:"env_passthrough,omitempty"`
 	PerUserConfig      bool                 `json:"per_user_config,omitempty"`
 	DeviceAuth         *DeviceAuthConfig    `json:"device_auth,omitempty"`
@@ -323,6 +324,7 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 		}
 		return out
 	}
+	ig.ReadOnlySubcommands = cleanSubs(ig.ReadOnlySubcommands)
 	ig.AllowSubcommands = cleanSubs(ig.AllowSubcommands)
 	ig.ConfirmSubcommands = cleanSubs(ig.ConfirmSubcommands)
 	if len(ig.EnvPassthrough) > 0 {
@@ -480,10 +482,14 @@ func ValidateIntegration(ig IntegrationConfig) error {
 		if strings.ContainsAny(ig.Command, " \t\r\n\x00") {
 			return fmt.Errorf("integration %q: command %q must be a single executable name or path (no spaces)", ig.Name, ig.Command)
 		}
-		if len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
-			return fmt.Errorf("integration %q: at least one allow_subcommands or confirm_subcommands entry is required", ig.Name)
+		if len(ig.ReadOnlySubcommands) == 0 && len(ig.AllowSubcommands) == 0 && len(ig.ConfirmSubcommands) == 0 {
+			return fmt.Errorf("integration %q: at least one read_only_subcommands, allow_subcommands, or confirm_subcommands entry is required", ig.Name)
 		}
-		for _, sub := range append(append([]string(nil), ig.AllowSubcommands...), ig.ConfirmSubcommands...) {
+		allSubs := make([]string, 0, len(ig.ReadOnlySubcommands)+len(ig.AllowSubcommands)+len(ig.ConfirmSubcommands))
+		allSubs = append(allSubs, ig.ReadOnlySubcommands...)
+		allSubs = append(allSubs, ig.AllowSubcommands...)
+		allSubs = append(allSubs, ig.ConfirmSubcommands...)
+		for _, sub := range allSubs {
 			if !validSubcommandPattern(sub) {
 				return fmt.Errorf("integration %q: invalid subcommand pattern %q", ig.Name, sub)
 			}
@@ -702,6 +708,9 @@ func (c Config) ForUser(userID string) (Config, error) {
 
 func cloneIntegration(ig IntegrationConfig) IntegrationConfig {
 	out := ig
+	if ig.ReadOnlySubcommands != nil {
+		out.ReadOnlySubcommands = append([]string(nil), ig.ReadOnlySubcommands...)
+	}
 	if ig.AllowSubcommands != nil {
 		out.AllowSubcommands = append([]string(nil), ig.AllowSubcommands...)
 	}
@@ -947,6 +956,7 @@ func ExampleConfigJSON() string {
         "config_rel_path": "markfile/config.json",
         "logout_command": "logout"
       },
+      "read_only_subcommands": ["folders", "tags", "list", "read"],
       "allow_subcommands": ["folders", "tags", "list", "read"],
       "confirm_subcommands": ["create", "append", "replace", "archive"]
     }

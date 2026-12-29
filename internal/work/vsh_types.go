@@ -4,6 +4,7 @@
 package work
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,32 +29,46 @@ const (
 	vshExecToolName          = "exec"
 	vshCommitChangesToolName = "commit_changes"
 
-	// Per-exec limits (enforced inside Monty's WASM allocator + host bridge).
-	vshMaxScriptBytes         = 32 << 10         // 32 KiB Python script source
-	vshMaxWasmMemoryBytes     = 16 << 20         // 16 MiB WASM allocator ceiling
-	vshMaxWasmCPUTime         = 5 * time.Second  // Bytecode execution CPU cap
-	vshMaxExecWallTime        = 45 * time.Second // Total wall time incl. CLI/HTTP host calls
-	vshMaxRecursionDepth      = 100              // Python call-stack depth
-	vshMaxHostCallsPerExec    = 32               // Max VFS/ops/work/check calls per exec
-	vshMaxExtCallsPerExec     = 12               // Max CLI/HTTP external calls per exec
-	vshMaxPreviewRows         = 200              // Rows materialized directly into Python
-	vshMaxPreviewTextBytes    = 32 << 10         // Max text preview materialized into Python
-	vshMaxExecStdoutBytes     = 16 << 10         // Max print() stdout returned to model
-	vshMaxExecOutputBytes     = 48 << 10         // Max JSON output returned from exec tool
-	vshMaxEvidenceStoredBytes = 2 << 20          // Max bytes held in one host evidence entry
+	// Per-exec limits (enforced inside Monty's WASM allocator + real Go CPU watchdog + host bridge).
+	vshMaxScriptBytes          = 32 << 10         // 32 KiB Python script source
+	vshMaxWasmMemoryBytes      = 16 << 20         // 16 MiB WASM allocator ceiling
+	vshMaxWasmCPUTime          = 5 * time.Second  // Real active bytecode CPU cap
+	vshMaxExecWallTime         = 45 * time.Second // Total wall time incl. CLI/HTTP host calls
+	vshMaxRecursionDepth       = 100              // Python call-stack depth
+	vshMaxHostCallsPerExec     = 32               // Max VFS/ops/work/check calls per exec
+	vshMaxExtCallsPerExec      = 12               // Max CLI/HTTP external calls per exec
+	vshMaxPreviewRows          = 200              // Rows materialized directly into Python
+	vshMaxPreviewTextBytes     = 32 << 10         // Max text preview materialized into Python
+	vshMaxExecStdoutBytes      = 16 << 10         // Max print() stdout returned to model
+	vshMaxExecOutputBytes      = 48 << 10         // Max valid JSON output returned from exec/commit tools
+	vshMaxEvidenceStoredBytes  = 2 << 20          // Max estimated bytes held in one host evidence entry
+	vshMaxSessionEvidenceBytes = 8 << 20          // Max cumulative retained bytes across all session evidence
 
-	// Aggregate per-turn budgets across multiple exec calls in one user turn.
-	vshMaxHostCallsPerRun  = 128
-	vshMaxExtCallsPerRun   = 48
-	vshMaxWorkFiles        = 32
-	vshMaxWorkBytes        = 2 << 20
-	vshMaxProposalsPerRun  = 8
-	vshMaxProposalsSession = 64
-	vshMaxProposalItems    = 16
-	vshMaxEvidenceEntries  = 64
-	vshDefaultListLimit    = 50
-	vshMaxListLimit        = 200
+	// Strict host-side table/query allocation limits (enforced BEFORE allocation).
+	vshMaxCSVColumns   = 128
+	vshMaxCSVRows      = 10000
+	vshMaxCSVCells     = 200000
+	vshMaxQueryGroupBy = 8
+	vshMaxQueryAggs    = 16
+	vshMaxQueryGroups  = 5000
+
+	// Aggregate per-turn budgets & concurrency caps across shared tenants.
+	vshMaxGlobalConcurrentExec = 16
+	vshMaxHostCallsPerRun      = 128
+	vshMaxExtCallsPerRun       = 48
+	vshMaxWorkFiles            = 32
+	vshMaxWorkBytes            = 2 << 20
+	vshMaxProposalsPerRun      = 8
+	vshMaxProposalsSession     = 64
+	vshMaxProposalItems        = 16
+	vshMaxEvidenceEntries      = 64
+	vshDefaultListLimit        = 50
+	vshMaxListLimit            = 200
 )
+
+// vshGlobalExecSem caps concurrent VSH Python executions process-wide so no burst of tenants
+// can saturate shared server CPU or memory.
+var vshGlobalExecSem = make(chan struct{}, vshMaxGlobalConcurrentExec)
 
 // vshListEntry is one directory item returned by vfs.ls or vfs.find.
 type vshListEntry struct {
@@ -76,23 +91,24 @@ type vshListPage struct {
 }
 
 // vshEvidenceEntry is an immutable host-issued observation or derived computation
-// stored under /evidence/ev_N. Large payloads stay in the host while Python scripts
+// stored under /evidence/ev_<epoch>_<N>. Large payloads stay in the host while Python scripts
 // work with bounded previews and exact evidence_id handles.
 type vshEvidenceEntry struct {
-	EvidenceID string           `json:"evidence_id"`
-	CallID     string           `json:"call_id"`
-	Kind       string           `json:"kind"` // "file" | "cli" | "http" | "derived"
-	Source     string           `json:"source"`
-	ParentIDs  []string         `json:"parent_ids,omitempty"`
-	Summary    string           `json:"summary"`
-	SHA256     string           `json:"sha256,omitempty"`
-	Truncated  bool             `json:"truncated,omitempty"`
-	TotalRows  *int             `json:"total_rows,omitempty"`
-	Columns    []string         `json:"columns,omitempty"`
-	RawText    string           `json:"-"`
-	Rows       []map[string]any `json:"-"`
-	Data       any              `json:"-"`
-	CreatedAt  time.Time        `json:"created_at"`
+	EvidenceID     string           `json:"evidence_id"`
+	CallID         string           `json:"call_id"`
+	Kind           string           `json:"kind"` // "file" | "cli" | "http" | "derived"
+	Source         string           `json:"source"`
+	ParentIDs      []string         `json:"parent_ids,omitempty"`
+	Summary        string           `json:"summary"`
+	SHA256         string           `json:"sha256,omitempty"`
+	Truncated      bool             `json:"truncated,omitempty"`
+	TotalRows      *int             `json:"total_rows,omitempty"`
+	Columns        []string         `json:"columns,omitempty"`
+	RawText        string           `json:"-"`
+	Rows           []map[string]any `json:"-"`
+	Data           any              `json:"-"`
+	EstimatedBytes int              `json:"-"`
+	CreatedAt      time.Time        `json:"created_at"`
 }
 
 // vshEvidenceDescriptor is a compact summary returned in exec output so the model
@@ -116,32 +132,38 @@ type vshCheckRecord struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// vshProposalItem is one frozen, validated change inside a vshProposal.
+// vshProposalItem is one frozen, validated change inside a vshProposal, bound to the exact
+// file existence/revision or immutable integration catalog snapshot observed at staging time.
 type vshProposalItem struct {
-	Index          int            `json:"index"`
-	ItemKey        string         `json:"item_key"`
-	Kind           string         `json:"kind"`      // "file" | "cli" | "http"
-	Operation      string         `json:"operation"` // "write" | "edit" | "run" | "call"
-	Target         string         `json:"target"`    // file path, "cli:<name>", or "http:<name>.<ep>"
-	Summary        string         `json:"summary"`
-	ContentDigest  string         `json:"content_digest"`
-	NeedsApproval  bool           `json:"needs_approval"`
-	Mandatory      bool           `json:"mandatory"`
-	FilePath       string         `json:"file_path,omitempty"`
-	FileContent    string         `json:"file_content,omitempty"`
-	OldText        string         `json:"old_text,omitempty"`
-	NewText        string         `json:"new_text,omitempty"`
-	ExpectedSHA256 string         `json:"expected_sha256,omitempty"`
-	Integration    string         `json:"integration,omitempty"`
-	CLIArgs        []string       `json:"cli_args,omitempty"`
-	MatchedSub     string         `json:"matched_sub,omitempty"`
-	HTTPEndpoint   string         `json:"http_endpoint,omitempty"`
-	HTTPParams     map[string]any `json:"http_params,omitempty"`
-	Warnings       []string       `json:"warnings,omitempty"`
+	Index          int                 `json:"index"`
+	ItemKey        string              `json:"item_key"`
+	Kind           string              `json:"kind"`      // "file" | "cli" | "http"
+	Operation      string              `json:"operation"` // "write" | "edit" | "run" | "call"
+	Target         string              `json:"target"`    // file path, "cli:<name>", or "http:<name>.<ep>"
+	Summary        string              `json:"summary"`
+	ContentDigest  string              `json:"content_digest"`
+	NeedsApproval  bool                `json:"needs_approval"`
+	Mandatory      bool                `json:"mandatory"`
+	FilePath       string              `json:"file_path,omitempty"`
+	FileContent    string              `json:"file_content,omitempty"`
+	OldText        string              `json:"old_text,omitempty"`
+	NewText        string              `json:"new_text,omitempty"`
+	ExpectedAbsent bool                `json:"expected_absent,omitempty"`
+	ExpectedSHA256 string              `json:"expected_sha256,omitempty"`
+	Integration    string              `json:"integration,omitempty"`
+	CLIArgs        []string            `json:"cli_args,omitempty"`
+	MatchedSub     string              `json:"matched_sub,omitempty"`
+	HTTPEndpoint   string              `json:"http_endpoint,omitempty"`
+	HTTPParams     map[string]any      `json:"http_params,omitempty"`
+	CatalogGen     uint64              `json:"-"`
+	FrozenCLI      *IntegrationConfig  `json:"-"`
+	FrozenHTTP     *IntegrationConfig  `json:"-"`
+	FrozenEndpoint *HTTPEndpointConfig `json:"-"`
+	Warnings       []string            `json:"warnings,omitempty"`
 }
 
 // vshProposal is an immutable staged bundle frozen by ops.prepare_changes and bound
-// to the exact session, project root, and normalized content digest.
+// to the exact session, project root, catalog generation, and normalized content digest.
 type vshProposal struct {
 	ProposalID    string            `json:"proposal_id"`
 	Digest        string            `json:"digest"`
@@ -160,7 +182,7 @@ type vshCommitItemOutcome struct {
 	ItemKey string `json:"item_key"`
 	Kind    string `json:"kind"`
 	Target  string `json:"target"`
-	Status  string `json:"status"` // "committed" | "reused" | "failed" | "skipped"
+	Status  string `json:"status"` // "committed" | "reused" | "failed" | "unknown" | "skipped"
 	Summary string `json:"summary,omitempty"`
 	Output  string `json:"output,omitempty"`
 	Error   string `json:"error,omitempty"`
@@ -267,22 +289,31 @@ func (w *vshWorkStore) remove(rawPath string) (string, bool, error) {
 	return norm, true, nil
 }
 
-// vshSessionState holds per-session evidence, /work scratchpad, frozen proposals, and
-// per-turn resource accounting. Evidence & proposals survive across steps in the session
-// while per-turn host-call counters reset on each new user prompt.
+func newVSHEpoch() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// vshSessionState holds per-runtime evidence, /work scratchpad, frozen proposals, and
+// per-turn resource accounting. Every runtime epoch gets unique opaque handle prefixes
+// (ev_<epoch>_N, prop_<epoch>_N) so resumed transcripts never collide with live handles.
 type vshSessionState struct {
-	mu           sync.Mutex
-	commitMu     sync.Mutex
-	work         *vshWorkStore
-	evidence     map[string]*vshEvidenceEntry
-	evidenceSeq  int
-	evidenceOrd  []string
-	proposals    map[string]*vshProposal
-	proposalOrd  []string
-	proposalSeq  int
-	runHostCalls int
-	runExtCalls  int
-	runProposals int
+	mu            sync.Mutex
+	commitMu      sync.Mutex
+	execSem       chan struct{}
+	epoch         string
+	work          *vshWorkStore
+	evidence      map[string]*vshEvidenceEntry
+	evidenceSeq   int
+	evidenceOrd   []string
+	evidenceBytes int
+	proposals     map[string]*vshProposal
+	proposalOrd   []string
+	proposalSeq   int
+	runHostCalls  int
+	runExtCalls   int
+	runProposals  int
 
 	// In-memory receipt fallback when Agent runs without a SQLite Store.
 	memCommitKeys map[string]*store.WorkVSHCommitKey
@@ -291,6 +322,8 @@ type vshSessionState struct {
 
 func newVSHSessionState() *vshSessionState {
 	return &vshSessionState{
+		execSem:       make(chan struct{}, 1),
+		epoch:         newVSHEpoch(),
 		work:          newVSHWorkStore(),
 		evidence:      make(map[string]*vshEvidenceEntry),
 		proposals:     make(map[string]*vshProposal),
@@ -307,11 +340,41 @@ func (s *vshSessionState) resetTurnBudgets() {
 	s.mu.Unlock()
 }
 
+func (s *vshSessionState) isStaleHandle(id, prefix string) bool {
+	trimmed := strings.TrimSpace(id)
+	if !strings.HasPrefix(trimmed, prefix+"_") {
+		return false
+	}
+	return !strings.HasPrefix(trimmed, prefix+"_"+s.epoch+"_")
+}
+
+func estimateEvidenceEntryBytes(e *vshEvidenceEntry) int {
+	if e.EstimatedBytes > 0 {
+		return e.EstimatedBytes
+	}
+	total := len(e.RawText) + len(e.Summary) + len(e.Source) + 128
+	for _, r := range e.Rows {
+		total += 64
+		for k, v := range r {
+			total += len(k) + 24
+			if s, ok := v.(string); ok {
+				total += len(s)
+			}
+		}
+	}
+	if len(e.Rows) == 0 && e.Data != nil {
+		if b, err := json.Marshal(e.Data); err == nil {
+			total += len(b)
+		}
+	}
+	return total
+}
+
 func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) *vshEvidenceEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.evidenceSeq++
-	entry.EvidenceID = fmt.Sprintf("ev_%d", s.evidenceSeq)
+	entry.EvidenceID = fmt.Sprintf("ev_%s_%d", s.epoch, s.evidenceSeq)
 	if entry.CreatedAt.IsZero() {
 		entry.CreatedAt = time.Now().UTC()
 	}
@@ -319,13 +382,18 @@ func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) *vshEvidenceEntry 
 		sum := sha256.Sum256([]byte(entry.RawText))
 		entry.SHA256 = hex.EncodeToString(sum[:])
 	}
+	entry.EstimatedBytes = estimateEvidenceEntryBytes(&entry)
 	cp := entry
 	s.evidence[cp.EvidenceID] = &cp
 	s.evidenceOrd = append(s.evidenceOrd, cp.EvidenceID)
-	for len(s.evidenceOrd) > vshMaxEvidenceEntries {
+	s.evidenceBytes += cp.EstimatedBytes
+	for (len(s.evidenceOrd) > vshMaxEvidenceEntries || s.evidenceBytes > vshMaxSessionEvidenceBytes) && len(s.evidenceOrd) > 1 {
 		evict := s.evidenceOrd[0]
 		s.evidenceOrd = s.evidenceOrd[1:]
-		delete(s.evidence, evict)
+		if old := s.evidence[evict]; old != nil {
+			s.evidenceBytes -= old.EstimatedBytes
+			delete(s.evidence, evict)
+		}
 	}
 	return &cp
 }
@@ -357,7 +425,7 @@ func (s *vshSessionState) saveProposal(p *vshProposal) error {
 	}
 	s.proposalSeq++
 	s.runProposals++
-	p.ProposalID = fmt.Sprintf("prop_%d", s.proposalSeq)
+	p.ProposalID = fmt.Sprintf("prop_%s_%d", s.epoch, s.proposalSeq)
 	s.proposals[p.ProposalID] = p
 	s.proposalOrd = append(s.proposalOrd, p.ProposalID)
 	for len(s.proposalOrd) > vshMaxProposalsSession {

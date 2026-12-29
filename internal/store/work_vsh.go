@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -13,7 +14,7 @@ type WorkVSHCommitKey struct {
 	IdempotencyKey string    `json:"idempotency_key"`
 	ProposalID     string    `json:"proposal_id"`
 	ProposalDigest string    `json:"proposal_digest"`
-	Status         string    `json:"status"` // "pending" | "committed" | "partial" | "failed" | "denied"
+	Status         string    `json:"status"` // "pending" | "committed" | "partial" | "failed" | "unknown" | "denied"
 	Summary        string    `json:"summary,omitempty"`
 	OutcomesJSON   string    `json:"outcomes_json,omitempty"`
 	CreatedAt      time.Time `json:"created_at,omitempty"`
@@ -32,7 +33,7 @@ type WorkVSHReceipt struct {
 	Kind           string    `json:"kind"`
 	Target         string    `json:"target"`
 	ContentDigest  string    `json:"content_digest"`
-	Status         string    `json:"status"` // "committed" | "failed"
+	Status         string    `json:"status"` // "executing" | "committed" | "failed" | "unknown"
 	Output         string    `json:"output,omitempty"`
 	Error          string    `json:"error,omitempty"`
 	CreatedAt      time.Time `json:"created_at,omitempty"`
@@ -110,6 +111,62 @@ func (s *Store) UpdateWorkVSHCommitKey(sessionID, idempotencyKey, status, summar
 		status, summary, outcomesJSON, time.Now().UnixNano(), sessionID, idempotencyKey,
 	)
 	return err
+}
+
+// BeginWorkVSHItemExecution atomically writes an 'executing' write-ahead intent row BEFORE
+// dispatching an item's side effect. It fails closed if the item is already 'committed',
+// 'executing', or 'unknown' (only absent rows or deterministic 'failed' rows may start).
+func (s *Store) BeginWorkVSHItemExecution(r WorkVSHReceipt) error {
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var curStatus string
+	err = tx.QueryRow(
+		`SELECT status FROM work_vsh_receipts
+		 WHERE session_id = ? AND idempotency_key = ? AND item_key = ?`,
+		r.SessionID, r.IdempotencyKey, r.ItemKey,
+	).Scan(&curStatus)
+	switch {
+	case err == nil:
+		if curStatus != "failed" {
+			return fmt.Errorf("item %q already has receipt status %q (manual reconciliation required)", r.ItemKey, curStatus)
+		}
+		if _, err := tx.Exec(
+			`UPDATE work_vsh_receipts
+			 SET status = 'executing', output = '', error = '', created_at = ?
+			 WHERE session_id = ? AND idempotency_key = ? AND item_key = ? AND status = 'failed'`,
+			r.CreatedAt.UnixNano(), r.SessionID, r.IdempotencyKey, r.ItemKey,
+		); err != nil {
+			return err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.Exec(
+			`INSERT INTO work_vsh_receipts
+			 (session_id, idempotency_key, proposal_id, proposal_digest, item_index, item_key, kind, target, content_digest, status, output, error, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'executing', '', '', ?)`,
+			r.SessionID,
+			r.IdempotencyKey,
+			r.ProposalID,
+			r.ProposalDigest,
+			r.ItemIndex,
+			r.ItemKey,
+			r.Kind,
+			r.Target,
+			r.ContentDigest,
+			r.CreatedAt.UnixNano(),
+		); err != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecordWorkVSHReceipt durably records a single item outcome. Once an item reaches status

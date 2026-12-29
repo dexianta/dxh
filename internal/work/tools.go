@@ -2,6 +2,7 @@ package work
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -230,7 +231,8 @@ func (w *WorkspaceFS) ReadFileRaw(rawPath string) (relSlash, content, shaHex str
 	return filepath.ToSlash(rel), string(raw), hex.EncodeToString(sum[:]), truncated, nil
 }
 
-// FileSHA256 returns the current SHA-256 hex digest of an existing regular file, or ("", false, nil) if absent.
+// FileSHA256 returns the full SHA-256 hex digest of an existing regular file, or ("", false, nil)
+// if absent. Files exceeding maxToolEditFileSize are rejected explicitly instead of partial-hashed.
 func (w *WorkspaceFS) FileSHA256(rawPath string) (string, bool, error) {
 	rel, err := cleanWorkspaceRel(rawPath, false)
 	if err != nil {
@@ -241,6 +243,10 @@ func (w *WorkspaceFS) FileSHA256(rawPath string) (string, bool, error) {
 		return "", false, err
 	}
 	defer root.Close()
+	return hashRegularInRoot(root, rel, rawPath)
+}
+
+func hashRegularInRoot(root *os.Root, rel, displayPath string) (string, bool, error) {
 	lst, err := root.Lstat(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -249,7 +255,10 @@ func (w *WorkspaceFS) FileSHA256(rawPath string) (string, bool, error) {
 		return "", false, err
 	}
 	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
-		return "", false, fmt.Errorf("%q is not a regular file", rawPath)
+		return "", false, fmt.Errorf("%q is not a regular file", displayPath)
+	}
+	if lst.Size() > maxToolEditFileSize {
+		return "", false, fmt.Errorf("file %s exceeds maximum supported revision size (%d bytes)", filepath.ToSlash(rel), maxToolEditFileSize)
 	}
 	f, err := root.Open(rel)
 	if err != nil {
@@ -257,10 +266,171 @@ func (w *WorkspaceFS) FileSHA256(rawPath string) (string, bool, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxToolEditFileSize+1)); err != nil {
+	n, err := io.Copy(h, io.LimitReader(f, maxToolEditFileSize+1))
+	if err != nil {
 		return "", false, err
 	}
+	if n > maxToolEditFileSize {
+		return "", false, fmt.Errorf("file %s exceeds maximum supported revision size (%d bytes)", filepath.ToSlash(rel), maxToolEditFileSize)
+	}
 	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+func writeAtomicInRoot(root *os.Root, rel, content string) error {
+	var randBuf [8]byte
+	_, _ = rand.Read(randBuf[:])
+	tmpRel := rel + ".vsh-tmp." + hex.EncodeToString(randBuf[:])
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", filepath.ToSlash(rel), err)
+	}
+	_, wErr := io.WriteString(f, content)
+	cErr := f.Close()
+	if wErr != nil {
+		_ = root.Remove(tmpRel)
+		return wErr
+	}
+	if cErr != nil {
+		_ = root.Remove(tmpRel)
+		return cErr
+	}
+	if err := root.Rename(tmpRel, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		return fmt.Errorf("replace %s atomically: %w", filepath.ToSlash(rel), err)
+	}
+	return nil
+}
+
+// WriteFileGuarded writes content only if the live file matches the frozen expectation:
+// - expectAbsent=true uses kernel-atomic O_CREATE|O_EXCL so concurrently created files are never clobbered.
+// - expectAbsent=false verifies full SHA-256 immediately before atomic temp-file replacement.
+func (w *WorkspaceFS) WriteFileGuarded(rawPath, content string, expectAbsent bool, expectedSHA256 string) (string, error) {
+	rel, err := cleanWorkspaceRel(rawPath, false)
+	if err != nil {
+		return "", err
+	}
+	if len(content) > maxToolWriteBytes {
+		return "", fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20)
+	}
+	root, err := os.OpenRoot(w.rootDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := mkdirAllInRoot(root, dir); err != nil {
+			return "", fmt.Errorf("create directory %q: %w", dir, err)
+		}
+	}
+	if expectAbsent {
+		if _, err := root.Lstat(rel); err == nil {
+			return "", fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return "", fmt.Errorf("pre-commit conflict on %s: file was created concurrently", filepath.ToSlash(rel))
+			}
+			return "", fmt.Errorf("create %q: %w", rawPath, err)
+		}
+		_, wErr := io.WriteString(f, content)
+		cErr := f.Close()
+		if wErr != nil {
+			_ = root.Remove(rel)
+			return "", wErr
+		}
+		if cErr != nil {
+			_ = root.Remove(rel)
+			return "", cErr
+		}
+		return fmt.Sprintf("Created %s (%d bytes)", filepath.ToSlash(rel), len(content)), nil
+	}
+
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return "", fmt.Errorf("pre-commit guard requires expected_sha256 for existing file %s", filepath.ToSlash(rel))
+	}
+	curSHA, exists, err := hashRegularInRoot(root, rel, rawPath)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel))
+	}
+	if !strings.EqualFold(curSHA, expectedSHA256) {
+		return "", fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel))
+	}
+	if err := writeAtomicInRoot(root, rel, content); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Updated %s (%d bytes)", filepath.ToSlash(rel), len(content)), nil
+}
+
+// EditFileGuarded verifies full SHA-256 and unique old_text match inside os.OpenRoot before
+// applying an atomic temp-file replacement.
+func (w *WorkspaceFS) EditFileGuarded(rawPath, oldText, newText, expectedSHA256 string) (string, error) {
+	rel, err := cleanWorkspaceRel(rawPath, false)
+	if err != nil {
+		return "", err
+	}
+	if oldText == "" {
+		return "", errors.New("old_text is required")
+	}
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return "", fmt.Errorf("pre-commit guard requires expected_sha256 for editing %s", filepath.ToSlash(rel))
+	}
+	root, err := os.OpenRoot(w.rootDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	lst, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("pre-commit conflict on %s: file no longer exists", filepath.ToSlash(rel))
+		}
+		return "", err
+	}
+	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+		return "", fmt.Errorf("%q is not a regular file", rawPath)
+	}
+	if lst.Size() > maxToolEditFileSize {
+		return "", fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel))
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return "", fmt.Errorf("open %q: %w", rawPath, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxToolEditFileSize+1))
+	_ = f.Close()
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxToolEditFileSize {
+		return "", fmt.Errorf("file %s exceeds maximum edit size", filepath.ToSlash(rel))
+	}
+	sum := sha256.Sum256(raw)
+	curSHA := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(curSHA, expectedSHA256) {
+		return "", fmt.Errorf("pre-commit conflict on %s: file changed concurrently", filepath.ToSlash(rel))
+	}
+	src := string(raw)
+	count := strings.Count(src, oldText)
+	if count == 0 {
+		return "", fmt.Errorf("pre-commit conflict on %s: old_text not found", filepath.ToSlash(rel))
+	}
+	if count > 1 {
+		return "", fmt.Errorf("pre-commit conflict on %s: old_text matched %d places", filepath.ToSlash(rel), count)
+	}
+	updated := strings.Replace(src, oldText, newText, 1)
+	if len(updated) > maxToolWriteBytes {
+		return "", fmt.Errorf("edited file %s exceeds %d MB limit", filepath.ToSlash(rel), maxToolWriteBytes>>20)
+	}
+	if err := writeAtomicInRoot(root, rel, updated); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Updated %s (%d bytes)", filepath.ToSlash(rel), len(updated)), nil
 }
 
 func (w *WorkspaceFS) ListFiles(rawPath string, maxDepth int) (string, error) {

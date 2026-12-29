@@ -1,7 +1,7 @@
 // Monty + wazero embedded Python runtime for DXH Work's VSH harness.
 // Compiles Pydantic Monty's 4.8 MB WASM module once per process (pure Go, zero CGO)
-// and instantiates an isolated WASM sandbox per exec call with hard memory, CPU,
-// recursion, and host-suspension limits.
+// and instantiates an isolated WASM sandbox per exec call with hard memory, real Go
+// active-CPU watchdog, recursion, and host-suspension limits.
 
 package work
 
@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	montygo "github.com/fugue-labs/monty-go"
 )
@@ -106,6 +108,19 @@ var vshExternalFuncs = []montygo.FuncDef{
 }
 
 func runMontyVSH(ctx context.Context, code string, dispatch montygo.ExternalFunc, onPrint func(string)) (any, error) {
+	return runMontyVSHWithCPUBudget(ctx, code, vshMaxWasmCPUTime, dispatch, onPrint)
+}
+
+// runMontyVSHWithCPUBudget runs code in a fresh isolated Monty WASM instance guarded by a real
+// Go wall-clock CPU watchdog for active (non-suspended) bytecode execution, independent of
+// wazero's synthetic monotonic clock.
+func runMontyVSHWithCPUBudget(
+	ctx context.Context,
+	code string,
+	cpuBudget time.Duration,
+	dispatch montygo.ExternalFunc,
+	onPrint func(string),
+) (any, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("exec code is required")
 	}
@@ -115,22 +130,85 @@ func runMontyVSH(ctx context.Context, code string, dispatch montygo.ExternalFunc
 	if strings.ContainsRune(code, '\x00') {
 		return nil, errors.New("exec code contains invalid NUL byte")
 	}
+	if cpuBudget <= 0 {
+		cpuBudget = vshMaxWasmCPUTime
+	}
 	runner, err := sharedMontyRunner()
 	if err != nil {
 		return nil, fmt.Errorf("initialize VSH Python runtime: %w", err)
 	}
+
+	// Real Go active-bytecode CPU watchdog: runs only while Python is executing in WASM
+	// and pauses while suspended inside host callbacks (which have their own wall-time cap).
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wdMu        sync.Mutex
+		remaining   = cpuBudget
+		resumedAt   = time.Now()
+		running     = true
+		cpuExceeded atomic.Bool
+	)
+	timer := time.AfterFunc(cpuBudget, func() {
+		cpuExceeded.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+
+	pauseCPU := func() {
+		wdMu.Lock()
+		defer wdMu.Unlock()
+		if !running {
+			return
+		}
+		timer.Stop()
+		remaining -= time.Since(resumedAt)
+		running = false
+	}
+	resumeCPU := func() bool {
+		wdMu.Lock()
+		defer wdMu.Unlock()
+		if cpuExceeded.Load() || remaining <= 0 {
+			cpuExceeded.Store(true)
+			cancel()
+			return false
+		}
+		resumedAt = time.Now()
+		running = true
+		timer.Reset(remaining)
+		return true
+	}
+
+	wrappedDispatch := func(callCtx context.Context, call *montygo.FunctionCall) (any, error) {
+		pauseCPU()
+		res, derr := dispatch(callCtx, call)
+		if derr != nil {
+			return nil, derr
+		}
+		if !resumeCPU() {
+			return nil, fmt.Errorf("Python CPU time limit exceeded (max %s)", cpuBudget)
+		}
+		return res, nil
+	}
+
 	fullScript := vshPythonPrelude + "\n" + code + "\n"
-	return runner.Execute(ctx, fullScript, nil,
-		montygo.WithExternalFunc(dispatch, vshExternalFuncs...),
+	val, runErr := runner.Execute(execCtx, fullScript, nil,
+		montygo.WithExternalFunc(wrappedDispatch, vshExternalFuncs...),
 		montygo.WithOsCallFunc(func(_ context.Context, call *montygo.OsCall) (any, error) {
+			pauseCPU()
 			return nil, fmt.Errorf("direct OS call %q is blocked in VSH; use vfs.read('/files/...') or work.read('/work/...')", call.Function)
 		}),
 		montygo.WithLimits(montygo.Limits{
 			MaxMemoryBytes:    vshMaxWasmMemoryBytes,
-			MaxDuration:       vshMaxWasmCPUTime,
 			MaxRecursionDepth: vshMaxRecursionDepth,
 			MaxSuspensions:    vshMaxHostCallsPerExec + 4,
 		}),
 		montygo.WithPrintFunc(onPrint),
 	)
+	pauseCPU()
+	if cpuExceeded.Load() {
+		return nil, fmt.Errorf("Python CPU time limit exceeded (max %s)", cpuBudget)
+	}
+	return val, runErr
 }
