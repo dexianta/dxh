@@ -33,13 +33,24 @@ func sharedMontyRunner() (*montygo.Runner, error) {
 // vshPythonPrelude injects the ergonomic VSH namespace objects (vfs, ops, work, check, emit, help)
 // mapped onto the host-verified external functions. Structured payloads serialize via json.dumps
 // in Python so 64-bit integers >= 2^53 are never corrupted by monty-go's float64 JSON decoding.
-const vshPythonPrelude = `import json as _vsh_json
+const vshPythonPrelude = `import json
+import math
+import json as _vsh_json
+import math as _vsh_math
 
 class _VSH_VFS:
     def ls(self, path="/", cursor="", limit=50):
         return _vsh_vfs_ls(path=path, cursor=cursor, limit=limit)
     def read(self, path, start_line=0, end_line=0):
         return _vsh_vfs_read(path=path, start_line=start_line, end_line=end_line)
+    def json(self, path):
+        return _vsh_vfs_read(path=path, start_line=0, end_line=0)
+    def text(self, path, start_line=0, end_line=0):
+        return _vsh_vfs_text(path=path, start_line=start_line, end_line=end_line)
+    def show(self, path, start_line=0, end_line=0, max_rows=20):
+        return _vsh_vfs_show(path=path, start_line=start_line, end_line=end_line, max_rows=max_rows)
+    def read_many(self, paths):
+        return _vsh_vfs_read_many(paths_json=_vsh_json.dumps(list(paths)))
     def find(self, path="/files", query="", cursor="", limit=50):
         return _vsh_vfs_find(path=path, query=query, cursor=cursor, limit=limit)
 
@@ -122,6 +133,9 @@ check = _VSH_Check()
 var vshExternalFuncs = []montygo.FuncDef{
 	montygo.Func("_vsh_vfs_ls", "path", "cursor", "limit"),
 	montygo.Func("_vsh_vfs_read", "path", "start_line", "end_line"),
+	montygo.Func("_vsh_vfs_text", "path", "start_line", "end_line"),
+	montygo.Func("_vsh_vfs_show", "path", "start_line", "end_line", "max_rows"),
+	montygo.Func("_vsh_vfs_read_many", "paths_json"),
 	montygo.Func("_vsh_vfs_find", "path", "query", "cursor", "limit"),
 	montygo.Func("_vsh_work_ls"),
 	montygo.Func("_vsh_work_read", "path"),

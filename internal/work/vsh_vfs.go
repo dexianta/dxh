@@ -5,6 +5,8 @@
 package work
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -365,7 +367,12 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		return env.evidenceHandleMap(e), nil
+		m := env.evidenceHandleMap(e)
+		// Bind loaded evidence to a fresh current-exec citation ID while preserving original_call_id
+		// so cross-turn evidence reads never collide with earlier run call IDs.
+		m["original_call_id"] = e.CallID
+		m["loaded_call_id"] = env.nextCallID("load_ev")
+		return m, nil
 
 	case "work":
 		norm, content, err := env.vshState.work.read(clean)
@@ -437,6 +444,9 @@ func (env *vshExecEnv) vfsFind(rawPath, query, cursor string, limit int) (vshLis
 		return paginateVSH(clean, all, cursor, limit, capped), nil
 	}
 	if parts[0] == "tools" {
+		if len(parts) > 1 {
+			return vshListPage{}, fmt.Errorf("vfs.find does not search inside /tools/%s; use vfs.show('/tools/%s') or vfs.read('/tools/%s')", parts[1], parts[1], parts[1])
+		}
 		needle := strings.ToLower(q)
 		var all []vshListEntry
 		for _, st := range env.reg.Statuses() {
@@ -506,7 +516,6 @@ func (env *vshExecEnv) toolListEntry(st IntegrationStatus) vshListEntry {
 		"connected":      st.Connected,
 		"needs_connect":  needsConnect,
 		"has_skill":      st.HasSkill,
-		"subcommands":    st.Subcommands,
 	}
 	if st.HasSkill {
 		meta["skill_path"] = "/skills/" + st.Name + "/SKILL.md"
@@ -543,6 +552,403 @@ func (env *vshExecEnv) toolListEntry(st IntegrationStatus) vshListEntry {
 		Description: st.Description,
 		Meta:        meta,
 	}
+}
+
+// vfsShow renders a compact human/model-readable inspection view of any VFS resource (always str):
+// compact Markdown for tools & skills, bounded line slices for files/work, and numbered TSV
+// (falling back to compact JSONL on tabs/newlines/nested values/ambiguous "null") for tables.
+func (env *vshExecEnv) vfsShow(rawPath string, startLine, endLine, maxRows int) (string, error) {
+	if err := env.chargeHostCall(false); err != nil {
+		return "", err
+	}
+	return env.renderVFSShowUncharged(rawPath, startLine, endLine, maxRows, vshMaxShowBytes)
+}
+
+func (env *vshExecEnv) renderVFSShowUncharged(rawPath string, startLine, endLine, maxRows, maxBytes int) (string, error) {
+	if maxBytes <= 0 || maxBytes > vshMaxShowBytes {
+		maxBytes = vshMaxShowBytes
+	}
+	if maxRows <= 0 {
+		maxRows = 20
+	}
+	if maxRows > 50 {
+		maxRows = 50
+	}
+	clean, err := normalizeVFSPath(rawPath)
+	if err != nil {
+		return "", err
+	}
+	parts := splitVFSPath(clean)
+	if len(parts) < 2 {
+		return "", fmt.Errorf("vfs.show expects a resource path (e.g. /files/..., /tools/<name>, /skills/<name>/SKILL.md, /evidence/<id>, /work/...); use vfs.ls(%q) for directories", clean)
+	}
+	switch parts[0] {
+	case "files":
+		rel := strings.Join(parts[1:], "/")
+		_, fullText, _, fileTrunc, err := env.fs.ReadFileRaw(rel)
+		if err != nil {
+			return "", err
+		}
+		totalLines := countTextLines(fullText)
+		body, prevTrunc := sliceLinesPreview(fullText, startLine, endLine, max(256, maxBytes-128))
+		hdr := fmt.Sprintf("# %s (%d lines)\n", clean, totalLines)
+		if startLine > 0 || endLine > 0 {
+			effStart := max(1, startLine)
+			effEnd := endLine
+			if effEnd <= 0 || effEnd > totalLines {
+				effEnd = totalLines
+			}
+			hdr = fmt.Sprintf("# %s (lines %d..%d of %d)\n", clean, effStart, effEnd, totalLines)
+		}
+		out := hdr + body
+		if fileTrunc || prevTrunc {
+			out += "\n…(truncated; pass start_line/end_line or use vfs.text)"
+		}
+		return out, nil
+
+	case "tools":
+		name := strings.ToLower(strings.TrimSpace(parts[1]))
+		snap := env.reg.cat.Load()
+		if snap == nil {
+			return "", fmt.Errorf("unknown tool %q", name)
+		}
+		ig, ok := snap.byName[name]
+		if !ok {
+			return "", fmt.Errorf("unknown tool %q", name)
+		}
+		var st IntegrationStatus
+		for _, s := range env.reg.Statuses() {
+			if s.Name == ig.Name {
+				st = s
+				break
+			}
+		}
+		needsConnect := st.Ready && st.AuthSupported && !st.Connected
+		var b strings.Builder
+		fmt.Fprintf(&b, "# Tool: %s (/tools/%s · type=%s)\n", ig.Label, ig.Name, ig.Type)
+		if ig.Description != "" {
+			fmt.Fprintf(&b, "%s\n", ig.Description)
+		}
+		statusStr := "ready"
+		if !st.Ready {
+			statusStr = "unavailable (" + st.StatusNote + ")"
+		} else if needsConnect {
+			statusStr = "needs user Connect in Skills"
+		} else if st.AuthSupported && st.Connected {
+			statusStr = "connected (" + st.Account + ")"
+		}
+		fmt.Fprintf(&b, "Status: %s\n", statusStr)
+		if st.HasSkill {
+			fmt.Fprintf(&b, "Skill: /skills/%s/SKILL.md\n", ig.Name)
+		}
+		switch ig.Type {
+		case "cli":
+			fmt.Fprintf(&b, "Callable in exec: %v\n", st.Ready && !needsConnect && len(ig.ReadOnlySubcommands) > 0)
+			if len(ig.ReadOnlySubcommands) > 0 {
+				fmt.Fprintf(&b, "Read-only (ops.cli): %s\n", strings.Join(ig.ReadOnlySubcommands, ", "))
+			}
+			if len(ig.ConfirmSubcommands) > 0 {
+				fmt.Fprintf(&b, "Approval-gated (ops.prepare_changes): %s\n", strings.Join(ig.ConfirmSubcommands, ", "))
+			}
+		case "http":
+			hasRO := false
+			for _, ep := range ig.Endpoints {
+				if !ep.mutates() {
+					hasRO = true
+					break
+				}
+			}
+			fmt.Fprintf(&b, "Callable in exec: %v\n", st.Ready && hasRO)
+			b.WriteString("Endpoints:\n")
+			for _, ep := range ig.Endpoints {
+				mode := "ops.http"
+				if ep.mutates() {
+					mode = "ops.prepare_changes"
+				}
+				var pNames []string
+				for _, p := range ep.Params {
+					tag := p.Name
+					if p.Required {
+						tag += "*"
+					}
+					pNames = append(pNames, tag)
+				}
+				fmt.Fprintf(&b, "- %s [%s %s · %s] params(%s)", ep.Name, ep.methodName(), ep.Path, mode, strings.Join(pNames, ", "))
+				if ep.Description != "" {
+					fmt.Fprintf(&b, ": %s", ep.Description)
+				}
+				b.WriteByte('\n')
+			}
+		}
+		out, trunc := truncateTextPreview(b.String(), maxBytes)
+		if trunc {
+			out += "\n…(truncated)"
+		}
+		return out, nil
+
+	case "skills":
+		name := parts[1]
+		relFile := strings.Join(parts[2:], "/")
+		body, err := env.reg.Skills().Read(name, relFile)
+		if err != nil {
+			return "", err
+		}
+		out, trunc := sliceLinesPreview(body, startLine, endLine, maxBytes)
+		if trunc {
+			out += "\n…(truncated; pass start_line/end_line or use vfs.find)"
+		}
+		return out, nil
+
+	case "work":
+		_, content, err := env.vshState.work.read(clean)
+		if err != nil {
+			return "", err
+		}
+		out, trunc := sliceLinesPreview(content, startLine, endLine, maxBytes)
+		if trunc {
+			out += "\n…(truncated)"
+		}
+		return out, nil
+
+	case "evidence":
+		e, err := env.lookupEvidence(parts[1])
+		if err != nil {
+			return "", err
+		}
+		loadedCID := env.nextCallID("show_ev")
+		return formatEvidenceCompact(e, loadedCID, maxRows, maxBytes), nil
+
+	default:
+		return "", fmt.Errorf("unknown VFS path %q", clean)
+	}
+}
+
+// vfsText ALWAYS returns a plain string so Python callers can safely slice vfs.text(...)[:N]
+// without risking TypeError on structured dicts.
+func (env *vshExecEnv) vfsText(rawPath string, startLine, endLine int) (string, error) {
+	if err := env.chargeHostCall(false); err != nil {
+		return "", err
+	}
+	return env.readVFSTextUncharged(rawPath, startLine, endLine, vshMaxPreviewTextBytes)
+}
+
+func (env *vshExecEnv) readVFSTextUncharged(rawPath string, startLine, endLine, maxBytes int) (string, error) {
+	if maxBytes <= 0 || maxBytes > vshMaxPreviewTextBytes {
+		maxBytes = vshMaxPreviewTextBytes
+	}
+	clean, err := normalizeVFSPath(rawPath)
+	if err != nil {
+		return "", err
+	}
+	parts := splitVFSPath(clean)
+	if len(parts) < 2 {
+		return "", fmt.Errorf("vfs.text expects a resource path (got %q)", clean)
+	}
+	switch parts[0] {
+	case "files":
+		rel := strings.Join(parts[1:], "/")
+		_, fullText, _, _, err := env.fs.ReadFileRaw(rel)
+		if err != nil {
+			return "", err
+		}
+		out, _ := sliceLinesPreview(fullText, startLine, endLine, maxBytes)
+		return out, nil
+	case "skills":
+		name := parts[1]
+		relFile := strings.Join(parts[2:], "/")
+		body, err := env.reg.Skills().Read(name, relFile)
+		if err != nil {
+			return "", err
+		}
+		out, _ := sliceLinesPreview(body, startLine, endLine, maxBytes)
+		return out, nil
+	case "work":
+		_, content, err := env.vshState.work.read(clean)
+		if err != nil {
+			return "", err
+		}
+		out, _ := sliceLinesPreview(content, startLine, endLine, maxBytes)
+		return out, nil
+	case "tools":
+		return env.renderVFSShowUncharged(clean, startLine, endLine, 20, min(maxBytes, vshMaxShowBytes))
+	case "evidence":
+		e, err := env.lookupEvidence(parts[1])
+		if err != nil {
+			return "", err
+		}
+		if e.RawText != "" {
+			out, _ := sliceLinesPreview(e.RawText, startLine, endLine, maxBytes)
+			return out, nil
+		}
+		var src any = e.Data
+		if e.Rows != nil {
+			src = e.Rows
+		}
+		b, _ := json.Marshal(src)
+		out, _ := truncateTextPreview(string(b), maxBytes)
+		return out, nil
+	default:
+		return "", fmt.Errorf("unknown VFS path %q", clean)
+	}
+}
+
+// vfsReadMany reads up to vshMaxReadManyPaths resources in one suspension while charging
+// every path against host-call budgets and enforcing a fair-share aggregate byte cap.
+func (env *vshExecEnv) vfsReadMany(ctx context.Context, paths []string) ([]map[string]any, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("vfs.read_many requires at least one path")
+	}
+	if len(paths) > vshMaxReadManyPaths {
+		return nil, fmt.Errorf("vfs.read_many supports at most %d paths per call (got %d)", vshMaxReadManyPaths, len(paths))
+	}
+	perBudget := vshMaxPreviewTextBytes / len(paths)
+	if perBudget < 1024 {
+		perBudget = 1024
+	}
+	out := make([]map[string]any, 0, len(paths))
+	remaining := vshMaxPreviewTextBytes
+	for _, rawP := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := env.chargeHostCall(false); err != nil {
+			return nil, err
+		}
+		budget := min(perBudget, remaining)
+		if budget < 256 {
+			out = append(out, map[string]any{
+				"path":      rawP,
+				"ok":        false,
+				"truncated": true,
+				"error":     "aggregate read_many byte budget reached",
+			})
+			continue
+		}
+		txt, err := env.readVFSTextUncharged(rawP, 0, 0, budget)
+		if err != nil {
+			out = append(out, map[string]any{
+				"path":  rawP,
+				"ok":    false,
+				"error": err.Error(),
+			})
+			continue
+		}
+		remaining -= len(txt)
+		out = append(out, map[string]any{
+			"path":    rawP,
+			"ok":      true,
+			"content": txt,
+		})
+	}
+	return out, nil
+}
+
+// formatEvidenceCompact renders a compact, unambiguous view of an evidence entry.
+// Tabular data renders as numbered TSV when every cell is flat and TSV-safe, and falls back
+// automatically to compact JSONL per row whenever any cell has tabs/newlines/nested values or
+// ambiguous literal "null" strings.
+func formatEvidenceCompact(e *vshEvidenceEntry, loadedCallID string, maxRows, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = vshMaxShowBytes
+	}
+	if maxRows <= 0 {
+		maxRows = 20
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s (%s)", e.EvidenceID, e.Summary)
+	if loadedCallID != "" && loadedCallID != e.CallID {
+		fmt.Fprintf(&b, " [call=%s, original=%s]", loadedCallID, e.CallID)
+	}
+	b.WriteByte('\n')
+
+	if e.Rows != nil {
+		total := len(e.Rows)
+		if e.TotalRows != nil {
+			total = *e.TotalRows
+		}
+		cols := e.Columns
+		if len(cols) > 0 {
+			fmt.Fprintf(&b, "rows=%d cols=%s\n", total, strings.Join(cols, ", "))
+		} else {
+			fmt.Fprintf(&b, "rows=%d\n", total)
+		}
+		n := min(len(e.Rows), maxRows)
+		useTSV := len(cols) > 0 && canRenderTSV(e.Rows[:n], cols)
+		if useTSV {
+			b.WriteString("#\t" + strings.Join(cols, "\t") + "\n")
+			for i := 0; i < n; i++ {
+				row := e.Rows[i]
+				var line strings.Builder
+				line.WriteString(strconv.Itoa(i + 1))
+				for _, c := range cols {
+					line.WriteByte('\t')
+					v, exists := row[c]
+					if !exists || v == nil {
+						line.WriteString("null")
+					} else {
+						line.WriteString(fmt.Sprint(v))
+					}
+				}
+				line.WriteByte('\n')
+				if b.Len()+line.Len() > maxBytes-64 {
+					fmt.Fprintf(&b, "…(truncated at %d bytes; showing %d/%d rows)\n", maxBytes, i, total)
+					return b.String()
+				}
+				b.WriteString(line.String())
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				rb, _ := json.Marshal(e.Rows[i])
+				line := fmt.Sprintf("%d: %s\n", i+1, string(rb))
+				if b.Len()+len(line) > maxBytes-64 {
+					fmt.Fprintf(&b, "…(truncated at %d bytes; showing %d/%d rows)\n", maxBytes, i, total)
+					return b.String()
+				}
+				b.WriteString(line)
+			}
+		}
+		if n < total {
+			fmt.Fprintf(&b, "…(%d more rows; use ops.query_rows(%q, ...) to filter/aggregate)\n", total-n, e.EvidenceID)
+		}
+		return b.String()
+	}
+	if e.Data != nil {
+		raw, _ := json.Marshal(e.Data)
+		prev, trunc := truncateTextPreview(string(raw), max(256, maxBytes-b.Len()-32))
+		b.WriteString(prev)
+		if trunc {
+			b.WriteString("\n…(truncated)")
+		}
+		return b.String()
+	}
+	prev, trunc := truncateTextPreview(e.RawText, max(256, maxBytes-b.Len()-32))
+	b.WriteString(prev)
+	if trunc {
+		b.WriteString("\n…(truncated)")
+	}
+	return b.String()
+}
+
+func canRenderTSV(rows []map[string]any, cols []string) bool {
+	for _, r := range rows {
+		for _, c := range cols {
+			v, exists := r[c]
+			if !exists || v == nil {
+				continue
+			}
+			switch x := v.(type) {
+			case string:
+				if x == "null" || strings.ContainsAny(x, "\t\r\n") || len(x) > 160 {
+					return false
+				}
+			case int, int64, float64, bool, json.Number:
+			default:
+				// Nested maps, slices, or structured values fall back to JSONL.
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func sliceLinesPreview(text string, startLine, endLine, maxBytes int) (string, bool) {

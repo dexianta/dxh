@@ -179,7 +179,47 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 		errMsg = runErr.Error()
 		payload["error"] = errMsg
 	}
+	// Attach fair-budget recovery previews when a script crashes after recording evidence
+	// or forgets to print/emit, so already-completed host work isn't lost.
+	if len(env.evidence) > 0 && (runErr != nil || (stdoutStr == "" && finalResult == nil)) {
+		if previews := env.buildRecoveryPreviews(); len(previews) > 0 {
+			payload["recovery_previews"] = previews
+		}
+	}
 	return marshalBoundedVSHPayload(payload), runErr == nil, errMsg, nil
+}
+
+func (env *vshExecEnv) buildRecoveryPreviews() []map[string]any {
+	if len(env.evidence) == 0 {
+		return nil
+	}
+	perCap := vshMaxRecoveryPreviewBytes / len(env.evidence)
+	if perCap > 4096 {
+		perCap = 4096
+	}
+	if perCap < 512 {
+		perCap = 512
+	}
+	out := make([]map[string]any, 0, len(env.evidence))
+	remaining := vshMaxRecoveryPreviewBytes
+	for _, desc := range env.evidence {
+		if remaining < 256 {
+			break
+		}
+		ev, ok := env.vshState.getEvidence(desc.EvidenceID)
+		if !ok {
+			continue
+		}
+		capBytes := min(perCap, remaining)
+		prev := formatEvidenceCompact(ev, "", 10, capBytes)
+		remaining -= len(prev)
+		out = append(out, map[string]any{
+			"evidence_id": ev.EvidenceID,
+			"summary":     ev.Summary,
+			"preview":     prev,
+		})
+	}
+	return out
 }
 
 func hasUnsafeFloat64Int(v any, depth int) bool {
@@ -259,7 +299,7 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 		}
 	}
 
-	// 2. Trim stdout and replace oversized result objects structurally.
+	// 2. Trim stdout, recovery_previews, and replace oversized result objects structurally.
 	if s, ok := out["stdout"].(string); ok && len(s) > 4096 {
 		prev, _ := truncateTextPreview(s, 4096)
 		out["stdout"] = prev + "\n…(truncated)"
@@ -272,6 +312,10 @@ func marshalBoundedVSHPayload(payload map[string]any) string {
 			}
 		}
 	}
+	if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
+		return string(b)
+	}
+	delete(out, "recovery_previews")
 	if b, err := json.Marshal(out); err == nil && len(b) <= vshMaxExecOutputBytes {
 		return string(b)
 	}
@@ -459,6 +503,36 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		p := argStr(call.Args, "path")
 		env.emitProgress("Reading " + p)
 		return env.vfsRead(p, argInt(call.Args, "start_line"), argInt(call.Args, "end_line"))
+
+	case "_vsh_vfs_text":
+		p := argStr(call.Args, "path")
+		env.emitProgress("Reading " + p)
+		return env.vfsText(p, argInt(call.Args, "start_line"), argInt(call.Args, "end_line"))
+
+	case "_vsh_vfs_show":
+		p := argStr(call.Args, "path")
+		env.emitProgress("Inspecting " + p)
+		return env.vfsShow(p, argInt(call.Args, "start_line"), argInt(call.Args, "end_line"), argInt(call.Args, "max_rows"))
+
+	case "_vsh_vfs_read_many":
+		decoded, err := decodeStrictJSONStringArg(ctx, call.Args, "paths_json", 8<<10)
+		if err != nil {
+			return nil, err
+		}
+		rawArr, ok := decoded.([]any)
+		if !ok {
+			return nil, errors.New("vfs.read_many expects a list of VFS path strings")
+		}
+		paths := make([]string, 0, len(rawArr))
+		for i, item := range rawArr {
+			s, ok := item.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				return nil, fmt.Errorf("vfs.read_many path[%d] must be a non-empty string", i)
+			}
+			paths = append(paths, s)
+		}
+		env.emitProgress(fmt.Sprintf("Reading %d paths", len(paths)))
+		return env.vfsReadMany(ctx, paths)
 
 	case "_vsh_vfs_find":
 		p := argStr(call.Args, "path")
@@ -1970,7 +2044,12 @@ Example JSON:
 
 	case "vfs":
 		return strings.TrimSpace(`
-VFS paths & discovery:
+VFS paths & discovery (search-first):
+- vfs.find(path, query, cursor='', limit=50) -> search /files, /tools, /skills, or /skills/<name>[/references]
+- vfs.show(path, start_line=0, end_line=0, max_rows=20) -> compact inspection string (Markdown/TSV) for files, tools, skills, evidence, work
+- vfs.text(path, start_line=0, end_line=0) -> plain str content (safe to slice with [:N])
+- vfs.read(path, start_line=0, end_line=0) / vfs.json(path) -> structured dict/handle for programmatic use
+- vfs.read_many([path1, path2, ...]) -> batch read up to 10 paths in one call
 - vfs.ls(path='/', cursor='', limit=50) -> {path, entries, next_cursor, total_shown, complete}
   /files[/subdir]        Workspace files
   /tools                 Integrations with meta.callable_in_exec, meta.needs_connect, meta.read_only_subcommands, meta.confirm_subcommands, meta.skill_path
@@ -1978,8 +2057,6 @@ VFS paths & discovery:
   /skills/<name>[/sub]   Files inside a skill directory (e.g. /skills/microset/references)
   /evidence              Immutable host-recorded evidence handles (ev_<epoch>_N)
   /work                  Disposable scratchpad files
-- vfs.read(path, start_line=0, end_line=0) -> file/tool/skill/evidence/work content (Markdown returned as text in "content")
-- vfs.find(path, query, cursor='', limit=50) -> search /files, /tools, /skills, or /skills/<name>[/references]
 `) + "\n"
 
 	case "check":
@@ -1997,11 +2074,12 @@ Deterministic verification checks:
 	if t != "" {
 		b.WriteString(fmt.Sprintf("Unknown help topic %q. Available topics: vfs, ops.query_rows, ops.prepare_changes, draft:file, draft:cli, draft:http, check.\n\n", topic))
 	}
-	b.WriteString("DXH Work VSH (Python 3 sandbox)\n\n")
-	b.WriteString("VFS roots:\n")
-	b.WriteString("  vfs.ls(path='/', cursor='', limit=50)     # /files, /tools, /skills[/<name>], /evidence, /work\n")
-	b.WriteString("  vfs.read(path, start_line=0, end_line=0)  # reads file/tool/skill/evidence/work\n")
-	b.WriteString("  vfs.find(path='/files', query='...')      # search /files, /tools, /skills, or /skills/<name>[/references]\n\n")
+	b.WriteString("DXH Work VSH (Python 3 sandbox · json and math are pre-imported)\n\n")
+	b.WriteString("VFS roots: /files, /tools, /skills[/<name>], /evidence, /work (search-first)\n")
+	b.WriteString("  vfs.find(path='/files', query='...')      # search /files, /tools, /skills, or /skills/<name>[/references]\n")
+	b.WriteString("  vfs.show(path, max_rows=20)               # compact text/TSV inspection for files, tools, skills, evidence\n")
+	b.WriteString("  vfs.text(path) / vfs.read_many([...])     # plain str (safe to slice) / batch up to 10 paths\n")
+	b.WriteString("  vfs.read(path) / vfs.json(path) / vfs.ls(path='/')\n\n")
 	b.WriteString("Exact return helper:\n")
 	b.WriteString("  emit(value)                               # return structured data with exact 64-bit ints\n\n")
 	b.WriteString("Scratchpad (disposable per session):\n")

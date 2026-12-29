@@ -2993,3 +2993,194 @@ ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"update_note"
 		t.Fatalf("expected failed commit ToolFailed with 'failed:', got found=%v ev=%+v", found, ev)
 	}
 }
+
+func TestVSHRound3PreludeShowReadManyRecoveryAndClassicHints(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	projectDir := filepath.Join(dir, "work", "projects", "General")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "sales.csv"), []byte("region,amount\nEU,150\nUS,200\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "tricky.json"), []byte(`[{"k":"null","v":"a\tb"},{"k":"ok","v":{"nested":1}}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "notes.md"), []byte("# Notes\nLine two\nLine three\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	skillDir := filepath.Join(dir, "skills", "microset")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: microset\ndescription: Analytics\n---\nRun microset query.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{
+		Title:   "CF Work",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "work"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{
+			{
+				Name:                "markfile",
+				Label:               "Markfile",
+				Description:         "Docs",
+				Type:                "cli",
+				Command:             "/bin/echo",
+				ReadOnlySubcommands: []string{"list", "read"},
+				AllowSubcommands:    []string{"list", "read"},
+				ConfirmSubcommands:  []string{"create"},
+			},
+			{
+				Name:  "microset",
+				Label: "Microset",
+				Type:  "skill",
+				Skill: filepath.Join(skillDir, "SKILL.md"),
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(cfg)
+	defer reg.Close()
+	ag := NewAgent(cfg, reg, st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Public json & math are pre-imported AND shadowing them in user code never breaks prelude helpers.
+	preOut, ok, _, err := ag.runVSHExecDetailed(ctx, "r3_pre", wfs, core.PermAuto, `
+parsed = json.loads('{"x": 9}')
+root = int(math.sqrt(parsed["x"]))
+# Shadow public names; internal _vsh_json must keep emit() working!
+json = 123
+math = 456
+emit({"root": root, "shadowed": json + math})
+`)
+	if err != nil || !ok || !strings.Contains(preOut, `"root":3`) || !strings.Contains(preOut, `"shadowed":579`) {
+		t.Fatalf("prelude json/math check failed: err=%v ok=%v out=%s", err, ok, preOut)
+	}
+
+	// 2. vfs.show (compact TSV for flat CSV, JSONL fallback for tab/nested/"null", Markdown for tools/skills),
+	//    vfs.text (always str, sliceable), vfs.read_many (batch), and cross-turn loaded_call_id.
+	inspOut, ok, _, err := ag.runVSHExecDetailed(ctx, "r3_insp", wfs, core.PermAuto, `
+ev_csv = ops.parse_csv("/files/sales.csv")
+ev_tricky = ops.parse_json("/files/tricky.json")
+show_csv = vfs.show("/evidence/" + ev_csv["evidence_id"])
+show_tricky = vfs.show("/evidence/" + ev_tricky["evidence_id"])
+show_tool = vfs.show("/tools/markfile")
+txt_skill = vfs.text("/skills/microset/SKILL.md")[:40]
+batch = vfs.read_many(["/files/notes.md", "/skills/microset/SKILL.md", "/files/missing.md"])
+re_ev = vfs.read("/evidence/" + ev_csv["evidence_id"])
+emit({
+    "show_csv": show_csv,
+    "show_tricky": show_tricky,
+    "show_tool": show_tool,
+    "txt_skill_is_str": isinstance(txt_skill, str),
+    "batch_ok": [b["ok"] for b in batch],
+    "orig_cid": re_ev.get("original_call_id"),
+    "loaded_cid": re_ev.get("loaded_call_id"),
+})
+`)
+	if err != nil || !ok {
+		t.Fatalf("inspection check failed: err=%v out=%s", err, inspOut)
+	}
+	var insp struct {
+		Result struct {
+			ShowCSV       string `json:"show_csv"`
+			ShowTricky    string `json:"show_tricky"`
+			ShowTool      string `json:"show_tool"`
+			TxtSkillIsStr bool   `json:"txt_skill_is_str"`
+			BatchOK       []bool `json:"batch_ok"`
+			OrigCID       string `json:"orig_cid"`
+			LoadedCID     string `json:"loaded_cid"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(inspOut), &insp); err != nil {
+		t.Fatalf("unmarshal insp: %v", err)
+	}
+	if !strings.Contains(insp.Result.ShowCSV, "#\tregion\tamount\n1\tEU\t150") {
+		t.Fatalf("expected numbered TSV for flat CSV, got:\n%s", insp.Result.ShowCSV)
+	}
+	if strings.Contains(insp.Result.ShowTricky, "#\tk\tv\n") || !strings.Contains(insp.Result.ShowTricky, `"nested":1`) {
+		t.Fatalf("expected JSONL fallback for tricky cells, got:\n%s", insp.Result.ShowTricky)
+	}
+	if !strings.Contains(insp.Result.ShowTool, "# Tool: Markfile") || !strings.Contains(insp.Result.ShowTool, "Read-only (ops.cli): list, read") {
+		t.Fatalf("expected compact tool summary from vfs.show, got:\n%s", insp.Result.ShowTool)
+	}
+	if !insp.Result.TxtSkillIsStr {
+		t.Fatal("expected vfs.text to return str")
+	}
+	if len(insp.Result.BatchOK) != 3 || !insp.Result.BatchOK[0] || !insp.Result.BatchOK[1] || insp.Result.BatchOK[2] {
+		t.Fatalf("unexpected vfs.read_many ok vector: %+v", insp.Result.BatchOK)
+	}
+	if insp.Result.OrigCID == "" || insp.Result.LoadedCID == "" || insp.Result.OrigCID == insp.Result.LoadedCID {
+		t.Fatalf("expected distinct fresh loaded_call_id vs original_call_id: orig=%q loaded=%q", insp.Result.OrigCID, insp.Result.LoadedCID)
+	}
+
+	// 3. vfs.find('/tools/markfile', 'list') must fail closed instead of silently widening to /tools.
+	badFind, ok, _, _ := ag.runVSHExecDetailed(ctx, "r3_badfind", wfs, core.PermAuto, `vfs.find("/tools/markfile", "list")`)
+	if ok || !strings.Contains(badFind, "does not search inside /tools/markfile") {
+		t.Fatalf("expected fail-closed vfs.find on /tools/markfile, got ok=%v out=%s", ok, badFind)
+	}
+
+	// 4. vfs.read_many enforces max path cap (>10) AND per-path host-call budget.
+	tooMany, ok, _, _ := ag.runVSHExecDetailed(ctx, "r3_toomany", wfs, core.PermAuto, `vfs.read_many(["/files/notes.md"] * 11)`)
+	if ok || !strings.Contains(tooMany, "at most 10 paths") {
+		t.Fatalf("expected vfs.read_many >10 paths rejected, got ok=%v out=%s", ok, tooMany)
+	}
+	budgetBurst, ok, _, _ := ag.runVSHExecDetailed(ctx, "r3_budget", wfs, core.PermAuto, `
+for _ in range(4):
+    vfs.read_many(["/files/notes.md"] * 10)
+`)
+	if ok || !strings.Contains(budgetBurst, "host-call limit") {
+		t.Fatalf("expected vfs.read_many to charge per-path against host-call limit (32), got ok=%v out=%s", ok, budgetBurst)
+	}
+
+	// 5. Fair-budget recovery_previews on failed AND silent exec scripts (and omitted on normal emit).
+	crashOut, ok, _, _ := ag.runVSHExecDetailed(ctx, "r3_crash", wfs, core.PermAuto, `
+ops.parse_csv("/files/sales.csv")
+1 / 0
+`)
+	if ok || !strings.Contains(crashOut, `"recovery_previews"`) || !strings.Contains(crashOut, "EU") {
+		t.Fatalf("expected recovery_previews on crashed script with prior evidence, got ok=%v out=%s", ok, crashOut)
+	}
+	silentOut, ok, _, _ := ag.runVSHExecDetailed(ctx, "r3_silent", wfs, core.PermAuto, `
+_ = ops.parse_csv("/files/sales.csv")
+`)
+	if !ok || !strings.Contains(silentOut, `"recovery_previews"`) || !strings.Contains(silentOut, "EU") {
+		t.Fatalf("expected recovery_previews on silent script with recorded evidence, got ok=%v out=%s", ok, silentOut)
+	}
+	if strings.Contains(inspOut, `"recovery_previews"`) {
+		t.Fatalf("normal script with emit() should not attach redundant recovery_previews")
+	}
+
+	// 6. Classic tool names in VSH mode return VSH-native translation hints.
+	for toolName, wantHint := range map[string]string{
+		"read_file":  "vfs.text('/files/<path>')",
+		"read_skill": "vfs.text('/skills/<name>/SKILL.md')",
+		"run_cli":    "ops.cli(",
+		"call_http":  "ops.http(",
+		"write_file": "ops.prepare_changes",
+	} {
+		if _, err := ag.executeToolCall(ctx, "classic_"+toolName, toolName, `{}`); err == nil || !strings.Contains(err.Error(), wantHint) {
+			t.Fatalf("classic tool %q in VSH mode: want hint %q, got err=%v", toolName, wantHint, err)
+		}
+	}
+}

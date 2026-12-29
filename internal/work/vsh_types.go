@@ -32,13 +32,16 @@ const (
 	// Per-exec limits (enforced inside Monty's WASM allocator + real Go CPU watchdog + host bridge).
 	vshMaxScriptBytes          = 32 << 10         // 32 KiB Python script source
 	vshMaxWasmMemoryBytes      = 16 << 20         // 16 MiB WASM allocator ceiling
-	vshMaxWasmCPUTime          = 5 * time.Second  // Real active bytecode CPU cap
-	vshMaxExecWallTime         = 45 * time.Second // Total wall time incl. CLI/HTTP host calls
-	vshMaxRecursionDepth       = 100              // Python call-stack depth
-	vshMaxHostCallsPerExec     = 32               // Max VFS/ops/work/check calls per exec
-	vshMaxExtCallsPerExec      = 12               // Max CLI/HTTP external calls per exec
-	vshMaxPreviewRows          = 200              // Rows materialized directly into Python
-	vshMaxPreviewTextBytes     = 32 << 10         // Max text preview materialized into Python
+	vshMaxWasmCPUTime          = 5 * time.Second   // Real active bytecode CPU cap
+	vshMaxExecWallTime         = 120 * time.Second // Total wall time incl. batched CLI/HTTP host calls
+	vshMaxRecursionDepth       = 100               // Python call-stack depth
+	vshMaxHostCallsPerExec     = 32                // Max VFS/ops/work/check calls per exec
+	vshMaxExtCallsPerExec      = 12                // Max CLI/HTTP external calls per exec
+	vshMaxPreviewRows          = 200               // Rows materialized directly into Python
+	vshMaxPreviewTextBytes     = 32 << 10          // Max text preview materialized into Python
+	vshMaxShowBytes            = 16 << 10          // Max compact text returned by vfs.show()
+	vshMaxReadManyPaths        = 10                // Max paths per vfs.read_many() batch
+	vshMaxRecoveryPreviewBytes = 12 << 10          // Aggregate recovery preview budget on failed/silent exec
 	vshMaxExecStdoutBytes      = 16 << 10         // Max print() stdout returned to model
 	vshMaxExecOutputBytes      = 48 << 10         // Max valid JSON output returned from exec/commit tools
 	vshMaxEvidenceStoredBytes  = 2 << 20          // Max estimated bytes held in one host evidence entry
