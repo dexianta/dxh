@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -2626,5 +2627,369 @@ ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"push","param
 	reg.UpdateCatalog([]IntegrationConfig{}, nil)
 	if _, err := ag.runVSHCommitChanges(ctx, "c_rep_2", wfs, core.PermAuto, propID, "revoke-replay-key"); err == nil || !strings.Contains(err.Error(), "cannot replay cached HTTP receipt") {
 		t.Fatalf("expected replay failure after integration revocation, got %v", err)
+	}
+}
+
+func TestVSHInterfaceDiscoveryHelpVerbatimAndHonestOutcomes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	projectDir := filepath.Join(dir, "work", "projects", "General")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "sales.csv"), []byte("region,status,amount\nEU,active,150\nUS,active,200\nEU,inactive,50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Skill directory with SKILL.md + references/dataframes.md (mirrors Microset layout).
+	skillDir := filepath.Join(dir, "skills", "microset")
+	if err := os.MkdirAll(filepath.Join(skillDir, "references"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: microset\ndescription: Microset CLI\n---\nUse microset.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "references", "dataframes.md"), []byte("# Dataframes\n\nQueries over a Dataframe use DuckDB SQL.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stub HTTP server for CRM update_note endpoint.
+	var failCRM atomic.Bool
+	crmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failCRM.Load() {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer crmSrv.Close()
+
+	cfg := Config{
+		Title:   "CF Work",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "work"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{
+			{
+				Name:                "markfile",
+				Label:               "Markfile",
+				Description:         "Company docs",
+				Type:                "cli",
+				Command:             "/bin/echo",
+				ReadOnlySubcommands: []string{"list", "read"},
+				AllowSubcommands:    []string{"list", "read"},
+				ConfirmSubcommands:  []string{"create", "append"},
+				PerUserConfig:       true,
+				DeviceAuth: &DeviceAuthConfig{
+					ServerURL:     "https://markfile.example.com",
+					ConfigRelPath: "markfile/config.json",
+				},
+			},
+			{
+				Name:        "crm",
+				Label:       "CRM",
+				Description: "Account CRM",
+				Type:        "http",
+				BaseURL:     crmSrv.URL,
+				Endpoints: []HTTPEndpointConfig{
+					{Name: "get_note", Method: "GET", Path: "/notes/{id}", Params: []HTTPParamConfig{{Name: "id", In: "path", Required: true}}},
+					{
+						Name:         "update_note",
+						Method:       "POST",
+						Path:         "/notes/{id}",
+						Confirm:      true,
+						Retryable4xx: true,
+						Params: []HTTPParamConfig{
+							{Name: "id", In: "path", Required: true},
+							{Name: "body", In: "body", Required: true},
+						},
+					},
+				},
+			},
+			{
+				Name:        "microset",
+				Label:       "Microset",
+				Description: "Analytics",
+				Type:        "skill",
+				Skill:       filepath.Join(skillDir, "SKILL.md"),
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(cfg)
+	defer reg.Close()
+	ag := NewAgent(cfg, reg, st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Capture EventToolActivity updates and auto-approve commit prompts.
+	var evMu sync.Mutex
+	var activities []core.Event
+	stopDrain := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case ev, ok := <-ag.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventToolActivity {
+					evMu.Lock()
+					activities = append(activities, ev)
+					evMu.Unlock()
+				}
+				if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+					_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopDrain)
+		<-drainDone
+	}()
+
+	// 1. Self-explanatory VFS discovery (/tools readiness, /skills entry_path/has_references, vfs.find on references).
+	discOut, ok, _, err := ag.runVSHExecDetailed(ctx, "disc_1", wfs, core.PermAuto, `
+tools = vfs.ls("/tools")["entries"]
+skills = vfs.ls("/skills")["entries"]
+ref_hits = vfs.find("/skills/microset/references", "DuckDB")["entries"]
+all_skill_hits = vfs.find("/skills", "DuckDB")["entries"]
+emit({
+    "tools": {t["id"]: t["meta"] for t in tools},
+    "skills": {s["id"]: s["meta"] for s in skills},
+    "ref_hits": ref_hits,
+    "all_skill_hits": all_skill_hits,
+})
+`)
+	if err != nil || !ok {
+		t.Fatalf("discovery exec failed: err=%v out=%s", err, discOut)
+	}
+	var discRes struct {
+		Result struct {
+			Tools        map[string]map[string]any `json:"tools"`
+			Skills       map[string]map[string]any `json:"skills"`
+			RefHits      []map[string]any          `json:"ref_hits"`
+			AllSkillHits []map[string]any          `json:"all_skill_hits"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(discOut), &discRes); err != nil {
+		t.Fatalf("parse discovery result: %v", err)
+	}
+	mfMeta := discRes.Result.Tools["markfile"]
+	if mfMeta["needs_connect"] != true || mfMeta["callable_in_exec"] != false {
+		t.Fatalf("expected disconnected markfile to report needs_connect=true, callable_in_exec=false; got %+v", mfMeta)
+	}
+	crmMeta := discRes.Result.Tools["crm"]
+	if crmMeta["callable_in_exec"] != true {
+		t.Fatalf("expected crm with GET endpoint to report callable_in_exec=true; got %+v", crmMeta)
+	}
+	msSkill := discRes.Result.Skills["microset"]
+	if msSkill["entry_path"] != "/skills/microset/SKILL.md" || msSkill["has_references"] != true {
+		t.Fatalf("expected microset skill meta with entry_path & has_references=true; got %+v", msSkill)
+	}
+	if len(discRes.Result.RefHits) != 1 || discRes.Result.RefHits[0]["path"] != "/skills/microset/references/dataframes.md" {
+		t.Fatalf("expected vfs.find('/skills/microset/references', 'DuckDB') hit, got %+v", discRes.Result.RefHits)
+	}
+	if len(discRes.Result.AllSkillHits) != 1 || discRes.Result.AllSkillHits[0]["path"] != "/skills/microset/references/dataframes.md" {
+		t.Fatalf("expected vfs.find('/skills', 'DuckDB') hit inside references, got %+v", discRes.Result.AllSkillHits)
+	}
+
+	// Connect markfile so CLI draft validation exercises the full connected path.
+	if err := reg.saveUserDeviceConfig(cfg.Integrations[0], "https://markfile.example.com", "tok_test_123456", "alice@causalfoundry.ai"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Verbatim test of EVERY JSON example emitted by help(topic) against our real validators/handlers!
+	env := &vshExecEnv{
+		agent:     ag,
+		reg:       reg,
+		fs:        wfs,
+		vshState:  ag.ensureVSHStateLocked(),
+		sessionID: ag.sessionID,
+		permMode:  core.PermAuto,
+	}
+	jsonBlockRe := regexp.MustCompile("(?s)```json\\n(.*?)\\n```")
+	extractBlocks := func(topic string) []string {
+		txt := env.buildHelp(topic)
+		matches := jsonBlockRe.FindAllStringSubmatch(txt, -1)
+		if len(matches) == 0 {
+			t.Fatalf("help(%q) must contain at least one ```json``` example block; got:\n%s", topic, txt)
+		}
+		var out []string
+		for _, m := range matches {
+			out = append(out, m[1])
+		}
+		return out
+	}
+
+	// 2a. Verbatim help('ops.query_rows') example runs against real sales.csv evidence.
+	csvEv, err := env.opParseCSV(ctx, "/files/sales.csv", ",")
+	if err != nil {
+		t.Fatalf("opParseCSV: %v", err)
+	}
+	for idx, rawJSON := range extractBlocks("ops.query_rows") {
+		var spec map[string]any
+		if err := json.Unmarshal([]byte(rawJSON), &spec); err != nil {
+			t.Fatalf("help('ops.query_rows') block %d invalid JSON: %v\n%s", idx, err, rawJSON)
+		}
+		if _, err := env.opQueryRows(ctx, csvEv["evidence_id"].(string), spec); err != nil {
+			t.Fatalf("help('ops.query_rows') block %d rejected by real opQueryRows: %v\n%s", idx, err, rawJSON)
+		}
+	}
+
+	// 2b. Verbatim help('ops.prepare_changes') multi-item bundle executes against real opPrepareChanges.
+	for idx, rawJSON := range extractBlocks("ops.prepare_changes") {
+		var items []any
+		if err := json.Unmarshal([]byte(rawJSON), &items); err != nil {
+			t.Fatalf("help('ops.prepare_changes') block %d invalid JSON array: %v\n%s", idx, err, rawJSON)
+		}
+		if len(items) < 2 {
+			t.Fatalf("help('ops.prepare_changes') bundle should demonstrate >= 2 items, got %d", len(items))
+		}
+		if _, err := env.opPrepareChanges(ctx, items); err != nil {
+			t.Fatalf("help('ops.prepare_changes') block %d rejected by real opPrepareChanges: %v\n%s", idx, err, rawJSON)
+		}
+	}
+
+	// 2c. Verbatim help('draft:file') write & edit examples execute against real opPrepareChanges.
+	fileBlocks := extractBlocks("draft:file")
+	if len(fileBlocks) < 2 {
+		t.Fatalf("expected write + edit blocks in help('draft:file'), got %d", len(fileBlocks))
+	}
+	var writeItem map[string]any
+	if err := json.Unmarshal([]byte(fileBlocks[0]), &writeItem); err != nil {
+		t.Fatalf("help('draft:file') write JSON invalid: %v", err)
+	}
+	if _, err := env.opPrepareChanges(ctx, []any{writeItem}); err != nil {
+		t.Fatalf("help('draft:file') write rejected: %v", err)
+	}
+	// Seed reports/q4.md so the edit example validates against a real existing file.
+	if err := os.MkdirAll(filepath.Join(projectDir, "reports"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "reports", "q4.md"), []byte("# Q4 Report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var editItem map[string]any
+	if err := json.Unmarshal([]byte(fileBlocks[1]), &editItem); err != nil {
+		t.Fatalf("help('draft:file') edit JSON invalid: %v", err)
+	}
+	if _, err := env.opPrepareChanges(ctx, []any{editItem}); err != nil {
+		t.Fatalf("help('draft:file') edit rejected: %v", err)
+	}
+
+	// 2d. Verbatim help('draft:cli') and help('draft:http') examples execute against real opPrepareChanges.
+	for _, topic := range []string{"draft:cli", "draft:http"} {
+		for idx, rawJSON := range extractBlocks(topic) {
+			var item map[string]any
+			if err := json.Unmarshal([]byte(rawJSON), &item); err != nil {
+				t.Fatalf("help(%q) block %d invalid JSON: %v\n%s", topic, idx, err, rawJSON)
+			}
+			if _, err := env.opPrepareChanges(ctx, []any{item}); err != nil {
+				t.Fatalf("help(%q) block %d rejected by real opPrepareChanges: %v\n%s", topic, idx, err, rawJSON)
+			}
+		}
+	}
+
+	// 3. Honest EventToolActivity outcomes:
+	// 3a. Returning literal `"ok":false` inside a SUCCEEDING exec must emit ToolCompleted (no false-positive failure!).
+	litArgs, _ := json.Marshal(map[string]string{
+		"summary": "echo payload",
+		"code":    `emit({"raw": "{\"ok\":false}"})`,
+	})
+	if _, err := ag.executeToolCall(ctx, "exec_literal_ok", vshExecToolName, string(litArgs)); err != nil {
+		t.Fatalf("executeToolCall literal ok: %v", err)
+	}
+	// 3b. A failing exec must emit ToolFailed with "— failed:" summary.
+	failArgs, _ := json.Marshal(map[string]string{
+		"summary": "bad script",
+		"code":    `1 / 0`,
+	})
+	if _, err := ag.executeToolCall(ctx, "exec_fail_div0", vshExecToolName, string(failArgs)); err != nil {
+		t.Fatalf("executeToolCall failing script returned hard error instead of structured payload: %v", err)
+	}
+
+	// 3c. Commit fresh -> replay (reused) -> failed commit: verify distinct EventToolActivity summaries.
+	stageOut, ok, _, err := ag.runVSHExecDetailed(ctx, "stage_crm", wfs, core.PermAuto, `
+ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"update_note","params":{"id":"acct-1","body":"ok"}}])
+`)
+	if err != nil || !ok {
+		t.Fatalf("stage crm failed: err=%v out=%s", err, stageOut)
+	}
+	var sr struct {
+		Result map[string]any `json:"result"`
+	}
+	_ = json.Unmarshal([]byte(stageOut), &sr)
+	propID := sr.Result["proposal_id"].(string)
+
+	if _, err := ag.runVSHCommitChanges(ctx, "commit_fresh", wfs, core.PermAuto, propID, "honest-key-1"); err != nil {
+		t.Fatalf("fresh commit: %v", err)
+	}
+	if _, err := ag.runVSHCommitChanges(ctx, "commit_replay", wfs, core.PermAuto, propID, "honest-key-1"); err != nil {
+		t.Fatalf("replay commit: %v", err)
+	}
+	failCRM.Store(true)
+	if _, err := ag.runVSHCommitChanges(ctx, "commit_fail", wfs, core.PermAuto, propID, "honest-key-2"); err != nil {
+		t.Fatalf("failed commit returned hard error: %v", err)
+	}
+
+	// Wait briefly for drain goroutine to observe all terminal activities.
+	lastActivity := func(toolID string) (core.Event, bool) {
+		evMu.Lock()
+		defer evMu.Unlock()
+		for i := len(activities) - 1; i >= 0; i-- {
+			if activities[i].ToolID == toolID && activities[i].ToolState != core.ToolRunning {
+				return activities[i], true
+			}
+		}
+		return core.Event{}, false
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, ok1 := lastActivity("exec_literal_ok")
+		_, ok2 := lastActivity("exec_fail_div0")
+		_, ok3 := lastActivity("commit_fresh")
+		_, ok4 := lastActivity("commit_replay")
+		_, ok5 := lastActivity("commit_fail")
+		if ok1 && ok2 && ok3 && ok4 && ok5 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if ev, found := lastActivity("exec_literal_ok"); !found || ev.ToolState != core.ToolCompleted {
+		t.Fatalf("expected exec returning literal \"ok\":false in data to be ToolCompleted, got found=%v ev=%+v", found, ev)
+	}
+	if ev, found := lastActivity("exec_fail_div0"); !found || ev.ToolState != core.ToolFailed || !strings.Contains(ev.ToolInfo, "failed:") {
+		t.Fatalf("expected failing exec to emit ToolFailed with 'failed:' summary, got found=%v ev=%+v", found, ev)
+	}
+	if ev, found := lastActivity("commit_fresh"); !found || ev.ToolState != core.ToolCompleted || !strings.Contains(ev.ToolInfo, "committed 1 item(s)") {
+		t.Fatalf("expected fresh commit ToolCompleted 'committed 1 item(s)', got found=%v ev=%+v", found, ev)
+	}
+	if ev, found := lastActivity("commit_replay"); !found || ev.ToolState != core.ToolCompleted || !strings.Contains(ev.ToolInfo, "reused cached receipt") {
+		t.Fatalf("expected replay commit ToolCompleted 'reused cached receipt', got found=%v ev=%+v", found, ev)
+	}
+	if ev, found := lastActivity("commit_fail"); !found || ev.ToolState != core.ToolFailed || !strings.Contains(ev.ToolInfo, "failed:") {
+		t.Fatalf("expected failed commit ToolFailed with 'failed:', got found=%v ev=%+v", found, ev)
 	}
 }

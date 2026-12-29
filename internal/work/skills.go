@@ -23,9 +23,19 @@ type Skill struct {
 
 // SkillSummary is the lightweight metadata shared with the system prompt and PWA UI.
 type SkillSummary struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Integration string `json:"integration,omitempty"`
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Integration   string `json:"integration,omitempty"`
+	MainFile      string `json:"main_file,omitempty"`
+	HasReferences bool   `json:"has_references,omitempty"`
+}
+
+// SkillSearchMatch represents one bounded line match inside a skill's guide or reference docs.
+type SkillSearchMatch struct {
+	Skill   string
+	Path    string
+	Line    int
+	Snippet string
 }
 
 // SkillStore indexes and safely reads server-wide SKILL.md directories.
@@ -147,10 +157,16 @@ func (s *SkillStore) Summaries() []SkillSummary {
 	out := make([]SkillSummary, 0, len(s.order))
 	for _, name := range s.order {
 		sk := s.byName[name]
+		hasRefs := false
+		if st, err := os.Stat(filepath.Join(sk.Dir, "references")); err == nil && st.IsDir() {
+			hasRefs = true
+		}
 		out = append(out, SkillSummary{
-			Name:        sk.Name,
-			Description: sk.Description,
-			Integration: sk.Integration,
+			Name:          sk.Name,
+			Description:   sk.Description,
+			Integration:   sk.Integration,
+			MainFile:      sk.MainFile,
+			HasReferences: hasRefs,
 		})
 	}
 	return out
@@ -304,6 +320,87 @@ func (s *SkillStore) Read(name, relFile string) (string, error) {
 		return string(data[:maxSkillReadBytes]) + "\n…(truncated)", nil
 	}
 	return string(data), nil
+}
+
+// Search performs a bounded, case-insensitive text search across registered skills' guides
+// and reference files (strictly confined via os.OpenRoot, skipping hidden entries and symlinks).
+// When skillName is empty, all registered skills are searched; otherwise only skillName (and
+// optional subPath inside it) is searched.
+func (s *SkillStore) Search(skillName, subPath, query string, maxMatches int) ([]SkillSearchMatch, bool, error) {
+	if s == nil {
+		return nil, false, nil
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, false, errors.New("search query is required")
+	}
+	if maxMatches <= 0 {
+		maxMatches = 80
+	}
+	needle := strings.ToLower(q)
+
+	var targets []string
+	if name := strings.ToLower(strings.TrimSpace(skillName)); name != "" {
+		if _, ok := s.byName[name]; !ok {
+			return nil, false, fmt.Errorf("unknown skill %q (available: %s)", skillName, strings.Join(s.order, ", "))
+		}
+		targets = []string{name}
+	} else {
+		targets = append([]string(nil), s.order...)
+	}
+
+	var out []SkillSearchMatch
+	capped := false
+	for _, name := range targets {
+		if len(out) >= maxMatches {
+			capped = true
+			break
+		}
+		entries, listTrunc, err := s.ListEntries(name, subPath)
+		if err != nil {
+			if skillName != "" {
+				return nil, false, err
+			}
+			continue
+		}
+		if listTrunc {
+			capped = true
+		}
+		for _, e := range entries {
+			if e.IsDir || e.Size > maxSkillReadBytes {
+				continue
+			}
+			body, err := s.Read(name, e.Path)
+			if err != nil {
+				continue
+			}
+			lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+			for i, ln := range lines {
+				if !strings.Contains(strings.ToLower(ln), needle) {
+					continue
+				}
+				if len(out) >= maxMatches {
+					capped = true
+					break
+				}
+				snip := strings.TrimSpace(ln)
+				if len(snip) > 180 {
+					snip, _ = truncateTextPreview(snip, 180)
+					snip += "…"
+				}
+				out = append(out, SkillSearchMatch{
+					Skill:   name,
+					Path:    e.Path,
+					Line:    i + 1,
+					Snippet: snip,
+				})
+			}
+			if capped {
+				break
+			}
+		}
+	}
+	return out, capped, nil
 }
 
 func readCapped(path string, limit int64) ([]byte, error) {

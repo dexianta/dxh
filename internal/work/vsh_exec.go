@@ -61,10 +61,16 @@ func (env *vshExecEnv) emitProgress(detail string) {
 }
 
 func (a *Agent) runVSHExec(ctx context.Context, wfs *WorkspaceFS, permMode core.PermissionMode, code string) (string, error) {
-	return a.runVSHExecWithCallID(ctx, "", wfs, permMode, code)
+	out, _, _, err := a.runVSHExecDetailed(ctx, "", wfs, permMode, code)
+	return out, err
 }
 
 func (a *Agent) runVSHExecWithCallID(ctx context.Context, callID string, wfs *WorkspaceFS, permMode core.PermissionMode, code string) (string, error) {
+	out, _, _, err := a.runVSHExecDetailed(ctx, callID, wfs, permMode, code)
+	return out, err
+}
+
+func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *WorkspaceFS, permMode core.PermissionMode, code string) (string, bool, string, error) {
 	execCtx, cancel := context.WithTimeout(ctx, vshMaxExecWallTime)
 	defer cancel()
 
@@ -79,18 +85,20 @@ func (a *Agent) runVSHExecWithCallID(ctx context.Context, callID string, wfs *Wo
 		defer func() { <-vshSt.execSem }()
 	case <-execCtx.Done():
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", ctx.Err()
+			return "", false, "", ctx.Err()
 		}
-		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": "timed out waiting for active VSH execution in this session"}), nil
+		msg := "timed out waiting for active VSH execution in this session"
+		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": msg}), false, msg, nil
 	}
 	select {
 	case vshGlobalExecSem <- struct{}{}:
 		defer func() { <-vshGlobalExecSem }()
 	case <-execCtx.Done():
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", ctx.Err()
+			return "", false, "", ctx.Err()
 		}
-		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": "server VSH execution capacity busy; retry shortly"}), nil
+		msg := "server VSH execution capacity busy; retry shortly"
+		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": msg}), false, msg, nil
 	}
 
 	env := &vshExecEnv{
@@ -122,7 +130,7 @@ func (a *Agent) runVSHExecWithCallID(ctx context.Context, callID string, wfs *Wo
 	})
 
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return "", ctx.Err()
+		return "", false, "", ctx.Err()
 	}
 
 	var finalResult any
@@ -164,10 +172,12 @@ func (a *Agent) runVSHExecWithCallID(ctx context.Context, callID string, wfs *Wo
 	if finalResult != nil {
 		payload["result"] = finalResult
 	}
+	errMsg := ""
 	if runErr != nil {
-		payload["error"] = runErr.Error()
+		errMsg = runErr.Error()
+		payload["error"] = errMsg
 	}
-	return marshalBoundedVSHPayload(payload), nil
+	return marshalBoundedVSHPayload(payload), runErr == nil, errMsg, nil
 }
 
 func hasUnsafeFloat64Int(v any, depth int) bool {
@@ -1781,12 +1791,161 @@ func (env *vshExecEnv) opCheckRows(kind string, target any, expected int, keyFie
 }
 
 func (env *vshExecEnv) buildHelp(topic string) string {
+	t := strings.ToLower(strings.TrimSpace(topic))
+	switch t {
+	case "ops.query_rows", "query_rows":
+		return strings.TrimSpace(`
+ops.query_rows(evidence_id, spec) -> derived evidence handle
+
+Runs host-side filter, group_by, aggregate, sort_by, and limit over ALL rows of a tabular evidence handle (from ops.parse_csv or ops.parse_json on an array of objects).
+
+Allowed top-level keys (strict — unknown keys fail):
+- where: dict of exact equality {"col": "val"} OR list of {"field": "...", "op": "...", "value": ...}
+  Supported ops: == (eq), != (ne), > (gt), >= (gte), < (lt), <= (lte), contains (case-insensitive)
+- group_by: list of up to 8 column names
+- aggregates: list of up to 16 objects {"op": "count|sum|avg|min|max", "field": "col", "as": "alias"} ("field" optional for count)
+- sort_by: "col" (asc), "-col" (desc), or {"field": "col", "desc": true}
+- limit: non-negative integer
+
+Example spec JSON:
+` + "```json\n" + `{
+  "where": [
+    {"field": "status", "op": "==", "value": "active"},
+    {"field": "amount", "op": ">=", "value": 100}
+  ],
+  "group_by": ["region"],
+  "aggregates": [
+    {"op": "count", "as": "rows"},
+    {"op": "sum", "field": "amount", "as": "total_amount"}
+  ],
+  "sort_by": {"field": "total_amount", "desc": true},
+  "limit": 20
+}
+` + "```") + "\n"
+
+	case "ops.prepare_changes", "prepare_changes", "commit_changes":
+		return strings.TrimSpace(`
+ops.prepare_changes(items) -> {proposal_id, digest, needs_approval, items}
+
+Freezes one or more staged mutations (workspace files, CLI actions, HTTP calls) into a single atomic proposal bundle, then call top-level commit_changes(proposal_id, idempotency_key) outside exec.
+- Bundle related mutations together in ONE ops.prepare_changes([...]) call instead of splitting across turns.
+- Items may be inline dicts OR "/work/<draft>.json" paths written with work.write(...).
+- Unknown keys on any item are strictly rejected.
+- See help("draft:file"), help("draft:cli"), and help("draft:http") for per-kind fields.
+
+Example multi-item bundle JSON (write a report + stage a CLI action in one commit):
+` + "```json\n" + `[
+  {
+    "kind": "file",
+    "operation": "write",
+    "path": "summary.md",
+    "content": "# Summary\n\nAll checks passed.\n"
+  },
+  {
+    "kind": "cli",
+    "integration": "markfile",
+    "args": ["create", "Weekly Summary", "All checks passed."]
+  }
+]
+` + "```") + "\n"
+
+	case "draft:file", "file":
+		return strings.TrimSpace(`
+Staged workspace file change (kind="file")
+
+Allowed keys (strict — unknown keys fail):
+- operation="write": kind, operation, path, content, optional expected_sha256 (current file revision or absence is frozen automatically)
+- operation="edit":  kind, operation, path, old_text, new_text, optional expected_sha256 (old_text must match uniquely)
+
+Write example JSON:
+` + "```json\n" + `{
+  "kind": "file",
+  "operation": "write",
+  "path": "reports/q4.md",
+  "content": "# Q4 Report\n"
+}
+` + "```" + `
+
+Edit example JSON:
+` + "```json\n" + `{
+  "kind": "file",
+  "operation": "edit",
+  "path": "reports/q4.md",
+  "old_text": "# Q4 Report",
+  "new_text": "# Q4 Final Report"
+}
+` + "```") + "\n"
+
+	case "draft:cli", "cli":
+		return strings.TrimSpace(`
+Staged external CLI action (kind="cli")
+
+Allowed keys (strict): kind, integration, args.
+- integration: lowercase tool ID from vfs.ls("/tools")
+- args: non-empty list of string CLI arguments matching allow_subcommands or confirm_subcommands
+- Read-only subcommands listed in read_only_subcommands can run directly inside exec via ops.cli(integration, args).
+
+Example JSON:
+` + "```json\n" + `{
+  "kind": "cli",
+  "integration": "markfile",
+  "args": ["append", "doc-123", "Updated notes"]
+}
+` + "```") + "\n"
+
+	case "draft:http", "http":
+		return strings.TrimSpace(`
+Staged external HTTP call (kind="http")
+
+Allowed keys (strict): kind, integration, endpoint, params.
+- integration: lowercase HTTP tool ID from vfs.ls("/tools")
+- endpoint: declared endpoint name from vfs.read("/tools/<name>")
+- params: object containing only declared query/path/body parameters for that endpoint
+- Read-only GET endpoints can run directly inside exec via ops.http(integration, endpoint, params).
+
+Example JSON:
+` + "```json\n" + `{
+  "kind": "http",
+  "integration": "crm",
+  "endpoint": "update_note",
+  "params": {"id": "acct-1", "body": "Followed up"}
+}
+` + "```") + "\n"
+
+	case "vfs":
+		return strings.TrimSpace(`
+VFS paths & discovery:
+- vfs.ls(path='/', cursor='', limit=50) -> {path, entries, next_cursor, total_shown, complete}
+  /files[/subdir]        Workspace files
+  /tools                 Integrations with meta.callable_in_exec, meta.needs_connect, meta.read_only_subcommands, meta.confirm_subcommands, meta.skill_path
+  /skills                Skill guides with meta.entry_path (/skills/<name>/SKILL.md) and meta.has_references
+  /skills/<name>[/sub]   Files inside a skill directory (e.g. /skills/microset/references)
+  /evidence              Immutable host-recorded evidence handles (ev_<epoch>_N)
+  /work                  Disposable scratchpad files
+- vfs.read(path, start_line=0, end_line=0) -> file/tool/skill/evidence/work content (Markdown returned as text in "content")
+- vfs.find(path, query, cursor='', limit=50) -> search /files, /tools, /skills, or /skills/<name>[/references]
+`) + "\n"
+
+	case "check":
+		return strings.TrimSpace(`
+Deterministic verification checks:
+- check.ok(cond, label="")
+- check.equal(a, b, tol=0.0, label="")            # exact int64 comparison at tol=0
+- check.row_count(ev_or_list, expected, label="") # refuses truncated/incomplete pages
+- check.unique(ev_or_list, key="", label="")      # refuses truncated pages and missing keys
+- check.complete(ev_or_page, label="")            # asserts complete==true / truncated==false
+`) + "\n"
+	}
+
 	var b strings.Builder
+	if t != "" {
+		b.WriteString(fmt.Sprintf("Unknown help topic %q. Available topics: vfs, ops.query_rows, ops.prepare_changes, draft:file, draft:cli, draft:http, check.\n\n", topic))
+	}
 	b.WriteString("DXH Work VSH (Python 3 sandbox)\n\n")
 	b.WriteString("VFS roots:\n")
 	b.WriteString("  vfs.ls(path='/', cursor='', limit=50)     # /files, /tools, /skills[/<name>], /evidence, /work\n")
 	b.WriteString("  vfs.read(path, start_line=0, end_line=0)  # reads file/tool/skill/evidence/work\n")
-	b.WriteString("  vfs.find(path='/files', query='...')      # search workspace files, tools, or skills\n\n")
+	b.WriteString("  vfs.find(path='/files', query='...')      # search /files, /tools, /skills, or /skills/<name>[/references]\n\n")
 	b.WriteString("Exact return helper:\n")
 	b.WriteString("  emit(value)                               # return structured data with exact 64-bit ints\n\n")
 	b.WriteString("Scratchpad (disposable per session):\n")
@@ -1796,17 +1955,12 @@ func (env *vshExecEnv) buildHelp(topic string) string {
 	b.WriteString("  ops.http(integration, endpoint, params)   # read-only GET endpoints only -> ev_<epoch>_N\n")
 	b.WriteString("  ops.parse_csv(source, delimiter=',')      # ev or /files/... -> derived ev\n")
 	b.WriteString("  ops.parse_json(source)                    # ev or /files/... -> derived ev\n")
-	b.WriteString("  ops.query_rows(ev_id, {where, group_by, aggregates, sort_by, limit}) -> ev\n\n")
+	b.WriteString("  ops.query_rows(ev_id, spec)               # see help('ops.query_rows')\n\n")
 	b.WriteString("Verification & Staged Writes:\n")
-	b.WriteString("  check.ok(cond, label) / check.equal(a, b, label)\n")
-	b.WriteString("  check.row_count(ev_or_list, n, label) / check.unique(ev_or_list, key, label) / check.complete(ev, label)\n")
+	b.WriteString("  check.ok / check.equal / check.row_count / check.unique / check.complete (see help('check'))\n")
 	b.WriteString("  ops.diff('/work/draft.json')\n")
-	b.WriteString("  ops.prepare_changes([item_or_work_path, ...]) -> {proposal_id, digest, needs_approval, items}\n")
-	b.WriteString("    file write: {'kind':'file','operation':'write','path':'report.md','content':'...'}\n")
-	b.WriteString("    file edit:  {'kind':'file','operation':'edit','path':'report.md','old_text':'...','new_text':'...','expected_sha256':'...'}\n")
-	b.WriteString("    cli action: {'kind':'cli','integration':'markfile','args':['create','Title','Body']}\n")
-	b.WriteString("    http call:  {'kind':'http','integration':'crm','endpoint':'update','params':{...}}\n")
-	b.WriteString("  Then call top-level tool commit_changes(proposal_id, idempotency_key) outside exec.\n\n")
+	b.WriteString("  ops.prepare_changes([item, ...]) -> commit_changes(proposal_id, idempotency_key)\n")
+	b.WriteString("  Deep-dive topics: help('vfs'), help('ops.query_rows'), help('ops.prepare_changes'), help('draft:file'), help('draft:cli'), help('draft:http'), help('check')\n\n")
 	if cat := env.reg.SystemPromptVSHCatalog(); cat != "" {
 		b.WriteString(cat)
 	}

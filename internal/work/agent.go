@@ -1150,14 +1150,22 @@ func (a *Agent) executeToolCall(ctx context.Context, callID, name, rawArgs strin
 			info = "python"
 		}
 		emitTool(vshExecToolName, info, core.ToolRunning)
-		out, err := a.runVSHExecWithCallID(ctx, callID, wfs, permMode, args.Code)
+		out, execOK, execErrMsg, err := a.runVSHExecDetailed(ctx, callID, wfs, permMode, args.Code)
 		if err != nil {
 			emitTool(vshExecToolName, info, core.ToolFailed)
 			return "", err
 		}
-		// Mark tool activity failed if Python raised an exception/budget error, completed otherwise.
-		if strings.Contains(out, `"ok":false`) {
-			emitTool(vshExecToolName, info, core.ToolFailed)
+		// Report honest tool outcome from structured execution status (never substring matching).
+		if !execOK {
+			failInfo := info
+			if firstLine := strings.TrimSpace(strings.Split(execErrMsg, "\n")[0]); firstLine != "" {
+				if len(firstLine) > 72 {
+					prev, _ := truncateTextPreview(firstLine, 72)
+					firstLine = prev + "…"
+				}
+				failInfo = fmt.Sprintf("%s — failed: %s", info, firstLine)
+			}
+			emitTool(vshExecToolName, failInfo, core.ToolFailed)
 		} else {
 			emitTool(vshExecToolName, info, core.ToolCompleted)
 		}

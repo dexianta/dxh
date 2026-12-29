@@ -125,22 +125,7 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 		statuses := env.reg.Statuses()
 		all := make([]vshListEntry, 0, len(statuses))
 		for _, st := range statuses {
-			all = append(all, vshListEntry{
-				Path:        "/tools/" + st.Name,
-				Kind:        "tool",
-				ID:          st.Name,
-				Name:        st.Label,
-				Description: st.Description,
-				Meta: map[string]any{
-					"type":           st.Type,
-					"ready":          st.Ready,
-					"status_note":    st.StatusNote,
-					"auth_supported": st.AuthSupported,
-					"connected":      st.Connected,
-					"has_skill":      st.HasSkill,
-					"subcommands":    st.Subcommands,
-				},
-			})
+			all = append(all, env.toolListEntry(st))
 		}
 		return paginateVSH("/tools", all, cursor, limit, false), nil
 
@@ -170,13 +155,25 @@ func (env *vshExecEnv) vfsList(rawPath, cursor string, limit int) (vshListPage, 
 		sums := env.reg.Skills().Summaries()
 		all := make([]vshListEntry, 0, len(sums))
 		for _, sk := range sums {
+			mainFile := sk.MainFile
+			if mainFile == "" {
+				mainFile = "SKILL.md"
+			}
+			meta := map[string]any{
+				"integration":    sk.Integration,
+				"entry_path":     "/skills/" + sk.Name + "/" + mainFile,
+				"has_references": sk.HasReferences,
+			}
+			if sk.HasReferences {
+				meta["references_path"] = "/skills/" + sk.Name + "/references"
+			}
 			all = append(all, vshListEntry{
 				Path:        "/skills/" + sk.Name,
 				Kind:        "skill",
 				ID:          sk.Name,
 				Name:        sk.Name,
 				Description: sk.Description,
-				Meta:        map[string]any{"integration": sk.Integration},
+				Meta:        meta,
 			})
 		}
 		return paginateVSH("/skills", all, cursor, limit, false), nil
@@ -302,6 +299,7 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 				break
 			}
 		}
+		needsConnect := st.Ready && st.AuthSupported && !st.Connected
 		info := map[string]any{
 			"path":           "/tools/" + ig.Name,
 			"name":           ig.Name,
@@ -312,30 +310,41 @@ func (env *vshExecEnv) vfsRead(rawPath string, startLine, endLine int) (map[stri
 			"status_note":    st.StatusNote,
 			"auth_supported": st.AuthSupported,
 			"connected":      st.Connected,
+			"needs_connect":  needsConnect,
 			"has_skill":      st.HasSkill,
+		}
+		if st.HasSkill {
+			info["skill_path"] = "/skills/" + ig.Name + "/SKILL.md"
 		}
 		if ig.Type == "cli" {
 			info["read_only_subcommands"] = ig.ReadOnlySubcommands
 			info["allow_subcommands"] = ig.AllowSubcommands
 			info["confirm_subcommands"] = ig.ConfirmSubcommands
+			info["callable_in_exec"] = st.Ready && !needsConnect && len(ig.ReadOnlySubcommands) > 0
 		}
 		if ig.Type == "http" {
 			eps := make([]map[string]any, 0, len(ig.Endpoints))
+			hasRO := false
 			for _, ep := range ig.Endpoints {
 				method := strings.ToUpper(strings.TrimSpace(ep.Method))
 				if method == "" {
 					method = "GET"
+				}
+				isConfirm := ep.Confirm || method != "GET"
+				if !isConfirm {
+					hasRO = true
 				}
 				eps = append(eps, map[string]any{
 					"name":        ep.Name,
 					"method":      method,
 					"path":        ep.Path,
 					"description": ep.Description,
-					"confirm":     ep.Confirm || method != "GET",
+					"confirm":     isConfirm,
 					"params":      ep.Params,
 				})
 			}
 			info["endpoints"] = eps
+			info["callable_in_exec"] = st.Ready && hasRO
 		}
 		return info, nil
 
@@ -437,13 +446,7 @@ func (env *vshExecEnv) vfsFind(rawPath, query, cursor string, limit int) (vshLis
 		for _, st := range env.reg.Statuses() {
 			hay := strings.ToLower(st.Name + " " + st.Label + " " + st.Description + " " + strings.Join(st.Subcommands, " "))
 			if strings.Contains(hay, needle) {
-				all = append(all, vshListEntry{
-					Path:        "/tools/" + st.Name,
-					Kind:        "tool",
-					ID:          st.Name,
-					Name:        st.Label,
-					Description: st.Description,
-				})
+				all = append(all, env.toolListEntry(st))
 			}
 		}
 		return paginateVSH("/tools", all, cursor, limit, false), nil
@@ -451,20 +454,103 @@ func (env *vshExecEnv) vfsFind(rawPath, query, cursor string, limit int) (vshLis
 	if parts[0] == "skills" {
 		needle := strings.ToLower(q)
 		var all []vshListEntry
-		for _, sk := range env.reg.Skills().Summaries() {
-			if strings.Contains(strings.ToLower(sk.Name+" "+sk.Description), needle) {
-				all = append(all, vshListEntry{
-					Path:        "/skills/" + sk.Name,
-					Kind:        "skill",
-					ID:          sk.Name,
-					Name:        sk.Name,
-					Description: sk.Description,
-				})
+		if len(parts) == 1 {
+			for _, sk := range env.reg.Skills().Summaries() {
+				if strings.Contains(strings.ToLower(sk.Name+" "+sk.Description), needle) {
+					mainFile := sk.MainFile
+					if mainFile == "" {
+						mainFile = "SKILL.md"
+					}
+					all = append(all, vshListEntry{
+						Path:        "/skills/" + sk.Name,
+						Kind:        "skill",
+						ID:          sk.Name,
+						Name:        sk.Name,
+						Description: sk.Description,
+						Meta: map[string]any{
+							"integration":    sk.Integration,
+							"entry_path":     "/skills/" + sk.Name + "/" + mainFile,
+							"has_references": sk.HasReferences,
+						},
+					})
+				}
 			}
 		}
-		return paginateVSH("/skills", all, cursor, limit, false), nil
+		skillName := ""
+		sub := ""
+		if len(parts) >= 2 {
+			skillName = parts[1]
+			sub = strings.Join(parts[2:], "/")
+		}
+		matches, capped, err := env.reg.Skills().Search(skillName, sub, q, 80)
+		if err != nil {
+			return vshListPage{}, err
+		}
+		for _, m := range matches {
+			all = append(all, vshListEntry{
+				Path:        "/skills/" + m.Skill + "/" + m.Path,
+				Kind:        "match",
+				Name:        path.Base(m.Path),
+				Description: m.Snippet,
+				Meta:        map[string]any{"skill": m.Skill, "line": m.Line},
+			})
+		}
+		return paginateVSH(clean, all, cursor, limit, capped), nil
 	}
 	return vshListPage{}, fmt.Errorf("vfs.find supports /files, /tools, or /skills (got %q)", clean)
+}
+
+func (env *vshExecEnv) toolListEntry(st IntegrationStatus) vshListEntry {
+	needsConnect := st.Ready && st.AuthSupported && !st.Connected
+	meta := map[string]any{
+		"type":           st.Type,
+		"ready":          st.Ready,
+		"status_note":    st.StatusNote,
+		"auth_supported": st.AuthSupported,
+		"connected":      st.Connected,
+		"needs_connect":  needsConnect,
+		"has_skill":      st.HasSkill,
+		"subcommands":    st.Subcommands,
+	}
+	if st.HasSkill {
+		meta["skill_path"] = "/skills/" + st.Name + "/SKILL.md"
+	}
+	callableInExec := false
+	if snap := env.reg.cat.Load(); snap != nil {
+		if ig, ok := snap.byName[st.Name]; ok {
+			switch ig.Type {
+			case "cli":
+				meta["read_only_subcommands"] = ig.ReadOnlySubcommands
+				meta["confirm_subcommands"] = ig.ConfirmSubcommands
+				callableInExec = st.Ready && !needsConnect && len(ig.ReadOnlySubcommands) > 0
+			case "http":
+				var roEps, confirmEps []string
+				for _, ep := range ig.Endpoints {
+					m := strings.ToUpper(strings.TrimSpace(ep.Method))
+					if m == "" {
+						m = "GET"
+					}
+					if !ep.Confirm && m == "GET" {
+						roEps = append(roEps, ep.Name)
+					} else {
+						confirmEps = append(confirmEps, ep.Name)
+					}
+				}
+				meta["read_only_endpoints"] = roEps
+				meta["confirm_endpoints"] = confirmEps
+				callableInExec = st.Ready && len(roEps) > 0
+			}
+		}
+	}
+	meta["callable_in_exec"] = callableInExec
+	return vshListEntry{
+		Path:        "/tools/" + st.Name,
+		Kind:        "tool",
+		ID:          st.Name,
+		Name:        st.Label,
+		Description: st.Description,
+		Meta:        meta,
+	}
 }
 
 func sliceLinesPreview(text string, startLine, endLine, maxBytes int) (string, bool) {

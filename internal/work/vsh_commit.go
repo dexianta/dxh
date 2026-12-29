@@ -777,6 +777,16 @@ func (a *Agent) runVSHCommitChanges(
 		}
 	}
 
+	emitTool := func(info string, st core.ToolStatus) {
+		a.emit(core.Event{
+			Type:      core.EventToolActivity,
+			ToolID:    callID,
+			ToolName:  vshCommitChangesToolName,
+			ToolInfo:  info,
+			ToolState: st,
+		})
+	}
+
 	// Fast path: every item in this frozen proposal already has a durable 'committed' receipt.
 	// Recheck live integration access before returning cached external outputs so revoked tools
 	// or disconnected accounts cannot replay cached results.
@@ -793,15 +803,18 @@ func (a *Agent) runVSHCommitChanges(
 			case "cli":
 				_, ig, _, _, _, cerr := a.reg.CLIConfirmationCheckSnapshot(it.Integration, it.CLIArgs)
 				if cerr != nil {
+					emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
 					return "", fmt.Errorf("cannot replay cached CLI receipt for %s: %w", it.Target, cerr)
 				}
 				if ig.DeviceAuth != nil {
 					if _, _, _, ok := a.reg.readUserDeviceConfig(ig); !ok {
+						emitTool(fmt.Sprintf("replay blocked: %s disconnected", ig.Label), core.ToolFailed)
 						return "", fmt.Errorf("cannot replay cached receipt: %s is no longer connected for your account", ig.Label)
 					}
 				}
 			case "http":
 				if _, _, _, _, herr := a.reg.HTTPConfirmationCheckSnapshot(it.Integration, it.HTTPEndpoint); herr != nil {
+					emitTool(fmt.Sprintf("replay blocked: %s", it.Target), core.ToolFailed)
 					return "", fmt.Errorf("cannot replay cached HTTP receipt for %s: %w", it.Target, herr)
 				}
 			}
@@ -819,6 +832,7 @@ func (a *Agent) runVSHCommitChanges(
 				Output:  rec.Output,
 			})
 		}
+		emitTool(fmt.Sprintf("reused cached receipt (%d item(s))", len(prop.Items)), core.ToolCompleted)
 		return marshalVSHCommitResult(true, prop, idempKey, "reused", true, outcomes), nil
 	}
 
@@ -938,15 +952,6 @@ func (a *Agent) runVSHCommitChanges(
 		}
 	}
 
-	emitTool := func(info string, st core.ToolStatus) {
-		a.emit(core.Event{
-			Type:      core.EventToolActivity,
-			ToolID:    callID,
-			ToolName:  vshCommitChangesToolName,
-			ToolInfo:  info,
-			ToolState: st,
-		})
-	}
 	toolInfo := fmt.Sprintf("%s (%d item(s))", prop.ProposalID, remainingCount)
 
 	// Single human approval gate covering the exact frozen remaining bundle.
@@ -970,10 +975,10 @@ func (a *Agent) runVSHCommitChanges(
 		}
 		if !ok {
 			if uerr := a.updateVSHCommitKey(vshSt, sid, idempKey, "denied", "user denied staged changes", ""); uerr != nil {
-				emitTool(toolInfo, core.ToolFailed)
+				emitTool(fmt.Sprintf("denied (%d item(s))", remainingCount), core.ToolFailed)
 				return "", fmt.Errorf("user denied staged changes (and failed to persist denial: %w)", uerr)
 			}
-			emitTool(toolInfo, core.ToolFailed)
+			emitTool(fmt.Sprintf("denied (%d item(s))", remainingCount), core.ToolFailed)
 			return "", errors.New("user denied staged changes")
 		}
 	}
@@ -1163,9 +1168,9 @@ func (a *Agent) runVSHCommitChanges(
 	}
 
 	if allOK {
-		emitTool(toolInfo, core.ToolCompleted)
+		emitTool(fmt.Sprintf("committed %d item(s)", succeededCount), core.ToolCompleted)
 	} else {
-		emitTool(toolInfo, core.ToolFailed)
+		emitTool(fmt.Sprintf("%s: %s", finalStatus, summaryStr), core.ToolFailed)
 	}
 	return marshalVSHCommitResult(allOK, prop, idempKey, finalStatus, false, outcomes), nil
 }
