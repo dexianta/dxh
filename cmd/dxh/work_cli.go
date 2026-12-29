@@ -1459,6 +1459,19 @@ func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 		}
 		fmt.Fprintf(out, "  API key env:   %s (%s)\n", cfg.LLM.APIKeyEnv, state)
 	}
+	for _, m := range cfg.Models {
+		if m.BaseURL == "" {
+			continue
+		}
+		key := "no key"
+		if m.APIKeyEnv != "" {
+			key = m.APIKeyEnv + " set"
+			if strings.TrimSpace(os.Getenv(m.APIKeyEnv)) == "" {
+				key = m.APIKeyEnv + " NOT SET"
+			}
+		}
+		fmt.Fprintf(out, "  Own server:    %s at %s (%s)\n", cmp.Or(m.Label, m.ID), m.BaseURL, key)
+	}
 	fmt.Fprintf(out, "  Data dir:      %s\n", cfg.DataDir)
 	if cfg.BootstrapAdminUserID != "" {
 		fmt.Fprintf(out, "  Admin user ID: %s\n", cfg.BootstrapAdminUserID)

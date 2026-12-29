@@ -765,14 +765,15 @@ func (a *Agent) streamCompletion(ctx context.Context, messages []chatMessage, to
 	if err != nil {
 		return completionResult{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.LLM.ChatCompletionsURL(), bytes.NewReader(bodyBytes))
+	endpoint, apiKey := a.cfg.endpointFor(model)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return completionResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
-	if a.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+a.cfg.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
 	resp, err := a.httpClient.Do(req)

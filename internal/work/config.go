@@ -99,10 +99,13 @@ type LLMConfig struct {
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
 }
 
-// ModelSpec lists an optional selectable model on the work server.
+// ModelSpec lists an optional selectable model on the work server. Models are served by the
+// llm endpoint unless they name their own base_url, which then uses only its own api_key_env.
 type ModelSpec struct {
-	ID    string `json:"id"`
-	Label string `json:"label,omitempty"`
+	ID        string `json:"id"`
+	Label     string `json:"label,omitempty"`
+	BaseURL   string `json:"base_url,omitempty"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
 }
 
 // IntegrationConfig registers one server-wide CLI, HTTP, or pure-skill integration.
@@ -229,6 +232,12 @@ func (c *Config) ApplyDefaults() {
 	c.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(c.LLM.BaseURL), "/")
 	c.LLM.Model = strings.TrimSpace(c.LLM.Model)
 	c.LLM.APIKeyEnv = strings.TrimSpace(c.LLM.APIKeyEnv)
+	for i := range c.Models {
+		m := &c.Models[i]
+		m.ID = strings.TrimSpace(m.ID)
+		m.BaseURL = strings.TrimRight(strings.TrimSpace(m.BaseURL), "/")
+		m.APIKeyEnv = strings.TrimSpace(m.APIKeyEnv)
+	}
 	if c.LLM.MaxSteps <= 0 {
 		c.LLM.MaxSteps = DefaultMaxSteps
 	}
@@ -437,6 +446,24 @@ func (c Config) Validate() error {
 	}
 	if c.LLM.APIKeyEnv != "" && !envVarNameRe.MatchString(c.LLM.APIKeyEnv) {
 		return fmt.Errorf("llm.api_key_env must be a valid environment variable name, got %q", c.LLM.APIKeyEnv)
+	}
+	for _, m := range c.Models {
+		if m.BaseURL == "" {
+			if m.APIKeyEnv != "" {
+				return fmt.Errorf("model %q: api_key_env needs a base_url", m.ID)
+			}
+			continue
+		}
+		if m.ID == c.LLM.Model {
+			return fmt.Errorf("model %q is the default and is served by llm.base_url; remove its own base_url", m.ID)
+		}
+		u, err := url.Parse(m.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("model %q: base_url must be an http(s) URL, got %q", m.ID, m.BaseURL)
+		}
+		if m.APIKeyEnv != "" && !envVarNameRe.MatchString(m.APIKeyEnv) {
+			return fmt.Errorf("model %q: api_key_env must be a valid environment variable name, got %q", m.ID, m.APIKeyEnv)
+		}
 	}
 	if c.LLM.MaxSteps < 1 || c.LLM.MaxSteps > 100 {
 		return fmt.Errorf("llm.max_steps must be between 1 and 100, got %d", c.LLM.MaxSteps)
@@ -813,12 +840,29 @@ func (c LLMConfig) ChatCompletionsURL() string {
 	return base + "/v1/chat/completions"
 }
 
+// endpointFor returns the chat completions URL and API key that serve model.
+func (c Config) endpointFor(model string) (string, string) {
+	for _, m := range c.Models {
+		if m.ID == model && m.BaseURL != "" {
+			key := ""
+			if m.APIKeyEnv != "" {
+				key = strings.TrimSpace(os.Getenv(m.APIKeyEnv))
+			}
+			return LLMConfig{BaseURL: m.BaseURL}.ChatCompletionsURL(), key
+		}
+	}
+	return c.LLM.ChatCompletionsURL(), c.APIKey
+}
+
 // SelectableModels returns the configured model choices, always including LLM.Model first.
 func (c Config) SelectableModels() []ModelSpec {
 	out := []ModelSpec{{ID: c.LLM.Model, Label: c.LLM.Model}}
 	seen := map[string]bool{c.LLM.Model: true}
 	for _, m := range c.Models {
 		id := strings.TrimSpace(m.ID)
+		if id == c.LLM.Model && strings.TrimSpace(m.Label) != "" {
+			out[0].Label = strings.TrimSpace(m.Label)
+		}
 		if id == "" || seen[id] {
 			continue
 		}
