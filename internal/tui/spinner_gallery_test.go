@@ -366,18 +366,30 @@ func TestSpinnerPickerFits(t *testing.T) {
 }
 
 func TestSpinnerAutocomplete(t *testing.T) {
-	useSpinnerDir(t, map[string]string{"cyber.json": `{"frames": ["ab"]}`})
+	useSpinnerDir(t, map[string]string{"cyber.json": `{"frames": ["ab", "cd"]}`})
 	(&Model{}).loadSpinners()
 	for _, name := range []string{"spinner", "icon"} {
 		if _, _, matches := slashDropdownState("/" + name[:3]); len(matches) == 0 || matches[0].Name != name {
 			t.Errorf("/%s doesn't complete: %v", name[:3], matches)
 		}
-		_, _, _, opts := slashArgDropdownState("/" + name + " ")
+		_, cmd, q, opts := slashArgDropdownState("/" + name + " ")
 		if len(opts) != len(builtinSpinners)+3 || opts[0].Value != "" { // the picker, the pack and reload
 			t.Errorf("/%s offers %v", name, opts)
 		}
-		if _, _, _, opts := slashArgDropdownState("/" + name + " cy"); len(opts) != 1 || opts[0].Value != "cyber" {
-			t.Errorf("/%s cy offers %v", name, opts)
+		// Dropdown renders live animated spinner previews right on every style row.
+		lines0 := renderSlashArgDropdown(cmd, q, opts, 1, 88, 0)
+		joined0 := stripANSI(strings.Join(lines0, "\n"))
+		if !strings.Contains(joined0, "✓") {
+			t.Errorf("/%s dropdown missing active spinner checkmark:\n%s", name, joined0)
+		}
+		_, cmdCy, qCy, optsCy := slashArgDropdownState("/" + name + " cy")
+		if len(optsCy) != 1 || optsCy[0].Value != "cyber" {
+			t.Errorf("/%s cy offers %v", name, optsCy)
+		}
+		t0 := stripANSI(strings.Join(renderSlashArgDropdown(cmdCy, qCy, optsCy, 0, 88, 0), "\n"))
+		t1 := stripANSI(strings.Join(renderSlashArgDropdown(cmdCy, qCy, optsCy, 0, 88, 1), "\n"))
+		if !strings.Contains(t0, "ab") || !strings.Contains(t1, "cd") {
+			t.Errorf("/%s dropdown did not animate custom spinner frames across ticks:\nt0=%s\nt1=%s", name, t0, t1)
 		}
 	}
 	if !keymapHas(chatKeymap(), "/spinner") {
