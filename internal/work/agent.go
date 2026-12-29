@@ -168,7 +168,7 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 		return fmt.Errorf("prepare workspace: %w", err)
 	}
 	model := strings.TrimSpace(opts.Model)
-	if model == "" {
+	if model == "" || !a.cfg.IsAllowedModel(model) {
 		model = a.cfg.LLM.Model
 	}
 	effort := strings.TrimSpace(opts.Effort)
@@ -237,9 +237,13 @@ func (a *Agent) Resume(_ context.Context, sessionID string, opts adapter.StartOp
 }
 
 func (a *Agent) SetModelEffort(_ context.Context, model, effort string) error {
+	m := strings.TrimSpace(model)
+	if m != "" && !a.cfg.IsAllowedModel(m) {
+		return fmt.Errorf("model %q is not enabled on this Work server", m)
+	}
 	a.mu.Lock()
-	if strings.TrimSpace(model) != "" {
-		a.model = strings.TrimSpace(model)
+	if m != "" {
+		a.model = m
 	}
 	a.effort = strings.TrimSpace(effort)
 	sid, curModel, curEffort := a.sessionID, a.model, a.effort

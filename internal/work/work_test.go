@@ -1058,3 +1058,52 @@ cat "$MICROSET_CONFIG"
 		t.Fatalf("expected Alice disconnected after logout, got %+v", st)
 	}
 }
+
+func TestWorkModelAllowlistEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{
+		Title:   "CF Work",
+		DataDir: filepath.Join(dir, "data"),
+		LLM: LLMConfig{
+			BaseURL: "https://api.tokenfactory.nebius.com/v1",
+			Model:   "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+		},
+		Models: []ModelSpec{
+			{ID: "deepseek-ai/DeepSeek-V4.1-Flash-1017", Label: "DeepSeek V4.1 Flash · Nebius"},
+			{ID: "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp", Label: "DeepSeek V4.1 Flash · local", BaseURL: "https://llm.microset.ai/v1"},
+		},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+
+	// Starting/resuming with a retired or unlisted model falls back cleanly to default LLM.Model.
+	if _, err := ag.Start(t.Context(), adapter.StartOptions{Cwd: projects[0], Model: "zai-org/GLM-5.4"}); err != nil {
+		t.Fatalf("Start with unlisted model should fallback cleanly: %v", err)
+	}
+	ag.mu.Lock()
+	gotStart := ag.model
+	ag.mu.Unlock()
+	if gotStart != "deepseek-ai/DeepSeek-V4.1-Flash-1017" {
+		t.Fatalf("expected fallback to default model, got %q", gotStart)
+	}
+
+	// Switching to the allowed local model succeeds.
+	if err := ag.SetModelEffort(t.Context(), "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp", ""); err != nil {
+		t.Fatalf("SetModelEffort allowed local model failed: %v", err)
+	}
+
+	// Switching to a disallowed model is rejected server-side.
+	if err := ag.SetModelEffort(t.Context(), "deepseek-ai/DeepSeek-V4-Pro-0813", ""); err == nil || !strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("expected disallowed model to be rejected, got: %v", err)
+	}
+}

@@ -876,6 +876,24 @@ func (c Config) SelectableModels() []ModelSpec {
 	return out
 }
 
+// IsAllowedModel reports whether modelID is the default LLM.Model or an explicitly configured
+// entry in Models.
+func (c Config) IsAllowedModel(modelID string) bool {
+	id := strings.TrimSpace(modelID)
+	if id == "" {
+		return false
+	}
+	if id == strings.TrimSpace(c.LLM.Model) {
+		return true
+	}
+	for _, m := range c.Models {
+		if strings.TrimSpace(m.ID) == id {
+			return true
+		}
+	}
+	return false
+}
+
 // SanitizeProjectName converts a user-entered project name into a clean, safe directory name.
 func SanitizeProjectName(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
