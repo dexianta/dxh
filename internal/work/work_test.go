@@ -841,3 +841,220 @@ cat "$cfg"
 		t.Fatal("expected Validate to fail closed when server_url is set without a host credential")
 	}
 }
+
+func TestPerUserDeviceAuthProfilesFormat(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub requires POSIX /bin/sh")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubPath := filepath.Join(binDir, "fake-microset")
+	stubScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "logout" ]; then
+  rm -f "$MICROSET_CONFIG"
+  echo "Logged out of profile default."
+  exit 0
+fi
+if [ ! -f "$MICROSET_CONFIG" ]; then
+  echo "not logged in" >&2
+  exit 1
+fi
+cat "$MICROSET_CONFIG"
+`
+	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var approved atomic.Bool
+	var badVerify atomic.Bool
+	var authSrv *httptest.Server
+	authSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/cli-auth/start":
+			w.WriteHeader(http.StatusCreated)
+			vurl := authSrv.URL + "/cli-auth#ms_code_abc"
+			if badVerify.Load() {
+				vurl = "https://evil.example.com/cli-auth#ms_code_abc"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":             "ms_code_abc",
+				"verification_url": vurl,
+				"expires_in":       120,
+			})
+		case "/api/cli-auth/poll":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["code"] != "ms_code_abc" {
+				http.Error(w, "bad poll code", http.StatusBadRequest)
+				return
+			}
+			if !approved.Load() {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"session":"ms_sess_alice_secret_987"}`))
+		case "/api/me":
+			c, err := r.Cookie("microset_session")
+			if err != nil || c.Value != "ms_sess_alice_secret_987" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"email":"alice@causalfoundry.ai","role":"admin"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authSrv.Close()
+
+	// Validation rejects unsafe config_env, invalid format, and bad user_info_path.
+	for _, badDA := range []*DeviceAuthConfig{
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", ConfigFormat: "bogus"},
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", ConfigEnv: "HOME"},
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", ConfigEnv: "LD_PRELOAD"},
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", ConfigEnv: "MICROSET_TOKEN"},
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", UserInfoPath: "relative/me"},
+		{ServerURL: authSrv.URL, StartPath: "/api/cli-auth/start", TokenPath: "/api/cli-auth/poll", VerifyPath: "/cli-auth#{code}", UserInfoPath: "/api/../me"},
+	} {
+		ig := IntegrationConfig{
+			Name:             "microset",
+			Type:             "cli",
+			Command:          stubPath,
+			AllowSubcommands: []string{"me"},
+			PerUserConfig:    true,
+			DeviceAuth:       badDA,
+		}
+		NormalizeIntegration("", &ig)
+		if err := ValidateIntegration(ig); err == nil {
+			t.Fatalf("expected ValidateIntegration to reject %+v", badDA)
+		}
+	}
+
+	baseCfg := Config{
+		DataDir: filepath.Join(dir, "work-root"),
+		LLM:     LLMConfig{BaseURL: "http://127.0.0.1:8000/v1", Model: "test"},
+		Integrations: []IntegrationConfig{{
+			Name:                "microset",
+			Label:               "Microset",
+			Type:                "cli",
+			Command:             stubPath,
+			ReadOnlySubcommands: []string{"me"},
+			AllowSubcommands:    []string{"me"},
+			PerUserConfig:       true,
+			DeviceAuth: &DeviceAuthConfig{
+				ServerURL:      authSrv.URL,
+				StartPath:      "/api/cli-auth/start",
+				TokenPath:      "/api/cli-auth/poll",
+				VerifyPath:     "/cli-auth#{code}",
+				ConfigRelPath:  "microset/config.json",
+				ConfigFormat:   "profiles",
+				ConfigEnv:      "MICROSET_CONFIG",
+				PollField:      "code",
+				UserInfoPath:   "/api/me",
+				UserInfoCookie: "microset_session",
+				LogoutCommand:  "logout",
+			},
+		}},
+	}
+	baseCfg.ApplyDefaults()
+	if err := baseCfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	aliceCfg, err := baseCfg.ForUser("alice-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobCfg, err := baseCfg.ForUser("bob-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	regAlice := NewRegistry(aliceCfg)
+	defer regAlice.Close()
+	regBob := NewRegistry(bobCfg)
+	defer regBob.Close()
+
+	// Cross-origin verification_url must be rejected!
+	badVerify.Store(true)
+	if _, err := regAlice.StartDeviceAuth(t.Context(), "microset", nil); err == nil || !strings.Contains(err.Error(), "untrusted verification URL") {
+		t.Fatalf("expected untrusted verification URL rejection, got %v", err)
+	}
+	badVerify.Store(false)
+
+	// Start Alice's sign-in and approve.
+	doneCh := make(chan struct{}, 2)
+	sess, err := regAlice.StartDeviceAuth(t.Context(), "microset", func() {
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("StartDeviceAuth: %v", err)
+	}
+	if sess.VerifyURL != authSrv.URL+"/cli-auth#ms_code_abc" {
+		t.Fatalf("unexpected VerifyURL: %q", sess.VerifyURL)
+	}
+	approved.Store(true)
+	select {
+	case <-doneCh:
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for profile-based device auth completion")
+	}
+
+	if st := regAlice.Statuses()[0]; !st.Connected || st.Account != "alice@causalfoundry.ai" {
+		t.Fatalf("expected Alice connected as alice@causalfoundry.ai, got %+v", st)
+	}
+	if st := regBob.Statuses()[0]; st.Connected {
+		t.Fatalf("expected Bob still disconnected, got %+v", st)
+	}
+
+	// Verify saved file uses Microset profiles JSON format and 0600 permissions.
+	cfgFile := filepath.Join(aliceCfg.UserConfigDir(), "microset", "config.json")
+	info, err := os.Stat(cfgFile)
+	if err != nil {
+		t.Fatalf("stat microset config.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json mode = %o, want 0600", info.Mode().Perm())
+	}
+	rawCfg, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved savedProfilesConfig
+	if err := json.Unmarshal(rawCfg, &saved); err != nil {
+		t.Fatalf("unmarshal profiles config: %v", err)
+	}
+	if saved.Default != "default" || saved.Profiles["default"].URL != authSrv.URL || saved.Profiles["default"].Session != "ms_sess_alice_secret_987" {
+		t.Fatalf("unexpected saved profiles config: %+v", saved)
+	}
+
+	// Verify RunCLI passes MICROSET_CONFIG and redacts the session token from CLI output!
+	projDir := filepath.Join(aliceCfg.ProjectsRoot(), "General")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := regAlice.RunCLI(t.Context(), "microset", []string{"me"}, projDir)
+	if err != nil {
+		t.Fatalf("RunCLI microset me: %v", err)
+	}
+	if strings.Contains(out, "ms_sess_alice_secret_987") {
+		t.Fatalf("session token leaked in CLI output: %q", out)
+	}
+	if !strings.Contains(out, "alice@causalfoundry.ai") {
+		t.Fatalf("expected profile JSON output from stub, got %q", out)
+	}
+
+	// Disconnect removes local credentials and marks Alice disconnected.
+	if err := regAlice.DisconnectIntegration(t.Context(), "microset"); err != nil {
+		t.Fatalf("DisconnectIntegration: %v", err)
+	}
+	if st := regAlice.Statuses()[0]; st.Connected {
+		t.Fatalf("expected Alice disconnected after logout, got %+v", st)
+	}
+}

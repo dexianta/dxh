@@ -679,8 +679,16 @@ func (r *Registry) buildCLIEnv(ig IntegrationConfig, projectDir string) ([]strin
 		"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
 		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
 	)
+	managedCfgEnv := ""
+	if ig.DeviceAuth != nil && ig.DeviceAuth.ConfigEnv != "" {
+		rel := filepath.Clean(filepath.FromSlash(ig.DeviceAuth.ConfigRelPath))
+		if filepath.IsLocal(rel) && rel != "." {
+			managedCfgEnv = ig.DeviceAuth.ConfigEnv
+			env = append(env, managedCfgEnv+"="+filepath.Join(cfgDir, rel))
+		}
+	}
 	for _, k := range ig.EnvPassthrough {
-		if k == "HOME" || k == "XDG_CONFIG_HOME" || k == "XDG_CACHE_HOME" || k == "XDG_DATA_HOME" {
+		if k == "HOME" || k == "XDG_CONFIG_HOME" || k == "XDG_CACHE_HOME" || k == "XDG_DATA_HOME" || (managedCfgEnv != "" && k == managedCfgEnv) {
 			continue
 		}
 		if v, ok := os.LookupEnv(k); ok {
@@ -702,6 +710,17 @@ type savedDeviceConfig struct {
 	Server string `json:"server"`
 	Token  string `json:"token"`
 	Email  string `json:"email"`
+}
+
+type savedProfileEntry struct {
+	URL     string `json:"url"`
+	Session string `json:"session"`
+	Email   string `json:"email,omitempty"`
+}
+
+type savedProfilesConfig struct {
+	Default  string                       `json:"default"`
+	Profiles map[string]savedProfileEntry `json:"profiles"`
 }
 
 func (r *Registry) readUserDeviceConfig(ig IntegrationConfig) (server, token, email string, ok bool) {
@@ -730,6 +749,25 @@ func (r *Registry) readUserDeviceConfig(ig IntegrationConfig) (server, token, em
 	raw, err := io.ReadAll(io.LimitReader(f, 32<<10))
 	if err != nil {
 		return "", "", "", false
+	}
+	if ig.DeviceAuth.ConfigFormat == "profiles" {
+		var saved savedProfilesConfig
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			return "", "", "", false
+		}
+		profName := strings.TrimSpace(saved.Default)
+		if profName == "" {
+			profName = "default"
+		}
+		prof, exists := saved.Profiles[profName]
+		if !exists || strings.TrimSpace(prof.Session) == "" {
+			return "", "", "", false
+		}
+		em := strings.TrimSpace(prof.Email)
+		if em == "" {
+			em = "Signed in"
+		}
+		return strings.TrimSpace(prof.URL), strings.TrimSpace(prof.Session), em, true
 	}
 	var saved savedDeviceConfig
 	if err := json.Unmarshal(raw, &saved); err != nil {
@@ -782,7 +820,21 @@ func (r *Registry) saveUserDeviceConfig(ig IntegrationConfig, server, token, ema
 	if st, err := root.Lstat(rel); err == nil && st.Mode()&os.ModeSymlink != 0 {
 		return errors.New("refusing to write through config symlink")
 	}
-	payload, err := json.Marshal(savedDeviceConfig{Server: server, Token: token, Email: email})
+	var payload []byte
+	if ig.DeviceAuth.ConfigFormat == "profiles" {
+		payload, err = json.Marshal(savedProfilesConfig{
+			Default: "default",
+			Profiles: map[string]savedProfileEntry{
+				"default": {
+					URL:     server,
+					Session: token,
+					Email:   email,
+				},
+			},
+		})
+	} else {
+		payload, err = json.Marshal(savedDeviceConfig{Server: server, Token: token, Email: email})
+	}
 	if err != nil {
 		return err
 	}
@@ -876,12 +928,25 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 		return DeviceAuthSession{}, fmt.Errorf("%s sign-in start failed (HTTP %d)", ig.Label, resp.StatusCode)
 	}
 	var started struct {
-		DeviceCode string `json:"device_code"`
-		UserCode   string `json:"user_code"`
-		ExpiresIn  int    `json:"expires_in"`
-		Interval   int    `json:"interval"`
+		DeviceCode      string `json:"device_code"`
+		UserCode        string `json:"user_code"`
+		Code            string `json:"code"`
+		VerificationURL string `json:"verification_url"`
+		ExpiresIn       int    `json:"expires_in"`
+		Interval        int    `json:"interval"`
 	}
-	if err := json.Unmarshal(raw, &started); err != nil || strings.TrimSpace(started.DeviceCode) == "" || strings.TrimSpace(started.UserCode) == "" {
+	if err := json.Unmarshal(raw, &started); err != nil {
+		return DeviceAuthSession{}, fmt.Errorf("%s returned an invalid device login response", ig.Label)
+	}
+	pollCode := strings.TrimSpace(started.DeviceCode)
+	if pollCode == "" {
+		pollCode = strings.TrimSpace(started.Code)
+	}
+	userCode := strings.TrimSpace(started.UserCode)
+	if userCode == "" {
+		userCode = strings.TrimSpace(started.Code)
+	}
+	if pollCode == "" {
 		return DeviceAuthSession{}, fmt.Errorf("%s returned an invalid device login response", ig.Label)
 	}
 	interval := time.Duration(started.Interval) * time.Second
@@ -899,12 +964,25 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 		ttl = 10 * time.Minute
 	}
 	expiresAt := time.Now().Add(ttl)
-	verifyURL := da.ServerURL + strings.ReplaceAll(da.VerifyPath, "{code}", url.QueryEscape(started.UserCode))
+	verifyURL := ""
+	if rawV := strings.TrimSpace(started.VerificationURL); rawV != "" {
+		su, serr := url.Parse(da.ServerURL)
+		vu, verr := url.Parse(rawV)
+		if serr != nil || verr != nil || vu.User != nil || !strings.EqualFold(su.Scheme, vu.Scheme) || !strings.EqualFold(su.Host, vu.Host) {
+			return DeviceAuthSession{}, fmt.Errorf("%s returned an untrusted verification URL", ig.Label)
+		}
+		verifyURL = rawV
+	} else {
+		if userCode == "" {
+			return DeviceAuthSession{}, fmt.Errorf("%s returned an invalid device login response", ig.Label)
+		}
+		verifyURL = da.ServerURL + strings.ReplaceAll(da.VerifyPath, "{code}", url.QueryEscape(userCode))
+	}
 
 	pollCtx, pollCancel := context.WithDeadline(r.closeCtx, expiresAt)
 	entry := &pendingDeviceAuth{
 		verifyURL: verifyURL,
-		userCode:  started.UserCode,
+		userCode:  userCode,
 		expiresAt: expiresAt,
 		cancel:    pollCancel,
 	}
@@ -934,7 +1012,11 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 		}()
 
 		tokenURL := da.ServerURL + da.TokenPath
-		payload, _ := json.Marshal(map[string]string{"device_code": started.DeviceCode})
+		pollField := da.PollField
+		if pollField == "" {
+			pollField = "device_code"
+		}
+		payload, _ := json.Marshal(map[string]string{pollField: pollCode})
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
@@ -966,30 +1048,40 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 
 			if tresp.StatusCode == http.StatusOK {
 				var approved struct {
-					Token string `json:"token"`
-					User  struct {
+					Token   string `json:"token"`
+					Session string `json:"session"`
+					User    struct {
 						Email string `json:"email"`
 					} `json:"user"`
 					Email string `json:"email"`
 				}
-				if json.Unmarshal(tbody, &approved) == nil && strings.TrimSpace(approved.Token) != "" {
-					email := strings.TrimSpace(approved.User.Email)
-					if email == "" {
-						email = strings.TrimSpace(approved.Email)
+				if json.Unmarshal(tbody, &approved) == nil {
+					tok := strings.TrimSpace(approved.Token)
+					if tok == "" {
+						tok = strings.TrimSpace(approved.Session)
 					}
-					if email != "" {
-						// Guard against concurrent DisconnectIntegration invalidating this generation.
-						r.mu.Lock()
-						stillCurrent := r.gen[ig.Name] == gen
-						var saveErr error
-						if stillCurrent {
-							saveErr = r.saveUserDeviceConfig(ig, da.ServerURL, strings.TrimSpace(approved.Token), email)
+					if tok != "" {
+						email := strings.TrimSpace(approved.User.Email)
+						if email == "" {
+							email = strings.TrimSpace(approved.Email)
 						}
-						r.mu.Unlock()
-						if saveErr != nil {
-							fmt.Fprintf(os.Stderr, "dxh work: failed to save %s credentials: %v\n", ig.Name, saveErr)
+						if email == "" && da.UserInfoPath != "" {
+							email = r.fetchDeviceUserEmail(pollCtx, da, tok)
 						}
-						return
+						if email != "" {
+							// Guard against concurrent DisconnectIntegration invalidating this generation.
+							r.mu.Lock()
+							stillCurrent := r.gen[ig.Name] == gen
+							var saveErr error
+							if stillCurrent {
+								saveErr = r.saveUserDeviceConfig(ig, da.ServerURL, tok, email)
+							}
+							r.mu.Unlock()
+							if saveErr != nil {
+								fmt.Fprintf(os.Stderr, "dxh work: failed to save %s credentials: %v\n", ig.Name, saveErr)
+							}
+							return
+						}
 					}
 				}
 				return
@@ -997,7 +1089,7 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 			if tresp.StatusCode == http.StatusAccepted || tresp.StatusCode == http.StatusTooManyRequests || tresp.StatusCode >= 500 {
 				continue
 			}
-			// Terminal 4xx (denied / expired / invalid device_code).
+			// Terminal 4xx (denied / expired / invalid code).
 			return
 		}
 	}()
@@ -1005,9 +1097,53 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 	return DeviceAuthSession{
 		Integration: ig.Name,
 		VerifyURL:   verifyURL,
-		UserCode:    started.UserCode,
+		UserCode:    userCode,
 		ExpiresAt:   expiresAt.Unix(),
 	}, nil
+}
+
+func (r *Registry) fetchDeviceUserEmail(ctx context.Context, da *DeviceAuthConfig, tok string) string {
+	if da == nil || da.UserInfoPath == "" || tok == "" || strings.ContainsAny(tok, "\r\n;") {
+		return ""
+	}
+	uctx, ucancel := context.WithTimeout(ctx, 10*time.Second)
+	defer ucancel()
+	req, err := http.NewRequestWithContext(uctx, http.MethodGet, da.ServerURL+da.UserInfoPath, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Accept", "application/json")
+	if da.UserInfoCookie != "" {
+		req.Header.Set("Cookie", da.UserInfoCookie+"="+tok)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	// Never follow redirects when sending a session cookie or Bearer token.
+	resp, err := r.noRedirectHTTPClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if err != nil {
+		return ""
+	}
+	var info struct {
+		Email string `json:"email"`
+		User  struct {
+			Email string `json:"email"`
+		} `json:"user"`
+	}
+	if json.Unmarshal(body, &info) != nil {
+		return ""
+	}
+	if em := strings.TrimSpace(info.Email); em != "" {
+		return em
+	}
+	return strings.TrimSpace(info.User.Email)
 }
 
 // DisconnectIntegration cancels any pending sign-in, runs optional server-side logout, and
@@ -1038,8 +1174,11 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			cmd := exec.CommandContext(runCtx, binPath, strings.Fields(ig.DeviceAuth.LogoutCommand)...)
 			cmd.Env, _ = r.buildCLIEnv(ig, "")
-			if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(strings.ToLower(string(out)), "not signed in") {
-				logoutErr = fmt.Errorf("remote logout failed (local credentials removed): %w", err)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				low := strings.ToLower(string(out))
+				if !strings.Contains(low, "not signed in") && !strings.Contains(low, "not logged in") {
+					logoutErr = fmt.Errorf("remote logout failed (local credentials removed): %w", err)
+				}
 			}
 			cancel()
 		}

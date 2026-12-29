@@ -30,9 +30,10 @@ const (
 )
 
 var (
-	integrationNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
-	envVarNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	userIDDirRe       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	integrationNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	envVarNameRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	deviceCookieNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	userIDDirRe        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
@@ -146,14 +147,19 @@ type HTTPParamConfig struct {
 }
 
 // DeviceAuthConfig enables self-service browser device-code login for a per-user CLI
-// integration (e.g. Markfile), storing credentials strictly inside each user's config dir.
+// integration (e.g. Markfile, Microset), storing credentials strictly inside each user's config dir.
 type DeviceAuthConfig struct {
-	ServerURL     string `json:"server_url"`
-	StartPath     string `json:"start_path,omitempty"`
-	TokenPath     string `json:"token_path,omitempty"`
-	VerifyPath    string `json:"verify_path,omitempty"`
-	ConfigRelPath string `json:"config_rel_path,omitempty"`
-	LogoutCommand string `json:"logout_command,omitempty"`
+	ServerURL      string `json:"server_url"`
+	StartPath      string `json:"start_path,omitempty"`
+	TokenPath      string `json:"token_path,omitempty"`
+	VerifyPath     string `json:"verify_path,omitempty"`
+	ConfigRelPath  string `json:"config_rel_path,omitempty"`
+	ConfigFormat   string `json:"config_format,omitempty"`    // "" | "flat" (default) | "profiles"
+	ConfigEnv      string `json:"config_env,omitempty"`       // optional env var pointing CLI at per-user config file (e.g. "MICROSET_CONFIG")
+	PollField      string `json:"poll_field,omitempty"`       // JSON key sent to TokenPath (default "device_code"; e.g. "code")
+	UserInfoPath   string `json:"user_info_path,omitempty"`   // optional GET path to resolve {"email":...} when TokenPath returns token/session only
+	UserInfoCookie string `json:"user_info_cookie,omitempty"` // optional cookie name for UserInfoPath; defaults to Authorization: Bearer
+	LogoutCommand  string `json:"logout_command,omitempty"`
 }
 
 // LoadConfigFile parses a strict JSON config file (rejecting unknown fields and inline secrets).
@@ -370,6 +376,11 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 		if da.ConfigRelPath == "" || da.ConfigRelPath == "." {
 			da.ConfigRelPath = ig.Name + "/config.json"
 		}
+		da.ConfigFormat = strings.ToLower(strings.TrimSpace(da.ConfigFormat))
+		da.ConfigEnv = strings.TrimSpace(da.ConfigEnv)
+		da.PollField = strings.TrimSpace(da.PollField)
+		da.UserInfoPath = strings.TrimSpace(da.UserInfoPath)
+		da.UserInfoCookie = strings.TrimSpace(da.UserInfoCookie)
 		da.LogoutCommand = strings.Join(strings.Fields(da.LogoutCommand), " ")
 	}
 }
@@ -523,6 +534,25 @@ func ValidateIntegration(ig IntegrationConfig) error {
 				if seg == "" || strings.HasPrefix(seg, ".") {
 					return fmt.Errorf("integration %q: invalid device_auth.config_rel_path %q", ig.Name, da.ConfigRelPath)
 				}
+			}
+			if da.ConfigFormat != "" && da.ConfigFormat != "flat" && da.ConfigFormat != "profiles" {
+				return fmt.Errorf("integration %q: device_auth.config_format must be flat or profiles, got %q", ig.Name, da.ConfigFormat)
+			}
+			if da.ConfigEnv != "" {
+				if !envVarNameRe.MatchString(da.ConfigEnv) || isReservedOrUnsafeConfigEnv(da.ConfigEnv) {
+					return fmt.Errorf("integration %q: invalid device_auth.config_env %q", ig.Name, da.ConfigEnv)
+				}
+			}
+			if da.PollField != "" && !envVarNameRe.MatchString(da.PollField) {
+				return fmt.Errorf("integration %q: invalid device_auth.poll_field %q", ig.Name, da.PollField)
+			}
+			if da.UserInfoPath != "" {
+				if !strings.HasPrefix(da.UserInfoPath, "/") || strings.ContainsAny(da.UserInfoPath, " \t\r\n\x00?#") || strings.Contains(da.UserInfoPath, "..") {
+					return fmt.Errorf("integration %q: invalid device_auth.user_info_path %q", ig.Name, da.UserInfoPath)
+				}
+			}
+			if da.UserInfoCookie != "" && !deviceCookieNameRe.MatchString(da.UserInfoCookie) {
+				return fmt.Errorf("integration %q: invalid device_auth.user_info_cookie %q", ig.Name, da.UserInfoCookie)
 			}
 			if da.LogoutCommand != "" && !validSubcommandPattern(da.LogoutCommand) {
 				return fmt.Errorf("integration %q: invalid device_auth.logout_command %q", ig.Name, da.LogoutCommand)
@@ -924,6 +954,19 @@ func isSecretEnvName(name string) bool {
 		}
 	}
 	return false
+}
+
+func isReservedOrUnsafeConfigEnv(name string) bool {
+	up := strings.ToUpper(strings.TrimSpace(name))
+	switch up {
+	case "HOME", "PATH", "TMPDIR", "SHELL", "USER", "LOGNAME",
+		"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "PYTHONPATH", "PYTHONHOME":
+		return true
+	}
+	if strings.HasPrefix(up, "LD_") || strings.HasPrefix(up, "DYLD_") {
+		return true
+	}
+	return isSecretEnvName(up)
 }
 
 // ExampleConfigJSON returns a secret-free starter configuration for `dxh work init`.
