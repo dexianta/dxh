@@ -115,6 +115,9 @@ func (m *Manager) RecoverInFlightWork() int {
 		if !ok || w.Harness != mt.task.ActiveHarness {
 			continue
 		}
+		if m.supervisedByLocked(id) != nil {
+			continue // likewise done over (loadSupervision)
+		}
 		if old, recorded := m.interrupted[id]; recorded {
 			// e.g. background work an earlier quit stopped: keep it alongside what the crash cut off.
 			w.Subagents = mergeSubagents(old.Subagents, w.Subagents)

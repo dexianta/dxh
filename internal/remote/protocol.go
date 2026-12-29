@@ -225,6 +225,7 @@ type ClientEnvelope struct {
 	Folders         []string             `json:"folders,omitempty"`
 	PinnedFolders   []string             `json:"pinned_folders,omitempty"`
 	ArchivedFolders []string             `json:"archived_folders,omitempty"`
+	Supervisors     []core.Harness       `json:"supervisors,omitempty"` // agents that can supervise here
 	Sessions        []SessionSummary     `json:"sessions,omitempty"`
 	Parked          []ParkedItemView     `json:"parked,omitempty"`
 	Task            *TaskView            `json:"task,omitempty"`
@@ -233,6 +234,8 @@ type ClientEnvelope struct {
 	Usage           []core.ProviderUsage `json:"usage,omitempty"`
 	Models          []ProviderModelsView `json:"models,omitempty"`
 	Loading         bool                 `json:"loading,omitempty"`
+
+	Supervise *core.SuperviseRequest `json:"supervise,omitempty"` // supervise; Action "off" ends it
 }
 
 // ProviderModelsView describes selectable models and reasoning efforts for one harness.
@@ -366,6 +369,7 @@ type SessionSummary struct {
 	Model        string           `json:"model,omitempty"`
 	Effort       string           `json:"effort,omitempty"`
 	ForkedFrom   *core.ForkedFrom `json:"forked_from,omitempty"`
+	SupervisedBy core.Harness     `json:"supervised_by,omitempty"`
 }
 
 // ToolView is the JSON representation of a tool call inside a timeline item.
@@ -430,6 +434,8 @@ type TaskView struct {
 	ContextWindow    int                 `json:"context_window,omitempty"`
 	ContextEstimated bool                `json:"context_estimated,omitempty"`
 	ForkedFrom       *core.ForkedFrom    `json:"forked_from,omitempty"`
+	Supervision      *core.Supervision   `json:"supervision,omitempty"`
+	Supervises       string              `json:"supervises,omitempty"` // the session this one supervises
 	Timeline         []TimelineItemView  `json:"timeline"`
 }
 

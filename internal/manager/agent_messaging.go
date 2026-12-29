@@ -405,11 +405,13 @@ func turnReplyLocked(mt *managedTask, d *agentDelivery) string {
 // their final result.
 func (m *Manager) settleTurnDoneLocked(mt *managedTask, end deliveryEnd) {
 	if end.kind == endFinished && hasBackgroundWorkLocked(mt) {
+		m.superviseTurnEndedLocked(mt, end)
 		mt.deferredDeliveries = append(mt.deferredDeliveries, mt.activeDeliveries...)
 		mt.activeDeliveries = nil
 		return
 	}
 	if end == stoppedForQueue && hasBackgroundWorkLocked(mt) {
+		m.superviseTurnEndedLocked(mt, end)
 		ds := mt.activeDeliveries // the background work, and whoever waits for it, goes on
 		mt.activeDeliveries = nil
 		m.settleLocked(mt, ds, end)
@@ -425,6 +427,7 @@ func (m *Manager) settleTurnLocked(mt *managedTask, end deliveryEnd) {
 	ds := slices.Concat(mt.deferredDeliveries, mt.activeDeliveries)
 	mt.deferredDeliveries, mt.activeDeliveries = nil, nil
 	mt.deliveriesQuietSince = time.Time{}
+	m.superviseTurnEndedLocked(mt, end)
 	m.settleLocked(mt, ds, end)
 }
 

@@ -61,6 +61,7 @@
     if (elControls.classList.contains('open')) {
       syncControlsModelPickers();
     }
+    renderSuperviseForm();
   }
 
   function splitModelEffort(model, effort) {
@@ -650,7 +651,7 @@
   function sentPrompts() {
     const t = state.task;
     if (!t) return [];
-    return (t.timeline || []).filter(it => it.kind === 'user').map(it => it.text)
+    return (t.timeline || []).filter(it => it.kind === 'user' && !supervisorMessage(it.text)).map(it => it.text)
       .concat(t.queued_prompts || [], state.outbox.filter(e => e.tid === tunnelId && e.taskId === t.id).map(e => e.text))
       .map(text => stripUserImageBadge(displayPrompt(text).replace(/^Attached file: .*$/gm, '')))
       .filter(Boolean);
@@ -700,7 +701,7 @@
     updateComposerState();
   }
 
-  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'model', 'permission', 'auto', 'ask',
+  const HOST_COMMANDS = new Set(['sub', 'diff', 'compact', 'clear', 'review', 'supervise', 'model', 'permission', 'auto', 'ask',
     'rename', 'stop', 'cancel', 'kill', 'preview']);
 
   // The outbox: every message is on screen from the moment Send is tapped until it is in the
@@ -1114,6 +1115,11 @@
           showToast('Starting code review…');
           return;
         }
+        case 'supervise':
+          clearComposerInput();
+          if (!state.task) { openDrawer(); return; }
+          superviseCommand(arg);
+          return;
         case 'help':
         case '?':
           clearComposerInput();

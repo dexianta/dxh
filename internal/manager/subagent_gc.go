@@ -233,6 +233,9 @@ func (m *Manager) subagentBusyLocked(mt *managedTask) bool {
 		mt.interruptingForQueue || len(mt.queuedPrompts) > 0 {
 		return true
 	}
+	if worker := m.supervisedByLocked(mt.task.ID); worker != nil && worker.sup.on() && worker.sup.SupervisorID == mt.task.ID {
+		return true // its next check may be a long turn away
+	}
 	_, stopped := m.interrupted[mt.task.ID]
 	return stopped
 }

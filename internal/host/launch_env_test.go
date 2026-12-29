@@ -222,6 +222,7 @@ func TestAWindowsLargeEnvironmentArrives(t *testing.T) {
 // the window's environment off the session.
 var notLaunching = map[string]string{
 	"QueuedDraft":            "reads the selected draft",
+	"StopSupervise":          "stops the supervisor",
 	"RemoveQueuedPrompt":     "takes a specific queued prompt back",
 	"PopQueuedPrompt":        "takes a queued prompt back",
 	"CancelTurn":             "stops a turn",

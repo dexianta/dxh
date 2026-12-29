@@ -103,6 +103,10 @@ type Commands interface {
 	CancelTurn(taskID string) error
 	RespondInput(taskID string, decision core.InputDecision) error
 	CompactTask(taskID, focus string) error
+	// Supervise has another agent check the session's turns until its work is done
+	// (/supervise); StopSupervise turns that off.
+	Supervise(taskID string, req core.SuperviseRequest) error
+	StopSupervise(taskID string) error
 	SyncHistory(ctx context.Context, taskID string, force bool) (int, error)
 	SendAgentMessage(ctx context.Context, fromLabel, targetRef, message string, wait bool) (targetTask core.Task, reply string, err error)
 

@@ -471,6 +471,12 @@
     return turns;
   }
 
+  // A turn the user started; a supervisor starts turns too.
+  function askedByUser(turn) {
+    const u = turn.user;
+    return !!u && !supervisorMessage(u.text) && !!((u.text && u.text.trim()) || (u.attachments && u.attachments.length));
+  }
+
   // Short prompts read as headlines; a pasted page set in bold would not.
   function longPrompt(text) {
     return String(text || '').length > 320 ? ' long' : '';
@@ -773,7 +779,10 @@
 
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
-    if (turn.user) {
+    const sent = supervisorMessage(turn.user?.text);
+    if (sent) {
+      blocks.push({ key: 'sup', sig: JSON.stringify([turn.user.timestamp, turn.user.text]), html: supervisorMessageHTML(sent, turn.user.timestamp) });
+    } else if (turn.user) {
       const atts = Array.isArray(turn.user.attachments) ? turn.user.attachments : [];
       const bodyText = atts.length ? stripUserImageBadge(turn.user.text) : (turn.user.text || '');
       const attSig = atts.map(a => a.ref || a.name || '').join(',');
@@ -840,6 +849,15 @@
           key: `err:${i}`,
           sig: it.text || '',
           html: `<div class="err-note">✕ ${previewTextHTML(it.text || '')}</div>`,
+        });
+      } else if (it.kind === 'system' && supervisorMessage(it.text)) {
+        blocks.push({ key: `sys:${i}`, sig: it.text, html: supervisorMessageHTML(supervisorMessage(it.text), it.timestamp) });
+      } else if (it.kind === 'system' && SUPERVISION_OFF.test(it.text || '')) {
+        const again = isLast && !t.supervision && !items.slice(i + 1).some(x => supervisorMessage(x.text) || SUPERVISION_OFF.test(x.text || ''));
+        blocks.push({
+          key: `sys:${i}`,
+          sig: it.text + again,
+          html: `<div class="sys-note sup-off">${SUPERVISE_EYE} <span>${esc(it.text)}</span>${again ? ' · <button type="button" class="sup-link" data-supervise-again>turn back on</button>' : ''}</div>`,
         });
       } else if (it.kind === 'system') {
         blocks.push({
@@ -1261,7 +1279,7 @@
     let userTurnNum = 0;
     for (let hi = 0; hi < hiddenCount; hi++) {
       const ht = turns[hi];
-      if (ht.user && ((ht.user.text && ht.user.text.trim()) || (ht.user.attachments && ht.user.attachments.length))) userTurnNum++;
+      if (askedByUser(ht)) userTurnNum++;
     }
 
     // Incrementally patch only changed turns & blocks so CSS animations never reset on streaming updates!
@@ -1285,7 +1303,7 @@
       }
       turnEl.classList.toggle('active', turnActive);
       turnEl.classList.toggle('running', turnRunning);
-      if (turn.user && ((turn.user.text && turn.user.text.trim()) || (turn.user.attachments && turn.user.attachments.length))) {
+      if (askedByUser(turn)) {
         userTurnNum++;
         const attCount = Array.isArray(turn.user.attachments) ? turn.user.attachments.length : 0;
         const cleanBody = attCount ? stripUserImageBadge(displayPrompt(turn.user.text)) : displayPrompt(turn.user.text).trim();

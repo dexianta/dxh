@@ -149,6 +149,61 @@ html, body { font-size: 14px; line-height: 1.6; letter-spacing: -.01em; }
 html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px; }
 #subAgentLine .sub-mark { flex: none; color: var(--accent); font-weight: 700; }
 #subAgentLine strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+/* /supervise: the form that turns it on, the line that says it is on, and what it writes. */
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).codex { --sup: var(--codex); }
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).claude { --sup: var(--claude); }
+:is(.sup, .sup-dot, #superviseLine button, .sup-who).agy { --sup: var(--agy); }
+.sup-eye { flex: none; vertical-align: -3px; }
+.turn-body > :has(> .sup) { padding-left: 0; }
+.sup { border-left: 2px solid var(--sup); padding-left: 19px; margin: 6px 0; }
+.turn-body .sup .msg-head [data-rel-ts] { display: inline; }
+.sup-who { color: var(--sup); font-weight: 700; }
+.sup-link { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.sup-link:hover { color: var(--bright); }
+#superviseLine [data-sup-off]:hover { color: var(--red); }
+#superviseLine, #superviseForm { width: 100%; max-width: var(--chat-width); margin: 0 auto; flex: none; }
+#superviseLine { display: flex; align-items: center; gap: .8ch; padding: 8px 0; font-size: 12.5px; line-height: 18px; color: var(--muted); white-space: nowrap; }
+#superviseLine[hidden], #superviseForm[hidden] { display: none; }
+#superviseLine .sup-name { flex: none; color: var(--text); }
+#superviseLine .sup-name button { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--sup); cursor: pointer; }
+#superviseLine :is(.sup-round, .sup-needs) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#superviseLine .sup-needs { color: var(--ask); }
+#superviseLine [data-sup-off] { flex: none; margin-left: auto; }
+.sup-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sup, var(--ask)); }
+.sup-dot.busy { animation: sup-pulse 1.6s ease-in-out infinite; }
+@keyframes sup-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .sup-dot.busy { animation: none; } }
+#superviseForm { padding: 14px 0 16px; border-top: 1px solid var(--border); font-size: 13px; overflow-y: auto; flex-shrink: 1; min-height: 0; }
+.sup-title { color: var(--bright); font-weight: 700; }
+.sup-what { margin: 2px 0 8px; color: var(--muted); max-height: 5lh; overflow-y: auto; overflow-wrap: anywhere; }
+.sup-row { display: grid; grid-template-columns: 9ch minmax(0, 1fr); align-items: center; min-height: 38px; }
+.sup-row > :first-child { color: var(--muted); }
+.sup-row select { width: 100%; max-width: 440px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--surface-2); color: var(--text); font: inherit; }
+.sup-seg { display: flex; gap: 6px; white-space: nowrap; }
+.sup-seg button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; font: inherit; cursor: pointer; }
+.sup-seg button[aria-pressed=false] { font-weight: 400; opacity: .7; }
+.sup-seg button[aria-pressed=true] { background: var(--surface-2); font-weight: 700; }
+.sup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.sup-foot button { font-size: 13px; }
+.sup-go { min-height: 32px; padding: 0 16px; border: 0; border-radius: 9px; background: var(--bright); color: var(--bg); font: inherit; font-weight: 700; cursor: pointer; }
+.sess-sup { font-size: 11.5px; white-space: nowrap; }
+.sess-sup.ag::before { content: none; }
+.sup-by .ag.ag::before { content: none; }
+@media (max-width: 600px) {
+  #superviseLine { font-size: 12px; }
+  #superviseLine [data-sup-off] { padding: 8px 0; margin-block: -8px; }
+  .sup-wide, #superviseLine.needs .sup-word { display: none; }
+  .sup-row { grid-template-columns: 8ch minmax(0, 1fr); min-height: 44px; }
+  .sup-row select { height: 38px; font-size: 16px; }
+  .sup-seg button, .sup-go { min-height: 38px; }
+  #sessSub .sup-by { display: none; }
+}
+@media (max-width: 360px) {
+  #superviseLine { font-size: 11px; gap: .6ch; }
+  .sup-round .sup-word { display: none; }
+  .sup-seg { gap: 0; }
+  .sup-seg button { padding: 0 9px; }
+}
 #hqStrip #hqBack { padding-left: 11px; }
 #hqMark { display: grid; place-items: center; width: 15px; height: 15px; flex: none; }
 #hqAgents:not(.live) #hqMark {

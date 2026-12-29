@@ -83,6 +83,11 @@ func (e launchEnv) SendPrompt(taskID, text string) error {
 	return e.Commands.SendPrompt(taskID, text)
 }
 
+func (e launchEnv) Supervise(taskID string, req core.SuperviseRequest) error {
+	e.stamp(taskID) // its supervisor starts from the same environment
+	return e.Commands.Supervise(taskID, req)
+}
+
 func (e launchEnv) SendPromptWithAttachments(taskID, text string, attachments []core.Attachment) error {
 	e.stamp(taskID)
 	return e.Commands.SendPromptWithAttachments(taskID, text, attachments)

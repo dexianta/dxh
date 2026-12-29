@@ -1,6 +1,7 @@
   function renderAll() {
     renderHQ();
     renderHeader();
+    renderSupervision();
     reconcileOutbox();
     renderTimeline();
     renderOutbox();
@@ -498,7 +499,7 @@
     let num = 0;
     for (let i = 0; i < turns.length; i++) {
       const txt = displayPrompt(turns[i].user?.text).trim();
-      if (!txt) continue;
+      if (!txt || supervisorMessage(txt)) continue;
       num++;
       rows.push({ idx: i, num, text: txt.replace(/\s+/g, ' ').slice(0, 120) });
     }

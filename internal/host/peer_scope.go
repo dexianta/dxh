@@ -1280,6 +1280,20 @@ func (b *peerScopedBackend) SendPrompt(taskID, text string) error {
 	return b.conn.SendPrompt(taskID, text)
 }
 
+func (b *peerScopedBackend) Supervise(taskID string, req core.SuperviseRequest) error {
+	if _, _, err := b.checkMutateTask(taskID); err != nil {
+		return err
+	}
+	return b.conn.Supervise(taskID, req)
+}
+
+func (b *peerScopedBackend) StopSupervise(taskID string) error {
+	if _, _, err := b.checkMutateTask(taskID); err != nil {
+		return err
+	}
+	return b.conn.StopSupervise(taskID)
+}
+
 func (b *peerScopedBackend) SendPromptWithAttachments(taskID, text string, attachments []core.Attachment) error {
 	if _, _, err := b.checkMutateTask(taskID); err != nil {
 		return err

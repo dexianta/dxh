@@ -721,6 +721,7 @@
     // Right where you type: this goes to a sub-agent, not to the chat that started it.
     $('subAgentLine').hidden = !main;
     if (main) $('subAgentOf').textContent = main.name || 'Main';
+    $('subAgentLine').firstElementChild.textContent = state.task?.supervises ? '↳ supervisor' : '↳ sub-agent';
     const mainHTML = main ? '<h2 class="hq-kicker">Main</h2>' + hqRow(main) : '';
     const mainEl = $('hqMain');
     mainEl.hidden = !main;

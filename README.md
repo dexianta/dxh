@@ -315,6 +315,7 @@ Type `/` at the start of the composer to see available commands.
 - `/remote [<host>[:code]|off|rotate|copy|local|clear]` — connect to a relay and open the live QR panel in one step, rotate/revoke phone links, or switch back to local mode
 - `/sub [agy|codex|claude] <prompt>` — spin off an inline side sub-agent (`Ctrl+G`; alias `/side`) with parent context without distracting the main thread
 - `/review [agy|codex|claude...] [focus]` — spawn one read-only reviewer sub-agent per installed harness carrying this session's context and git diff
+- `/supervise [instruction]` / `/supervise off` — pick an agent and model that checks this session's work after each turn, fixing small things itself or sending it back, until it's done or needs you (terminal and PWA)
 - `/btw <question>` / `/brief [focus]` — ask an ephemeral side question or get an in-chat catch-up summary without adding to chat history
 - `/park [topic]` / `/note [text]` — shelf thread summaries as Markdown briefs or save quick folder notes
 - `/new` / `/parallel` — create sessions or spawn parallel children (with optional git worktrees)

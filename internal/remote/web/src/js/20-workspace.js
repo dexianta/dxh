@@ -636,6 +636,7 @@ function startRemote(gateway, distributed) {
     { name: 'grep', args: '[query]', desc: 'Search this chat', needsArgs: false },
     { name: 'find', args: '[query]', desc: 'Alias for /grep', needsArgs: false, hiddenWhenEmpty: true },
     { name: 'review', args: '[harness...] [focus]', desc: 'Start read-only multi-harness review', needsArgs: false },
+    { name: 'supervise', args: '[instruction] | off | on', desc: 'Have another agent check the work until it is done', needsArgs: false },
     { name: 'compact', args: '[focus]', desc: 'Compact context into a fresh thread', needsArgs: false },
     { name: 'topics', args: '[history <query> | add <slug> [title]]', desc: 'Open, search or add topics', needsArgs: false },
     { name: 'cron', args: '<prompt> · add [prompt] · run|pause|enable|rm <name>', desc: 'Ask agent to draft a cron job, or manage jobs', needsArgs: false },
@@ -700,6 +701,7 @@ function startRemote(gateway, distributed) {
     folders: [],
     pinnedFolders: [],
     archivedFolders: [],
+    supervisors: [], // agents that can supervise on this host
     hqTopics: [],
     cronJobs: [],
     previews: [],

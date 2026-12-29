@@ -696,12 +696,17 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 			}
 			headerLineIdx := len(lines)
 			whoLabel := styleUserLabel.Render("You")
+			agentBar := styleAgentMsgBar
 			if isAgentMsg {
 				kindSuffix := " · message"
 				if isAgentReply {
 					kindSuffix = " · reply"
 				}
 				whoLabel = styleAgentMsgLabel.Render("✉ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(kindSuffix)
+				if h, status, ok := core.ParseSupervisorLabel(agentFrom); ok {
+					whoLabel = supervisorHeader(h, truncateDisplay(status, max(8, proseWidth-24)))
+					agentBar = harnessStyle(h).Bold(false)
+				}
 			}
 			var userHeader string
 			if gutterW > 0 {
@@ -734,7 +739,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 						md := metas[k]
 						setSel(len(lines), selLine{start: gutterW + 5 + md.indent - (len(ln) - len(trimmed)), join: md.join, skip: md.skip})
 					}
-					lines = append(lines, gutterBlank+railBlank+" "+styleAgentMsgBar.Render("▎")+" "+trimmed)
+					lines = append(lines, gutterBlank+railBlank+" "+agentBar.Render("▎")+" "+trimmed)
 				}
 			} else if len(item.Attachments) > 0 {
 				for _, row := range renderSentAttachmentRows(item.Attachments, proseWidth) {
@@ -860,6 +865,23 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 
 		case "system":
 			appendScoped("")
+			// A supervisor's last word is only for the user, so it isn't a message to the session.
+			if from, body, ok := core.ParseAgentMessage(item.Text); ok {
+				if h, status, ok := core.ParseSupervisorLabel(from); ok {
+					bar := "  " + harnessStyle(h).Bold(false).Render("▎") + " "
+					appendScoped(appendHeaderTimestamp(bar+supervisorHeader(h, status), item.Timestamp, now, proseWidth+2))
+					md, metas := renderMD(body, max(10, proseWidth-2), true)
+					rows := make([]string, len(md))
+					for k, ln := range md {
+						rows[k] = bar + strings.TrimPrefix(ln, "  ")
+						if k < len(metas) {
+							metas[k].indent += 2
+						}
+					}
+					appendScopedSel(rows, metas)
+					continue
+				}
+			}
 			appendScopedSel(plainBlock("· "+item.Text, proseWidth, styleSystem))
 
 		case "side":
