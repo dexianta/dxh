@@ -402,10 +402,10 @@ func (env *vshExecEnv) dispatchCall(ctx context.Context, call *montygo.FunctionC
 		return env.opQueryRows(ctx, argStr(call.Args, "evidence_id"), argMap(call.Args, "spec"))
 
 	case "_vsh_ops_diff":
-		return env.opDiff(argStr(call.Args, "path"))
+		return env.opDiff(ctx, argStr(call.Args, "path"))
 
 	case "_vsh_ops_prepare_changes":
-		return env.opPrepareChanges(argSlice(call.Args, "items"))
+		return env.opPrepareChanges(ctx, argSlice(call.Args, "items"))
 
 	case "_vsh_check":
 		return env.opRecordCheck(argStr(call.Args, "kind"), argStr(call.Args, "label"), argBool(call.Args, "passed"), argStr(call.Args, "detail"))
@@ -618,17 +618,22 @@ func (env *vshExecEnv) opParseCSV(ctx context.Context, source, delimiter string)
 		return nil, fmt.Errorf("CSV %s has %d columns (max %d)", label, len(header), vshMaxCSVColumns)
 	}
 	cols := make([]string, len(header))
+	colBytes := 128
 	for i, h := range header {
 		h = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))
 		if h == "" {
 			h = fmt.Sprintf("col_%d", i+1)
 		}
 		cols[i] = h
+		colBytes += 24 + len(h)
+	}
+	if colBytes > vshMaxEvidenceStoredBytes {
+		return nil, fmt.Errorf("CSV %s header exceeds parsed memory budget (max %d bytes)", label, vshMaxEvidenceStoredBytes)
 	}
 
 	var rows []map[string]any
 	totalCells := 0
-	estBytes := 128
+	estBytes := colBytes
 	for {
 		if len(rows)&255 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -1080,11 +1085,18 @@ func (env *vshExecEnv) opQueryRows(ctx context.Context, evidenceID string, spec 
 		})
 	}
 
-	// 4. Optional limit.
+	// 4. Optional limit (copy into a right-sized slice so discarded rows in the
+	// backing array are never retained after parent eviction).
 	truncated := src.Truncated
 	if lim := argInt(spec, "limit"); lim > 0 && lim < len(outRows) {
-		outRows = outRows[:lim]
+		limited := make([]map[string]any, lim)
+		copy(limited, outRows[:lim])
+		outRows = limited
 		truncated = true
+	} else if cap(outRows) > len(outRows) {
+		exact := make([]map[string]any, len(outRows))
+		copy(exact, outRows)
+		outRows = exact
 	}
 
 	if outRows == nil {

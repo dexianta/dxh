@@ -378,7 +378,9 @@ func (w *WorkspaceFS) WriteFileGuarded(rawPath, content string, expectAbsent boo
 	if len(content) > maxToolWriteBytes {
 		return "", wrapPreDispatch(fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20))
 	}
-	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	// Serialize all managed writes at the canonical project root so case-insensitive
+	// filesystems and directory aliases can never bypass per-file serialization.
+	unlock := workspaceFileLocks.lock(w.rootDir)
 	defer unlock()
 
 	root, err := os.OpenRoot(w.rootDir)
@@ -457,7 +459,9 @@ func (w *WorkspaceFS) EditFileGuarded(rawPath, oldText, newText, expectedSHA256 
 	if strings.TrimSpace(expectedSHA256) == "" {
 		return "", wrapPreDispatch(fmt.Errorf("pre-commit guard requires expected_sha256 for editing %s", filepath.ToSlash(rel)))
 	}
-	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	// Serialize all managed writes at the canonical project root so case-insensitive
+	// filesystems and directory aliases can never bypass per-file serialization.
+	unlock := workspaceFileLocks.lock(w.rootDir)
 	defer unlock()
 
 	root, err := os.OpenRoot(w.rootDir)
@@ -763,7 +767,9 @@ func (w *WorkspaceFS) WriteFile(rawPath, content string) (string, error) {
 	if len(content) > maxToolWriteBytes {
 		return "", fmt.Errorf("file content exceeds %d MB limit", maxToolWriteBytes>>20)
 	}
-	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	// Serialize all managed writes at the canonical project root so case-insensitive
+	// filesystems and directory aliases can never bypass per-file serialization.
+	unlock := workspaceFileLocks.lock(w.rootDir)
 	defer unlock()
 
 	root, err := os.OpenRoot(w.rootDir)
@@ -802,7 +808,9 @@ func (w *WorkspaceFS) EditFile(rawPath, oldText, newText string) (string, error)
 	if oldText == "" {
 		return "", errors.New("old_text is required")
 	}
-	unlock := workspaceFileLocks.lock(filepath.Join(w.rootDir, rel))
+	// Serialize all managed writes at the canonical project root so case-insensitive
+	// filesystems and directory aliases can never bypass per-file serialization.
+	unlock := workspaceFileLocks.lock(w.rootDir)
 	defer unlock()
 
 	root, err := os.OpenRoot(w.rootDir)

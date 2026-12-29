@@ -70,13 +70,14 @@ type catalogSnapshot struct {
 // The active tool/skill catalog is stored as an immutable atomic snapshot so admin updates
 // hot-reload across all active user runtimes without restarting or losing per-user auth state.
 type Registry struct {
-	cfg           Config
-	catMu         sync.Mutex
-	lastSourceGen uint64
-	cat           atomic.Pointer[catalogSnapshot]
-	catGen        atomic.Uint64
-	httpClient    *http.Client
-	mu            sync.Mutex
+	cfg                  Config
+	catMu                sync.Mutex
+	lastSourceGen        uint64
+	cat                  atomic.Pointer[catalogSnapshot]
+	catGen               atomic.Uint64
+	httpClient           *http.Client
+	noRedirectHTTPClient *http.Client
+	mu                   sync.Mutex
 	gen           map[string]uint64
 	pending       map[string]*pendingDeviceAuth
 	closeCtx      context.Context
@@ -129,6 +130,12 @@ func NewRegistry(cfg Config) *Registry {
 					return errors.New("cross-origin redirects are blocked for HTTP integrations")
 				}
 				return nil
+			},
+		},
+		noRedirectHTTPClient: &http.Client{
+			Timeout: defaultHTTPTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
 			},
 		},
 	}
@@ -1324,7 +1331,13 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 		return "", wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
 	}
 
-	resp, err := r.httpClient.Do(req)
+	// Never follow automatic redirects on non-GET mutations or idempotent commits: a redirect
+	// whose second target returns 4xx would otherwise mask a succeeded first mutation.
+	client := r.httpClient
+	if prep.method != http.MethodGet || idempotencyKey != "" {
+		client = r.noRedirectHTTPClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), prep.secrets))
 	}
@@ -1338,7 +1351,14 @@ func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig 
 		raw = raw[:maxHTTPRespBytes]
 	}
 	text := redactSecrets(strings.TrimSpace(string(raw)), prep.secrets)
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
+		if resp.StatusCode < 400 && text == "" {
+			if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
+				text = "unexpected redirect to " + loc
+			} else {
+				text = "unexpected redirect"
+			}
+		}
 		return "", &httpStatusError{Integration: ig.Name, StatusCode: resp.StatusCode, Body: text}
 	}
 	if truncated {

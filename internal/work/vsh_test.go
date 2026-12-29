@@ -1978,3 +1978,224 @@ func TestVSHCatalogVersionMonotonicity(t *testing.T) {
 		t.Fatalf("expected v5 catalog retained, got ro=%v sub=%q err=%v", ro, sub, err)
 	}
 }
+
+func TestVSHLimitedQueryBackingReleaseAndColumnAccounting(t *testing.T) {
+	ctx := t.Context()
+	tenantDir := filepath.Join(t.TempDir(), "tenant_lim")
+	cfg := Config{
+		Title:   "VSH Limit Test",
+		Harness: HarnessVSH,
+		DataDir: tenantDir,
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := projects[0]
+	wfs, err := NewWorkspaceFS(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a CSV with long column names + 200 rows.
+	longCol := strings.Repeat("col_", 100) // 400 bytes per header name
+	var csvBuf strings.Builder
+	csvBuf.WriteString(longCol + "1," + longCol + "2\n")
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&csvBuf, "a%d,b%d\n", i, i)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "rows.csv"), []byte(csvBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projectDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parse CSV and derive a limited 2-row query.
+	out, err := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+tbl = ops.parse_csv("/files/rows.csv")
+sub = ops.query_rows(tbl["evidence_id"], {"limit": 2})
+{"tbl": tbl["evidence_id"], "sub": sub["evidence_id"]}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || !res.OK {
+		t.Fatalf("exec failed: %s", out)
+	}
+	tblEv, ok := ag.vsh.getEvidence(res.Result["tbl"].(string))
+	if !ok {
+		t.Fatal("missing table evidence")
+	}
+	subEv, ok := ag.vsh.getEvidence(res.Result["sub"].(string))
+	if !ok {
+		t.Fatal("missing limited query evidence")
+	}
+	// Column header metadata must be accounted for in EstimatedBytes.
+	if tblEv.EstimatedBytes < 800 || subEv.EstimatedBytes < 800 {
+		t.Fatalf("column metadata not charged: tbl=%d sub=%d", tblEv.EstimatedBytes, subEv.EstimatedBytes)
+	}
+	// Limited result slice MUST be right-sized (cap == len == 2, not 200!).
+	if len(subEv.Rows) != 2 || cap(subEv.Rows) != 2 {
+		t.Fatalf("limited query retained oversized backing array: len=%d cap=%d", len(subEv.Rows), cap(subEv.Rows))
+	}
+
+	// Evict parent by writing enough additional small evidence entries and verify subEv remains exact.
+	for i := 0; i < vshMaxEvidenceEntries+4; i++ {
+		if _, err := ag.vsh.addEvidence(vshEvidenceEntry{Kind: "derived", Source: "pad", RawText: "ok"}); err != nil {
+			t.Fatalf("pad addEvidence %d: %v", i, err)
+		}
+	}
+	if _, still := ag.vsh.getEvidence(tblEv.EvidenceID); still {
+		t.Fatal("expected parent table evidence to be evicted")
+	}
+}
+
+func TestVSHHTTPMutationRedirectClassifiedUnknown(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	var postCount, redirectTargetCount atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mutate":
+			postCount.Add(1)
+			// Simulate a mutation that succeeded on the server and redirected to a missing resource.
+			http.Redirect(w, r, "/missing-after-create", http.StatusSeeOther)
+		case "/missing-after-create":
+			redirectTargetCount.Add(1)
+			http.Error(w, "not found", http.StatusNotFound)
+		default:
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	}))
+	defer httpSrv.Close()
+
+	cfg := Config{
+		Title:   "VSH Redirect Safety",
+		Harness: HarnessVSH,
+		DataDir: filepath.Join(dir, "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+		Integrations: []IntegrationConfig{{
+			Name: "crm", Label: "CRM", Type: "http", BaseURL: httpSrv.URL,
+			Endpoints: []HTTPEndpointConfig{{Name: "mutate", Method: "POST", Path: "/mutate", Confirm: true}},
+		}},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfs, err := NewWorkspaceFS(projects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "data", "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ag := NewAgent(cfg, NewRegistry(cfg), st)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projects[0]}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range ag.Events() {
+			if ev.Type == core.EventInputRequest && ev.InputReq != nil {
+				_ = ag.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "allow_once"})
+				return
+			}
+		}
+	}()
+
+	s, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `ops.prepare_changes([{"kind":"http","integration":"crm","endpoint":"mutate","params":{}}])`)
+	var r struct{ Result map[string]any `json:"result"` }
+	_ = json.Unmarshal([]byte(s), &r)
+	propID := r.Result["proposal_id"].(string)
+
+	out, err := ag.runVSHCommitChanges(ctx, "c_redir_1", wfs, core.PermAuto, propID, "redir-key-1")
+	<-done
+	if err != nil {
+		t.Fatalf("commit returned unexpected Go err: %v", err)
+	}
+	if redirectTargetCount.Load() != 0 {
+		t.Fatalf("mutation followed redirect target! count=%d", redirectTargetCount.Load())
+	}
+	if !strings.Contains(out, `"status":"unknown"`) {
+		t.Fatalf("expected 303 redirect on mutation to classify as unknown, got %s", out)
+	}
+	// Retry MUST fail closed without issuing a second POST /mutate!
+	if _, err := ag.runVSHCommitChanges(ctx, "c_redir_2", wfs, core.PermAuto, propID, "redir-key-1"); err == nil || !strings.Contains(err.Error(), `uncertain state "unknown"`) {
+		t.Fatalf("expected retry blocked after 303 unknown mutation, got %v", err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("mutation ran more than once! count=%d", postCount.Load())
+	}
+}
+
+func TestVSHDiffBoundedJSONAndClosedSessionRejectsReserve(t *testing.T) {
+	ctx := t.Context()
+	tenantDir := filepath.Join(t.TempDir(), "tenant_closed")
+	cfg := Config{
+		Title:   "VSH Closed State",
+		Harness: HarnessVSH,
+		DataDir: tenantDir,
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "test-model"},
+	}
+	cfg.ApplyDefaults()
+	projects, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfs, err := NewWorkspaceFS(projects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ag := NewAgent(cfg, NewRegistry(cfg), nil)
+	defer ag.Close()
+	if _, err := ag.Start(ctx, adapter.StartOptions{Cwd: projects[0]}); err != nil {
+		t.Fatal(err)
+	}
+
+	// M1: opDiff must enforce bounded JSON depth on /work drafts.
+	out, _ := ag.runVSHExec(ctx, wfs, core.PermAuto, `
+work.write("/work/deep.json", "[" * 45 + "1" + "]" * 45)
+ops.diff("/work/deep.json")
+`)
+	if !strings.Contains(out, `"ok":false`) || !strings.Contains(out, "depth limit") {
+		t.Fatalf("expected opDiff to enforce bounded JSON depth, got %s", out)
+	}
+
+	// M2: Once releaseAll() runs, delayed callbacks must be rejected and leave zero tenant bytes retained.
+	st := ag.vsh
+	st.releaseAll()
+	if _, err := st.addEvidence(vshEvidenceEntry{Kind: "derived", Source: "late", RawText: "late-data"}); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed session to reject late addEvidence, got %v", err)
+	}
+	if err := st.saveProposal(&vshProposal{SessionID: "s", ProjectRoot: projects[0]}); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed session to reject late saveProposal, got %v", err)
+	}
+	if _, err := st.work.write("/work/late.txt", "late"); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed session to reject late work.write, got %v", err)
+	}
+	globalVSHTenantMemory.mu.Lock()
+	leaked := globalVSHTenantMemory.byTenant[tenantDir]
+	globalVSHTenantMemory.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("closed session leaked %d tenant bytes", leaked)
+	}
+}

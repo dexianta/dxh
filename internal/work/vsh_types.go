@@ -234,6 +234,7 @@ type vshCommitItemOutcome struct {
 // vshWorkStore holds disposable per-session scratch files strictly under /work/.
 type vshWorkStore struct {
 	mu         sync.Mutex
+	closed     bool
 	tenantKey  string
 	files      map[string]string
 	totalBytes int
@@ -304,6 +305,9 @@ func (w *vshWorkStore) write(rawPath, content string) (string, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return "", errors.New("VSH session is closed")
+	}
 	existing, exists := w.files[norm]
 	if !exists && len(w.files) >= vshMaxWorkFiles {
 		return "", fmt.Errorf("/work file limit reached (max %d files)", vshMaxWorkFiles)
@@ -332,6 +336,9 @@ func (w *vshWorkStore) remove(rawPath string) (string, bool, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return "", false, errors.New("VSH session is closed")
+	}
 	existing, exists := w.files[norm]
 	if !exists {
 		return norm, false, nil
@@ -345,6 +352,7 @@ func (w *vshWorkStore) remove(rawPath string) (string, bool, error) {
 func (w *vshWorkStore) releaseAll() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.closed = true
 	if w.totalBytes > 0 {
 		globalVSHTenantMemory.release(w.tenantKey, w.totalBytes)
 		w.totalBytes = 0
@@ -363,6 +371,7 @@ func newVSHEpoch() string {
 // (ev_<epoch>_N, prop_<epoch>_N) so resumed transcripts never collide with live handles.
 type vshSessionState struct {
 	mu            sync.Mutex
+	closed        bool
 	commitMu      sync.Mutex
 	execSem       chan struct{}
 	tenantKey     string
@@ -404,6 +413,7 @@ func (s *vshSessionState) releaseAll() {
 		return
 	}
 	s.mu.Lock()
+	s.closed = true
 	evBytes := s.evidenceBytes
 	propBytes := s.proposalBytes
 	s.evidenceBytes = 0
@@ -468,8 +478,14 @@ func estimateEvidenceEntryBytes(e *vshEvidenceEntry) int {
 		return e.EstimatedBytes
 	}
 	total := len(e.RawText) + len(e.Summary) + len(e.Source) + 128
-	for _, r := range e.Rows {
-		total += estimateValueBytes(r, 1)
+	for _, c := range e.Columns {
+		total += 24 + len(c)
+	}
+	if e.Rows != nil {
+		total += cap(e.Rows) * 16
+		for _, r := range e.Rows {
+			total += estimateValueBytes(r, 1)
+		}
 	}
 	if len(e.Rows) == 0 && e.Data != nil {
 		total += estimateValueBytes(e.Data, 1)
@@ -500,6 +516,9 @@ func (s *vshSessionState) addEvidence(entry vshEvidenceEntry) (*vshEvidenceEntry
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("VSH session is closed")
+	}
 	// Make room within this session's evidence cap before reserving against the tenant budget.
 	for (len(s.evidenceOrd) >= vshMaxEvidenceEntries || s.evidenceBytes+entry.EstimatedBytes > vshMaxSessionEvidenceBytes) && len(s.evidenceOrd) > 0 {
 		evict := s.evidenceOrd[0]
@@ -556,6 +575,9 @@ func (s *vshSessionState) saveProposal(p *vshProposal) error {
 	p.EstimatedBytes = est
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("VSH session is closed")
+	}
 	if s.runProposals >= vshMaxProposalsPerRun {
 		return fmt.Errorf("run proposal limit reached (max %d proposals per turn)", vshMaxProposalsPerRun)
 	}

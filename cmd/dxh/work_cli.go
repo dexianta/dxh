@@ -740,38 +740,49 @@ func (p *workUserPool) ensureUserRuntime(userID string, requireGen bool, expecte
 			return nil, false, err
 		}
 
-		// Revalidate authorization BEFORE starting cron.
-		p.mu.Lock()
-		stillAllowed := !p.closed &&
-			!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
-			!(p.authKnown && p.authGen != gen) &&
-			!(requireGen && p.authGen != expectedGen)
-		if !stillAllowed {
-			closeDone := make(chan struct{})
-			p.closing[userID] = closeDone
-			delete(p.inFlight, userID)
-			close(initDone)
-			p.mu.Unlock()
-
-			rt.Close()
-
-			p.mu.Lock()
-			delete(p.closing, userID)
-			close(closeDone)
-			p.mu.Unlock()
-			return nil, false, errors.New("user authorization changed")
-		}
-		p.mu.Unlock()
-
-		// We hold exclusive inFlight[userID] ownership (no other manager can exist for this tenant)
-		// and authorization is valid: start the cron scheduler now.
-		rt.StartCron()
-
-		// Ensure the newly initialized runtime has the latest catalog BEFORE exposing it in p.users.
+		// Revalidate authorization and synchronize latest catalog BEFORE starting cron.
 		appliedCatGen := startCatGen
 		for {
 			p.mu.Lock()
-			stillAllowed = !p.closed &&
+			stillAllowed := !p.closed &&
+				!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
+				!(p.authKnown && p.authGen != gen) &&
+				!(requireGen && p.authGen != expectedGen)
+			if !stillAllowed {
+				closeDone := make(chan struct{})
+				p.closing[userID] = closeDone
+				delete(p.inFlight, userID)
+				close(initDone)
+				p.mu.Unlock()
+
+				rt.Close()
+
+				p.mu.Lock()
+				delete(p.closing, userID)
+				close(closeDone)
+				p.mu.Unlock()
+				return nil, false, errors.New("user authorization changed")
+			}
+			if p.catalogGen != appliedCatGen && rt.reg != nil {
+				latestCfg := p.baseCfg
+				targetGen := p.catalogGen
+				p.mu.Unlock()
+				rt.reg.UpdateCatalogVersioned(targetGen, latestCfg.Integrations, latestCfg.SkillsDirs)
+				appliedCatGen = targetGen
+				continue
+			}
+			p.mu.Unlock()
+			break
+		}
+
+		// We hold exclusive inFlight[userID] ownership (no other manager can exist for this tenant),
+		// catalog is synced, and authorization is valid: start the cron scheduler now.
+		rt.StartCron()
+
+		// Ensure the newly initialized runtime still has the latest catalog BEFORE exposing it in p.users.
+		for {
+			p.mu.Lock()
+			stillAllowed := !p.closed &&
 				!((p.requireAuth || p.authKnown) && !p.authorized[userID]) &&
 				!(p.authKnown && p.authGen != gen) &&
 				!(requireGen && p.authGen != expectedGen)

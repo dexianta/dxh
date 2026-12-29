@@ -31,7 +31,10 @@ func normalizeVSHFilePath(raw string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-func deepCloneJSONMap(in map[string]any) (map[string]any, error) {
+func deepCloneJSONMap(ctx context.Context, in map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b, err := json.Marshal(in)
 	if err != nil {
 		return nil, fmt.Errorf("item contains non-JSON-serializable values: %w", err)
@@ -39,7 +42,7 @@ func deepCloneJSONMap(in map[string]any) (map[string]any, error) {
 	if len(b) > vshMaxProposalBytes {
 		return nil, fmt.Errorf("item exceeds maximum proposal payload size (%d bytes)", vshMaxProposalBytes)
 	}
-	parsed, _, err := decodeBoundedJSON(context.Background(), string(b), vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
+	parsed, _, err := decodeBoundedJSON(ctx, string(b), vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
 	if err != nil {
 		return nil, fmt.Errorf("invalid item object: %w", err)
 	}
@@ -52,7 +55,7 @@ func deepCloneJSONMap(in map[string]any) (map[string]any, error) {
 
 // opDiff compares a staged file draft in /work/*.json against the live project workspace
 // without modifying any persistent file.
-func (env *vshExecEnv) opDiff(workPath string) (map[string]any, error) {
+func (env *vshExecEnv) opDiff(ctx context.Context, workPath string) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
@@ -60,9 +63,13 @@ func (env *vshExecEnv) opDiff(workPath string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var item map[string]any
-	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+	parsed, _, err := decodeBoundedJSON(ctx, raw, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s as JSON draft: %w", normWork, err)
+	}
+	item, ok := parsed.(map[string]any)
+	if !ok || item == nil {
+		return nil, fmt.Errorf("%s must be a JSON object", normWork)
 	}
 	kind := strings.ToLower(strings.TrimSpace(argStr(item, "kind")))
 	if kind != "file" {
@@ -145,7 +152,7 @@ func (env *vshExecEnv) opDiff(workPath string) (map[string]any, error) {
 // opPrepareChanges validates 1..16 staged file/CLI/HTTP items side-effect-free, deep-clones
 // their normalized payloads and immutable integration catalog snapshots into a frozen host
 // proposal bound to a SHA-256 digest, and returns the proposal handle for commit_changes.
-func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) {
+func (env *vshExecEnv) opPrepareChanges(ctx context.Context, rawItems []any) (map[string]any, error) {
 	if err := env.chargeHostCall(false); err != nil {
 		return nil, err
 	}
@@ -162,6 +169,9 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 	anyMandatory := false
 
 	for idx, raw := range rawItems {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var itemMap map[string]any
 		switch v := raw.(type) {
 		case string:
@@ -169,7 +179,7 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 			if err != nil {
 				return nil, fmt.Errorf("item %d (%s): %w", idx, v, err)
 			}
-			parsed, _, err := decodeBoundedJSON(context.Background(), content, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
+			parsed, _, err := decodeBoundedJSON(ctx, content, vshMaxJSONDepth, vshMaxJSONNodes, vshMaxProposalBytes)
 			if err != nil {
 				return nil, fmt.Errorf("item %d (%s): invalid JSON draft: %w", idx, normWork, err)
 			}
@@ -179,7 +189,7 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 			}
 			itemMap = m
 		case map[string]any:
-			cloned, err := deepCloneJSONMap(v)
+			cloned, err := deepCloneJSONMap(ctx, v)
 			if err != nil {
 				return nil, fmt.Errorf("item %d: %w", idx, err)
 			}
@@ -188,7 +198,7 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 			return nil, fmt.Errorf("item %d must be a /work/*.json path or a dict", idx)
 		}
 
-		item, err := env.validateAndFreezeItem(idx, itemMap, seenFiles)
+		item, err := env.validateAndFreezeItem(ctx, idx, itemMap, seenFiles)
 		if err != nil {
 			return nil, fmt.Errorf("item %d: %w", idx, err)
 		}
@@ -243,7 +253,7 @@ func (env *vshExecEnv) opPrepareChanges(rawItems []any) (map[string]any, error) 
 	}, nil
 }
 
-func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, seenFiles map[string]bool) (vshProposalItem, error) {
+func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemMap map[string]any, seenFiles map[string]bool) (vshProposalItem, error) {
 	livePerm := env.agent.currentPermMode()
 	if env.permMode == core.PermAsk {
 		livePerm = core.PermAsk
@@ -409,7 +419,7 @@ func (env *vshExecEnv) validateAndFreezeItem(idx int, itemMap map[string]any, se
 			return vshProposalItem{}, err
 		}
 		isMutating := needConfirm || prep.method != http.MethodGet
-		clonedParams, err := deepCloneJSONMap(params)
+		clonedParams, err := deepCloneJSONMap(ctx, params)
 		if err != nil {
 			return vshProposalItem{}, err
 		}
@@ -634,11 +644,21 @@ func classifyCommitFailure(ctx context.Context, kind string, err error) string {
 		return "failed"
 	}
 	if kind == "http" {
-		// Explicit 4xx (except 408 Request Timeout) indicates a server rejection before
-		// committing a mutation; 408, 5xx, transport errors, and timeouts remain 'unknown'.
+		// Only explicit direct non-redirected non-mutating 4xx rejections (400/401/403/404/405/422/429)
+		// are safe to classify as deterministic 'failed'. Unexpected 3xx redirects, 408, 409,
+		// 5xx, transport errors, and timeouts remain 'unknown'.
 		var httpErr *httpStatusError
-		if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 && httpErr.StatusCode != http.StatusRequestTimeout {
-			return "failed"
+		if errors.As(err, &httpErr) {
+			switch httpErr.StatusCode {
+			case http.StatusBadRequest,
+				http.StatusUnauthorized,
+				http.StatusForbidden,
+				http.StatusNotFound,
+				http.StatusMethodNotAllowed,
+				http.StatusUnprocessableEntity,
+				http.StatusTooManyRequests:
+				return "failed"
+			}
 		}
 	}
 	return "unknown"
