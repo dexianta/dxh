@@ -162,7 +162,7 @@
     const editing = !!workAdminState.editingName;
     const cfg = initialCfg || {};
     const type = workAdminState.type || cfg.type || 'cli';
-    if (titleEl) titleEl.textContent = editing ? `Edit ${cfg.label || cfg.name || workAdminState.editingName}` : 'Add tool or skill';
+    if (titleEl) titleEl.textContent = editing ? `Edit ${cfg.label || cfg.name || workAdminState.editingName}` : 'Add skill';
     if (subEl) subEl.textContent = 'Published live to every user on this Work server';
 
     const da = cfg.device_auth || null;
@@ -174,10 +174,10 @@
     wrapEl.innerHTML = `<form id="workAdminForm" class="work-admin-form" novalidate>` +
       `<div class="work-admin-field">` +
         `<label>Type</label>` +
-        `<div class="work-tools-tabs" role="group" aria-label="Tool type">` +
-          `<button type="button" class="work-tools-tab" data-admin-type="cli" aria-pressed="${type === 'cli'}">CLI tool</button>` +
+        `<div class="work-tools-tabs" role="group" aria-label="Skill type">` +
+          `<button type="button" class="work-tools-tab" data-admin-type="cli" aria-pressed="${type === 'cli'}">CLI skill</button>` +
           `<button type="button" class="work-tools-tab" data-admin-type="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
-          `<button type="button" class="work-tools-tab" data-admin-type="skill" aria-pressed="${type === 'skill'}">Skill</button>` +
+          `<button type="button" class="work-tools-tab" data-admin-type="skill" aria-pressed="${type === 'skill'}">Guide (SKILL.md)</button>` +
         `</div>` +
       `</div>` +
       `<div class="work-admin-row">` +
@@ -192,7 +192,7 @@
       `</div>` +
       `<div class="work-admin-field">` +
         `<label for="waDesc">Description</label>` +
-        `<input id="waDesc" type="text" placeholder="What this tool lets teammates do" value="${esc(cfg.description || '')}">` +
+        `<input id="waDesc" type="text" placeholder="What this skill lets teammates do" value="${esc(cfg.description || '')}">` +
       `</div>` +
       `<div id="waCliFields" ${type !== 'cli' ? 'hidden' : ''}>` +
         `<div class="work-admin-form">` +
@@ -356,7 +356,7 @@
     ev.preventDefault();
     if (workAdminState.saving) return;
     if (!state.connected || !state.hostOnline) {
-      workAdminState.error = 'Server offline — cannot save tool right now.';
+      workAdminState.error = 'Server offline — cannot save skill right now.';
       renderWorkAdminFeedback();
       return;
     }
@@ -367,7 +367,7 @@
     const setupScript = type === 'http' ? '' : ($('waScript')?.value || '').trim();
 
     if (!name) {
-      workAdminState.error = 'Tool ID is required (lowercase letters, numbers, dashes).';
+      workAdminState.error = 'Skill ID is required (lowercase letters, numbers, dashes).';
       renderWorkAdminFeedback();
       $('waName')?.focus();
       return;
@@ -459,26 +459,26 @@
       resetWorkAdminEditor();
       workAdminState.banner = {
         ok: true,
-        text: `Published ${bgAct?.label || bgAct?.name || 'tool'} live to all users.`,
+        text: `Published ${bgAct?.label || bgAct?.name || 'skill'} live to all users.`,
         output: out,
       };
       renderWorkToolsDialog();
-      showToast(`Published ${bgAct?.label || bgAct?.name || 'tool'}`);
+      showToast(`Published ${bgAct?.label || bgAct?.name || 'skill'}`);
       return;
     }
-    workAdminState.error = msg.error || 'Could not install tool';
+    workAdminState.error = msg.error || 'Could not install skill';
     workAdminState.output = String(msg.message || '').trim();
     renderWorkAdminFeedback();
   }
 
   function handleWorkAdminDeleteResult(msg, bgAct) {
     if (msg.ok) {
-      workAdminState.banner = { ok: true, text: msg.message || `Removed ${bgAct?.name || 'tool'}.` };
+      workAdminState.banner = { ok: true, text: msg.message || `Removed ${bgAct?.name || 'skill'}.` };
       renderWorkToolsDialog();
-      showToast(msg.message || 'Removed tool');
+      showToast(msg.message || 'Removed skill');
     } else {
       renderWorkToolsDialog();
-      showToast('Error: ' + (msg.error || 'Could not remove tool'));
+      showToast('Error: ' + (msg.error || 'Could not remove skill'));
     }
   }
 
@@ -503,7 +503,7 @@
     if (workAdminState.mode === 'edit') return;
 
     dlg?.classList.remove('admin-editing');
-    if (titleEl) titleEl.textContent = 'Tools & Skills';
+    if (titleEl) titleEl.textContent = 'Skills';
     if (backBtn) backBtn.hidden = true;
     if (wrapEl) wrapEl.hidden = true;
     body.hidden = false;
@@ -530,8 +530,8 @@
         const readyCount = integrations.filter(i => i.ready && (!i.auth_supported || i.connected)).length;
         parts.push(`${readyCount}/${integrations.length} ${hasPerUserAuth ? 'connected' : 'ready'}`);
       }
-      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'skill' : 'skills'}`);
-      sub.textContent = parts.join(' · ') || 'No tools or skills configured yet';
+      if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'guide' : 'guides'}`);
+      sub.textContent = parts.join(' · ') || 'No skills configured yet';
     }
 
     const bannerHtml = workAdminState.banner
@@ -544,7 +544,7 @@
     if (!integrations.length && !standaloneSkills.length) {
       if (bar) bar.hidden = true;
       body.innerHTML = bannerHtml +
-        `<div class="work-tools-empty">${admin ? 'No tools or skills configured yet. Click “+ Add tool” to install one for your team.' : 'No tools or skills are configured on this server yet.'}</div>`;
+        `<div class="work-tools-empty">${admin ? 'No skills configured yet. Click “+ Add skill” to install one for your team.' : 'No skills are configured on this server yet.'}</div>`;
       return;
     }
 
@@ -558,8 +558,8 @@
       if (showTabs) {
         const tabs = [
           { id: 'all', label: 'All', count: totalVisible },
-          { id: 'connections', label: 'Connections', count: integrations.length },
-          { id: 'skills', label: 'Skills', count: standaloneSkills.length },
+          { id: 'connections', label: 'Connected', count: integrations.length },
+          { id: 'skills', label: 'Guides', count: standaloneSkills.length },
         ];
         const sig = tabs.map(t => `${t.id}:${t.count}`).join(',');
         if (tabsEl.dataset.sig !== sig) {
@@ -597,13 +597,13 @@
       .filter(({ sk }) => workToolsTab !== 'connections' && matchesQ(sk.name, sk.description));
 
     if (!filteredIntegrations.length && !filteredSkills.length) {
-      body.innerHTML = bannerHtml + `<div class="work-tools-empty">No matching tools or skills${q ? ` for “${esc(workToolsQuery.trim())}”` : ''}.</div>`;
+      body.innerHTML = bannerHtml + `<div class="work-tools-empty">No matching skills${q ? ` for “${esc(workToolsQuery.trim())}”` : ''}.</div>`;
       return;
     }
 
     let html = bannerHtml;
     if (filteredIntegrations.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connections</span><span>${filteredIntegrations.length}</span></div>`;
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Connected skills</span><span>${filteredIntegrations.length}</span></div>`;
       html += filteredIntegrations.map(({ ig }) => {
         const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
         const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
@@ -683,7 +683,7 @@
       html += `</div>`;
     }
     if (filteredSkills.length) {
-      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Skills</span><span>${filteredSkills.length}</span></div>`;
+      html += `<div class="work-tools-group"><div class="work-tools-kicker"><span>Guides</span><span>${filteredSkills.length}</span></div>`;
       html += filteredSkills.map(({ sk }) =>
         `<div class="work-tool-card">` +
           `<div class="work-tool-top">` +

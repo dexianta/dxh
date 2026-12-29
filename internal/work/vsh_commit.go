@@ -371,7 +371,7 @@ func (env *vshExecEnv) validateAndFreezeItem(ctx context.Context, idx int, itemM
 		}
 		if ig.DeviceAuth != nil {
 			if _, _, _, ok := env.reg.readUserDeviceConfig(ig); !ok {
-				return vshProposalItem{}, fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label)
+				return vshProposalItem{}, fmt.Errorf("%s is not connected for your account yet — open Skills → %s → Connect to sign in", ig.Label, ig.Label)
 			}
 		}
 		if _, err := env.reg.lookPath(ig.Command); err != nil {
@@ -845,7 +845,7 @@ func (a *Agent) runVSHCommitChanges(
 			}
 			if ig.DeviceAuth != nil {
 				if _, _, _, ok := a.reg.readUserDeviceConfig(ig); !ok {
-					return "", fmt.Errorf("%s is no longer connected for your account — open Tools → %s → Connect", ig.Label, ig.Label)
+					return "", fmt.Errorf("%s is no longer connected for your account — open Skills → %s → Connect", ig.Label, ig.Label)
 				}
 			}
 			if _, lerr := a.reg.lookPath(ig.Command); lerr != nil {

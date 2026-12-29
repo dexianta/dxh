@@ -577,7 +577,7 @@ func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig In
 	}
 	if ig.DeviceAuth != nil {
 		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
-			return "", wrapPreDispatch(fmt.Errorf("%s is not connected for your account yet — open Tools → %s → Connect to sign in", ig.Label, ig.Label))
+			return "", wrapPreDispatch(fmt.Errorf("%s is not connected for your account yet — open Skills → %s → Connect to sign in", ig.Label, ig.Label))
 		}
 	}
 	binPath, err := r.lookPath(ig.Command)
@@ -1398,7 +1398,7 @@ func (r *Registry) SystemPromptVSHCatalog() string {
 				if st.Connected {
 					fmt.Fprintf(&b, " (signed in as %s)", st.Account)
 				} else {
-					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; ask them to tap Tools → %s → Connect to sign in", st.Label)
+					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; ask them to tap Skills → %s → Connect to sign in", st.Label)
 				}
 			}
 			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
@@ -1449,7 +1449,7 @@ func (r *Registry) SystemPromptCatalog() string {
 				if st.Connected {
 					fmt.Fprintf(&b, " (signed in as %s)", st.Account)
 				} else {
-					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; do not run it until they tap Tools → %s → Connect to sign in with their own account", st.Label)
+					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; do not run it until they tap Skills → %s → Connect to sign in with their own account", st.Label)
 				}
 			}
 			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {

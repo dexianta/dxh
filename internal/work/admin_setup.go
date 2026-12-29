@@ -309,7 +309,7 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 		return AdminSetupResult{}, errors.New(adminAccessRequiredErrMsg)
 	}
 	if !m.opMu.TryLock() {
-		return AdminSetupResult{}, errors.New("another tool setup is already running; please wait for it to finish")
+		return AdminSetupResult{}, errors.New("another skill setup is already running; please wait for it to finish")
 	}
 	defer m.opMu.Unlock()
 
@@ -428,7 +428,7 @@ func (m *AdminManager) DeleteIntegration(actorID, actorEmail, rawName string) er
 		return errors.New(adminAccessRequiredErrMsg)
 	}
 	if !m.opMu.TryLock() {
-		return errors.New("another tool setup is already running; please wait for it to finish")
+		return errors.New("another skill setup is already running; please wait for it to finish")
 	}
 	defer m.opMu.Unlock()
 
