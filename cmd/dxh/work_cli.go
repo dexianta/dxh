@@ -207,7 +207,7 @@ func loadWorkConfigFromFlags(args []string, forceCheck bool, out io.Writer) (wor
 	fs.SetOutput(out)
 	cfgPath := fs.String("config", workEnv("CONFIG"), "path to work.json config file")
 	checkOnly := fs.Bool("check", forceCheck, "validate config and probe integrations, then exit")
-	harness := fs.String("harness", "", "work agent harness mode: classic (default) or vsh (Monty Python WASM)")
+	harness := fs.String("harness", "", "work agent mode: classic (default, native tools and isolated Python calculations) or vsh (virtual shell)")
 	listen := fs.String("listen", "", "local HTTP listen address (e.g. :8788)")
 	dataDir := fs.String("data-dir", "", "data directory for projects and work.db")
 	title := fs.String("title", "", "workspace display title")
@@ -1127,9 +1127,7 @@ func serveWorkConnected(cfg work.Config, adminMgr *work.AdminManager, reg *work.
 		fmt.Fprintf(out, " (connecting…)\n")
 	}
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
-	if cfg.Harness == work.HarnessVSH {
-		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
-	}
+	printWorkHarness(cfg, out)
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
 	if w := pool.warmedTotal.Load(); w > 0 {
 		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", w)
@@ -1448,9 +1446,7 @@ func saveWorkIdentity(path string, id remote.Identity) error {
 
 func printWorkCheck(cfg work.Config, reg *work.Registry, out io.Writer) {
 	fmt.Fprintf(out, "%s — configuration OK\n", cfg.Title)
-	if cfg.Harness == work.HarnessVSH {
-		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
-	}
+	printWorkHarness(cfg, out)
 	fmt.Fprintf(out, "  LLM endpoint:  %s (model: %s)\n", cfg.LLM.ChatCompletionsURL(), cfg.LLM.Model)
 	if cfg.LLM.APIKeyEnv != "" {
 		state := "set"
@@ -1524,6 +1520,14 @@ func workAuthProvidersSummary(a *work.AuthConfig) string {
 	return strings.Join(parts, ", ")
 }
 
+func printWorkHarness(cfg work.Config, out io.Writer) {
+	if cfg.Harness == work.HarnessVSH {
+		fmt.Fprintln(out, "  Harness:       vsh (Monty Python WASM)")
+	} else {
+		fmt.Fprintln(out, "  Harness:       classic (native tools and isolated Python calculations)")
+	}
+}
+
 func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string, warmedCron int, out io.Writer) {
 	fmt.Fprintf(out, "%s is running (single-process multi-user Work server)\n", cfg.Title)
 	fmt.Fprintf(out, "  Public URL:    %s (listening on %s)\n", cfg.Auth.PublicURL, listenAddr)
@@ -1533,9 +1537,7 @@ func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string,
 	}
 	fmt.Fprintf(out, " · %s\n", workAuthProvidersSummary(cfg.Auth))
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
-	if cfg.Harness == work.HarnessVSH {
-		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
-	}
+	printWorkHarness(cfg, out)
 	fmt.Fprintf(out, "  User spaces:   %s", cfg.UsersRoot())
 	if warmedCron > 0 {
 		fmt.Fprintf(out, " (%d scheduled workspace(s) resumed)", warmedCron)
@@ -1546,9 +1548,7 @@ func printWorkAuthBanner(cfg work.Config, reg *work.Registry, listenAddr string,
 
 func printWorkBanner(cfg work.Config, reg *work.Registry, st remote.AgentStatus, out io.Writer) {
 	fmt.Fprintf(out, "%s is running (built-in LLM agent loop)\n", cfg.Title)
-	if cfg.Harness == work.HarnessVSH {
-		fmt.Fprintf(out, "  Harness:       vsh (Monty Python WASM)\n")
-	}
+	printWorkHarness(cfg, out)
 	fmt.Fprintf(out, "  LLM:           %s (%s)\n", cfg.LLM.Model, cfg.LLM.ChatCompletionsURL())
 	fmt.Fprintf(out, "  Projects:      %s\n", cfg.ProjectsRoot())
 	if st.ShareURL != "" {

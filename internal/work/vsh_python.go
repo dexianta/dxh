@@ -17,19 +17,6 @@ import (
 	montygo "github.com/fugue-labs/monty-go"
 )
 
-var (
-	vshMontyOnce   sync.Once
-	vshMontyRunner *montygo.Runner
-	vshMontyErr    error
-)
-
-func sharedMontyRunner() (*montygo.Runner, error) {
-	vshMontyOnce.Do(func() {
-		vshMontyRunner, vshMontyErr = montygo.New()
-	})
-	return vshMontyRunner, vshMontyErr
-}
-
 // vshPythonPrelude injects the ergonomic VSH namespace objects (vfs, ops, work, check, emit, help)
 // mapped onto the host-verified external functions. Structured payloads serialize via json.dumps
 // in Python so 64-bit integers >= 2^53 are never corrupted by monty-go's float64 JSON decoding.

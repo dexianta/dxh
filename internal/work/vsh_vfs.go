@@ -12,7 +12,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/dexianta/dxh/internal/core"
 )
@@ -1211,17 +1210,6 @@ func sliceLinesPreview(text string, startLine, endLine, maxBytes int) (string, b
 	truncBySlice := startLine > 1 || endLine < total
 	out, truncByBytes := truncateTextPreview(sliced, maxBytes)
 	return out, truncBySlice || truncByBytes
-}
-
-func truncateTextPreview(text string, maxBytes int) (string, bool) {
-	if len(text) <= maxBytes {
-		return text, false
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut], true
 }
 
 func countTextLines(text string) int {

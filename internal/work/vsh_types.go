@@ -21,10 +21,6 @@ import (
 )
 
 const (
-	// Harness modes for Config.Harness.
-	HarnessClassic = "classic"
-	HarnessVSH     = "vsh"
-
 	// Tool names exposed to the LLM in VSH mode.
 	vshExecToolName          = "exec"
 	vshCommitChangesToolName = "commit_changes"
@@ -66,7 +62,6 @@ const (
 	vshMaxQueryGroups  = 5000
 
 	// Aggregate per-turn budgets & concurrency caps across shared tenants.
-	vshMaxGlobalConcurrentExec = 16
 	vshMaxHostCallsPerRun      = 128
 	vshMaxExtCallsPerRun       = 48
 	vshMaxWorkFiles            = 32
@@ -78,10 +73,6 @@ const (
 	vshDefaultListLimit        = 50
 	vshMaxListLimit            = 200
 )
-
-// vshGlobalExecSem caps concurrent VSH Python executions process-wide so no burst of tenants
-// can saturate shared server CPU or memory.
-var vshGlobalExecSem = make(chan struct{}, vshMaxGlobalConcurrentExec)
 
 // vshTenantMemory tracks aggregate retained VSH memory (evidence + proposals + /work) per
 // tenant DataDir across all open sessions so opening many sessions cannot multiply host RAM.

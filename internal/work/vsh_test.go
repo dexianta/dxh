@@ -850,7 +850,7 @@ done:
 		t.Fatalf("expected 1 committed receipt, got %+v (err=%v)", recs, err)
 	}
 	// Classic tools must be rejected server-side while in VSH mode.
-	if _, err := ag.executeToolCall(ctx, "call_classic", "write_file", `{"path":"x.md","content":"nope"}`); err == nil {
+	if _, err := ag.executeToolCall(ctx, nil, "call_classic", "write_file", `{"path":"x.md","content":"nope"}`); err == nil {
 		t.Fatal("expected classic write_file to be rejected in VSH mode")
 	}
 }
@@ -2918,7 +2918,7 @@ emit({
 		"summary": "echo payload",
 		"code":    `emit({"raw": "{\"ok\":false}"})`,
 	})
-	if _, err := ag.executeToolCall(ctx, "exec_literal_ok", vshExecToolName, string(litArgs)); err != nil {
+	if _, err := ag.executeToolCall(ctx, nil, "exec_literal_ok", vshExecToolName, string(litArgs)); err != nil {
 		t.Fatalf("executeToolCall literal ok: %v", err)
 	}
 	// 3b. A failing exec must emit ToolFailed with "— failed:" summary.
@@ -2926,7 +2926,7 @@ emit({
 		"summary": "bad script",
 		"code":    `1 / 0`,
 	})
-	if _, err := ag.executeToolCall(ctx, "exec_fail_div0", vshExecToolName, string(failArgs)); err != nil {
+	if _, err := ag.executeToolCall(ctx, nil, "exec_fail_div0", vshExecToolName, string(failArgs)); err != nil {
 		t.Fatalf("executeToolCall failing script returned hard error instead of structured payload: %v", err)
 	}
 
@@ -3180,7 +3180,7 @@ _ = ops.parse_csv("/files/sales.csv")
 		"call_http":  "ops.http(",
 		"write_file": "ops.prepare_changes",
 	} {
-		if _, err := ag.executeToolCall(ctx, "classic_"+toolName, toolName, `{}`); err == nil || !strings.Contains(err.Error(), wantHint) {
+		if _, err := ag.executeToolCall(ctx, nil, "classic_"+toolName, toolName, `{}`); err == nil || !strings.Contains(err.Error(), wantHint) {
 			t.Fatalf("classic tool %q in VSH mode: want hint %q, got err=%v", toolName, wantHint, err)
 		}
 	}

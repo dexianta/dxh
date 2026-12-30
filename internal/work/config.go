@@ -21,6 +21,10 @@ import (
 )
 
 const (
+	// Harness modes for Config.Harness.
+	HarnessClassic = "classic"
+	HarnessVSH     = "vsh"
+
 	DefaultTitle         = "DXH Work"
 	DefaultListen        = ":8788"
 	DefaultMaxSteps      = 24
@@ -39,7 +43,7 @@ var (
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
 type Config struct {
 	Title           string              `json:"title,omitempty"`
-	Harness         string              `json:"harness,omitempty"` // "classic" (default) | "vsh" (Monty Python WASM)
+	Harness         string              `json:"harness,omitempty"` // "classic" (default native tools) | "vsh" (virtual shell)
 	Listen          string              `json:"listen,omitempty"`
 	DataDir         string              `json:"data_dir,omitempty"`
 	PublicURL       string              `json:"public_url,omitempty"`

@@ -1,0 +1,391 @@
+package work
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dexianta/dxh/internal/adapter"
+	"github.com/dexianta/dxh/internal/core"
+	"github.com/dexianta/dxh/internal/store"
+)
+
+func nativeAgent(t *testing.T, url string, integrations ...IntegrationConfig) *Agent {
+	t.Helper()
+	cfg := Config{
+		DataDir:      filepath.Join(t.TempDir(), "data"),
+		LLM:          LLMConfig{BaseURL: url + "/v1", Model: "test", MaxSteps: 4},
+		Integrations: integrations,
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := cfg.EnsureProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "work.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	reg := NewRegistry(cfg)
+	t.Cleanup(reg.Close)
+	a := NewAgent(cfg, reg, st)
+	t.Cleanup(func() { a.Close() })
+	if _, err := a.Start(t.Context(), adapter.StartOptions{Cwd: dirs[0]}); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func nativeToolNames(a *Agent) string {
+	var names []string
+	for _, tool := range a.toolSchemas() {
+		names = append(names, tool["function"].(map[string]any)["name"].(string))
+	}
+	return strings.Join(names, " ")
+}
+
+func resultID(out string) string {
+	prefix, _, _ := strings.Cut(out, " ")
+	return strings.TrimPrefix(prefix, "result_id=")
+}
+
+func TestNativeLargeListTurn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("INVENTORY_TOKEN", "secret-keep-private")
+	// The first record alone is larger than the old CLI limit. A clipped
+	// response cannot answer either how many records or which ID was last.
+	stub := `#!/bin/sh
+printf '[{"token":"%s","detail":"' "$INVENTORY_TOKEN"
+printf '%090000d' 0
+printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
+`
+	if err := os.WriteFile(filepath.Join(dir, "inventory"), []byte(stub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var steps atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []chatMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		last := req.Messages[len(req.Messages)-1]
+		out, _ := last.Content.(string)
+		w.Header().Set("Content-Type", "application/json")
+		call := func(id, name, args string) {
+			fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]}}]}`, id, name, args)
+		}
+		switch steps.Add(1) {
+		case 1:
+			call("list", "run_cli", `{"integration":"inventory","args":["list"]}`)
+		case 2:
+			if last.Role != "tool" || !strings.Contains(out, "returned_items=3 ") || !strings.Contains(out, "preview only") || len(out) > maxResultPreview+200 || strings.Contains(out, "tail-only") || strings.Contains(out, "secret-keep-private") {
+				t.Errorf("bad preview: %.120s", out)
+			}
+			call("calc", "python", fmt.Sprintf(`{"result_ids":[%q],"code":"print(len(data[0]), data[0][-1]['id'], data[0][0]['token'])"}`, resultID(out)))
+		case 3:
+			if out != "3 9007199254740993 [REDACTED]" {
+				t.Errorf("calculation: %.200s", out)
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"Three records."}}]}`)
+		default:
+			t.Error("unnecessary tool round")
+		}
+	}))
+	defer srv.Close()
+	a := nativeAgent(t, srv.URL, IntegrationConfig{Name: "inventory", Type: "cli", Command: "inventory", ReadOnlySubcommands: []string{"list"}, EnvPassthrough: []string{"INVENTORY_TOKEN"}})
+	if a.vsh != nil {
+		t.Fatal("native session allocated VSH state")
+	}
+	if err := a.runTurn(t.Context(), "Summarize inventory.", nil); err != "" {
+		t.Fatal(err)
+	}
+	if steps.Load() != 3 {
+		t.Fatalf("steps %d", steps.Load())
+	}
+	messages, err := a.store.ListWorkMessages(a.sessionID)
+	if err != nil || len(messages) != 6 {
+		t.Fatalf("history length=%d err=%v", len(messages), err)
+	}
+	for _, msg := range messages {
+		if strings.Contains(msg.Content, "tail-only") || strings.Contains(msg.Content, "secret-keep-private") {
+			t.Fatal("private or full output persisted")
+		}
+	}
+	id := resultID(messages[2].Content)
+	if _, err := new(turnResults).calculate(t.Context(), a.reg, []string{id}, "print(data)"); err == nil {
+		t.Fatal("cross-turn ID accepted")
+	}
+}
+
+func TestNativePythonIsolation(t *testing.T) {
+	reads := new(turnResults)
+	calc := func(script string) (string, error) { return reads.calculate(t.Context(), nil, nil, script) }
+	out, err := calc("import math\nx = 9\nprint(math.sqrt(x))")
+	if err != nil || out != "3.0" {
+		t.Fatalf("calculation: %q, %v", out, err)
+	}
+	for _, code := range []string{"print(x)", "open('test.txt', 'w')", "import socket", "import pathlib\nprint(pathlib.Path('/').exists())", "ops.cli('list')", "print('x' * 17000)", strings.Repeat("x", 17000)} {
+		if out, err := calc(code); err == nil || out != "" {
+			t.Errorf("expected refusal for %.50q, got %.100q, %v", code, out, err)
+		}
+	}
+	if _, err := calc("while True:\n    pass"); err == nil || !strings.Contains(err.Error(), "time budget") {
+		t.Fatalf("loop budget: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := reads.calculate(ctx, nil, nil, "print(2+2)"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestNativeResultBounds(t *testing.T) {
+	reads := new(turnResults)
+	for _, out := range []string{reads.observe("[]", true, 0, ""), reads.observe(strings.Repeat("x", maxResultBytes+1), false, 0, ""), reads.observe("bin\x00", false, 0, "")} {
+		if strings.Contains(out, "returned_items") || strings.Contains(out, "result_id=") {
+			t.Errorf("incomplete result: %.90s", out)
+		}
+	}
+	if len(reads.values) != 0 {
+		t.Fatal("incomplete data stored")
+	}
+	if out := reads.observe("[]", false, 0, ""); !strings.Contains(out, "returned_items=0 ") {
+		t.Fatal(out)
+	}
+	if out := reads.observe(`{"items":[1,2],"total":200}`, false, 0, "items"); !strings.Contains(out, `returned_items=2 field="items"`) {
+		t.Fatal(out)
+	}
+	if out := reads.observe("[1,", false, 0, ""); strings.Contains(out, "returned_items=") {
+		t.Fatal(out)
+	}
+	if out := reads.observe(strings.Repeat("好", 5000), false, 0, ""); !utf8.ValidString(out) {
+		t.Fatal("invalid preview")
+	}
+	reads.bytes = maxTurnBytes
+	if out := reads.observe("[1]", false, 0, ""); strings.Contains(out, "result_id=") || !strings.Contains(out, "returned_items=1 ") {
+		t.Fatal(out)
+	}
+}
+
+func TestNativeWebSearch(t *testing.T) {
+	const token = "trial-auth-token"
+	t.Setenv("TAVILY_API_KEY", token)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" || r.URL.Path != "/search" || r.Header.Get("Authorization") != "Bearer "+token || string(body) != `{"include_domains":["example.org"],"max_results":2,"query":"public news"}` {
+			t.Errorf("unexpected request %s %s %.200s", r.Method, r.URL, body)
+		}
+		fmt.Fprintf(w, `{"results":[{"title":"%s","text":"%s"},{"url":"https://example.org"}]}`, token, strings.Repeat("x", maxHTTPRespBytes+2048))
+	}))
+	defer srv.Close()
+	example, err := LoadConfigFile(filepath.Join("..", "..", "docs", "work.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ig IntegrationConfig
+	for _, item := range example.Integrations {
+		if item.Name == "web-search" {
+			ig = item
+		}
+	}
+	ig.BaseURL = srv.URL
+	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
+	if names := nativeToolNames(a); !strings.Contains(names, "web_search") || !strings.Contains(names, "python") || strings.Contains(names, "call_http") || strings.Contains(names, "exec") {
+		t.Fatal(names)
+	}
+	reads := new(turnResults)
+	const args = `{"query":"public news","max_results":2,"include_domains":["example.org"]}`
+	out, err := a.executeToolCall(t.Context(), reads, "s", "web_search", args)
+	if err != nil || !strings.Contains(out, `returned_items=2 field="results"`) || strings.Contains(out, token) {
+		t.Fatalf("%.150s %v", out, err)
+	}
+	id := resultID(out)
+	data, err := reads.calculate(t.Context(), a.reg, []string{id}, "hits=data[0]['results']\nprint(hits[0]['title'],hits[1]['url'])")
+	if err != nil || data != "[REDACTED] https://example.org" {
+		t.Fatalf("%.100s %v", data, err)
+	}
+	for _, bad := range []string{`{"query":"x","search_depth":"advanced"}`, `{"query":"x","endpoint":"other"}`, `{"query":""}`} {
+		if _, err := a.executeToolCall(t.Context(), reads, "s", "web_search", bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	ig.Endpoints[0].ReadOnly = false
+	a.reg.UpdateCatalog([]IntegrationConfig{ig}, nil)
+	if names := nativeToolNames(a); strings.Contains(names, "web_search") || !strings.Contains(names, "call_http") {
+		t.Fatal(names)
+	}
+	if _, err := a.executeToolCall(t.Context(), reads, "s", "web_search", args); err == nil {
+		t.Fatal("called mutating search endpoint")
+	}
+	if _, err := reads.calculate(t.Context(), a.reg, []string{id}, "print(data)"); err == nil {
+		t.Fatal("stale result after config change")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("requests=%d", calls.Load())
+	}
+}
+
+func TestNativeWorkspaceInputs(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	reads := new(turnResults)
+	ids := []string{}
+	for _, text := range []string{`[{"n":8},{"n":9}]`, "label\n"} {
+		if _, err := a.fs.WriteFile("input.txt", text); err != nil {
+			t.Fatal(err)
+		}
+		res, err := a.executeToolCall(t.Context(), reads, "f", "read_file", `{"path":"input.txt"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, resultID(res))
+	}
+	res, err := reads.calculate(t.Context(), a.reg, ids, "print(data[1].strip(),sum(x['n'] for x in data[0]))")
+	if err != nil || res != "label 17" {
+		t.Fatalf("got %q %v", res, err)
+	}
+	for _, args := range []string{`{"path":"input.txt","start_line":1}`, `{"path":"../outside"}`} {
+		if out, _ := a.executeToolCall(t.Context(), reads, "f", "read_file", args); strings.Contains(out, "result_id=") {
+			t.Errorf("unexpected capture %q", out)
+		}
+	}
+	if _, err := a.executeToolCall(t.Context(), reads, "c", "run_cli", `{"integration":"unknown","args":["read"]}`); err == nil {
+		t.Fatal("unconfigured command allowed")
+	}
+	if names := nativeToolNames(a); strings.Contains(names, "web_search") || strings.Contains(names, "call_http") || strings.Contains(names, "run_cli") {
+		t.Fatal(names)
+	}
+	a.SetPermissionMode(core.PermAsk)
+	if out, err := a.executeToolCall(t.Context(), reads, "p", "python", `{"code":"print(6 * 7)"}`); err != nil || out != "42" {
+		t.Fatalf("local math %q %v", out, err)
+	}
+}
+
+func TestNativeApprovalBindsRead(t *testing.T) {
+	var calls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); fmt.Fprint(w, "[]") }))
+	defer api.Close()
+	search := IntegrationConfig{Name: "web-search", Type: "http", BaseURL: api.URL, Endpoints: []HTTPEndpointConfig{
+		{Name: "search", Path: "/search", Method: "POST", ReadOnly: true, Params: []HTTPParamConfig{{Name: "query", In: "body", Required: true}}},
+		{Name: "other", Path: "/other", Method: "GET"},
+	}}
+	a := nativeAgent(t, "http://127.0.0.1:8080", search)
+	if names := nativeToolNames(a); !strings.Contains(names, "call_http") || !strings.Contains(names, "web_search") {
+		t.Fatal(names)
+	}
+	a.SetPermissionMode(core.PermAsk)
+	reads := new(turnResults)
+	request := func(decision string, replace bool) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.executeToolCall(ctx, reads, "s", "web_search", `{"query":"public news"}`)
+			done <- err
+		}()
+		for {
+			select {
+			case ev := <-a.Events():
+				if ev.Type != core.EventInputRequest {
+					continue
+				}
+				if replace {
+					search.Endpoints[0].Path = "/new"
+					a.reg.UpdateCatalog([]IntegrationConfig{search}, nil)
+				}
+				if err := a.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: decision}); err != nil {
+					t.Fatal(err)
+				}
+			case err := <-done:
+				return err
+			case <-ctx.Done():
+				t.Fatal("waiting for approval")
+			}
+		}
+	}
+	if err := request("deny", false); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("denied: %v", err)
+	}
+	if err := request("allow_once", true); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("reconfigured: %v", err)
+	}
+	if calls.Load() != 0 || len(reads.values) != 0 {
+		t.Fatal("unauthorized result")
+	}
+	if err := request("allow_once", false); err != nil || calls.Load() != 1 || len(reads.values) != 1 {
+		t.Fatalf("approved: %v", err)
+	}
+}
+
+func TestNativeHTTPResponseLimit(t *testing.T) {
+	// Even a complete-looking prefix is not a valid input when the transport
+	// stopped reading at the limit.
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/read":
+			fmt.Fprint(w, "[]", strings.Repeat(" ", maxResultBytes))
+		case "/write":
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer api.Close()
+	a := nativeAgent(t, "http://127.0.0.1:8080", IntegrationConfig{Name: "records", Type: "http", BaseURL: api.URL, Endpoints: []HTTPEndpointConfig{
+		{Name: "read", Path: "/read", Method: "GET"},
+		{Name: "write", Path: "/write", Method: "POST"},
+	}})
+	reads := new(turnResults)
+	out, err := a.executeToolCall(t.Context(), reads, "http", "call_http", `{"integration":"records","endpoint":"read"}`)
+	if err != nil || !strings.Contains(out, "Incomplete response") || strings.Contains(out, "returned_items=") || len(reads.values) != 0 {
+		t.Fatalf("incomplete reply %.120s, %v", out, err)
+	}
+	out, err = a.executeToolCall(t.Context(), reads, "http", "call_http", `{"integration":"records","endpoint":"write"}`)
+	if err != nil || out != `{"ok":true}` || len(reads.values) != 0 {
+		t.Fatalf("mutation reply %.120s, %v", out, err)
+	}
+}
+
+func TestNativeToolSet(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	if names := nativeToolNames(a); names != "list_files read_file search_files write_file edit_file update_steps ask_user python" {
+		t.Fatal(names)
+	}
+	if p := a.buildSystemPrompt(); strings.Contains(p, "vfs.") || strings.Contains(p, "ops.") || !strings.Contains(p, "returned_items") {
+		t.Fatal(p)
+	}
+	t.Setenv("UNSET_TEST_WEB_KEY", "")
+	a.reg.UpdateCatalog([]IntegrationConfig{{Name: "web-search", Type: "http", AuthEnv: "UNSET_TEST_WEB_KEY", Endpoints: []HTTPEndpointConfig{
+		{Name: "search", Path: "/search", Method: "POST", ReadOnly: true, Params: []HTTPParamConfig{{Name: "query", In: "body", Required: true}}},
+	}}}, nil)
+	if names := nativeToolNames(a); strings.Contains(names, "web_search") || strings.Contains(names, "call_http") {
+		t.Fatal(names)
+	}
+	if _, err := a.executeToolCall(t.Context(), new(turnResults), "x", "exec", `{"code":"print(1)"}`); err == nil {
+		t.Fatal("shell tool reached from classic")
+	}
+}

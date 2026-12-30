@@ -55,7 +55,7 @@ func TestWorkCLIInitAndCheck(t *testing.T) {
 		t.Fatalf("work check failed: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"DXH Work", "configuration OK", "deepseek-chat", "Markfile"} {
+	for _, want := range []string{"DXH Work", "configuration OK", "deepseek-chat", "Markfile", "classic (native tools and isolated Python calculations)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("work check output missing %q:\n%s", want, got)
 		}

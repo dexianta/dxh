@@ -95,8 +95,8 @@ func (a *Agent) runVSHExecDetailed(ctx context.Context, callID string, wfs *Work
 		return marshalBoundedVSHPayload(map[string]any{"ok": false, "error": msg}), false, msg, nil
 	}
 	select {
-	case vshGlobalExecSem <- struct{}{}:
-		defer func() { <-vshGlobalExecSem }()
+	case pythonSlots <- struct{}{}:
+		defer func() { <-pythonSlots }()
 	case <-execCtx.Done():
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", false, "", ctx.Err()
