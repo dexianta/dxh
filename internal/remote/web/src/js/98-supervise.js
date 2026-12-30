@@ -6,14 +6,15 @@
 
   // What a supervisor wrote: its messages carry who and which round in their first line.
   function supervisorMessage(text) {
-    const m = /^\[Message from (agy|codex|claude) supervisor · ([^\]]+)\]:\s*([\s\S]*)$/.exec(String(text || ''));
+    const m = /^\[Message from (agy|codex|claude) supervisor · ([^\]]+)\]:\s*([\s\S]*)$/.exec(stripAgentMessageMeta(text).trim());
     return m && { harness: m[1], status: m[2], body: m[3].trim() };
   }
 
-  function supervisorMessageHTML(m, at) {
-    return `<div class="sup ${m.harness}"><div class="msg-head"><span class="sup-who">${SUPERVISE_EYE} ${m.harness}</span>` +
+  function supervisorMessageHTML(m, at, dk) {
+    const fold = dk ? renderFoldableBodyHTML(m.body, dk, 8, 480, 'note') : { attrs: '', cls: '', html: `<div class="prose">${renderMarkdown(m.body, true)}</div>` };
+    return `<div class="sup ${m.harness}${fold.cls}"${fold.attrs}><div class="msg-head"><span class="sup-who">${SUPERVISE_EYE} ${m.harness}</span>` +
       `<span>supervisor · ${esc(m.status)}</span><span data-rel-ts="${esc(at)}">${esc(relTime(at))}</span></div>` +
-      `<div class="prose">${renderMarkdown(m.body, true)}</div></div>`;
+      `${fold.html}</div>`;
   }
 
   let superviseForm = null; // {taskId, instruction, harness, model, effort} while the form is open

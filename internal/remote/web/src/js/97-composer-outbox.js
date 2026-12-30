@@ -695,7 +695,7 @@
   function sentPrompts() {
     const t = state.task;
     if (!t) return [];
-    return (t.timeline || []).filter(it => it.kind === 'user' && !supervisorMessage(it.text)).map(it => it.text)
+    return (t.timeline || []).filter(it => it.kind === 'user').map(it => effectiveUserPrompt(it.text)).filter(Boolean)
       .concat(t.queued_prompts || [], state.outbox.filter(e => e.tid === tunnelId && e.taskId === t.id).map(e => e.text))
       .map(text => stripUserImageBadge(displayPrompt(text).replace(/^Attached file: .*$/gm, '')))
       .filter(Boolean);

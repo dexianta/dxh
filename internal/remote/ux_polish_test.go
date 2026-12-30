@@ -213,7 +213,7 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 	html := string(htmlBytes)
 	sw := string(swBytes)
 	for _, needle := range []string{
-		"const PWA_VERSION = 'v140';",
+		"const PWA_VERSION = 'v141';",
 		`id="hqTab"`,
 		`id="hqNotesTab"`,
 		`id="hqDialog"`,
@@ -253,8 +253,8 @@ func TestComputeHostCountsAndPWAVersionSync(t *testing.T) {
 			t.Fatalf("index.html still contains the legacy HQ control or label %q", removed)
 		}
 	}
-	if !strings.Contains(sw, "dxh-pwa-v140") {
-		t.Fatalf("sw.js cache version out of sync with index.html v140")
+	if !strings.Contains(sw, "dxh-pwa-v141") {
+		t.Fatalf("sw.js cache version out of sync with index.html v141")
 	}
 }
 

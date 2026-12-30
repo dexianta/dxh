@@ -468,6 +468,7 @@
     if (!findMarks) at.closest('.turn')?.classList.add('turn-find-hit');
     if (!jump) return;
     for (let d = at.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+    for (let f = at.closest('[data-fold-dk].is-folded'); f; f = f.parentElement?.closest('[data-fold-dk].is-folded')) setAgentMsgFold(f, true, false);
     state.userScrolledUp = true;
     // Turns off screen only have a guessed height until they are shown, so aim twice.
     const aim = () => {
@@ -503,8 +504,8 @@
     const rows = [];
     let num = 0;
     for (let i = 0; i < turns.length; i++) {
-      const txt = displayPrompt(turns[i].user?.text).trim();
-      if (!txt || supervisorMessage(txt)) continue;
+      const txt = displayPrompt(effectiveUserPrompt(turns[i].user?.text)).trim();
+      if (!txt) continue;
       num++;
       rows.push({ idx: i, num, text: txt.replace(/\s+/g, ' ').slice(0, 120) });
     }

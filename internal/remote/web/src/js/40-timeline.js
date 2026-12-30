@@ -471,10 +471,161 @@
     return turns;
   }
 
-  // A turn the user started; a supervisor starts turns too.
+  // Cross-session agent messages ("[Message from X]: …" / "[Reply from X]: …" and
+  // "[Side sub-agent …]") mirror internal/core/agentmsg.go + TUI folding so long inter-agent
+  // reviews/handoffs never flood mobile screens as giant "You" prompts.
+  const AGENT_MSG_ICON = '<svg class="agent-msg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>';
+  const SIDE_AGENT_ICON = '<svg class="agent-msg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
+
+  function stripAgentMessageMeta(text) {
+    const raw = String(text || '');
+    const trimmed = raw.replace(/[ \t\r\n]+$/, '');
+    if (!trimmed.endsWith(']')) return raw;
+    const idx = trimmed.lastIndexOf('\n[dxh-meta:');
+    if (idx < 0) return trimmed.startsWith('[dxh-meta:') ? '' : raw;
+    return trimmed.slice(0, idx).replace(/[ \t\r\n]+$/, '');
+  }
+
+  function parseAgentEnvelope(text) {
+    const s = stripAgentMessageMeta(text).replace(/^[ \t\r\n]+/, '');
+    let prefix = '';
+    let isReply = false;
+    if (s.startsWith('[Message from ')) {
+      prefix = '[Message from ';
+    } else if (s.startsWith('[Reply from ')) {
+      prefix = '[Reply from ';
+      isReply = true;
+    } else {
+      return null;
+    }
+    let depth = 1;
+    for (let i = prefix.length; i < s.length; i++) {
+      if (s[i] === '[') depth++;
+      else if (s[i] === ']') {
+        depth--;
+        if (depth === 0) {
+          const rest = s.slice(i + 1);
+          if (!rest.startsWith(':')) return null;
+          const from = cleanAgentLabel(s.slice(prefix.length, i));
+          if (!from) return null;
+          return { from, body: rest.slice(1).replace(/^ +/, ''), isReply };
+        }
+      }
+    }
+    return null;
+  }
+
+  function cleanAgentLabel(label) {
+    let cur = String(label || '').trim();
+    for (let d = 0; d < 8; d++) {
+      const inner = parseAgentEnvelope(cur);
+      if (!inner) return cur;
+      cur = inner.body.trim();
+    }
+    return cur;
+  }
+
+  function parseAgentMessage(text) {
+    if (supervisorMessage(text)) return null;
+    return parseAgentEnvelope(text);
+  }
+
+  function splitSideSubagentPrefix(text) {
+    const trimmed = String(text || '').replace(/^[ \t\r\n]+/, '');
+    if (!trimmed.startsWith('[Side sub-agent ')) return null;
+    const sep = '\n---\nUser request:\n';
+    const sepIdx = trimmed.indexOf(sep);
+    const sideChunk = (sepIdx >= 0 ? trimmed.slice(0, sepIdx) : trimmed).trim();
+    const rest = sepIdx >= 0 ? trimmed.slice(sepIdx + sep.length) : '';
+    const notes = [];
+    for (const part of sideChunk.split(/\n\n(?=\[Side sub-agent )/)) {
+      const m = /^\[Side sub-agent ([^:\]]+):\s*"([^"]*)"\s*\(([^,)]+)(?:,\s*id:([^)]+))?\)\]\s*([\s\S]*)$/.exec(part.trim());
+      if (m) {
+        notes.push({ status: m[1].trim(), name: m[2].trim() || 'sub-agent', harness: m[3].trim(), body: m[5].trim() });
+      } else if (part.trim()) {
+        notes.push({ status: 'update', name: 'sub-agent', harness: '', body: part.trim() });
+      }
+    }
+    return notes.length ? { notes, rest } : null;
+  }
+
+  // Returns the user-authored portion of a timeline user item, or "" if it was an inter-agent,
+  // supervisor, or standalone side-subagent delivery.
+  function effectiveUserPrompt(text) {
+    const side = splitSideSubagentPrefix(text);
+    const target = side ? side.rest : String(text || '');
+    if (!target.trim() || supervisorMessage(target) || parseAgentMessage(target)) return '';
+    return target;
+  }
+
+  function foldMetaForBody(body, maxLines, maxChars, noun) {
+    const clean = String(body || '').trim();
+    const lines = clean ? clean.split('\n').length : 0;
+    const foldable = lines > maxLines || clean.length > maxChars;
+    if (!foldable) return { foldable: false, label: '' };
+    const countPart = lines > maxLines ? ` (${lines} lines)` : '';
+    return { foldable: true, label: `Show full ${noun}${countPart}` };
+  }
+
+  function renderFoldableBodyHTML(body, dk, maxLines, maxChars, noun) {
+    const { foldable, label } = foldMetaForBody(body, maxLines, maxChars, noun);
+    const open = !foldable || state.openDetails.has(dk);
+    const bodyHtml = `<div class="prose agent-msg-body">${renderMarkdown(body, true)}</div>`;
+    if (!foldable) return { attrs: '', cls: '', html: bodyHtml };
+    const btnLabel = open ? 'Collapse' : label;
+    const btnHtml = `<button type="button" class="agent-msg-toggle" aria-expanded="${open}" data-expand-label="${esc(label)}"><span class="agent-msg-toggle-chev" aria-hidden="true">▸</span><span class="agent-msg-toggle-label">${esc(btnLabel)}</span></button>`;
+    return {
+      attrs: ` data-fold-dk="${esc(dk)}"`,
+      cls: open ? '' : ' is-folded',
+      html: bodyHtml + btnHtml,
+    };
+  }
+
+  function agentMessageHTML(msg, at, dk) {
+    const kindWord = msg.isReply ? 'reply' : 'message';
+    const fold = renderFoldableBodyHTML(msg.body, dk, 6, 320, kindWord);
+    return `<div class="agent-msg${msg.isReply ? ' is-reply' : ''}${fold.cls}"${fold.attrs}>` +
+      `<div class="msg-head">${AGENT_MSG_ICON}<span class="agent-msg-who" title="${esc(msg.from)}">${esc(msg.from)}</span>` +
+      `<span class="agent-msg-kind">· ${kindWord}</span><span data-rel-ts="${esc(at)}">${esc(relTime(at))}</span></div>` +
+      `${fold.html}</div>`;
+  }
+
+  function sideSubagentNoteHTML(note, at, dk) {
+    const fold = renderFoldableBodyHTML(note.body, dk, 5, 280, 'result');
+    const meta = [note.harness, note.status].filter(Boolean).join(' · ');
+    return `<div class="agent-msg is-side${fold.cls}"${fold.attrs}>` +
+      `<div class="msg-head">${SIDE_AGENT_ICON}<span class="agent-msg-who" title="${esc(note.name)}">${esc(note.name)}</span>` +
+      `${meta ? `<span class="agent-msg-kind">· ${esc(meta)}</span>` : ''}<span data-rel-ts="${esc(at)}">${esc(relTime(at))}</span></div>` +
+      `${fold.html}</div>`;
+  }
+
+  function setAgentMsgFold(wrap, open, scrollIfAbove) {
+    if (!wrap) return;
+    const dk = wrap.dataset.foldDk || '';
+    if (dk) {
+      if (open) state.openDetails.add(dk);
+      else state.openDetails.delete(dk);
+    }
+    wrap.classList.toggle('is-folded', !open);
+    const btn = wrap.querySelector('.agent-msg-toggle');
+    if (btn) {
+      btn.setAttribute('aria-expanded', String(open));
+      const lbl = btn.querySelector('.agent-msg-toggle-label');
+      if (lbl) lbl.textContent = open ? 'Collapse' : (btn.dataset.expandLabel || 'Show full message');
+    }
+    if (!open && scrollIfAbove) {
+      const cardTop = wrap.getBoundingClientRect().top;
+      const viewTop = elTimeline.getBoundingClientRect().top;
+      if (cardTop < viewTop) wrap.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // A turn the user started; supervisors and inter-agent messages start turns too.
   function askedByUser(turn) {
     const u = turn.user;
-    return !!u && !supervisorMessage(u.text) && !!((u.text && u.text.trim()) || (u.attachments && u.attachments.length));
+    if (!u) return false;
+    const eff = effectiveUserPrompt(u.text);
+    return !!(eff.trim() || (u.attachments && u.attachments.length));
   }
 
   // Short prompts read as headlines; a pasted page set in bold would not.
@@ -779,24 +930,49 @@
 
   function buildTurnBlocks(t, turn, ti, isLast) {
     const blocks = [];
-    const sent = supervisorMessage(turn.user?.text);
-    if (sent) {
-      blocks.push({ key: 'sup', sig: JSON.stringify([turn.user.timestamp, turn.user.text]), html: supervisorMessageHTML(sent, turn.user.timestamp) });
-    } else if (turn.user) {
+    if (turn.user) {
+      const side = splitSideSubagentPrefix(turn.user.text);
+      if (side) {
+        side.notes.forEach((note, ni) => {
+          const dk = `${t.id}:t${ti}:side:${ni}`;
+          blocks.push({
+            key: `side:${ni}`,
+            sig: JSON.stringify([turn.user.timestamp, note.name, note.status, note.harness, note.body]),
+            html: sideSubagentNoteHTML(note, turn.user.timestamp, dk),
+          });
+        });
+      }
+      const userRaw = side ? side.rest : (turn.user.text || '');
+      const sent = supervisorMessage(userRaw);
+      const agentMsg = !sent ? parseAgentMessage(userRaw) : null;
       const atts = Array.isArray(turn.user.attachments) ? turn.user.attachments : [];
-      const bodyText = atts.length ? stripUserImageBadge(turn.user.text) : (turn.user.text || '');
-      const attSig = atts.map(a => a.ref || a.name || '').join(',');
-      const attHtml = atts.length ? renderSentAttachmentsHTML(t.id, atts, '') : '';
-      const bubbleHtml = bodyText
-        ? `<div class="user-bubble${longPrompt(bodyText)}">${formatUserPromptHTML(bodyText)}</div>${attHtml}`
-        : (attHtml
-            ? `<div class="user-bubble img-only">${attHtml}</div>`
-            : `<div class="user-bubble${longPrompt(turn.user.text)}">${formatUserPromptHTML(turn.user.text)}</div>`);
-      blocks.push({
-        key: 'user',
-        sig: JSON.stringify([turn.user.timestamp, turn.user.text, attSig]),
-        html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div>${bubbleHtml}`,
-      });
+      if (sent) {
+        blocks.push({
+          key: 'sup',
+          sig: JSON.stringify([turn.user.timestamp, userRaw]),
+          html: supervisorMessageHTML(sent, turn.user.timestamp, `${t.id}:t${ti}:sup`),
+        });
+      } else if (agentMsg) {
+        blocks.push({
+          key: 'agent',
+          sig: JSON.stringify([turn.user.timestamp, agentMsg.from, agentMsg.isReply, agentMsg.body]),
+          html: agentMessageHTML(agentMsg, turn.user.timestamp, `${t.id}:t${ti}:agent`),
+        });
+      } else if (!side || userRaw.trim() || atts.length) {
+        const bodyText = atts.length ? stripUserImageBadge(userRaw) : userRaw;
+        const attSig = atts.map(a => a.ref || a.name || '').join(',');
+        const attHtml = atts.length ? renderSentAttachmentsHTML(t.id, atts, '') : '';
+        const bubbleHtml = bodyText
+          ? `<div class="user-bubble${longPrompt(bodyText)}">${formatUserPromptHTML(bodyText)}</div>${attHtml}`
+          : (attHtml
+              ? `<div class="user-bubble img-only">${attHtml}</div>`
+              : `<div class="user-bubble${longPrompt(userRaw)}">${formatUserPromptHTML(userRaw)}</div>`);
+        blocks.push({
+          key: 'user',
+          sig: JSON.stringify([turn.user.timestamp, userRaw, attSig]),
+          html: `<div class="msg-head"><span class="who you">You</span><span data-rel-ts="${esc(turn.user.timestamp)}">${esc(relTime(turn.user.timestamp))}</span></div>${bubbleHtml}`,
+        });
+      }
     }
     const items = turn.items;
     for (let i = 0; i < items.length; i++) {
@@ -854,7 +1030,7 @@
           html: `<div class="err-note">✕ ${previewTextHTML(it.text || '')}</div>`,
         });
       } else if (it.kind === 'system' && supervisorMessage(it.text)) {
-        blocks.push({ key: `sys:${i}`, sig: it.text, html: supervisorMessageHTML(supervisorMessage(it.text), it.timestamp) });
+        blocks.push({ key: `sys:${i}`, sig: it.text, html: supervisorMessageHTML(supervisorMessage(it.text), it.timestamp, `${t.id}:t${ti}:sys:${i}`) });
       } else if (it.kind === 'system' && SUPERVISION_OFF.test(it.text || '')) {
         const again = isLast && !t.supervision && !items.slice(i + 1).some(x => supervisorMessage(x.text) || SUPERVISION_OFF.test(x.text || ''));
         blocks.push({
@@ -918,10 +1094,14 @@
   }
 
   function patchTurnBody(bodyEl, blocks) {
-    // Remember open <details> before updating any changed block inside this turn.
+    // Remember open <details> and expanded agent-message folds before updating any changed block.
     bodyEl.querySelectorAll('details[data-dk]').forEach(d => {
       if (d.open) state.openDetails.add(d.dataset.dk);
       else state.openDetails.delete(d.dataset.dk);
+    });
+    bodyEl.querySelectorAll('[data-fold-dk]').forEach(el => {
+      if (!el.classList.contains('is-folded')) state.openDetails.add(el.dataset.foldDk);
+      else state.openDetails.delete(el.dataset.foldDk);
     });
     const existing = new Map();
     Array.from(bodyEl.children).forEach(ch => {
@@ -957,6 +1137,12 @@
 
   $('workIcon').innerHTML = statusIcon('running');
   $('jumpDot').innerHTML = statusIcon('running');
+  elTimelineInner.addEventListener('click', ev => {
+    const btn = ev.target.closest('.agent-msg-toggle');
+    if (!btn) return;
+    const wrap = btn.closest('[data-fold-dk]');
+    if (wrap) setAgentMsgFold(wrap, wrap.classList.contains('is-folded'), true);
+  });
 
   function renderWorkingBar() {
     const t = state.task;
@@ -1318,7 +1504,8 @@
       if (askedByUser(turn)) {
         userTurnNum++;
         const attCount = Array.isArray(turn.user.attachments) ? turn.user.attachments.length : 0;
-        const cleanBody = attCount ? stripUserImageBadge(displayPrompt(turn.user.text)) : displayPrompt(turn.user.text).trim();
+        const effText = effectiveUserPrompt(turn.user.text);
+        const cleanBody = attCount ? stripUserImageBadge(displayPrompt(effText)) : displayPrompt(effText).trim();
         const promptLabel = attCount
           ? (cleanBody ? `📎${attCount > 1 ? attCount : ''} ${cleanBody}` : `📎 ${attCount} image${attCount === 1 ? '' : 's'}`)
           : cleanBody;
