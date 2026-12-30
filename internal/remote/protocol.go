@@ -212,9 +212,11 @@ type ClientEnvelope struct {
 	Chunk           *FileChunk      `json:"chunk,omitempty"`
 	FileLimit       int64           `json:"file_limit,omitempty"` // state_sync, bytes per file
 	Audio           []byte          `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
-	WorkIntegration json.RawMessage `json:"integration,omitempty"`
-	SetupScript     string          `json:"setup_script,omitempty"`
-	RunSetup        *bool           `json:"run_setup,omitempty"`
+	WorkIntegration  json.RawMessage `json:"integration,omitempty"`
+	SetupScript      string          `json:"setup_script,omitempty"`
+	RunSetup         *bool           `json:"run_setup,omitempty"`
+	WorkDetectSource string          `json:"detect_source,omitempty"`
+	WorkDetectNote   string          `json:"detect_note,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

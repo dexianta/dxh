@@ -1366,6 +1366,11 @@
             handleWorkAdminSaveResult(msg, bgAct);
             break;
           }
+          if (bgAct.kind === 'work_admin_detect_skill') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkAdminDetectResult(msg, bgAct);
+            break;
+          }
           if (bgAct.kind === 'work_admin_delete_integration') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDeleteResult(msg, bgAct);
