@@ -1561,7 +1561,11 @@ func (r *Registry) SystemPromptCatalog() string {
 				}
 			}
 			if st.HasSkill && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " (first read dxh.read_skill(%q))", st.Name)
+				if refs := catalog.skills.ReferenceFiles(st.Name); len(refs) > 0 {
+					fmt.Fprintf(&b, " (first print full dxh.read_skill(%q); %d reference docs available)", st.Name, len(refs))
+				} else {
+					fmt.Fprintf(&b, " (first print full dxh.read_skill(%q))", st.Name)
+				}
 			}
 			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
 				writeWorkOperations(&b, catalog.byName[st.Name])

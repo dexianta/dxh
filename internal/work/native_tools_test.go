@@ -133,8 +133,17 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 		}
 	}
 	id := resultID(messages[2].Content)
+	// Same-thread follow-up turn can reload the redacted result from the thread cache
+	// without re-fetching from the CLI, while a different thread is rejected.
+	out, err := runPython(t, a, new(turnResults), fmt.Sprintf("items=dxh.result(%q)\nprint(len(items), items[0]['token'])", id))
+	if err != nil || out != "3 [REDACTED]" {
+		t.Fatalf("same-thread disk reload: out=%q err=%v", out, err)
+	}
+	if _, err := a.Start(t.Context(), adapter.StartOptions{Cwd: a.cwd}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := runPython(t, a, new(turnResults), fmt.Sprintf("print(dxh.result(%q))", id)); err == nil {
-		t.Fatal("cross-turn ID accepted")
+		t.Fatal("cross-thread ID accepted")
 	}
 }
 

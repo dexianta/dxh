@@ -42,8 +42,11 @@ in the response, or the configured HTTP `rows_field`.
 ## Keeping results
 
 - A read returns its value immediately to Python. The model also sees a
-  short receipt with a temporary `r_` ID when there is room in the turn
-  cache. Another script in this turn can use `dxh.result(id)` to reload it.
+  short receipt with an `r_` ID. Small reads (up to 4 MiB) stay in turn memory
+  and all thread reads (up to 16 MiB each, 64 MiB LRU per thread) spill to a
+  private per-thread scratch folder under `sessions/<session-id>/` (hidden from
+  project files). Follow-up scripts and turns in the same thread can call
+  `dxh.result(id)` without re-downloading or holding large blobs in RAM.
 - Use `print()` for observations. Printed text and result previews become
   part of chat history. Keep sensitive data out of both.
 - An explicit `return` of a JSON value other than `None` saves a snapshot
@@ -97,10 +100,12 @@ Keep confidential and personal information out of searches.
 
 A complete file read is limited to 2 MiB. A line range can preview complete
 lines within the first 2 MiB of a larger file. Integration responses over
-4 MiB fail. Request a smaller page. The in-memory
-turn cache holds up to 8 MiB and 64 reads. A script can make up to eight
-SDK calls, with 24 per turn. Each script has a 16 KiB code limit, 16 MiB
-Python memory budget, five-second compute budget and 45-second deadline
+16 MiB fail. Request a smaller page. Small reads (up to 4 MiB) cache in turn
+memory (up to 8 MiB / 64 reads) while larger reads spill directly to the
+thread's private disk cache (up to 64 MiB / 64 reads per thread, auto-pruned
+after 7 days). A script can make up to eight SDK calls, with 24 per turn. Each
+script has a 16 KiB code limit, 96 MiB transient Python memory budget (freed
+when the script finishes), 10-second compute budget and 45-second deadline
 including reads. Work shows the first 16 KiB of printed output and the first
 8 KiB of a saved result. Longer previews are marked as clipped. The script
 still finishes and can use the full inputs. Reload the ID for the full result.

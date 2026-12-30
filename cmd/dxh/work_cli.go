@@ -1250,6 +1250,7 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 	if err != nil {
 		return nil, err
 	}
+	work.PruneThreadCaches(cfg.SessionsRoot(), 0)
 	defaultCwd := ""
 	if len(defaultProjects) > 0 {
 		defaultCwd = defaultProjects[0]
