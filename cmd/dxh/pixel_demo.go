@@ -45,9 +45,10 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	fs.SetOutput(os.Stderr)
 	artScale := fs.Int("scale", 2, "logical art pixels per Braille dot (1=2x4, 2=4x8, 3=6x12 per cell)")
 	pixelScale := fs.Int("pixel-scale", 2, "integer nearest-neighbor upscale multiplier (1..4)")
-	exactRetina := fs.Bool("retina", true, "exact 1/2-cell Retina pixels (e.g. 9x17 on 18x34 cells, zero fractional GPU scaling)")
+	exactRetina := fs.Bool("retina", true, "exact 1/2-cell Retina pixels (e.g. 9x17 on 18x34 cells)")
+	fullRetina := fs.Bool("full-retina", false, "1:1 native physical cell pixels (e.g. 18x34 on 18x34 cells, zero linear blur)")
 	fps := fs.Int("fps", 15, "target animation FPS (1..30)")
-	formatFlag := fs.String("format", "zlib", "Kitty payload format: zlib or png")
+	formatFlag := fs.String("format", "paletted", "Kitty payload format: paletted (default, compact), zlib, or png")
 	modeFlag := fs.String("mode", "unicode", "graphics transport: unicode (tmux-safe), direct, iterm2, or braille")
 	mono := fs.Bool("mono", false, "monochrome atmospheric greys with accent")
 	light := fs.Bool("light", false, "light terminal theme palette")
@@ -97,6 +98,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			ArtScale:    *artScale,
 			PixelScale:  *pixelScale,
 			ExactRetina: *exactRetina,
+			FullRetina:  *fullRetina,
 			CellPxW:     18,
 			CellPxH:     34,
 			Mono:        *mono,
@@ -120,8 +122,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	caps.CellPxW, caps.CellPxH = tui.QueryTerminalCellSize(stdout)
 	caps.CellAspect = tui.QueryTerminalCellAspect(stdout)
 
-	format := tui.KittyFormatZlibRGBA
-	if strings.EqualFold(*formatFlag, "png") {
+	format := tui.KittyFormatPalettedPNG
+	switch strings.ToLower(strings.TrimSpace(*formatFlag)) {
+	case "zlib":
+		format = tui.KittyFormatZlibRGBA
+	case "png":
 		format = tui.KittyFormatPNG
 	}
 	mode := strings.ToLower(strings.TrimSpace(*modeFlag))
@@ -130,12 +135,25 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	}
 
 	ring := tui.NewKittyImageRing()
+	var onScreenID, retireID uint32
+	deleteOwned := func() []byte {
+		var b bytes.Buffer
+		if retireID != 0 {
+			b.Write(tui.EncodeKittyDelete(retireID, caps.InTmux))
+			retireID = 0
+		}
+		if onScreenID != 0 {
+			b.Write(tui.EncodeKittyDelete(onScreenID, caps.InTmux))
+			onScreenID = 0
+		}
+		return b.Bytes()
+	}
 
 	// Enter alt-screen, hide cursor, disable auto-wrap.
 	_, _ = io.WriteString(stdout, seqEnterAltScreen+"\x1b[?25l"+seqWrapOff+seqEraseScreen+seqCursorHome)
 	defer func() {
 		var clean bytes.Buffer
-		clean.Write(ring.DeleteAll(caps.InTmux))
+		clean.Write(deleteOwned())
 		clean.WriteString(seqWrapOn + seqShowCursor + seqExitAltScreen)
 		_, _ = stdout.Write(clean.Bytes())
 	}()
@@ -181,6 +199,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	curArtScale := *artScale
 	curPixelScale := *pixelScale
 	curRetina := *exactRetina
+	curFullRetina := *fullRetina
 	curMono := *mono
 	curCat := *forceCat
 	lastFrame := time.Now()
@@ -202,7 +221,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		var out bytes.Buffer
 
 		if mode == "braille" {
-			if del := ring.DeleteAll(caps.InTmux); len(del) > 0 {
+			if del := deleteOwned(); len(del) > 0 {
 				out.Write(del)
 			}
 			cells, _ := mo.Frame(scene, cols, sceneRows, an, nil)
@@ -233,13 +252,19 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			}
 			lastKB = float64(out.Len()) / 1024.0
 		} else {
+			maxRaw := 6 << 20
+			if curFullRetina {
+				maxRaw = 24 << 20 // allow 1:1 18x34 test comparison in demo
+			}
 			hd := mo.FrameHD(scene, cols, sceneRows, an, pixel.HDOptions{
 				ArtScale:    curArtScale,
 				PixelScale:  curPixelScale,
 				ExactRetina: curRetina,
+				FullRetina:  curFullRetina,
 				CellPxW:     caps.CellPxW,
 				CellPxH:     caps.CellPxH,
 				CellAspect:  caps.CellAspect,
+				MaxRawBytes: maxRaw,
 				CropTop:     0,
 				CropBottom:  sceneRows - 1,
 				Mono:        curMono,
@@ -253,10 +278,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 
 			switch mode {
 			case "unicode":
-				nextID, retireID := ring.Next()
+				nextID := ring.NextID()
 				var pre []byte
 				if retireID != 0 {
 					pre = append(pre, tui.EncodeKittyDelete(retireID, caps.InTmux)...)
+					retireID = 0
 				}
 				if !hd.Empty() {
 					up, _ := tui.EncodeKittyVirtualImage(hd.Image, nextID, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
@@ -295,12 +321,15 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 					}
 					out.WriteString("\r\n")
 				}
+				retireID = onScreenID
+				onScreenID = nextID
 
 			case "direct":
-				nextID, retireID := ring.Next()
+				nextID := ring.NextID()
 				var gfx []byte
 				if retireID != 0 {
 					gfx = append(gfx, tui.EncodeKittyDelete(retireID, caps.InTmux)...)
+					retireID = 0
 				}
 				if !hd.Empty() {
 					up, _ := tui.EncodeKittyDirectImage(hd.Image, nextID, hd.MinRow, hd.MinCol, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
@@ -309,9 +338,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 				lastKB = float64(len(gfx)) / 1024.0
 				out.WriteString(seqSyncStart + seqEraseScreen)
 				out.Write(gfx)
+				retireID = onScreenID
+				onScreenID = nextID
 
 			case "iterm2":
-				if del := ring.DeleteAll(caps.InTmux); len(del) > 0 {
+				if del := deleteOwned(); len(del) > 0 {
 					out.Write(del)
 				}
 				var gfx []byte
@@ -326,8 +357,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 
 		lastRenderMs = float64(time.Since(t0).Microseconds()) / 1000.0
 
-		fmtName := "zlib"
-		if format == tui.KittyFormatPNG {
+		fmtName := "paletted"
+		switch format {
+		case tui.KittyFormatZlibRGBA:
+			fmtName = "zlib"
+		case tui.KittyFormatPNG:
 			fmtName = "png"
 		}
 		tmuxTag := "direct"
@@ -342,14 +376,16 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			fig = " · " + fig
 		}
 		resTag := fmt.Sprintf("%dx%d×%d", lastCellArtW, lastCellArtH, lastOutScale)
-		if curRetina && caps.CellPxW > 0 {
-			resTag = fmt.Sprintf("retina %dx%d on %dx%dpx", lastCellArtW, lastCellArtH, caps.CellPxW, caps.CellPxH)
+		if curFullRetina && caps.CellPxW > 0 {
+			resTag = fmt.Sprintf("1:1 %dx%dpx", lastCellArtW*lastOutScale, lastCellArtH*lastOutScale)
+		} else if curRetina && caps.CellPxW > 0 {
+			resTag = fmt.Sprintf("half %dx%d on %dx%dpx", lastCellArtW, lastCellArtH, caps.CellPxW, caps.CellPxH)
 		}
 		catTag := ""
 		if scene == pixel.SceneEmbers && curCat {
 			catTag = " · cat"
 		}
-		hud := fmt.Sprintf(" ✦ %s%s │ %s (%s, %s, %s) %.1fms %.0fKB%s │ [Enter] flare [Space] feed [Tab] scene [b] hd/braille [r] retina [c] cat [m] proto [1/2/3] scale [q] quit",
+		hud := fmt.Sprintf(" ✦ %s%s │ %s (%s, %s, %s) %.1fms %.0fKB%s │ [Enter] flare [Space] feed [Tab] scene [b] hd/braille [r] res [c] cat [f] fmt [m] proto [q] quit",
 			caption, fig, mode, fmtName, tmuxTag, resTag, lastRenderMs, lastKB, catTag)
 		if len(hud) > cols {
 			hud = hud[:cols]
@@ -378,7 +414,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 				scene = pixel.Next(scene)
 				mo.Reset()
 				mo.Seed = pixel.NextSeed(mo.Seed)
-				if del := ring.DeleteAll(caps.InTmux); len(del) > 0 {
+				if del := deleteOwned(); len(del) > 0 {
 					_, _ = stdout.Write(del)
 				}
 			case 'b', 'B':
@@ -388,9 +424,17 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 					mode = "braille"
 				}
 			case 'r', 'R':
-				curRetina = !curRetina
+				// Cycle: half-cell Retina (9x17) -> 1:1 full Retina (18x34) -> retro chunky (4x8x2).
+				switch {
+				case curRetina && !curFullRetina:
+					curRetina, curFullRetina = false, true
+				case curFullRetina:
+					curRetina, curFullRetina = false, false
+				default:
+					curRetina, curFullRetina = true, false
+				}
 			case 'm', 'M':
-				if del := ring.DeleteAll(caps.InTmux); len(del) > 0 {
+				if del := deleteOwned(); len(del) > 0 {
 					_, _ = stdout.Write(del)
 				}
 				switch mode {
@@ -404,22 +448,22 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 					mode = "unicode"
 				}
 			case 'f', 'F':
-				if format == tui.KittyFormatZlibRGBA {
-					format = tui.KittyFormatPNG
-				} else {
+				switch format {
+				case tui.KittyFormatPalettedPNG:
 					format = tui.KittyFormatZlibRGBA
+				case tui.KittyFormatZlibRGBA:
+					format = tui.KittyFormatPNG
+				default:
+					format = tui.KittyFormatPalettedPNG
 				}
 			case 'c', 'C':
 				curCat = !curCat
 			case '1':
-				curRetina = false
-				curArtScale = 1
+				curRetina, curFullRetina, curArtScale = false, false, 1
 			case '2':
-				curRetina = false
-				curArtScale = 2
+				curRetina, curFullRetina, curArtScale = false, false, 2
 			case '3':
-				curRetina = false
-				curArtScale = 3
+				curRetina, curFullRetina, curArtScale = false, false, 3
 			case 'p', 'P':
 				curPixelScale = (curPixelScale % 3) + 1
 			case ' ':

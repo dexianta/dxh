@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"image/png"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -38,7 +43,7 @@ func TestDetectKittyGraphicsAndTmuxClients(t *testing.T) {
 		t.Fatalf("expected iTerm2 3.5.9 unsupported, got %+v", cOld)
 	}
 
-	// Ghostty & Kitty supported; Apple Terminal unsupported.
+	// Ghostty & Kitty supported; Apple Terminal and WezTerm fall back to Braille in auto.
 	if !DetectKittyGraphics(env(map[string]string{"GHOSTTY_RESOURCES_DIR": "/Applications/Ghostty.app"})).Supported {
 		t.Fatalf("expected Ghostty supported")
 	}
@@ -48,8 +53,11 @@ func TestDetectKittyGraphicsAndTmuxClients(t *testing.T) {
 	if DetectKittyGraphics(env(map[string]string{"TERM_PROGRAM": "Apple_Terminal"})).Supported {
 		t.Fatalf("expected Apple Terminal unsupported")
 	}
+	if DetectKittyGraphics(env(map[string]string{"WEZTERM_PANE": "1", "TERM_PROGRAM": "WezTerm"})).Supported {
+		t.Fatalf("expected WezTerm on Braille fallback in auto")
+	}
 
-	// Multi-client tmux: all supported -> HD; mixed with non-Kitty client -> Braille fallback.
+	// Multi-client tmux: all supported -> HD; mixed with non-Kitty or WezTerm client -> Braille fallback.
 	base := KittyCaps{InTmux: true}
 	if got := ApplyTmuxClientTermTypes(base, "iTerm2 3.7.11\nxterm-ghostty\n"); !got.Supported {
 		t.Fatalf("expected all-Kitty tmux clients supported, got %+v", got)
@@ -57,72 +65,78 @@ func TestDetectKittyGraphicsAndTmuxClients(t *testing.T) {
 	if got := ApplyTmuxClientTermTypes(base, "iTerm2 3.7.11\nxterm-256color\n"); got.Supported {
 		t.Fatalf("expected mixed tmux clients to fall back to Braille, got %+v", got)
 	}
+	if got := ApplyTmuxClientTermTypes(base, "WezTerm\n"); got.Supported {
+		t.Fatalf("expected WezTerm tmux client to fall back to Braille, got %+v", got)
+	}
 }
 
-func TestKittyImageRingDelayedDeleteAndIsolation(t *testing.T) {
+func TestKittyImageRingUniqueIDs(t *testing.T) {
 	ring := NewKittyImageRingWithBase(0x234500)
-
-	// Frame 1: upload slot 0, nothing retired yet.
-	id1, ret1 := ring.Next()
-	if id1 != 0x234500 || ret1 != 0 {
-		t.Fatalf("frame 1: got id=%#x retire=%#x", id1, ret1)
-	}
-	// Frame 2: upload slot 1, slot 0 MUST NOT be retired yet (still on screen during tmux ?2026 swap).
-	id2, ret2 := ring.Next()
-	if id2 != 0x234501 || ret2 != 0 {
-		t.Fatalf("frame 2: got id=%#x retire=%#x (must not delete prev frame)", id2, ret2)
-	}
-	// Frame 3: upload slot 2, now slot 0 (2 frames old) is retired? Wait: slot 0 is retired on frame 3!
-	// Slot 2 is idx=2 -> retireIdx=(2+1)%3 = 0 -> retires id1 (from 2 frames ago), keeping id2 alive!
-	id3, ret3 := ring.Next()
-	if id3 != 0x234502 || ret3 != id1 {
-		t.Fatalf("frame 3: got id=%#x retire=%#x want retire=%#x", id3, ret3, id1)
-	}
-	// DeleteAll emits targeted d=I,i=<id>,q=2 for live slots only, never d=a/d=A.
-	del := string(ring.DeleteAll(true))
-	if !strings.Contains(del, "a=d,d=I,i=") || strings.Contains(del, "d=a") || strings.Contains(del, "d=A") {
-		t.Fatalf("unexpected DeleteAll payload: %q", del)
-	}
-	if !strings.Contains(del, "\x1bPtmux;") {
-		t.Fatalf("expected tmux DCS passthrough in DeleteAll")
-	}
-	if ring.HasLive() {
-		t.Fatalf("expected no live slots after DeleteAll")
+	seen := map[uint32]bool{}
+	for i := 0; i < 64; i++ {
+		id := ring.NextID()
+		if id == 0 || seen[id] {
+			t.Fatalf("duplicate or zero id %#x at step %d", id, i)
+		}
+		seen[id] = true
 	}
 }
 
-func TestKittyVirtualEncodingAndPlaceholderWidth(t *testing.T) {
-	img := image.NewNRGBA(image.Rect(0, 0, 16, 32))
+func TestKittyPalettedPNGAndPlaceholderExtraction(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
 	for y := 0; y < 32; y++ {
-		for x := 0; x < 16; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 16), G: uint8(y * 8), B: 200, A: 255})
+		for x := 0; x < 32; x++ {
+			if (x+y)%4 == 0 {
+				continue // transparent
+			}
+			a := uint8(255)
+			if y > 20 {
+				a = uint8(40 + (x*7)%180) // >256 translucent variants to exercise gentle alpha quantization
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 8), G: uint8(y * 8), B: uint8((x + y) * 4), A: a})
 		}
 	}
 
-	// Direct zlib RGBA encoding.
-	raw, err := EncodeKittyVirtualImage(img, 0x123456, 2, 2, KittyFormatZlibRGBA, false)
+	// Paletted PNG produces valid PNG (color type 3) decodable cleanly by stdlib png.Decode.
+	pngBytes, err := encodePalettedPNG(img)
 	if err != nil {
-		t.Fatalf("EncodeKittyVirtualImage zlib: %v", err)
+		t.Fatalf("encodePalettedPNG: %v", err)
+	}
+	dec, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("png.Decode paletted: %v", err)
+	}
+	if palImg, ok := dec.(*image.Paletted); !ok {
+		t.Fatalf("expected *image.Paletted PNG, got %T", dec)
+	} else if len(palImg.Palette) > 256 {
+		t.Fatalf("palette exceeded 256 entries: %d", len(palImg.Palette))
+	}
+
+	// Virtual paletted PNG uses f=100 + q=2 + U=1.
+	raw, err := EncodeKittyVirtualImage(img, 0x123456, 4, 2, KittyFormatPalettedPNG, false)
+	if err != nil {
+		t.Fatalf("EncodeKittyVirtualImage paletted: %v", err)
 	}
 	s := string(raw)
-	if !strings.Contains(s, "\x1b_Ga=t,t=d,f=32,o=z,s=16,v=32,i=1193046,q=2,m=") {
-		t.Fatalf("missing expected transmit header in %q", s[:min(120, len(s))])
+	if !strings.Contains(s, "\x1b_Ga=t,t=d,f=100,i=1193046,q=2,m=") {
+		t.Fatalf("missing expected paletted transmit header in %q", s[:min(120, len(s))])
 	}
-	if !strings.Contains(s, "\x1b_Ga=p,U=1,i=1193046,c=2,r=2,q=2;\x1b\\") {
+	if !strings.Contains(s, "\x1b_Ga=p,U=1,i=1193046,c=4,r=2,q=2;\x1b\\") {
 		t.Fatalf("missing expected U=1 virtual placement command")
 	}
 
 	// Tmux passthrough wraps every APC chunk individually.
-	tmRaw, err := EncodeKittyVirtualImage(img, 0x123456, 2, 2, KittyFormatPNG, true)
+	tmRaw, err := EncodeKittyVirtualImage(img, 0x123456, 4, 2, KittyFormatZlibRGBA, true)
 	if err != nil {
-		t.Fatalf("EncodeKittyVirtualImage png+tmux: %v", err)
+		t.Fatalf("EncodeKittyVirtualImage zlib+tmux: %v", err)
 	}
 	ts := string(tmRaw)
-	if !strings.Contains(ts, "\x1bPtmux;") || !strings.Contains(ts, "f=100") || !strings.Contains(ts, "a=p,U=1") {
-		t.Fatalf("unexpected tmux PNG payload: %q", ts[:min(160, len(ts))])
+	if !strings.Contains(ts, "\x1bPtmux;") || !strings.Contains(ts, "f=32,o=z") || !strings.Contains(ts, "a=p,U=1") {
+		t.Fatalf("unexpected tmux zlib payload: %q", ts[:min(160, len(ts))])
 	}
 
-	// Placeholder cells must use raw 24-bit 38;2 SGR, measure 1 cell wide, and survive mergeSGRRuns.
+	// Placeholder cells must use raw 24-bit 38;2 SGR, measure 1 cell wide, survive mergeSGRRuns,
+	// and round-trip cleanly through ExtractKittyPlaceholderID.
 	cellA := KittyPlaceholderCell(0x123456, 3, 7)
 	cellB := KittyPlaceholderCell(0x123456, 3, 8)
 	if !strings.HasPrefix(cellA, "\x1b[38;2;18;52;86m") {
@@ -141,27 +155,32 @@ func TestKittyVirtualEncodingAndPlaceholderWidth(t *testing.T) {
 	if w := lipgloss.Width(merged); w != 2 {
 		t.Fatalf("expected merged 2-cell width 2, got %d", w)
 	}
+	if got := ExtractKittyPlaceholderID([]byte("prefix " + merged + " suffix")); got != 0x123456 {
+		t.Fatalf("ExtractKittyPlaceholderID = %#x, want 0x123456", got)
+	}
+	if got := ExtractKittyPlaceholderID([]byte("plain text without placeholders")); got != 0 {
+		t.Fatalf("expected 0 for plain text, got %#x", got)
+	}
 }
 
 type stubKittyStager struct {
-	preCount  int
-	postCount int
-	lastPre   []byte
-	lastPost  []byte
+	stagedCount int
+	clearCount  int
+	lastID      uint32
+	lastUpload  []byte
 }
 
-func (s *stubKittyStager) StageKittyFrame(pre, post []byte) {
-	if len(pre) > 0 {
-		s.preCount++
-		s.lastPre = append([]byte(nil), pre...)
-	}
-	if len(post) > 0 {
-		s.postCount++
-		s.lastPost = append([]byte(nil), post...)
-	}
+func (s *stubKittyStager) StageKittyImage(id uint32, upload []byte, _ bool) {
+	s.stagedCount++
+	s.lastID = id
+	s.lastUpload = append([]byte(nil), upload...)
 }
 
-func TestPixelHDCommandTogglePersistenceAndStaging(t *testing.T) {
+func (s *stubKittyStager) ClearKittyImages(_ bool) {
+	s.clearCount++
+}
+
+func TestPixelHDAutoSceneGatingToggleAndFocusRecovery(t *testing.T) {
 	m, _ := newPixelTestModel(t)
 	stager := &stubKittyStager{}
 	m.SetKittyStager(stager, KittyCaps{Supported: true, InTmux: true, Terminal: "iTerm2", CellPxW: 18, CellPxH: 34, CellAspect: 34.0 / 18.0})
@@ -170,48 +189,135 @@ func TestPixelHDCommandTogglePersistenceAndStaging(t *testing.T) {
 	m.pixelArtOff = false
 	m.pixelScene = pixel.SceneHole
 
-	// Default auto mode on supported Kitty terminal renders HD placeholders + stages upload.
+	// Auto mode on supported Kitty terminal enables HD for blackhole and embers...
 	viewHD := m.View()
 	if !strings.ContainsRune(viewHD, kitty.Placeholder) {
-		t.Fatalf("expected U+10EEEE placeholders in HD View()")
+		t.Fatalf("expected U+10EEEE placeholders in HD blackhole View()")
 	}
-	if stager.preCount != 1 || !strings.Contains(string(stager.lastPre), "a=p,U=1") {
-		t.Fatalf("expected staged Kitty virtual upload, got preCount=%d", stager.preCount)
+	if stager.stagedCount != 1 || stager.lastID != 0x405060 || !strings.Contains(string(stager.lastUpload), "a=p,U=1") {
+		t.Fatalf("expected staged Kitty virtual upload for 0x405060, got count=%d id=%#x", stager.stagedCount, stager.lastID)
+	}
+	if gotID := ExtractKittyPlaceholderID([]byte(viewHD)); gotID != stager.lastID {
+		t.Fatalf("View placeholder ID %#x != staged ID %#x", gotID, stager.lastID)
 	}
 
-	// Still frame hits cache (no redundant upload), until FocusMsg forces re-upload (tmux passthrough recovery).
+	// ...while non-flagship scenes (e.g. pond) stay on Braille in auto mode until /pixel hd is explicitly requested.
+	m.pixelScene = pixel.ScenePond
+	if m.pixelHDActive() {
+		t.Fatalf("expected pond to stay Braille in auto mode")
+	}
+	viewPondAuto := m.View()
+	if strings.ContainsRune(viewPondAuto, kitty.Placeholder) {
+		t.Fatalf("expected Braille (no placeholders) for pond in auto mode")
+	}
+	if stager.clearCount == 0 {
+		t.Fatalf("expected ClearKittyImages when switching from HD blackhole to Braille pond")
+	}
+
+	// Back to embers (flagship HD in auto): cache hit skips upload until FocusMsg triggers re-upload.
+	m.pixelScene = pixel.SceneEmbers
+	prevStaged := stager.stagedCount
 	_ = m.View()
-	if stager.preCount != 1 {
-		t.Fatalf("expected cached HD frame not to re-upload, got preCount=%d", stager.preCount)
+	if stager.stagedCount != prevStaged+1 {
+		t.Fatalf("expected embers HD upload, got stagedCount=%d", stager.stagedCount)
+	}
+	_ = m.View()
+	if stager.stagedCount != prevStaged+1 {
+		t.Fatalf("expected cached HD frame not to re-upload, got stagedCount=%d", stager.stagedCount)
 	}
 	m.Update(tea.FocusMsg{})
 	_ = m.View()
-	if stager.preCount != 2 {
-		t.Fatalf("expected FocusMsg to re-upload Kitty image for tmux visibility recovery, got preCount=%d", stager.preCount)
+	if stager.stagedCount != prevStaged+2 {
+		t.Fatalf("expected FocusMsg to re-upload Kitty image for tmux visibility recovery, got stagedCount=%d", stager.stagedCount)
 	}
 
-	// /pixel braille switches cleanly to Braille, persists, and schedules targeted Kitty delete.
+	// /pixel braille disables HD and persists.
 	m.setPixelCommand("braille")
 	if m.pixelHDActive() {
 		t.Fatalf("expected /pixel braille to disable HD mode")
 	}
-	if stager.postCount == 0 || !strings.Contains(string(stager.lastPost), "a=d,d=I,i=") {
-		t.Fatalf("expected targeted Kitty delete when switching to braille")
-	}
 	if again := NewModel(m.mgr); again.pixelRenderMode != "braille" {
 		t.Fatalf("expected braille mode persisted, got %q", again.pixelRenderMode)
 	}
-	viewBraille := m.View()
-	if strings.ContainsRune(viewBraille, kitty.Placeholder) {
-		t.Fatalf("expected no Kitty placeholders in braille View()")
-	}
 
-	// /pixel hd re-enables HD and persists.
+	// /pixel hd enables HD even for non-flagship scenes and persists.
+	m.pixelScene = pixel.ScenePond
 	m.setPixelCommand("hd")
 	if !m.pixelHDActive() {
-		t.Fatalf("expected /pixel hd to re-enable HD mode")
+		t.Fatalf("expected /pixel hd to enable HD for any scene")
 	}
 	if again := NewModel(m.mgr); again.pixelRenderMode != "hd" {
 		t.Fatalf("expected hd mode persisted, got %q", again.pixelRenderMode)
+	}
+}
+
+func TestKitty327x95PerformanceAndPalettedBudget(t *testing.T) {
+	cols, rows := 327, 95
+	m := &Model{width: cols}
+	an := m.spaceAnchorFor(2, rows-8)
+	opt := pixel.HDOptions{
+		ArtScale:    2,
+		PixelScale:  2,
+		ExactRetina: true,
+		CellPxW:     18,
+		CellPxH:     34,
+		CropTop:     2,
+		CropBottom:  rows - 8,
+		MaxRawBytes: 6 << 20,
+		HeroHex:     "#D97757",
+	}
+
+	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneRain, pixel.SceneSnow} {
+		mo := pixel.Motion{Seed: 7}
+		for range 30 {
+			mo.Step(sc, true)
+		}
+		// Warm up reusable buffers & lens map.
+		_ = mo.FrameHD(sc, cols, rows, an, opt)
+
+		var drawDur, encDur time.Duration
+		var totalUp, lastRaw int
+		var f *pixel.HDFrame
+		const iters = 6
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		for i := 0; i < iters; i++ {
+			mo.Advance(sc, true, 0.42)
+			t0 := time.Now()
+			f = mo.FrameHD(sc, cols, rows, an, opt)
+			drawDur += time.Since(t0)
+
+			t0 = time.Now()
+			up, err := EncodeKittyVirtualImage(f.Image, 0x123456, f.BoxCols, f.BoxRows, KittyFormatPalettedPNG, true)
+			encDur += time.Since(t0)
+			if err != nil {
+				t.Fatalf("%s encode: %v", sc, err)
+			}
+			totalUp += len(up)
+			lastRaw = len(f.Image.Pix)
+		}
+		runtime.ReadMemStats(&b)
+		avgUp := totalUp / iters
+		allocMB := float64(b.TotalAlloc-a.TotalAlloc) / float64(iters) / (1 << 20)
+		// Estimated text row bytes (~20 KB for placeholders on 327x95) + half-weighted upload bytes.
+		interval := pixelFrameInterval(20000 + avgUp/2)
+		t.Logf("327x95 %-10s draw %5.1fms encode %5.1fms upload %3dKB raw %4.1fMB box %dx%d alloc %.1fMB/f -> %v",
+			sc,
+			float64(drawDur.Microseconds())/1000/float64(iters),
+			float64(encDur.Microseconds())/1000/float64(iters),
+			avgUp/1024,
+			float64(lastRaw)/1e6,
+			f.BoxCols, f.BoxRows,
+			allocMB,
+			interval.Round(time.Millisecond),
+		)
+		if lastRaw > opt.MaxRawBytes {
+			t.Fatalf("%s raw %d exceeded MaxRawBytes %d", sc, lastRaw, opt.MaxRawBytes)
+		}
+		if sc == pixel.SceneHole && os.Getenv("DXH_DUMP_PALETTED") != "" {
+			if rawPNG, err := encodePalettedPNG(f.Image); err == nil {
+				_ = os.WriteFile(os.Getenv("DXH_DUMP_PALETTED"), rawPNG, 0o644)
+			}
+		}
 	}
 }

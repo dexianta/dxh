@@ -158,8 +158,8 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
 			return cells
 		}
-		nextID, retireID := m.kittyRing.Next()
-		uploadBytes, err := EncodeKittyVirtualImage(hdFrame.Image, nextID, hdFrame.BoxCols, hdFrame.BoxRows, KittyFormatZlibRGBA, m.kittyCaps.InTmux)
+		nextID := m.kittyRing.NextID()
+		uploadBytes, err := EncodeKittyVirtualImage(hdFrame.Image, nextID, hdFrame.BoxCols, hdFrame.BoxRows, KittyFormatPalettedPNG, m.kittyCaps.InTmux)
 		if err == nil && len(uploadBytes) > 0 {
 			for br := 0; br < hdFrame.BoxRows; br++ {
 				screenRow := hdFrame.MinRow + br
@@ -177,16 +177,8 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 					cells[screenRow][screenCol] = KittyPlaceholderCell(nextID, br, bc)
 				}
 			}
-			// Retire only the ID from 2 frames ago (guaranteed already off-screen) before
-			// uploading nextID. Never delete the immediately previous frame's ID during the swap:
-			// tmux forwards passthrough before ?2026 ends, which would cause flicker.
-			pre := uploadBytes
-			if retireID != 0 {
-				del := EncodeKittyDelete(retireID, m.kittyCaps.InTmux)
-				pre = append(del, uploadBytes...)
-			}
-			m.kittyStager.StageKittyFrame(pre, nil)
-			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, uploadBytes: len(pre)}
+			m.kittyStager.StageKittyImage(nextID, uploadBytes, m.kittyCaps.InTmux)
+			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, uploadBytes: len(uploadBytes)}
 			return cells
 		}
 		// Encoding failed unexpectedly: fall through safely to classic Braille.
@@ -347,7 +339,9 @@ func (m *Model) composeWarp(frame string) string {
 		lines[y] = mergeSGRRuns(warpRow(lines[y], row, m.width, blocked))
 		rowBytes += len(lines[y])
 	}
-	m.warpCache.rowBytes = rowBytes + m.warpCache.uploadBytes
+	// Image payloads transfer as a single GPU upload rather than per-cell glyph shaping,
+	// so weight them at half the text-cell budget to keep 15-20 fps fluid on 327x95 screens.
+	m.warpCache.rowBytes = rowBytes + m.warpCache.uploadBytes/2
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}

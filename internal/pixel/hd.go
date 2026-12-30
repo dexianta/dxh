@@ -8,7 +8,7 @@ import (
 
 // HDOptions controls high-resolution straight-RGBA pixel-art rendering.
 type HDOptions struct {
-	// ArtScale is logical art pixels per Braille dot (used when CellArtW/CellArtH are 0).
+	// ArtScale is logical art pixels per Braille dot (used when neither ExactRetina nor FullRetina is set).
 	// 2 (default) gives 4×8 square logical art pixels per terminal cell (4× Braille density + full per-pixel RGBA).
 	// 1 gives 2×4 per cell; 3 gives 6×12 per cell.
 	ArtScale int
@@ -16,16 +16,17 @@ type HDOptions struct {
 	// before output (default 2 -> crisp sharp pixel edges on Retina GPU renderers).
 	PixelScale int
 	// CellPxW and CellPxH are the real terminal cell dimensions in pixels (from TIOCGWINSZ, e.g. 18×34).
-	// When ExactRetina is true and CellPxW/CellPxH are set, the canvas renders at an exact integer
-	// divisor of the physical cell (e.g. 9×17 for 18×34 = exact 2×2 Retina device pixels per art pixel)
-	// with zero fractional GPU scaling.
 	CellPxW, CellPxH int
-	// ExactRetina switches from chunky retro 4×8 (×2 NN) pixels to exact 1/2-cell Retina pixels (e.g. 9×17 on 18×34).
+	// ExactRetina renders at 1/2 physical cell size (e.g. 9×17 on 18×34 cells, 1 art px = 2×2 Retina px).
 	ExactRetina bool
+	// FullRetina renders at 1:1 native physical cell size (e.g. 18×34 on 18×34 cells, zero GPU scaling).
+	// Logical pixel-art is rendered at half-cell resolution and integer 2× nearest-neighbor upscaled to 1:1
+	// physical device pixels so every pixel edge is razor-sharp with zero linear filtering blur.
+	FullRetina bool
 	// CellAspect is cell height / cell width (default 2.05, or CellPxH/CellPxW when known).
 	CellAspect float64
 	// MaxRawBytes caps uncompressed RGBA bytes of the emitted HDFrame.Image (default 6 MiB)
-	// so large monitors stay fast to zlib-compress and inflate in the terminal.
+	// so large monitors (e.g. 327×95) stay fast to encode and inflate in the terminal.
 	MaxRawBytes int
 	// CropTop and CropBottom restrict the emitted bounding box to terminal rows [CropTop, CropBottom]
 	// inclusive. When both are 0, the full [0, rows-1] range is considered.
@@ -51,13 +52,50 @@ type HDFrame struct {
 	PixelScale int
 	// CellLit is row-major (BoxRows × BoxCols): true when the cell contains at least one visible pixel.
 	CellLit []bool
-	// Image is straight non-premultiplied RGBA (*image.NRGBA) for Kitty f=32 / PNG output.
+	// Image is straight non-premultiplied RGBA (*image.NRGBA) for Kitty f=100 / f=32 output.
 	Image *image.NRGBA
 }
 
 // Empty reports whether the frame has no visible pixels.
 func (f *HDFrame) Empty() bool {
 	return f == nil || f.Image == nil || f.BoxCols <= 0 || f.BoxRows <= 0
+}
+
+// hdScratch holds reusable per-Motion buffers so steady-state HD animation avoids
+// multi-megabyte per-frame allocations on the UI goroutine.
+type hdScratch struct {
+	canvasPix []uint8
+	imagePix  []uint8
+	litFull   []bool
+	logID     []uint8
+	logCov    []float32
+}
+
+func reuseBytes(buf []uint8, n int) []uint8 {
+	if cap(buf) < n {
+		return make([]uint8, n)
+	}
+	out := buf[:n]
+	clear(out)
+	return out
+}
+
+func reuseBools(buf []bool, n int) []bool {
+	if cap(buf) < n {
+		return make([]bool, n)
+	}
+	out := buf[:n]
+	clear(out)
+	return out
+}
+
+func reuseFloat32s(buf []float32, n int) []float32 {
+	if cap(buf) < n {
+		return make([]float32, n)
+	}
+	out := buf[:n]
+	clear(out)
+	return out
 }
 
 type rgb struct{ r, g, b uint8 }
@@ -130,9 +168,15 @@ func bayerPass(x, y int, density float64) bool {
 // RGBACanvas is a scene-independent, straight-RGBA logical pixel-art drawing surface
 // with transparent background (alpha = 0). Any pixel scene can draw directly onto it
 // and convert to a cropped, nearest-neighbor-scaled HDFrame via ToHDFrame.
+//
+// Internally it supports a cropped backing window (ox, oy, bw, bh) inside logical
+// dimensions (w, h) so full-screen scenes on 327×95 displays only allocate and scan
+// the visible region.
 type RGBACanvas struct {
-	w, h int
-	pix  []uint8 // 4 bytes/pixel: R, G, B, A (non-premultiplied)
+	w, h   int     // logical full-screen dimensions
+	ox, oy int     // backing window origin in logical pixels
+	bw, bh int     // backing window dimensions
+	pix    []uint8 // 4 bytes/pixel over [0..bw)×[0..bh): R, G, B, A (non-premultiplied)
 }
 
 // rgbaCanvas is an internal alias kept for concise scene code.
@@ -146,15 +190,49 @@ func NewRGBACanvas(w, h int) *RGBACanvas {
 	if h < 1 {
 		h = 1
 	}
-	return &RGBACanvas{w: w, h: h, pix: make([]uint8, w*h*4)}
+	return &RGBACanvas{w: w, h: h, bw: w, bh: h, pix: make([]uint8, w*h*4)}
 }
 
-func newRGBACanvas(w, h int) *rgbaCanvas { return NewRGBACanvas(w, h) }
+func newWindowRGBACanvas(fullW, fullH, ox, oy, bw, bh int, scratch *hdScratch) *RGBACanvas {
+	if fullW < 1 {
+		fullW = 1
+	}
+	if fullH < 1 {
+		fullH = 1
+	}
+	if ox < 0 {
+		ox = 0
+	}
+	if oy < 0 {
+		oy = 0
+	}
+	if bw < 1 {
+		bw = 1
+	}
+	if bh < 1 {
+		bh = 1
+	}
+	if ox+bw > fullW {
+		bw = max(1, fullW-ox)
+	}
+	if oy+bh > fullH {
+		bh = max(1, fullH-oy)
+	}
+	need := bw * bh * 4
+	var pix []uint8
+	if scratch != nil {
+		scratch.canvasPix = reuseBytes(scratch.canvasPix, need)
+		pix = scratch.canvasPix
+	} else {
+		pix = make([]uint8, need)
+	}
+	return &RGBACanvas{w: fullW, h: fullH, ox: ox, oy: oy, bw: bw, bh: bh, pix: pix}
+}
 
-// Width returns the canvas width in logical art pixels.
+// Width returns the canvas logical width in art pixels.
 func (c *RGBACanvas) Width() int { return c.w }
 
-// Height returns the canvas height in logical art pixels.
+// Height returns the canvas logical height in art pixels.
 func (c *RGBACanvas) Height() int { return c.h }
 
 // Set writes a straight RGBA pixel directly at (x, y), ignoring out-of-bounds coordinates.
@@ -179,17 +257,17 @@ func (c *RGBACanvas) AddGlow(x, y int, r, g, b, alpha uint8) {
 
 // FillRect fills the inclusive rectangle [x0..x1, y0..y1] with straight RGBA.
 func (c *RGBACanvas) FillRect(x0, y0, x1, y1 int, r, g, b, a uint8) {
-	if x0 < 0 {
-		x0 = 0
+	if x0 < c.ox {
+		x0 = c.ox
 	}
-	if y0 < 0 {
-		y0 = 0
+	if y0 < c.oy {
+		y0 = c.oy
 	}
-	if x1 >= c.w {
-		x1 = c.w - 1
+	if x1 >= c.ox+c.bw {
+		x1 = c.ox + c.bw - 1
 	}
-	if y1 >= c.h {
-		y1 = c.h - 1
+	if y1 >= c.oy+c.bh {
+		y1 = c.oy + c.bh - 1
 	}
 	col := rgba{r: r, g: g, b: b, a: a}
 	for y := y0; y <= y1; y++ {
@@ -203,10 +281,11 @@ func (c *RGBACanvas) FillRect(x0, y0, x1, y1 int, r, g, b, a uint8) {
 func (c *RGBACanvas) AlphaAt(x, y int) uint8 { return c.alphaAt(x, y) }
 
 func (c *RGBACanvas) set(x, y int, col rgba) {
-	if x < 0 || y < 0 || x >= c.w || y >= c.h {
+	lx, ly := x-c.ox, y-c.oy
+	if lx < 0 || ly < 0 || lx >= c.bw || ly >= c.bh {
 		return
 	}
-	i := (y*c.w + x) * 4
+	i := (ly*c.bw + lx) * 4
 	c.pix[i] = col.r
 	c.pix[i+1] = col.g
 	c.pix[i+2] = col.b
@@ -214,10 +293,11 @@ func (c *RGBACanvas) set(x, y int, col rgba) {
 }
 
 func (c *RGBACanvas) setOpaque(x, y int, col rgb) {
-	if x < 0 || y < 0 || x >= c.w || y >= c.h {
+	lx, ly := x-c.ox, y-c.oy
+	if lx < 0 || ly < 0 || lx >= c.bw || ly >= c.bh {
 		return
 	}
-	i := (y*c.w + x) * 4
+	i := (ly*c.bw + lx) * 4
 	c.pix[i] = col.r
 	c.pix[i+1] = col.g
 	c.pix[i+2] = col.b
@@ -225,18 +305,23 @@ func (c *RGBACanvas) setOpaque(x, y int, col rgb) {
 }
 
 func (c *RGBACanvas) alphaAt(x, y int) uint8 {
-	if x < 0 || y < 0 || x >= c.w || y >= c.h {
+	lx, ly := x-c.ox, y-c.oy
+	if lx < 0 || ly < 0 || lx >= c.bw || ly >= c.bh {
 		return 0
 	}
-	return c.pix[(y*c.w+x)*4+3]
+	return c.pix[(ly*c.bw+lx)*4+3]
 }
 
 // blend composites straight RGBA src over dst using Porter-Duff source-over.
 func (c *RGBACanvas) blend(x, y int, src rgba) {
-	if src.a == 0 || x < 0 || y < 0 || x >= c.w || y >= c.h {
+	if src.a == 0 {
 		return
 	}
-	i := (y*c.w + x) * 4
+	lx, ly := x-c.ox, y-c.oy
+	if lx < 0 || ly < 0 || lx >= c.bw || ly >= c.bh {
+		return
+	}
+	i := (ly*c.bw + lx) * 4
 	if src.a == 255 || c.pix[i+3] == 0 {
 		c.pix[i] = src.r
 		c.pix[i+1] = src.g
@@ -260,10 +345,14 @@ func (c *RGBACanvas) blend(x, y int, src rgba) {
 
 // addGlow adds subtle luminous pixel-art glow on top of existing pixels or transparent space.
 func (c *RGBACanvas) addGlow(x, y int, col rgb, alpha uint8) {
-	if alpha == 0 || x < 0 || y < 0 || x >= c.w || y >= c.h {
+	if alpha == 0 {
 		return
 	}
-	i := (y*c.w + x) * 4
+	lx, ly := x-c.ox, y-c.oy
+	if lx < 0 || ly < 0 || lx >= c.bw || ly >= c.bh {
+		return
+	}
+	i := (ly*c.bw + lx) * 4
 	da := c.pix[i+3]
 	if da == 0 {
 		c.pix[i] = col.r
@@ -298,10 +387,10 @@ func (c *RGBACanvas) addGlowDisc(cx, cy, rx, ry float64, col rgb, maxAlpha uint8
 	if rx <= 0 || ry <= 0 || maxAlpha == 0 {
 		return
 	}
-	x0 := max(0, int(math.Floor(cx-rx)))
-	x1 := min(c.w-1, int(math.Ceil(cx+rx)))
-	y0 := max(0, int(math.Floor(cy-ry)))
-	y1 := min(c.h-1, int(math.Ceil(cy+ry)))
+	x0 := max(c.ox, int(math.Floor(cx-rx)))
+	x1 := min(c.ox+c.bw-1, int(math.Ceil(cx+rx)))
+	y0 := max(c.oy, int(math.Floor(cy-ry)))
+	y1 := min(c.oy+c.bh-1, int(math.Ceil(cy+ry)))
 	for y := y0; y <= y1; y++ {
 		dy := (float64(y) + 0.5 - cy) / ry
 		dy2 := dy * dy
@@ -377,9 +466,13 @@ func (c *RGBACanvas) applyPostTheme(opt HDOptions) {
 }
 
 // ToHDFrame crops the logical canvas to the tight cell-aligned bounding box inside [cropTop..cropBottom]
-// and performs crisp integer nearest-neighbor upscaling by pixelScale (automatically stepping pixelScale
-// down if raw uncompressed RGBA would exceed maxRawBytes).
+// and produces a straight-RGBA *image.NRGBA scaled by pixelScale, strictly honoring maxRawBytes
+// (stepping pixelScale down first, and downsampling cleanly if pixelScale==1 still exceeds maxRawBytes).
 func (c *RGBACanvas) ToHDFrame(cols, rows, cellW, cellH, pixelScale, cropTop, cropBottom, maxRawBytes int) *HDFrame {
+	return c.toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, cropTop, cropBottom, maxRawBytes, nil)
+}
+
+func (c *RGBACanvas) toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, cropTop, cropBottom, maxRawBytes int, scratch *hdScratch) *HDFrame {
 	if cols <= 0 || rows <= 0 || cellW <= 0 || cellH <= 0 {
 		return &HDFrame{FullCols: cols, FullRows: rows}
 	}
@@ -396,21 +489,39 @@ func (c *RGBACanvas) ToHDFrame(cols, rows, cellW, cellH, pixelScale, cropTop, cr
 		return &HDFrame{FullCols: cols, FullRows: rows}
 	}
 
+	// Only scan cells that intersect the backing window [c.ox..c.ox+c.bw, c.oy..c.oy+c.bh].
+	scanCol0 := max(0, c.ox/cellW)
+	scanCol1 := min(cols-1, (c.ox+c.bw-1)/cellW)
+	scanRow0 := max(cropTop, c.oy/cellH)
+	scanRow1 := min(cropBottom, (c.oy+c.bh-1)/cellH)
+	if scanCol1 < scanCol0 || scanRow1 < scanRow0 {
+		return &HDFrame{FullCols: cols, FullRows: rows}
+	}
+
+	var litFull []bool
+	if scratch != nil {
+		scratch.litFull = reuseBools(scratch.litFull, cols*rows)
+		litFull = scratch.litFull
+	} else {
+		litFull = make([]bool, cols*rows)
+	}
+
 	minCol, maxCol := cols, -1
 	minRow, maxRow := rows, -1
-	litFull := make([]bool, cols*rows)
-	for row := cropTop; row <= cropBottom; row++ {
-		y0 := row * cellH
-		y1 := min(c.h, y0+cellH)
-		for col := 0; col < cols; col++ {
-			x0 := col * cellW
-			x1 := min(c.w, x0+cellW)
+	winX1 := c.ox + c.bw
+	winY1 := c.oy + c.bh
+	for row := scanRow0; row <= scanRow1; row++ {
+		y0 := max(c.oy, row*cellH)
+		y1 := min(winY1, (row+1)*cellH)
+		for col := scanCol0; col <= scanCol1; col++ {
+			x0 := max(c.ox, col*cellW)
+			x1 := min(winX1, (col+1)*cellW)
 			lit := false
 		cellLoop:
 			for y := y0; y < y1; y++ {
-				base := y * c.w * 4
+				base := (y - c.oy) * c.bw * 4
 				for x := x0; x < x1; x++ {
-					if c.pix[base+x*4+3] != 0 {
+					if c.pix[base+(x-c.ox)*4+3] != 0 {
 						lit = true
 						break cellLoop
 					}
@@ -440,7 +551,6 @@ func (c *RGBACanvas) ToHDFrame(cols, rows, cellW, cellH, pixelScale, cropTop, cr
 	// Kitty Unicode placeholder diacritics cover indices 0..296 (297 cells).
 	const maxPlaceholderDim = 296
 	if maxCol-minCol+1 > maxPlaceholderDim {
-		// Keep centered around the lit span if a huge monitor exceeds 296 cols.
 		excess := (maxCol - minCol + 1) - maxPlaceholderDim
 		minCol += excess / 2
 		maxCol = minCol + maxPlaceholderDim - 1
@@ -457,9 +567,7 @@ func (c *RGBACanvas) ToHDFrame(cols, rows, cellW, cellH, pixelScale, cropTop, cr
 	for r := 0; r < boxRows; r++ {
 		srcRow := (minRow + r) * cols
 		dstRow := r * boxCols
-		for cl := 0; cl < boxCols; cl++ {
-			cellLit[dstRow+cl] = litFull[srcRow+minCol+cl]
-		}
+		copy(cellLit[dstRow:dstRow+boxCols], litFull[srcRow+minCol:srcRow+minCol+boxCols])
 	}
 
 	srcX0 := minCol * cellW
@@ -467,46 +575,112 @@ func (c *RGBACanvas) ToHDFrame(cols, rows, cellW, cellH, pixelScale, cropTop, cr
 	srcW := boxCols * cellW
 	srcH := boxRows * cellH
 
-	// Step down pixelScale if uncompressed RGBA would exceed maxRawBytes (e.g. giant 327×95 displays).
+	// Strictly enforce maxRawBytes: step pixelScale down first; if pixelScale==1 still exceeds
+	// maxRawBytes (e.g. full-screen 327×95 ExactRetina), compute an integer downsample stride.
 	if maxRawBytes > 0 {
 		for pixelScale > 1 && srcW*pixelScale*srcH*pixelScale*4 > maxRawBytes {
 			pixelScale--
 		}
 	}
+	down := 1
+	if maxRawBytes > 0 && pixelScale == 1 && srcW*srcH*4 > maxRawBytes {
+		for (srcW/down)*(srcH/down)*4 > maxRawBytes && down < 4 {
+			down++
+		}
+	}
 
-	dstW := srcW * pixelScale
-	dstH := srcH * pixelScale
-	img := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	dstW := max(1, (srcW*pixelScale)/down)
+	dstH := max(1, (srcH*pixelScale)/down)
+	var img *image.NRGBA
+	if scratch != nil {
+		scratch.imagePix = reuseBytes(scratch.imagePix, dstW*dstH*4)
+		img = &image.NRGBA{Pix: scratch.imagePix, Stride: dstW * 4, Rect: image.Rect(0, 0, dstW, dstH)}
+	} else {
+		img = image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	}
 	dstPix := img.Pix
 	dstStride := img.Stride
 
-	if pixelScale == 1 {
-		for sy := 0; sy < srcH; sy++ {
-			y := srcY0 + sy
-			if y >= c.h {
-				break
+	switch {
+	case down > 1:
+		// Nearest-point downsample preserving crisp pixel edges and non-transparent hits.
+		for dy := 0; dy < dstH; dy++ {
+			sy := srcY0 + dy*down
+			if sy < c.oy || sy >= winY1 {
+				continue
 			}
-			srcOff := (y*c.w + srcX0) * 4
-			copyLen := min(srcW, c.w-srcX0) * 4
-			if copyLen > 0 {
-				copy(dstPix[sy*dstStride:sy*dstStride+copyLen], c.pix[srcOff:srcOff+copyLen])
+			srcRowOff := (sy - c.oy) * c.bw * 4
+			dstRowOff := dy * dstStride
+			for dx := 0; dx < dstW; dx++ {
+				sx := srcX0 + dx*down
+				if sx < c.ox || sx >= winX1 {
+					continue
+				}
+				si := srcRowOff + (sx-c.ox)*4
+				a := c.pix[si+3]
+				if a == 0 {
+					// Check the adjacent pixel inside the down×down block so 1px stars/sparks aren't dropped.
+					for by := 0; by < down && a == 0; by++ {
+						ny := sy + by
+						if ny < c.oy || ny >= winY1 {
+							continue
+						}
+						rOff := (ny - c.oy) * c.bw * 4
+						for bx := 0; bx < down; bx++ {
+							nx := sx + bx
+							if nx < c.ox || nx >= winX1 {
+								continue
+							}
+							ni := rOff + (nx-c.ox)*4
+							if c.pix[ni+3] > a {
+								si = ni
+								a = c.pix[ni+3]
+								break
+							}
+						}
+					}
+					if a == 0 {
+						continue
+					}
+				}
+				di := dstRowOff + dx*4
+				dstPix[di] = c.pix[si]
+				dstPix[di+1] = c.pix[si+1]
+				dstPix[di+2] = c.pix[si+2]
+				dstPix[di+3] = a
 			}
 		}
-	} else {
+
+	case pixelScale == 1:
 		for sy := 0; sy < srcH; sy++ {
 			y := srcY0 + sy
-			if y >= c.h {
-				break
+			if y < c.oy || y >= winY1 {
+				continue
 			}
-			srcRowOff := y * c.w * 4
+			copyX0 := max(srcX0, c.ox)
+			copyX1 := min(srcX0+srcW, winX1)
+			if copyX1 <= copyX0 {
+				continue
+			}
+			srcOff := ((y-c.oy)*c.bw + (copyX0 - c.ox)) * 4
+			dstOff := sy*dstStride + (copyX0-srcX0)*4
+			copy(dstPix[dstOff:dstOff+(copyX1-copyX0)*4], c.pix[srcOff:srcOff+(copyX1-copyX0)*4])
+		}
+
+	default:
+		for sy := 0; sy < srcH; sy++ {
+			y := srcY0 + sy
+			if y < c.oy || y >= winY1 {
+				continue
+			}
+			srcRowOff := (y - c.oy) * c.bw * 4
 			dy0 := sy * pixelScale
 			firstDstRow := dy0 * dstStride
-			for sx := 0; sx < srcW; sx++ {
+			sxStart := max(0, c.ox-srcX0)
+			sxEnd := min(srcW, winX1-srcX0)
+			for sx := sxStart; sx < sxEnd; sx++ {
 				x := srcX0 + sx
-				if x >= c.w {
-					break
-				}
-				si := srcRowOff + x*4
+				si := srcRowOff + (x-c.ox)*4
 				a := c.pix[si+3]
 				if a == 0 {
 					continue
@@ -564,11 +738,20 @@ func (opt *HDOptions) resolveGrid() (cellW, cellH, pixelScale int, scaleX, scale
 		opt.CellAspect = 2.05
 	}
 	if opt.MaxRawBytes <= 0 {
-		opt.MaxRawBytes = 6 << 20 // 6 MiB raw RGBA cap keeps zlib + iTerm2 decode snappy on huge screens
+		opt.MaxRawBytes = 6 << 20 // 6 MiB raw RGBA cap keeps encode + terminal decode snappy on 327×95 displays
 	}
 
-	// ExactRetina: pick an exact integer divisor of the physical Retina cell (e.g. 18×34 -> 9×17,
-	// so every art pixel maps to exact 2×2 physical pixels with zero fractional GPU blur).
+	// FullRetina: 1/2-cell logical art upscaled 2× nearest-neighbor to exact 1:1 device pixels
+	// (e.g. 9×17 logical -> 18×34 physical on Retina iTerm2), eliminating Metal linear filtering blur.
+	if opt.FullRetina && opt.CellPxW >= 8 && opt.CellPxH >= 16 && opt.CellPxW%2 == 0 && opt.CellPxH%2 == 0 {
+		cw := opt.CellPxW / 2
+		ch := opt.CellPxH / 2
+		if cw >= 4 && ch >= 8 && cw <= 14 && ch <= 28 {
+			return cw, ch, 2, float64(cw) / 2.0, float64(ch) / 4.0
+		}
+	}
+
+	// ExactRetina: 1/2-cell pixels at 1× (e.g. 9×17 on 18×34), crisp and lightweight.
 	if opt.ExactRetina && opt.CellPxW >= 8 && opt.CellPxH >= 16 {
 		div := 2
 		if opt.CellPxW >= 24 && opt.CellPxH >= 48 {
@@ -601,15 +784,68 @@ func scaleAnchorXY(an Anchor, sx, sy float64) Anchor {
 }
 
 // FrameHD renders one HD pixel-art frame of scene on a cols×rows terminal grid.
-// Flagship scenes (blackhole, embers) render with bespoke high-resolution pixel-art pipelines;
-// all other scenes automatically upgrade to per-pixel truecolor RGBA with crisp bloom.
+// Flagship scenes (blackhole, embers) render with bespoke high-resolution pixel-art pipelines
+// into a tightly windowed reusable buffer; all other scenes upgrade to per-pixel truecolor RGBA.
 func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions) *HDFrame {
 	if cols <= 0 || rows <= 0 {
 		return &HDFrame{FullCols: cols, FullRows: rows}
 	}
 	cellW, cellH, pixelScale, scaleX, scaleY := opt.resolveGrid()
+	cropTop, cropBottom := opt.CropTop, opt.CropBottom
+	if cropTop < 0 {
+		cropTop = 0
+	}
+	if cropBottom <= 0 || cropBottom >= rows {
+		cropBottom = rows - 1
+	}
+	if cropTop > cropBottom {
+		return &HDFrame{FullCols: cols, FullRows: rows}
+	}
+
+	// Determine the tight active cell window so we only allocate, clear, draw, and scan
+	// the columns/rows that the scene can actually occupy (skips chat prose on 327×95 displays).
+	winCol0, winCol1 := 0, cols-1
+	winRow0, winRow1 := cropTop, cropBottom
+	if (scene == SceneHole || scene == SceneEmbers) && an.r >= 30 && an.cx > float64(cols)*1.1 {
+		// Scene is anchored in the open side column beside chat prose.
+		halfCols := int(math.Ceil(an.r/2.0/0.95)) + 6
+		centerCol := int(math.Round(an.cx / 2.0))
+		winCol0 = max(0, centerCol-halfCols)
+		winCol1 = min(cols-1, centerCol+halfCols)
+	}
+
+	// Cap (cellW, cellH) BEFORE drawing when the active viewport would exceed MaxRawBytes
+	// so we never waste CPU drawing pixels only to downsample them afterwards (and keep
+	// 1-pixel features like the black hole's photon ring intact without down=2 thinning).
+	if opt.MaxRawBytes > 0 {
+		winCols := winCol1 - winCol0 + 1
+		winRows := winRow1 - winRow0 + 1
+		// Blackhole and embers occupy roughly ~60% of the open side column (elliptical crop);
+		// full-width scenes occupy the entire viewport.
+		fillFactor := 1.0
+		if scene == SceneHole || scene == SceneEmbers {
+			fillFactor = 0.62
+		}
+		estRaw := func(cw, ch, ps int) int {
+			return int(float64(winCols*cw*ps*winRows*ch*ps*4) * fillFactor)
+		}
+		for pixelScale > 1 && estRaw(cellW, cellH, pixelScale) > opt.MaxRawBytes {
+			pixelScale--
+		}
+		for estRaw(cellW, cellH, 1) > opt.MaxRawBytes && (cellW > 2 || cellH > 4) {
+			cellW = max(2, cellW-1)
+			cellH = max(4, int(math.Round(float64(cellW)*opt.CellAspect)))
+		}
+		scaleX, scaleY = float64(cellW)/2.0, float64(cellH)/4.0
+	}
+
 	st := mo.state(scene)
-	c := NewRGBACanvas(cols*cellW, rows*cellH)
+	c := newWindowRGBACanvas(
+		cols*cellW, rows*cellH,
+		winCol0*cellW, winRow0*cellH,
+		(winCol1-winCol0+1)*cellW, (winRow1-winRow0+1)*cellH,
+		&mo.hdBuf,
+	)
 
 	switch scene {
 	case SceneHole:
@@ -617,13 +853,13 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		mo.holeHD.cam = mo.hole.cam
 		mo.holeHD.drawHD(c, an, st, mo.Tick, opt, scaleX, scaleY)
 	case SceneEmbers:
-		drawEmbersHD(c, an, st, opt, scaleX, scaleY)
+		drawEmbersHD(c, an, st, opt, scaleX, scaleY, &mo.hdBuf)
 	default:
 		mo.drawGenericHD(c, scene, cols, rows, an, opt, cellW, cellH)
 	}
 
 	c.applyPostTheme(opt)
-	return c.ToHDFrame(cols, rows, cellW, cellH, pixelScale, opt.CropTop, opt.CropBottom, opt.MaxRawBytes)
+	return c.toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, cropTop, cropBottom, opt.MaxRawBytes, &mo.hdBuf)
 }
 
 func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an Anchor, opt HDOptions, cellW, cellH int) {
@@ -688,7 +924,6 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 
 	sx := float64(cellW) / 2.0
 	sy := float64(cellH) / 4.0
-	// Pass 1: subtle translucent glow halo around InkLight dots.
 	for y := 0; y < dc.h; y++ {
 		for x := 0; x < dc.w; x++ {
 			k := dc.ink[y*dc.w+x]
@@ -701,7 +936,6 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 			dst.addGlowDisc(cx, cy, sx*2.1, sy*2.1, col, 72)
 		}
 	}
-	// Pass 2: crisp filled pixels for every lit dot (exact cell mapping).
 	for y := 0; y < dc.h; y++ {
 		y0 := int(math.Floor(float64(y) * sy))
 		y1 := int(math.Floor(float64(y+1) * sy))

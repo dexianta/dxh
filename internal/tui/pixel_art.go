@@ -53,17 +53,17 @@ func (m *Model) pixelHDActive() bool {
 	case "hd":
 		return true
 	default:
-		return m.kittyCaps.Supported
+		// In auto mode, enable HD only on supported terminals AND only for the
+		// flagship HD-crafted scenes (blackhole and embers) until other scenes are opted in.
+		return m.kittyCaps.Supported && (m.pixelScene == pixel.SceneHole || m.pixelScene == pixel.SceneEmbers)
 	}
 }
 
 func (m *Model) clearKittyGraphics() {
-	if !m.kittyRing.HasLive() || m.kittyStager == nil {
+	if m.kittyStager == nil {
 		return
 	}
-	if del := m.kittyRing.DeleteAll(m.kittyCaps.InTmux); len(del) > 0 {
-		m.kittyStager.StageKittyFrame(nil, del)
-	}
+	m.kittyStager.ClearKittyImages(m.kittyCaps.InTmux)
 }
 
 // noteTypingActivity feeds the throttle on each composer edit.

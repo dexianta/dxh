@@ -828,7 +828,7 @@ func (field bhView) drawPassHD(c *rgbaCanvas, v bhView, st ambientState, now, st
 		}
 	}
 
-	size := clampF(0.57*field.s, 0.85*sc, 1.55*sc)
+	size := clampF(0.72*field.s, 1.15*sc, 2.2*sc)
 
 	// Luminous ion / debris trail behind the visitor.
 	trailN := 110
@@ -932,6 +932,12 @@ func (field bhView) drawPassHD(c *rgbaCanvas, v bhView, st ambientState, now, st
 			if hex, ok := MatHex(mat); ok {
 				if parsed, ok2 := hexToRGB(hex); ok2 {
 					col = parsed
+				}
+			}
+			if p.kind == bhShip || p.kind == bhSatellite {
+				// Crisp specular edge contrast so the passing ring ship / satellite reads cleanly at real terminal size.
+				if lit && ink >= inkHero {
+					col = lerpRGB(col, rgb{0xFF, 0xF0, 0xC8}, 0.35)
 				}
 			}
 			if heat > 0.08 {

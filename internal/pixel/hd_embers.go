@@ -83,7 +83,31 @@ func (v emberView) pileHD(sc float64) []fireLog {
 	return out
 }
 
-func drawEmbersHD(c *rgbaCanvas, an spaceAnchor, st ambientState, opt HDOptions, scaleX, scaleY float64) {
+// hdLogMask stores per-pixel log occlusion strictly within the tight bounding box of the
+// campfire log pile (~160×120 px) instead of the entire 327×95 terminal canvas.
+type hdLogMask struct {
+	x0, y0, w, h int
+	id           []uint8
+	cov          []float32
+}
+
+func (m *hdLogMask) idAt(x, y int) uint8 {
+	lx, ly := x-m.x0, y-m.y0
+	if lx < 0 || ly < 0 || lx >= m.w || ly >= m.h {
+		return 0
+	}
+	return m.id[ly*m.w+lx]
+}
+
+func (m *hdLogMask) covAt(x, y int) float64 {
+	lx, ly := x-m.x0, y-m.y0
+	if lx < 0 || ly < 0 || lx >= m.w || ly >= m.h {
+		return 0
+	}
+	return float64(m.cov[ly*m.w+lx])
+}
+
+func drawEmbersHD(c *rgbaCanvas, an spaceAnchor, st ambientState, opt HDOptions, scaleX, scaleY float64, scratch *hdScratch) {
 	sc := scaleY
 	v := emberLayoutHD(c, an, st, scaleX, scaleY)
 	if v.bottom-v.top < 12*sc {
@@ -94,33 +118,48 @@ func drawEmbersHD(c *rgbaCanvas, an spaceAnchor, st ambientState, opt HDOptions,
 	gu := emberGustOf(st)
 	logs := v.pileHD(sc)
 
-	// Per-pixel log occlusion & flame-front depth map (HD resolution).
-	nPix := c.w * c.h
-	logID := make([]uint8, nPix)
-	logCov := make([]float32, nPix) // 0 = open, >0 = flame depth needed to appear in front, >=999 = always in front
+	// Tight bounding box around the 5 logs (~96 KB reused across frames vs 24 MB full screen!).
+	bx0, by0 := c.w, c.h
+	bx1, by1 := -1, -1
+	for _, l := range logs {
+		bx0 = min(bx0, max(0, int(math.Min(l.x0, l.x1)-l.th)-1))
+		bx1 = max(bx1, min(c.w-1, int(math.Max(l.x0, l.x1)+l.th)+1))
+		by0 = min(by0, max(0, int(math.Min(l.y0, l.y1)-l.th)-1))
+		by1 = max(by1, min(c.h-1, int(math.Max(l.y0, l.y1)+l.th)+1))
+	}
+	bw, bh := max(1, bx1-bx0+1), max(1, by1-by0+1)
+	lm := hdLogMask{x0: bx0, y0: by0, w: bw, h: bh}
+	if scratch != nil {
+		scratch.logID = reuseBytes(scratch.logID, bw*bh)
+		scratch.logCov = reuseFloat32s(scratch.logCov, bw*bh)
+		lm.id, lm.cov = scratch.logID, scratch.logCov
+	} else {
+		lm.id = make([]uint8, bw*bh)
+		lm.cov = make([]float32, bw*bh)
+	}
 	for i, l := range logs {
-		x0 := max(0, int(math.Min(l.x0, l.x1)-l.th))
-		x1 := min(c.w-1, int(math.Max(l.x0, l.x1)+l.th))
-		y0 := max(0, int(math.Min(l.y0, l.y1)-l.th))
-		y1 := min(c.h-1, int(math.Max(l.y0, l.y1)+l.th))
+		x0 := max(bx0, int(math.Min(l.x0, l.x1)-l.th))
+		x1 := min(bx1, int(math.Max(l.x0, l.x1)+l.th))
+		y0 := max(by0, int(math.Min(l.y0, l.y1)-l.th))
+		y1 := min(by1, int(math.Max(l.y0, l.y1)+l.th))
 		isFront := i >= 3 // logs 3 and 4 lie across the front of the campfire
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
 				if l.insideHD(float64(x)+0.5, float64(y)+0.5, sc) {
-					idx := y*c.w + x
-					logID[idx] = uint8(i + 1)
+					idx := (y-by0)*bw + (x - bx0)
+					lm.id[idx] = uint8(i + 1)
 					if isFront {
-						logCov[idx] = 999
+						lm.cov[idx] = 999
 					} else {
 						need := float64(fireBehind)*sc + math.Max(0, (float64(y)+0.5-l.hideY)*0.9)
-						logCov[idx] = float32(need)
+						lm.cov[idx] = float32(need)
 					}
 				}
 			}
 		}
 	}
 
-	// 1. Soft translucent warm firelight pool cast onto the dark ground.
+	// 1. Soft translucent warm firelight pool cast onto the dark ground (smooth top fade).
 	v.drawGlowHD(c, st, T, te, gu)
 	// 2. Subtle dark smoke wisps drifting gently above the flames.
 	v.drawSmokeHD(c, st, T, te, gu, sc)
@@ -129,13 +168,13 @@ func drawEmbersHD(c *rgbaCanvas, an spaceAnchor, st ambientState, opt HDOptions,
 	// 4. Articulated 3D firelit cat (when visiting, or forced in demo).
 	drawCatHD(c, an, st, v, scaleX, scaleY, opt.ForceCat)
 	// 5. Deep pulsing bed of dark char and molten glowing coals.
-	v.drawCoalsHD(c, logID, st, T, gu, sc)
+	v.drawCoalsHD(c, &lm, st, T, gu, sc)
 	// 6. Back & leaning charred logs (indices 0..2).
-	v.drawLogsHD(c, logID, logs, 0, 2, st, T, sc)
-	// 7. Volumetric multi-tongue pixel-art flames (licking in front of leaning logs where thick).
-	v.drawFlamesHD(c, logCov, st, T, te, gu, sc)
+	v.drawLogsHD(c, &lm, logs, 0, 2, st, T, sc)
+	// 7. Volumetric multi-tongue pixel-art flames (fuller tongues breaking cleanly into sparks).
+	v.drawFlamesHD(c, &lm, st, T, te, gu, sc)
 	// 8. Front charred logs (indices 3..4) cleanly overlapping the flame base with bright firelit rims.
-	v.drawLogsHD(c, logID, logs, 3, len(logs)-1, st, T, sc)
+	v.drawLogsHD(c, &lm, logs, 3, len(logs)-1, st, T, sc)
 	// 9. Rising glowing sparks & embers + Enter's wind-gust spark torrent.
 	v.drawEmbersHD(c, st, te, sc)
 	if st.event > 0 {
@@ -156,12 +195,13 @@ func (l fireLog) insideHD(x, y, sc float64) bool {
 func (v emberView) drawGlowHD(c *rgbaCanvas, st ambientState, T, te float64, gu fireGust) {
 	salt := st.mix(emberSalt + 2)
 	rx := v.Wb * (2.05 + 0.16*te + 0.18*gu.g*gu.s)
-	ry := rx * 0.18
+	ry := rx * 0.22
 	breath := 0.88 + 0.24*chrNoise(T*0.55, salt) + 0.22*te + 0.30*gu.g*gu.s
-	x0 := max(0, int(math.Floor(v.fx-rx)))
-	x1 := min(c.w-1, int(math.Ceil(v.fx+rx)))
-	y0 := max(int(v.top), int(math.Floor(v.gy-ry*0.55)))
-	y1 := min(int(v.bottom)-1, int(math.Ceil(v.gy+ry)))
+	x0 := max(c.ox, int(math.Floor(v.fx-rx)))
+	x1 := min(c.ox+c.bw-1, int(math.Ceil(v.fx+rx)))
+	// Span the full ellipse height so the back edge fades organically instead of cutting off flat.
+	y0 := max(max(c.oy, int(v.top)), int(math.Floor(v.gy-ry)))
+	y1 := min(min(c.oy+c.bh-1, int(v.bottom)-1), int(math.Ceil(v.gy+ry)))
 	poolRamp := []rgb{
 		{0x4A, 0x1A, 0x0C},
 		{0x86, 0x35, 0x14},
@@ -174,6 +214,11 @@ func (v emberView) drawGlowHD(c *rgbaCanvas, st ambientState, T, te float64, gu 
 		if ey2 >= 1 {
 			continue
 		}
+		// Perspective feather on the far (top) half of the ground ellipse for a seamless fade.
+		topFade := smoothstep(-1.0, -0.10, ey)
+		if topFade <= 0.01 {
+			continue
+		}
 		for x := x0; x <= x1; x++ {
 			ex := (float64(x) + 0.5 - v.fx) / rx
 			d2 := ex*ex + ey2
@@ -182,8 +227,7 @@ func (v emberView) drawGlowHD(c *rgbaCanvas, st ambientState, T, te float64, gu 
 			}
 			d := math.Sqrt(d2)
 			fall := (1.0 - d)
-			fall = fall * fall * breath
-			// Crisp 5-band Bayer-dithered warm light pool on the dark ground.
+			fall = fall * fall * breath * topFade
 			lvl := math.Floor(fall * 5.0)
 			if fall*5.0-lvl > (bayer4[wrapMod(y, 4)][wrapMod(x, 4)]+0.5)/16.0 {
 				lvl++
@@ -304,7 +348,7 @@ func (v emberView) drawStonesHD(c *rgbaCanvas, st ambientState, T, te float64, g
 	}
 }
 
-func (v emberView) drawCoalsHD(c *rgbaCanvas, logID []uint8, st ambientState, T float64, gu fireGust, sc float64) {
+func (v emberView) drawCoalsHD(c *rgbaCanvas, lm *hdLogMask, st ambientState, T float64, gu fireGust, sc float64) {
 	salt := st.mix(emberSalt + 50)
 	ch, cb := v.P*0.46, v.P*0.30
 	flare := 0.42 * gu.g * gu.s
@@ -314,15 +358,15 @@ func (v emberView) drawCoalsHD(c *rgbaCanvas, logID []uint8, st ambientState, T 
 		g := chrNoise2(x/(7.0*sc)+T*0.05, y/(3.2*sc)-T*0.08, salt+2)
 		return (0.56*g+0.50*(1-math.Abs(dx))+0.16)*(0.42+1.15*lump) - 0.10
 	}
-	x0 := max(0, int(math.Floor(v.fx-v.Wb)))
-	x1 := min(c.w-1, int(math.Ceil(v.fx+v.Wb)))
-	y0 := max(int(v.top), int(math.Floor(v.gy-ch-sc)))
-	y1 := min(int(v.bottom)-1, int(math.Ceil(v.gy+cb+sc)))
+	x0 := max(c.ox, int(math.Floor(v.fx-v.Wb)))
+	x1 := min(c.ox+c.bw-1, int(math.Ceil(v.fx+v.Wb)))
+	y0 := max(max(c.oy, int(v.top)), int(math.Floor(v.gy-ch-sc)))
+	y1 := min(min(c.oy+c.bh-1, int(v.bottom)-1), int(math.Ceil(v.gy+cb+sc)))
 
 	for y := y0; y <= y1; y++ {
 		py := float64(y) + 0.5
 		for x := x0; x <= x1; x++ {
-			if logID[y*c.w+x] != 0 {
+			if lm.idAt(x, y) != 0 {
 				continue
 			}
 			px := float64(x) + 0.5
@@ -358,7 +402,7 @@ func (v emberView) drawCoalsHD(c *rgbaCanvas, logID []uint8, st ambientState, T 
 	}
 }
 
-func (v emberView) drawLogsHD(c *rgbaCanvas, logID []uint8, logs []fireLog, fromIdx, toIdx int, st ambientState, T, sc float64) {
+func (v emberView) drawLogsHD(c *rgbaCanvas, lm *hdLogMask, logs []fireLog, fromIdx, toIdx int, st ambientState, T, sc float64) {
 	salt := st.mix(emberSalt + 60)
 	barkRamp := []rgb{
 		{0x13, 0x0C, 0x0B}, // 0: deep charred shadow
@@ -389,14 +433,14 @@ func (v emberView) drawLogsHD(c *rgbaCanvas, logID []uint8, logs []fireLog, from
 			cr.g = (0.35 + 0.65*chrNoise(T*0.28+float64(k)*3.1, salt+4)) * v.heatNear(mx, my)
 		}
 
-		x0 := max(0, int(math.Min(l.x0, l.x1)-l.th))
-		x1 := min(c.w-1, int(math.Max(l.x0, l.x1)+l.th))
-		y0 := max(0, int(math.Min(l.y0, l.y1)-l.th))
-		y1 := min(c.h-1, int(math.Max(l.y0, l.y1)+l.th))
+		x0 := max(c.ox, int(math.Min(l.x0, l.x1)-l.th))
+		x1 := min(c.ox+c.bw-1, int(math.Max(l.x0, l.x1)+l.th))
+		y0 := max(c.oy, int(math.Min(l.y0, l.y1)-l.th))
+		y1 := min(c.oy+c.bh-1, int(math.Max(l.y0, l.y1)+l.th))
 
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
-				if int(logID[y*c.w+x]) != li+1 {
+				if int(lm.idAt(x, y)) != li+1 {
 					continue
 				}
 				px, py := float64(x)+0.5, float64(y)+0.5
@@ -453,12 +497,19 @@ func (v emberView) drawLogsHD(c *rgbaCanvas, logID []uint8, logs []fireLog, from
 	}
 }
 
-func (v emberView) drawFlamesHD(c *rgbaCanvas, logCov []float32, st ambientState, T, te float64, gu fireGust, sc float64) {
+func (v emberView) drawFlamesHD(c *rgbaCanvas, lm *hdLogMask, st ambientState, T, te float64, gu fireGust, sc float64) {
 	ts := v.tongues(st, T, te)
+	// Fuller, wider, slightly shorter sculptural campfire tongues so upper flames read as
+	// warm roaring fire breaking into sparks rather than thin zigzag ribbons.
+	for i := range ts {
+		ts[i].h *= 0.82
+		ts[i].w *= 1.28
+		ts[i].hook *= 0.42
+	}
 	salt := st.mix(emberSalt + 41)
 	calm := &fireField{v: v, ts: ts, T: T, F: T * fireFlow * sc, salt: salt}
-	ws := calm.wisps(st)
-	calm.prepare(ws)
+	// Skip detached mid-air ribbon wisps in HD: crisp rising glowing sparks replace them cleanly.
+	calm.prepare(nil)
 
 	var gust *fireField
 	hMax := calm.reach() + 4*sc
@@ -473,7 +524,7 @@ func (v emberView) drawFlamesHD(c *rgbaCanvas, logCov []float32, st ambientState
 		}
 		lean := gu.dir * fireLean * gu.g * gu.s
 		gust = &fireField{v: v, ts: gts, T: T, F: calm.F, lean: lean, heat: 0.22 * gu.g, salt: salt}
-		gust.prepare(ws)
+		gust.prepare(nil)
 		hMax = math.Max(hMax, gust.reach()+4*sc)
 		side := math.Abs(lean) * hMax * 1.5
 		if lean > 0 {
@@ -484,13 +535,13 @@ func (v emberView) drawFlamesHD(c *rgbaCanvas, logCov []float32, st ambientState
 	}
 
 	// Atmospheric luminous campfire glow behind the flames.
-	c.addGlowDisc(v.fx+gu.dir*gu.g*v.W*0.5, v.by-v.H*0.32, v.W*(1.65+0.25*te), v.H*(0.72+0.15*te), rgb{0xE8, 0x5A, 0x1A}, clampU8(52+22*te+24*gu.g))
-	c.addGlowDisc(v.fx, v.by-v.H*0.16, v.W*0.95, v.H*0.38, rgb{0xFF, 0xB8, 0x38}, clampU8(46+18*te))
+	c.addGlowDisc(v.fx+gu.dir*gu.g*v.W*0.5, v.by-v.H*0.26, v.W*(1.65+0.25*te), v.H*(0.62+0.12*te), rgb{0xE8, 0x5A, 0x1A}, clampU8(52+22*te+24*gu.g))
+	c.addGlowDisc(v.fx, v.by-v.H*0.14, v.W*0.95, v.H*0.34, rgb{0xFF, 0xB8, 0x38}, clampU8(46+18*te))
 
-	y0 := max(int(v.top), int(math.Floor(v.by-hMax)))
-	y1 := min(int(v.bottom)-1, int(math.Ceil(v.gy)))
-	x0 := max(0, int(math.Floor(lo)))
-	x1 := min(c.w-1, int(math.Ceil(hi)))
+	y0 := max(max(c.oy, int(v.top)), int(math.Floor(v.by-hMax)))
+	y1 := min(min(c.oy+c.bh-1, int(v.bottom)-1), int(math.Ceil(v.gy)))
+	x0 := max(c.ox, int(math.Floor(lo)))
+	x1 := min(c.ox+c.bw-1, int(math.Ceil(hi)))
 
 	for y := y0; y <= y1; y++ {
 		calm.rowHD(y, sc)
@@ -502,7 +553,7 @@ func (v emberView) drawFlamesHD(c *rgbaCanvas, logCov []float32, st ambientState
 		xa := max(x0, int(math.Floor(v.fx+rLo)))
 		xb := min(x1, int(math.Ceil(v.fx+rHi)))
 		for x := xa; x <= xb; x++ {
-			cov := float64(logCov[y*c.w+x])
+			cov := lm.covAt(x, y)
 			if cov >= 999 {
 				continue
 			}
@@ -529,7 +580,7 @@ func (f *fireField) rowHD(y int, sc float64) {
 	py := float64(y) + 0.5
 	h := f.v.by - py
 	q := clampF(h/f.v.H, 0, 1.4)
-	f.rowW = q * f.v.W * 0.9 * (chrNoise((py+f.F)/(14.0*sc), f.salt+8) - 0.5)
+	f.rowW = q * f.v.W * 0.52 * (chrNoise((py+f.F)/(16.0*sc), f.salt+8) - 0.5)
 	for i, t := range f.ts {
 		f.rowHW[i] = 0
 		if h < -f.v.P*0.3 || h >= t.h {
@@ -539,7 +590,9 @@ func (f *fireField) rowHD(y int, sc float64) {
 		off := f.centreHD(i, h, sc)
 		slope := (f.centreHD(i, h+sc, sc) - off) / sc
 		f.rowOff[i] = off + f.rowW
-		f.rowHW[i] = t.halfWidth(tq) * math.Sqrt(1+slope*slope)
+		// Fuller teardrop taper (0.85 power) avoids needle-thin ribbon tips.
+		hw := t.w * math.Pow(math.Max(0, 1-tq), 0.85) * (1 + 0.35*tq)
+		f.rowHW[i] = hw * math.Sqrt(1+slope*slope)
 		if h < 0 {
 			f.rowHW[i] *= 1 + h/(f.v.P*0.3)
 		}
@@ -581,10 +634,10 @@ func (f *fireField) rowHD(y int, sc float64) {
 func (f *fireField) centreHD(i int, h, sc float64) float64 {
 	t := f.ts[i]
 	q := math.Max(0, h) / t.h
-	sw := chrNoise(f.T*0.55-h/(19.0*sc)+t.k*5.7, f.salt+3)
-	lk := chrNoise(f.T*1.7-h/(8.0*sc)+t.k*2.3, f.salt+4)
-	sway := t.w*(0.3+1.1*q*math.Sqrt(q))*(2*sw-1) + t.w*0.35*q*(2*lk-1)
-	in := t.x * 0.28 * math.Min(q, 1)
+	sw := chrNoise(f.T*0.55-h/(22.0*sc)+t.k*5.7, f.salt+3)
+	lk := chrNoise(f.T*1.6-h/(10.0*sc)+t.k*2.3, f.salt+4)
+	sway := t.w*(0.22+0.62*q*math.Sqrt(q))*(2*sw-1) + t.w*0.22*q*(2*lk-1)
+	in := t.x * 0.34 * math.Min(q, 1)
 	return t.x - in + sway + f.lean*(h*h)/f.v.H
 }
 
@@ -647,9 +700,9 @@ func (f *fireField) atHD(x int, need, sc float64) float64 {
 		return 0
 	}
 	X, Y := px+f.v.fx, py+f.F
-	n1 := chrNoise2(X/(3.4*sc), Y/(5.2*sc), f.salt+5) - 0.5
-	n2 := chrNoise2(X/(1.5*sc), (py+f.F*0.7)/(2.1*sc), f.salt+6) - 0.5
-	I := D + (1.3+2.2*q)*sc*n1 + 1.8*sc*n2
+	n1 := chrNoise2(X/(3.8*sc), Y/(5.6*sc), f.salt+5) - 0.5
+	n2 := chrNoise2(X/(1.8*sc), (py+f.F*0.7)/(2.4*sc), f.salt+6) - 0.5
+	I := D + (1.1+1.5*q)*sc*n1 + 1.3*sc*n2
 	if I <= 0 || (need > 0 && I < need) {
 		return 0
 	}
@@ -675,7 +728,8 @@ func (v emberView) drawEmbersHD(c *rgbaCanvas, st ambientState, te, sc float64) 
 	if rise < 8*sc {
 		return
 	}
-	n0 := int(clampF((v.R/sc)*0.75, 14, 42))
+	// More generous spark stream rising cleanly off the shorter, fuller flames.
+	n0 := int(clampF((v.R/sc)*1.05, 20, 56))
 	n1 := 2 * n0
 	cutMax := emberCutRest + (emberCutFed-emberCutRest)*te
 	periods, phases, thrs := st.mix(emberSalt+10), st.mix(emberSalt+11), st.mix(emberSalt+12)

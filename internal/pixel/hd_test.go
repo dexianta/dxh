@@ -101,12 +101,42 @@ func TestFrameHDAllScenesAndRGBACanvasAPI(t *testing.T) {
 		t.Fatalf("unexpected cropped box: min=(%d,%d) box=%dx%d", fr.MinCol, fr.MinRow, fr.BoxCols, fr.BoxRows)
 	}
 
-	// Verify MaxRawBytes caps oversized frames by stepping down PixelScale cleanly.
+	// Verify MaxRawBytes caps oversized frames BOTH when pixelScale > 1 AND when pixelScale == 1 (ExactRetina).
 	big := NewRGBACanvas(800, 800)
 	big.FillRect(0, 0, 799, 799, 10, 20, 30, 255)
 	capped := big.ToHDFrame(200, 100, 4, 8, 3, 0, 99, 4<<20)
-	if capped.Empty() || capped.PixelScale != 1 {
-		t.Fatalf("expected PixelScale capped to 1 under 4MiB raw budget, got %d", capped.PixelScale)
+	if capped.Empty() || capped.PixelScale != 1 || len(capped.Image.Pix) > 4<<20 {
+		t.Fatalf("expected PixelScale capped under 4MiB raw budget, got scale=%d raw=%d", capped.PixelScale, len(capped.Image.Pix))
+	}
+	cappedDown := big.ToHDFrame(200, 100, 4, 8, 1, 0, 99, 1<<20)
+	if cappedDown.Empty() || len(cappedDown.Image.Pix) > 1<<20 {
+		t.Fatalf("expected pixelScale=1 downsampled under 1MiB cap, got raw=%d", len(cappedDown.Image.Pix))
+	}
+
+	// Verify 327x95 ExactRetina (18x34) stays strictly within MaxRawBytes for rain, snow, blackhole, embers.
+	const rawCap = 6 << 20
+	bigAn := NewAnchor(218*2, 44*4, 105*2, 2*4, 87*4, 2*4, 87*4)
+	for _, sc := range []Scene{SceneHole, SceneEmbers, SceneRain, SceneSnow} {
+		var mo Motion
+		mo.Seed = 7
+		mo.Step(sc, true)
+		f := mo.FrameHD(sc, 327, 95, bigAn, HDOptions{
+			ArtScale:    2,
+			PixelScale:  2,
+			ExactRetina: true,
+			CellPxW:     18,
+			CellPxH:     34,
+			CropTop:     2,
+			CropBottom:  87,
+			MaxRawBytes: rawCap,
+			HeroHex:     "#D97757",
+		})
+		if f.Empty() {
+			t.Fatalf("327x95 %s produced empty frame", sc)
+		}
+		if len(f.Image.Pix) > rawCap {
+			t.Fatalf("327x95 %s exceeded MaxRawBytes: got %d > %d", sc, len(f.Image.Pix), rawCap)
+		}
 	}
 
 	// Verify every registered scene renders cleanly through FrameHD.
