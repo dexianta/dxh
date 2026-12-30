@@ -61,8 +61,9 @@ func nativeToolNames(a *Agent) string {
 }
 
 func resultID(out string) string {
-	prefix, _, _ := strings.Cut(out, " ")
-	return strings.TrimPrefix(prefix, "result_id=")
+	_, suffix, _ := strings.Cut(out, "result_id=")
+	id, _, _ := strings.Cut(strings.ReplaceAll(suffix, "\n", " "), " ")
+	return id
 }
 
 func TestNativeLargeListTurn(t *testing.T) {
@@ -99,12 +100,12 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 		}
 		switch steps.Add(1) {
 		case 1:
-			call("list", "run_cli", `{"integration":"inventory","args":["list"]}`)
+			call("list", "python", `{"code":"dxh.run_cli('inventory', ['list'])"}`)
 		case 2:
-			if last.Role != "tool" || !strings.Contains(out, "returned_items=3 ") || !strings.Contains(out, "preview only") || len(out) > maxResultPreview+200 || strings.Contains(out, "tail-only") || strings.Contains(out, "secret-keep-private") {
+			if last.Role != "tool" || !strings.Contains(out, "returned_items=3") || len(out) > 200 || strings.Contains(out, "tail-only") || strings.Contains(out, "secret-keep-private") {
 				t.Errorf("bad preview: %.120s", out)
 			}
-			call("calc", "python", fmt.Sprintf(`{"result_ids":[%q],"code":"print(len(data[0]), data[0][-1]['id'], data[0][0]['token'])"}`, resultID(out)))
+			call("calc", "python", fmt.Sprintf(`{"code":"items=dxh.result('%s')\nprint(len(items), items[-1]['id'], items[0]['token'])"}`, resultID(out)))
 		case 3:
 			if out != "3 9007199254740993 [REDACTED]" {
 				t.Errorf("calculation: %.200s", out)
@@ -132,7 +133,7 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 		}
 	}
 	id := resultID(messages[2].Content)
-	if _, err := new(turnResults).calculate(t.Context(), a, "p", []string{id}, "print(data)"); err == nil {
+	if _, err := runPython(t, a, new(turnResults), fmt.Sprintf("print(dxh.result(%q))", id)); err == nil {
 		t.Fatal("cross-turn ID accepted")
 	}
 }
@@ -140,12 +141,12 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 func TestNativePythonIsolation(t *testing.T) {
 	a := nativeAgent(t, "http://127.0.0.1:8080")
 	reads := new(turnResults)
-	calc := func(script string) (string, error) { return reads.calculate(t.Context(), a, "p", nil, script) }
+	calc := func(script string) (string, error) { return runPython(t, a, reads, script) }
 	out, err := calc("import math\nx = 9\nprint(math.sqrt(x))")
 	if err != nil || out != "3.0" {
 		t.Fatalf("calculation: %q, %v", out, err)
 	}
-	for _, code := range []string{"print(x)", "open('test.txt', 'w')", "import socket", "import pathlib\nprint(pathlib.Path('/').exists())", "ops.cli('list')", "print('x' * 17000)", strings.Repeat("x", 17000)} {
+	for _, code := range []string{"print(x)", "open('test.txt', 'w')", "import socket", "import pathlib\nprint(pathlib.Path('/').exists())", "ops.cli('list')", strings.Repeat("x", 17000)} {
 		if out, err := calc(code); err == nil || out != "" {
 			t.Errorf("expected refusal for %.50q, got %.100q, %v", code, out, err)
 		}
@@ -155,8 +156,23 @@ func TestNativePythonIsolation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := reads.calculate(ctx, a, "p", nil, "print(2+2)"); !errors.Is(err, context.Canceled) {
+	if _, err := reads.calculate(ctx, a, "p", "print(2+2)", ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestPythonPrintPreviewKeepsReturn(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	turn := new(turnResults)
+	out, err := runPython(t, a, turn, "print('count', 3)\nprint('好' * 17000)\nreturn {'n':3}")
+	if err != nil || !strings.HasPrefix(out, "count 3\n") || !utf8.ValidString(out) ||
+		!strings.Contains(out, "Printed output clipped") || len(out) > (16<<10)+256 ||
+		!strings.Contains(out, "Python result_id=e_") || turn.pending == nil {
+		t.Fatalf("preview %.60q (size %d), %v", out, len(out), err)
+	}
+	var result map[string]int
+	if err := json.Unmarshal(turn.pending.Value, &result); err != nil || result["n"] != 3 {
+		t.Fatalf("return %q, %v", turn.pending.Value, err)
 	}
 }
 
@@ -167,20 +183,20 @@ func TestNativeResultBounds(t *testing.T) {
 			t.Fatal("incomplete or binary input accepted")
 		}
 	}
-	if out := reads.observe("[]", 0, ""); !strings.Contains(out, "returned_items=0 ") {
+	if out := reads.remember("[]", 0, ""); !strings.Contains(out, "returned_items=0") {
 		t.Fatal(out)
 	}
-	if out := reads.observe(`{"items":[1,2],"total":200}`, 0, "items"); !strings.Contains(out, `returned_items=2 field="items"`) {
+	if out := reads.remember(`{"items":[1,2],"total":200}`, 0, "items"); !strings.Contains(out, `returned_items=2 field="items"`) {
 		t.Fatal(out)
 	}
-	if out := reads.observe("[1,", 0, ""); strings.Contains(out, "returned_items=") {
+	if out := reads.remember("[1,", 0, ""); strings.Contains(out, "returned_items=") {
 		t.Fatal(out)
 	}
-	if out := reads.observe(strings.Repeat("好", 5000), 0, ""); !utf8.ValidString(out) {
+	if out, _ := truncateTextPreview(strings.Repeat("好", 5000), maxResultPreview); !utf8.ValidString(out) {
 		t.Fatal("invalid preview")
 	}
 	reads.bytes = maxTurnBytes
-	if out := reads.observe("[1]", 0, ""); strings.Contains(out, "result_id=") || !strings.Contains(out, "returned_items=1 ") {
+	if out := reads.remember("[1]", 0, ""); strings.Contains(out, "result_id=") || !strings.Contains(out, "returned_items=1") {
 		t.Fatal(out)
 	}
 }
@@ -210,22 +226,22 @@ func TestNativeWebSearch(t *testing.T) {
 	}
 	ig.BaseURL = srv.URL
 	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
-	if names := nativeToolNames(a); !strings.Contains(names, "web_search") || !strings.Contains(names, "python") || strings.Contains(names, "call_http") || strings.Contains(names, "exec") {
+	if names := nativeToolNames(a); strings.Contains(names, "web_search") || !a.reg.workTools().allows("web_search") || !strings.Contains(names, "python") || strings.Contains(names, "call_http") {
 		t.Fatal(names)
 	}
 	reads := new(turnResults)
-	const args = `{"query":"public news","max_results":2,"include_domains":["example.org"]}`
-	out, err := a.executeToolCall(t.Context(), reads, "s", "web_search", args)
+	const script = `dxh.web_search("public news",max_results=2,include_domains=["example.org"])`
+	out, err := runPython(t, a, reads, script)
 	if err != nil || !strings.Contains(out, `returned_items=2 field="results"`) || strings.Contains(out, token) {
 		t.Fatalf("%.150s %v", out, err)
 	}
 	id := resultID(out)
-	data, err := reads.calculate(t.Context(), a, "p", []string{id}, "hits=data[0]['results']\nprint(hits[0]['title'],hits[1]['url'])")
+	data, err := runPython(t, a, reads, fmt.Sprintf("hits=dxh.result(%q)['results']\nprint(hits[0]['title'],hits[1]['url'])", id))
 	if err != nil || data != "[REDACTED] https://example.org" {
 		t.Fatalf("%.100s %v", data, err)
 	}
 	for _, bad := range []string{`{"query":"x","search_depth":"advanced"}`, `{"query":"x","endpoint":"other"}`, `{"query":""}`} {
-		if _, err := a.executeToolCall(t.Context(), reads, "s", "web_search", bad); err == nil {
+		if _, err := runPython(t, a, reads, fmt.Sprintf(`_dxh_read("web_search",%q)`, bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
@@ -234,10 +250,10 @@ func TestNativeWebSearch(t *testing.T) {
 	if names := nativeToolNames(a); strings.Contains(names, "web_search") || !strings.Contains(names, "call_http") {
 		t.Fatal(names)
 	}
-	if _, err := a.executeToolCall(t.Context(), reads, "s", "web_search", args); err == nil {
+	if _, err := runPython(t, a, reads, script); err == nil {
 		t.Fatal("called mutating search endpoint")
 	}
-	if _, err := reads.calculate(t.Context(), a, "p", []string{id}, "print(data)"); err == nil {
+	if _, err := runPython(t, a, reads, fmt.Sprintf("print(dxh.result(%q))", id)); err == nil {
 		t.Fatal("stale result after config change")
 	}
 	if calls.Load() != 1 {
@@ -253,13 +269,13 @@ func TestNativeWorkspaceInputs(t *testing.T) {
 		if _, err := a.fs.WriteFile("input.txt", text); err != nil {
 			t.Fatal(err)
 		}
-		res, err := a.executeToolCall(t.Context(), reads, "f", "read_file", `{"path":"input.txt"}`)
+		res, err := runPython(t, a, reads, `dxh.read_file("input.txt")`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, resultID(res))
 	}
-	res, err := reads.calculate(t.Context(), a, "p", ids, "print(data[1].strip(),sum(x['n'] for x in data[0]))")
+	res, err := runPython(t, a, reads, fmt.Sprintf("print(dxh.result(%q).strip(),sum(x['n'] for x in dxh.result(%q)))", ids[1], ids[0]))
 	if err != nil || res != "label 17" {
 		t.Fatalf("got %q %v", res, err)
 	}
@@ -289,7 +305,7 @@ func TestNativeApprovalBindsRead(t *testing.T) {
 		{Name: "other", Path: "/other", Method: "GET"},
 	}}
 	a := nativeAgent(t, "http://127.0.0.1:8080", search)
-	if names := nativeToolNames(a); !strings.Contains(names, "call_http") || !strings.Contains(names, "web_search") {
+	if names := nativeToolNames(a); strings.Contains(names, "call_http") || strings.Contains(names, "web_search") || !a.reg.workTools().allows("call_http") || !a.reg.workTools().allows("web_search") {
 		t.Fatal(names)
 	}
 	a.SetPermissionMode(core.PermAsk)
@@ -299,7 +315,7 @@ func TestNativeApprovalBindsRead(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.executeToolCall(ctx, reads, "s", "web_search", `{"query":"public news"}`)
+			_, err := a.executeToolCall(ctx, reads, "s", "python", `{"code":"dxh.web_search('public news')"}`)
 			done <- err
 		}()
 		for {
@@ -355,7 +371,7 @@ func TestNativeHTTPResponseLimit(t *testing.T) {
 		{Name: "write", Path: "/write", Method: "POST"},
 	}})
 	reads := new(turnResults)
-	out, err := a.executeToolCall(t.Context(), reads, "http", "call_http", `{"integration":"records","endpoint":"read"}`)
+	out, err := runPython(t, a, reads, `dxh.call_http("records","read")`)
 	if err == nil || !strings.Contains(err.Error(), "incomplete response") || out != "" || len(reads.values) != 0 {
 		t.Fatalf("incomplete reply %.120s, %v", out, err)
 	}
@@ -367,17 +383,17 @@ func TestNativeHTTPResponseLimit(t *testing.T) {
 
 func TestNativeToolSet(t *testing.T) {
 	a := nativeAgent(t, "http://127.0.0.1:8080")
-	if names := nativeToolNames(a); names != "list_files read_file search_files write_file edit_file update_steps ask_user python" {
+	if names := nativeToolNames(a); names != "python write_file edit_file update_steps ask_user" {
 		t.Fatal(names)
 	}
-	if p := a.buildSystemPrompt(); strings.Contains(p, "vfs.") || strings.Contains(p, "ops.") || !strings.Contains(p, "returned_items") {
+	if p := a.buildSystemPrompt(); strings.Contains(p, "vfs.") || strings.Contains(p, "ops.") || !strings.Contains(p, "dxh.result") {
 		t.Fatal(p)
 	}
 	t.Setenv("UNSET_TEST_WEB_KEY", "")
 	a.reg.UpdateCatalog([]IntegrationConfig{{Name: "web-search", Type: "http", AuthEnv: "UNSET_TEST_WEB_KEY", Endpoints: []HTTPEndpointConfig{
 		{Name: "search", Path: "/search", Method: "POST", ReadOnly: true, Params: []HTTPParamConfig{{Name: "query", In: "body", Required: true}}},
 	}}}, nil)
-	if names := nativeToolNames(a); strings.Contains(names, "web_search") || strings.Contains(names, "call_http") {
+	if names := nativeToolNames(a); a.reg.workTools().allows("web_search") || a.reg.workTools().allows("call_http") || strings.Contains(names, "call_http") {
 		t.Fatal(names)
 	}
 	if _, err := a.executeToolCall(t.Context(), new(turnResults), "x", "exec", `{"code":"print(1)"}`); err == nil {
@@ -446,9 +462,9 @@ func TestNativeResumeFiltersRemovedTools(t *testing.T) {
 		{Role: "user", Content: "Original question"},
 		{Role: "assistant", Reasoning: "old reasoning", ToolCalls: []store.WorkToolCall{{ID: "a", Name: "exec", Arguments: "{}"}}},
 		{Role: "tool", ToolCallID: "a", ToolName: "exec", Content: "obsolete"},
-		{Role: "assistant", ToolCalls: []store.WorkToolCall{{ID: "b", Name: "commit_changes"}, {ID: "c", Name: "list_files"}}},
+		{Role: "assistant", ToolCalls: []store.WorkToolCall{{ID: "b", Name: "commit_changes"}, {ID: "c", Name: "python"}}},
 		{Role: "tool", ToolCallID: "b", Content: "obsolete"},
-		{Role: "tool", ToolCallID: "c", ToolName: "list_files", Content: "one file"},
+		{Role: "tool", ToolCallID: "c", ToolName: "python", Content: "one file"},
 		{Role: "assistant", Content: "Original answer"},
 	}
 	for _, message := range history {

@@ -1,6 +1,7 @@
 package work
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dexianta/dxh/internal/core"
 )
@@ -45,6 +47,10 @@ esac
 	}
 	cfg := IntegrationConfig{Name: "catalog", Type: "cli", Command: "catalog", ReadOnlySubcommands: []string{"list", "get"}, AllowSubcommands: []string{"export"}, ConfirmSubcommands: []string{"delete"}, EnvPassthrough: []string{"CATALOG_TOKEN"}}
 	a := nativeAgent(t, "http://127.0.0.1:8080", cfg)
+	prompt := a.buildSystemPrompt()
+	if !strings.Contains(prompt, `dxh.run_cli("catalog", args) reads list, get`) || strings.Contains(prompt, "dxh.read_skill") {
+		t.Fatal(prompt)
+	}
 	if _, err := a.fs.WriteFile("options.json", `{"offset":1}`); err != nil {
 		t.Fatal(err)
 	}
@@ -53,11 +59,16 @@ esac
 record=dxh.run_cli("catalog", ["get", str(items[-1]["id"])])
 opts=dxh.read_file("options.json")
 print(len(items), record["units"]+opts["offset"],record["token"])`)
-	if err != nil || out != "2 42 [REDACTED]" {
+	if err != nil || !strings.HasSuffix(out, "2 42 [REDACTED]") {
 		t.Fatalf("nested data: %.200s %v", out, err)
 	}
-	if len(turn.values) != 0 || turn.sdkCalls != 3 {
+	if len(turn.values) != 3 || turn.sdkCalls != 3 {
 		t.Fatalf("unexpected retained values or read count: %d / %d", len(turn.values), turn.sdkCalls)
+	}
+	// This integration exposes native actions too. Its list operation must
+	// still have exactly one route.
+	if out, err := a.executeToolCall(t.Context(), turn, "direct", "run_cli", `{"integration":"catalog","args":["list"]}`); err == nil || !strings.Contains(err.Error(), "dxh.run_cli") || out != "" {
+		t.Fatalf("direct CLI read: %.120s, %v", out, err)
 	}
 	for _, code := range []string{
 		`dxh.run_cli("catalog", ["delete"])`, `dxh.run_cli("catalog", ["export"])`,
@@ -103,9 +114,14 @@ func TestPythonSDKHTTP(t *testing.T) {
 	}}
 	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
 	turn := new(turnResults)
+	prompt := a.buildSystemPrompt()
+	if !strings.Contains(prompt, `dxh.call_http("web-search", "details", params)`) || !strings.Contains(prompt, "dxh.web_search(query, **options)") ||
+		strings.Contains(prompt, `dxh.call_http("web-search", "update"`) || strings.Contains(prompt, `dxh.call_http("web-search", "private"`) {
+		t.Fatal(prompt)
+	}
 	out, err := runPython(t, a, turn, `search=dxh.web_search("public query",max_results=2)
 print(dxh.call_http("web-search","details",{"id":search["results"][0]["key"]}))`)
-	if err != nil || out != "Example" {
+	if err != nil || !strings.HasSuffix(out, "\nExample") {
 		t.Fatalf("search: %.120s %v", out, err)
 	}
 	for _, code := range []string{`dxh.call_http("web-search","update")`, `dxh.call_http("web-search","private")`, `dxh.web_search("x",unexpected=3)`} {
@@ -113,12 +129,10 @@ print(dxh.call_http("web-search","details",{"id":search["results"][0]["key"]}))`
 			t.Errorf("accepted %s", code)
 		}
 	}
-	a.SetPermissionMode(core.PermAsk)
-	if _, err := runPython(t, a, turn, `_dxh_read("web_search",'{"query":"no"}')`); err == nil || !strings.Contains(err.Error(), "approval") {
-		t.Fatalf("missing approval guard: %v", err)
-	}
-	if _, sigs := a.pythonSDK(a.nativeTools()); len(sigs) != 1 || sigs[0] != "dxh.read_file(path)" {
-		t.Fatalf("Ask methods %q", sigs)
+	for _, call := range []string{"web_search", "call_http"} {
+		if _, err := a.executeToolCall(t.Context(), turn, "x", call, `{"integration":"web-search","endpoint":"details","params":{"id":1},"query":"test"}`); err == nil {
+			t.Errorf("direct %s read slipped through", call)
+		}
 	}
 	if count.Load() != 2 {
 		t.Fatalf("unexpected HTTP calls: %d", count.Load())
@@ -131,6 +145,9 @@ func TestPythonSDKRechecksPermissionBetweenReads(t *testing.T) {
 		Endpoints: []HTTPEndpointConfig{{Name: "list", Path: "/list"}}}
 	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
 	var count atomic.Int32
+	if prompt := a.buildSystemPrompt(); !strings.Contains(prompt, `dxh.call_http("inventory", "list")`) {
+		t.Fatal(prompt)
+	}
 	api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		count.Add(1)
 		a.SetPermissionMode(core.PermAsk)
@@ -138,9 +155,24 @@ func TestPythonSDKRechecksPermissionBetweenReads(t *testing.T) {
 	})
 	api.Start()
 	defer api.Close()
-	out, err := runPython(t, a, new(turnResults), `for i in range(2):
-    print(dxh.call_http("inventory", "list"))`)
-	if err == nil || !strings.Contains(err.Error(), "approval") || count.Load() != 1 || out != "" {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case ev := <-a.Events():
+				if ev.Type == core.EventInputRequest {
+					_ = a.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "deny"})
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	out, err := new(turnResults).calculate(ctx, a, "p", `for i in range(2):
+    print(dxh.call_http("inventory", "list"))`, "")
+	if err == nil || !strings.Contains(err.Error(), "denied") || count.Load() != 1 || out != "" {
 		t.Fatalf("changed permission: %q, %v, %d requests", out, err, count.Load())
 	}
 }

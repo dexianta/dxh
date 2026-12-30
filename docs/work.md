@@ -1,90 +1,105 @@
 # DXH Work tools
 
-The model calls the workspace tools directly. It can list, search, read, write
-and edit files, update the plan, ask the user a question and run Python.
-Installed skills add `read_skill`. Configured integrations add `run_cli`,
-`web_search` and/or `call_http`. See [the example configuration](work.example.json).
+Work has one tool for reading and calculating, `python`. It also offers
+`write_file`, `edit_file`, `update_steps` and `ask_user`. Configured actions
+can add `run_cli` and `call_http`. See the [example configuration](work.example.json).
 
-## Reading and calculating
+## Coordinating reads
 
-A complete read includes a `result_id`. For a JSON array, `returned_items`
-counts all the entries in the response even when the preview ends inside the
-first entry. For an HTTP object with `rows_field` configured, the count refers
-to that field. On paginated endpoints it counts just the returned page.
+Write a Python function body in the `code` argument. The sandbox starts
+fresh for each call. The `dxh` object gives access to this workspace and
+its configured integrations. `help()` shows the available methods and
+`help(dxh.read_file)` describes one. A tool call can include a short `label`
+to show in the activity log and the list of saved results.
 
-For example, after a read returns `result_id=r_example` with an array of
-records, the model can call `python` with these arguments.
-
-```json
-{"result_ids":["r_example"],"code":"print(sum(row['units'] for row in data[0]))"}
-```
-
-The input list `data` follows the order of `result_ids`. JSON becomes Python
-values and plain text remains a string. Python can calculate without inputs
-too. Each invocation gets a fresh Monty sandbox with a limited standard library.
-Use `print()` to return a summary. Variables last for one script.
-
-## Reading from Python
-
-Use the native tools for a simple lookup. When one read determines the next,
-the same tools are available through a small `dxh` object inside Python.
-For example, with a read-only inventory integration, a script can look up
-an item selected from a list.
+For example, the following script reads a project file, looks up the
+selected item with a configured CLI and passes its ID to an HTTP endpoint.
 
 ```python
-items = dxh.run_cli("inventory", ["list"])
-if items:
-    item = dxh.run_cli("inventory", ["get", str(items[0]["id"])])
-    print(item["units"])
+request = dxh.read_file("request.json")
+order = dxh.run_cli("orders", ["lookup", request["name"]])
+progress = dxh.call_http("delivery", "status", {"id": order["id"]})
+return {"order": order["id"], "remaining": order["units"] - progress["sent"]}
 ```
 
-| Method | Reads |
+| SDK method | Result |
 | --- | --- |
-| `dxh.read_file(path)` | A complete file in the project workspace |
-| `dxh.run_cli(integration, args)` | A configured command listed in `read_only_subcommands` |
-| `dxh.call_http(integration, endpoint, params=None)` | A configured GET or read-only POST endpoint |
-| `dxh.web_search(query, **options)` | Public search with the configured provider |
+| `dxh.list_files(path="", max_depth=3)` | A dictionary containing `entries` with `path`, `is_dir`, `size` and a separate `truncated` flag |
+| `dxh.search_files(query, path="")` | A dictionary containing `matches` with `path`, `line`, `text` and a separate `truncated` flag. This searches small text files. |
+| `dxh.read_file(path, start_line=0, end_line=0)` | A JSON value or text. An optional 1-based inclusive range returns numbered text. |
+| `dxh.read_skill(name, file="")` | The guide for an installed skill or one of its reference files |
+| `dxh.run_cli(integration, args)` | A JSON value or text. Pass a list of argument strings without the executable name. |
+| `dxh.call_http(integration, endpoint, params=None)` | A JSON value or text from a configured read endpoint |
+| `dxh.web_search(query, **options)` | The configured public search response |
+| `dxh.results()` | Recent saved results with `id`, `label`, `bytes` and `created_at`, newest first |
+| `dxh.result(id)` | The original value for a result ID |
 
-These methods return JSON as Python values and other text as strings. Each
-read checks current permissions. Only `dxh.read_file` is available in Ask
-mode. For an external read that needs approval, call the native tool directly
-and pass the returned `result_id` to Python. Python cannot perform writes,
-approve requests, or access the operating system or network directly.
+Only available methods appear in the tool description. Read the attached
+skill for an integration before first use. Check pagination and coverage
+before reporting a total. A `returned_items` count includes only the array
+in the response, or the configured HTTP `rows_field`.
 
-## Limits
+## Keeping results
 
-- `read_file` without a line range captures a complete text file up to 2 MiB.
-  A line range is for viewing only.
-- An explicitly read-only CLI command (`read_only_subcommands`), a GET or a
-  read-only POST can provide a result up to 4 MiB. Confirmed actions do not
-  produce Python inputs. The server redacts configured secrets before capture.
-- Chat history keeps the first 8 KiB of a captured native result. Full inputs stay
-  in memory for the current turn only, up to 8 MiB and 64 results. Changes
-  to the integration catalog invalidate its prior inputs. Oversized responses
-  provide neither a count nor a Python input. Request a smaller page.
-- Python can make up to eight reads per script and 24 per turn. Values fetched
-  inside a script stay in that script. Each calculation has a 16 KiB script
-  limit, a 16 MiB Python memory budget, a five-second compute budget and a
-  16 KiB print limit. The whole invocation, including reads, has 45 seconds.
+- A read returns its value immediately to Python. The model also sees a
+  short receipt with a temporary `r_` ID when there is room in the turn
+  cache. Another script in this turn can use `dxh.result(id)` to reload it.
+- Use `print()` for observations. Printed text and result previews become
+  part of chat history. Keep sensitive data out of both.
+- An explicit `return` of a JSON value other than `None` saves a snapshot
+  under an `e_` ID. Save a small summary with the inputs and dates needed
+  for follow-up questions. Use the same ID after a restart.
 
-## Public web search
+```python
+recent = dxh.results()
+if recent:
+    print(dxh.result(recent[0]["id"]))
+```
+
+The user's Work database keeps up to eight snapshots per chat, each up to
+1 MiB. The saved value is linked to its tool message and removed when
+that message is deleted. Listing and reloading require the same chat,
+workspace and integration configuration. A configuration or account change
+can make old snapshots unavailable. Chat text and previews follow the normal
+message history lifecycle. A snapshot holds whatever the script returned,
+including any constants it used. Work does not independently verify those
+values. Read the source again for current data.
+
+## Access and limits
+
+The sandbox has a limited standard library and no direct filesystem or
+network access. Each SDK read uses the server's workspace or integration
+checks. In Ask mode an external read waits for approval. A denied read
+stops the script. Python cannot approve or perform actions.
+
+CLI reads use `read_only_subcommands` or the CLI help and version flags.
+HTTP reads use GET or an explicitly read-only POST. Use the native action
+tools for other commands, changes and endpoints configured to require
+confirmation. A direct attempt to call a read through an action tool fails.
 
 The `web-search` integration's read-only `search` endpoint with a `query`
-parameter becomes `web_search`. The example uses Tavily. Configure
-`TAVILY_API_KEY` in the server environment and keep it out of the config file.
-Work sends only declared parameters through the normal HTTP integration.
-Queries go to the search provider. Keep confidential information out of them.
-The generic `call_http` tool appears when another endpoint is configured.
+parameter becomes `dxh.web_search`. The example uses Tavily. Configure
+`TAVILY_API_KEY` in the server environment. Queries go to the search provider.
+Keep confidential and personal information out of searches.
+
+A complete file read is limited to 2 MiB. A line range can preview complete
+lines within the first 2 MiB of a larger file. Integration responses over
+4 MiB fail. Request a smaller page. The in-memory
+turn cache holds up to 8 MiB and 64 reads. A script can make up to eight
+SDK calls, with 24 per turn. Each script has a 16 KiB code limit, 16 MiB
+Python memory budget, five-second compute budget and 45-second deadline
+including reads. Work shows the first 16 KiB of printed output and the first
+8 KiB of a saved result. Longer previews are marked as clipped. The script
+still finishes and can use the full inputs. Reload the ID for the full result.
 
 ## Upgrading Work
 
-Work has one set of native tools. Remove the old `harness` field, `--harness`
-flag and `DXH_WORK_HARNESS` setting before restarting. Remove `retryable_4xx`
-from HTTP endpoint definitions in the config. Run `dxh work check --config work.json`
-to validate the settings.
+Remove the old `harness` field, `--harness` flag and `DXH_WORK_HARNESS` setting
+before restarting. Remove `retryable_4xx` from HTTP endpoint definitions.
+Run `dxh work check --config work.json` to validate the settings.
 
 Review approval rules when moving from staged commits to direct tool calls.
-List sensitive commands under `confirm_subcommands` and set `confirm` on
-sensitive HTTP endpoints. These require explicit approval even in Auto mode.
-Existing chats remain on disk. The model skips unavailable tools and their
-results when resuming a chat.
+Put read commands in `read_only_subcommands`. List sensitive commands under
+`confirm_subcommands` and set `confirm` on sensitive HTTP endpoints. These
+require explicit approval even in Auto mode. Existing chats remain on disk.
+The model skips unavailable tools and their results when resuming a chat.

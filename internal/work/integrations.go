@@ -78,11 +78,11 @@ type Registry struct {
 	httpClient           *http.Client
 	noRedirectHTTPClient *http.Client
 	mu                   sync.Mutex
-	gen           map[string]uint64
-	pending       map[string]*pendingDeviceAuth
-	closeCtx      context.Context
-	closeCancel   context.CancelFunc
-	wg            sync.WaitGroup
+	gen                  map[string]uint64
+	pending              map[string]*pendingDeviceAuth
+	closeCtx             context.Context
+	closeCancel          context.CancelFunc
+	wg                   sync.WaitGroup
 }
 
 func buildCatalogSnapshot(gen uint64, cfg Config) *catalogSnapshot {
@@ -212,19 +212,6 @@ func (r *Registry) Skills() *SkillStore {
 	return nil
 }
 
-func (r *Registry) HasCLIIntegrations() bool {
-	snap := r.cat.Load()
-	if snap == nil {
-		return false
-	}
-	for _, name := range snap.order {
-		if snap.byName[name].Type == "cli" {
-			return true
-		}
-	}
-	return false
-}
-
 func lookPathWithManagedBin(managedBinDir, command string) (string, error) {
 	cmd := strings.TrimSpace(command)
 	if cmd == "" {
@@ -245,7 +232,10 @@ func (r *Registry) lookPath(command string) (string, error) {
 
 // Statuses probes each configured integration's readiness for `dxh work check` and the PWA sidebar.
 func (r *Registry) Statuses() []IntegrationStatus {
-	snap := r.cat.Load()
+	return r.statuses(r.cat.Load())
+}
+
+func (r *Registry) statuses(snap *catalogSnapshot) []IntegrationStatus {
 	if snap == nil {
 		return nil
 	}
@@ -1511,7 +1501,11 @@ func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig I
 // SystemPromptCatalog formats a compact summary of enabled integrations and skills for the LLM.
 func (r *Registry) SystemPromptCatalog() string {
 	var b strings.Builder
-	statuses := r.Statuses()
+	catalog := r.cat.Load()
+	if catalog == nil {
+		return ""
+	}
+	statuses := r.statuses(catalog)
 	if len(statuses) > 0 {
 		b.WriteString("## Configured Integrations\n")
 		for _, st := range statuses {
@@ -1529,11 +1523,11 @@ func (r *Registry) SystemPromptCatalog() string {
 					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; do not run it until they tap Skills → %s → Connect to sign in with their own account", st.Label)
 				}
 			}
-			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " — allowed: `%s`", strings.Join(st.Subcommands, "`, `"))
-			}
 			if st.HasSkill && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " (call `read_skill` with name `%s` before first use)", st.Name)
+				fmt.Fprintf(&b, " (first read dxh.read_skill(%q))", st.Name)
+			}
+			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
+				writeWorkOperations(&b, catalog.byName[st.Name])
 			}
 			b.WriteByte('\n')
 		}
@@ -1541,7 +1535,7 @@ func (r *Registry) SystemPromptCatalog() string {
 	}
 	// Standalone skills not already listed under an integration.
 	var standalone []SkillSummary
-	for _, sk := range r.Skills().Summaries() {
+	for _, sk := range catalog.skills.Summaries() {
 		if sk.Integration == "" {
 			standalone = append(standalone, sk)
 		}
@@ -1553,7 +1547,7 @@ func (r *Registry) SystemPromptCatalog() string {
 			if sk.Description != "" {
 				fmt.Fprintf(&b, ": %s", sk.Description)
 			}
-			fmt.Fprintf(&b, " (load via `read_skill` with name `%s`)\n", sk.Name)
+			fmt.Fprintf(&b, " (read dxh.read_skill(%q))\n", sk.Name)
 		}
 		b.WriteByte('\n')
 	}

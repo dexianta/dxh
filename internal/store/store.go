@@ -143,6 +143,13 @@ func (s *Store) migrate() error {
 			created_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_work_messages_session ON work_messages(session_id, id);`,
+		`CREATE TABLE IF NOT EXISTS work_python_results (
+			message_id INTEGER PRIMARY KEY REFERENCES work_messages(id) ON DELETE CASCADE,
+			result_id TEXT NOT NULL UNIQUE,
+			scope TEXT NOT NULL,
+			label TEXT NOT NULL,
+			value BLOB NOT NULL
+		);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

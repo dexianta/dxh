@@ -3,25 +3,29 @@ package work
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/dexianta/dxh/internal/store"
 )
 
-// Only the header and preview enter chat history. Full reads belong to one
-// runTurn, including when a session is resumed or a provider reuses call IDs.
+// Reads live for one turn. Only an explicit Python return is passed to the
+// message store, where it is committed together with that script's reply.
 type turnResults struct {
 	values   map[string]turnValue
 	bytes    int
 	sdkCalls int
+	pending  *store.WorkResult
 }
 
 type turnValue struct {
 	raw  string
 	json bool
-	gen  uint64 // zero for workspace files
+	gen  uint64
 }
 
 const (
@@ -43,7 +47,9 @@ func validateRead(raw string, truncated bool) error {
 	return nil
 }
 
-func (t *turnResults) observe(raw string, gen uint64, field string) string {
+// Only a small receipt is sent to the model. The exact value can be reloaded
+// in another script in this turn, until the integration catalog changes.
+func (t *turnResults) remember(raw string, gen uint64, field string) string {
 	data := []byte(raw)
 	isJSON := json.Valid(data)
 	var b strings.Builder
@@ -57,7 +63,7 @@ func (t *turnResults) observe(raw string, gen uint64, field string) string {
 		t.bytes += len(raw)
 		fmt.Fprintf(&b, "result_id=%s ", id)
 	} else {
-		b.WriteString("Turn input limit reached. No Python input for this result. ")
+		b.WriteString("Turn storage full. Cannot reload this value. ")
 	}
 	if isJSON {
 		b.WriteString("JSON ")
@@ -70,15 +76,22 @@ func (t *turnResults) observe(raw string, gen uint64, field string) string {
 	} else {
 		b.WriteString("text ")
 	}
-	preview, short := truncateTextPreview(raw, maxResultPreview)
-	if short {
-		fmt.Fprintf(&b, "preview only (%d of %d bytes)", len(preview), len(raw))
-	} else {
-		b.WriteString("full response")
+	return strings.TrimSpace(b.String())
+}
+
+func (t *turnResults) load(id string, gen uint64) (any, error) {
+	v, ok := t.values[id]
+	if !ok || v.gen != gen {
+		return nil, fmt.Errorf("result %.64q is unavailable in this turn or the integration changed. Read it again", id)
 	}
-	b.WriteByte('\n')
-	b.WriteString(preview)
-	return b.String()
+	return pythonValue(v.raw, v.json), nil
+}
+
+func pythonValue(raw string, isJSON bool) any {
+	if isJSON {
+		return json.RawMessage(raw)
+	}
+	return raw
 }
 
 // Count the actual JSON array, never a clipped preview or a guessed total
@@ -121,4 +134,53 @@ func truncateTextPreview(text string, maxBytes int) (string, bool) {
 		cut--
 	}
 	return text[:cut], true
+}
+
+// Each user has a separate Work database. Within it, use the same chat and
+// workspace and a stable catalog identity (the generation resets on restart).
+// No credentials or filesystem paths are stored in the lookup key.
+func (a *Agent) resultScope() (string, string) {
+	a.mu.Lock()
+	sid, cwd := a.sessionID, a.cwd
+	a.mu.Unlock()
+	cat := a.reg.cat.Load()
+	parts := []any{cwd, cat.byName, cat.skills.order}
+	for _, status := range a.reg.statuses(cat) {
+		parts = append(parts, status.Name, status.Ready, status.Connected, status.Account)
+	}
+	blob, _ := json.Marshal(parts)
+	return sid, fmt.Sprintf("%x", sha256.Sum256(blob))
+}
+
+func (s *pythonRun) saved(id string, list bool) (any, error) {
+	a := s.agent
+	if a.store == nil {
+		return nil, errors.New("chat storage is unavailable")
+	}
+	sid, scope := s.session, s.scope
+	if list {
+		return a.store.ListWorkResults(sid, scope)
+	}
+	value, err := a.store.WorkResultValue(sid, scope, id)
+	if err != nil {
+		return nil, errors.New("saved result unavailable. Use dxh.results() to see this chat's recent snapshots")
+	}
+	return value, nil
+}
+
+func (s *pythonRun) returned(label, result string) (string, error) {
+	if !json.Valid([]byte(result)) || len(result) > store.MaxWorkResultBytes {
+		return "", errors.New("return a JSON value up to 1 MiB. Select fewer fields or aggregate first")
+	}
+	if s.agent.store == nil {
+		return "", errors.New("chat storage unavailable. Use print for a temporary observation")
+	}
+	id := "e_" + rand.Text()[:12]
+	s.turn.pending = &store.WorkResult{ID: id, Scope: s.scope, Label: label, Value: []byte(result)}
+	view, short := truncateTextPreview(result, maxResultPreview)
+	header := "Python result_id=" + id
+	if short {
+		header += " (preview only, reload the full value with dxh.result)"
+	}
+	return header + "\n" + view, nil
 }

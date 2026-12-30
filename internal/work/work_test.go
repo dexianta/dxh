@@ -71,7 +71,7 @@ func TestWorkspaceFSJailsPathsAndSymlinks(t *testing.T) {
 		t.Fatalf("ReadFile = (%q, %v)", got, err)
 	}
 	hits, err := wfs.SearchFiles("revenue", "")
-	if err != nil || !strings.Contains(hits, "reports/q4.md:2:") {
+	if err != nil || !strings.Contains(hits, `"path":"reports/q4.md","line":2`) {
 		t.Fatalf("SearchFiles = (%q, %v)", hits, err)
 	}
 	// Traversal, hidden dotfiles, and symlink escapes must all be rejected.
@@ -144,8 +144,8 @@ esac
 		case 1:
 			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"reasoning_content": "Let me read the markfile skill first."}}}})
 			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
-				map[string]any{"index": 0, "id": "call_1", "function": map[string]any{"name": "read_skill", "arguments": `{"name":"markfile"}`}},
-				map[string]any{"index": 1, "id": "call_2", "function": map[string]any{"name": "run_cli", "arguments": `{"integration":"markfile","args":["search","Q4"]}`}},
+				map[string]any{"index": 0, "id": "call_1", "function": map[string]any{"name": "python", "arguments": `{"code":"print(dxh.read_skill('markfile'))"}`}},
+				map[string]any{"index": 1, "id": "call_2", "function": map[string]any{"name": "python", "arguments": `{"code":"print(dxh.run_cli('markfile',['search','Q4']))"}`}},
 			}}}}})
 		case 2:
 			send(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
@@ -168,15 +168,15 @@ esac
 		},
 		SkillsDirs: []string{filepath.Join(dir, "skills")},
 		Integrations: []IntegrationConfig{{
-			Name:               "markfile",
-			Label:              "Markfile",
-			Description:        "Query Markfile records",
-			Type:               "cli",
-			Command:            "markfile",
-			Skill:              filepath.Join(skillDir, "SKILL.md"),
-			AllowSubcommands:   []string{"search"},
-			ConfirmSubcommands: []string{"update"},
-			EnvPassthrough:     []string{"MARKFILE_TOKEN"},
+			Name:                "markfile",
+			Label:               "Markfile",
+			Description:         "Query Markfile records",
+			Type:                "cli",
+			Command:             "markfile",
+			Skill:               filepath.Join(skillDir, "SKILL.md"),
+			ReadOnlySubcommands: []string{"search"},
+			ConfirmSubcommands:  []string{"update"},
+			EnvPassthrough:      []string{"MARKFILE_TOKEN"},
 		}},
 	}
 	cfg.ApplyDefaults()

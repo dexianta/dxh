@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"time"
 )
@@ -23,6 +24,7 @@ type WorkMessage struct {
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	ToolName   string         `json:"tool_name,omitempty"`
 	CreatedAt  time.Time      `json:"created_at,omitempty"`
+	Result     *WorkResult    `json:"-"` // Only attached on append. History carries a bounded preview.
 }
 
 func (s *Store) AppendWorkMessage(msg WorkMessage) (int64, error) {
@@ -37,7 +39,14 @@ func (s *Store) AppendWorkMessage(msg WorkMessage) (int64, error) {
 		}
 		tcJSON = string(b)
 	}
-	res, err := s.db.Exec(
+	if msg.Result != nil {
+		return s.appendWorkResult(msg, tcJSON)
+	}
+	return appendWorkMessage(s.db.Exec, msg, tcJSON)
+}
+
+func appendWorkMessage(exec func(string, ...any) (sql.Result, error), msg WorkMessage, tcJSON string) (int64, error) {
+	res, err := exec(
 		`INSERT INTO work_messages (session_id, role, content, reasoning, tool_calls, tool_call_id, tool_name, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.SessionID, msg.Role, msg.Content, msg.Reasoning, tcJSON, msg.ToolCallID, msg.ToolName, msg.CreatedAt.UnixNano(),

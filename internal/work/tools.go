@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -192,11 +193,11 @@ func (w *WorkspaceFS) ListFiles(rawPath string, maxDepth int) (string, error) {
 	defer root.Close()
 
 	type item struct {
-		path  string
-		isDir bool
-		size  int64
+		Path  string `json:"path"`
+		IsDir bool   `json:"is_dir"`
+		Size  int64  `json:"size"`
 	}
-	var out []item
+	out := []item{}
 	truncated := false
 
 	type node struct {
@@ -215,6 +216,9 @@ func (w *WorkspaceFS) ListFiles(rawPath string, maxDepth int) (string, error) {
 			continue
 		}
 		entries, err := f.ReadDir(maxToolListEntries + 1)
+		if len(entries) > maxToolListEntries {
+			truncated = true
+		}
 		_ = f.Close()
 		if err != nil && !errors.Is(err, io.EOF) {
 			continue
@@ -243,34 +247,17 @@ func (w *WorkspaceFS) ListFiles(rawPath string, maxDepth int) (string, error) {
 					sz = info.Size()
 				}
 			}
-			out = append(out, item{path: filepath.ToSlash(child), isDir: e.IsDir(), size: sz})
+			out = append(out, item{Path: filepath.ToSlash(child), IsDir: e.IsDir(), Size: sz})
 			if e.IsDir() && cur.depth+1 < maxDepth {
 				queue = append(queue, node{rel: child, depth: cur.depth + 1})
 			}
 		}
 	}
-	if len(out) == 0 {
-		return "(workspace is empty)", nil
-	}
-	var b strings.Builder
-	for _, it := range out {
-		if it.isDir {
-			fmt.Fprintf(&b, "%s/\n", it.path)
-		} else {
-			fmt.Fprintf(&b, "%s (%d B)\n", it.path, it.size)
-		}
-	}
-	if truncated {
-		fmt.Fprintf(&b, "…(truncated at %d entries)\n", maxToolListEntries)
-	}
-	return strings.TrimRight(b.String(), "\n"), nil
+	body, err := json.Marshal(map[string]any{"entries": out, "truncated": truncated || len(queue) > 0})
+	return string(body), err
 }
 
 func (w *WorkspaceFS) ReadFile(rawPath string, startLine, endLine int) (string, error) {
-	return w.readFile(rawPath, startLine, endLine, nil)
-}
-
-func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, deliver func(string, bool, uint64, string) (string, error)) (string, error) {
 	rel, err := cleanWorkspaceRel(rawPath, false)
 	if err != nil {
 		return "", err
@@ -293,11 +280,21 @@ func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, deliver f
 	if err != nil {
 		return "", err
 	}
-	if deliver != nil && startLine == 0 && endLine == 0 {
-		if len(raw) > maxToolEditFileSize {
-			return "", errors.New("file exceeds 2 MiB. Request a line range with the native read_file tool")
+	partial := len(raw) > maxToolEditFileSize
+	if startLine == 0 && endLine == 0 {
+		if partial {
+			return "", errors.New("file exceeds 2 MiB. Use a line range to inspect its beginning or supply a smaller file")
 		}
-		return deliver(string(raw), false, 0, "")
+		text := string(raw)
+		return text, validateRead(text, false)
+	}
+	if partial {
+		// The last line of the bounded read may be incomplete.
+		end := bytes.LastIndexByte(raw[:maxToolEditFileSize], '\n')
+		if end < 0 {
+			return "", errors.New("no complete lines within the 2 MiB read limit")
+		}
+		raw = raw[:end+1]
 	}
 	if bytes.IndexByte(raw, 0) >= 0 {
 		return fmt.Sprintf("Binary file %s (%d bytes) — cannot display as text.", filepath.ToSlash(rel), st.Size()), nil
@@ -314,6 +311,9 @@ func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, deliver f
 		startLine = 1
 	}
 	if startLine > total {
+		if partial {
+			return "", errors.New("requested line is beyond the 2 MiB read limit")
+		}
 		return fmt.Sprintf("%s has %d lines (requested start_line %d).", filepath.ToSlash(rel), total, startLine), nil
 	}
 	if endLine <= 0 || endLine > total {
@@ -326,10 +326,17 @@ func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, deliver f
 		endLine = startLine + maxToolReadLines - 1
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "File: %s (lines %d-%d of %d)\n", filepath.ToSlash(rel), startLine, endLine, total)
+	if partial {
+		fmt.Fprintf(&b, "File: %s (lines %d-%d, scan truncated at 2 MiB)\n", filepath.ToSlash(rel), startLine, endLine)
+	} else {
+		fmt.Fprintf(&b, "File: %s (lines %d-%d of %d)\n", filepath.ToSlash(rel), startLine, endLine, total)
+	}
 	for ln := startLine; ln <= endLine; ln++ {
 		line := fmt.Sprintf("%d: %s\n", ln, lines[ln-1])
 		if b.Len()+len(line) > maxToolReadBytes {
+			if ln == startLine {
+				return "", fmt.Errorf("line %d exceeds the 32 KiB range preview. Read the whole file if it fits within 2 MiB", ln)
+			}
 			fmt.Fprintf(&b, "…(truncated at line %d; pass start_line=%d to continue)\n", ln-1, ln)
 			break
 		}
@@ -361,7 +368,13 @@ func (w *WorkspaceFS) SearchFilesContext(ctx context.Context, query, rawPath str
 	defer root.Close()
 
 	needle := strings.ToLower(q)
-	var hits []string
+	type hit struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+		Text string `json:"text"`
+	}
+	hits := []hit{}
+	truncated := false
 	var cancelErr error
 	visited := 0
 	var walk func(cur string)
@@ -377,7 +390,11 @@ func (w *WorkspaceFS) SearchFilesContext(ctx context.Context, query, rawPath str
 		if err != nil {
 			return
 		}
-		entries, err := f.ReadDir(500)
+		entries, err := f.ReadDir(501)
+		if len(entries) > 500 {
+			entries = entries[:500]
+			truncated = true
+		}
 		_ = f.Close()
 		if err != nil && !errors.Is(err, io.EOF) {
 			return
@@ -426,9 +443,10 @@ func (w *WorkspaceFS) SearchFilesContext(ctx context.Context, query, rawPath str
 				if strings.Contains(strings.ToLower(line), needle) {
 					snippet := strings.TrimSpace(line)
 					if len(snippet) > 160 {
-						snippet = snippet[:160] + "…"
+						snippet, _ = truncateTextPreview(snippet, 160)
+						snippet += "…"
 					}
-					hits = append(hits, fmt.Sprintf("%s:%d: %s", filepath.ToSlash(child), i+1, snippet))
+					hits = append(hits, hit{filepath.ToSlash(child), i + 1, snippet})
 					if len(hits) >= maxToolSearchHits {
 						return
 					}
@@ -440,14 +458,8 @@ func (w *WorkspaceFS) SearchFilesContext(ctx context.Context, query, rawPath str
 	if cancelErr != nil {
 		return "", cancelErr
 	}
-	if len(hits) == 0 {
-		return fmt.Sprintf("No matches for %q.", q), nil
-	}
-	out := strings.Join(hits, "\n")
-	if len(hits) >= maxToolSearchHits {
-		out += fmt.Sprintf("\n…(capped at %d matches)", maxToolSearchHits)
-	}
-	return out, nil
+	body, err := json.Marshal(map[string]any{"matches": hits, "truncated": truncated || len(hits) >= maxToolSearchHits || visited >= maxToolSearchFiles})
+	return string(body), err
 }
 
 func (w *WorkspaceFS) WriteFile(rawPath, content string) (string, error) {

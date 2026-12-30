@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,23 +21,81 @@ var sharedMontyRunner = sync.OnceValues(montygo.New)
 // when server CPU and memory budgets become configurable.
 var pythonSlots = make(chan struct{}, 16)
 
-func pythonTool(methods []string) map[string]any {
-	desc := fmt.Sprintf("Use print() in a fresh Python sandbox. data[0] is the first selected result, data[1] the second. For dependent reads use %s. Reads return complete JSON values or text. Only read-only operations are allowed. No writes or direct OS or network access. Up to %d reads per script.", strings.Join(methods, ", "), maxScriptReads)
-	return fnTool("python", desc, map[string]any{
-		"result_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional result IDs from reads in this turn, in order."},
-		"code":       map[string]any{"type": "string", "description": "Python code, e.g. print(len(data[0])). Limited standard library. Import json or math if needed."},
-	}, []string{"code"})
+// ponytail: keep fan-out small until workloads require longer chains.
+const (
+	maxScriptReads     = 8
+	maxSDKReadsPerTurn = 24
+)
+
+type pythonRun struct {
+	agent          *Agent
+	turn           *turnResults
+	callID         string
+	session, scope string
+	tools          workTools
+	gen            uint64
+	calls          int
+	receipts       []string
+	rowsField      string
 }
 
-func (t *turnResults) calculate(ctx context.Context, a *Agent, callID string, ids []string, code string) (string, error) {
+// All host calls, including a direct invocation of the internal bridge, pass
+// through the same gate. Only the host chooses a result ID.
+func (s *pythonRun) read(ctx context.Context, call *montygo.FunctionCall) (any, error) {
+	name, _ := call.Args["name"].(string)
+	raw, _ := call.Args["args_json"].(string)
+	if !s.tools.allows(name) {
+		return nil, errors.New("only available read-only dxh methods can be called from Python")
+	}
+	if len(raw) > 16<<10 || !strings.HasPrefix(raw, "{") || !json.Valid([]byte(raw)) {
+		return nil, errors.New("invalid or oversized SDK arguments")
+	}
+	if s.gen != s.agent.reg.CatalogGeneration() {
+		return nil, errors.New("integration catalog changed. Retry with the updated configuration")
+	}
+	if s.calls >= maxScriptReads {
+		return nil, errors.New("Python read limit reached for this script")
+	}
+	if s.turn.sdkCalls >= maxSDKReadsPerTurn {
+		return nil, errors.New("Python read limit reached for this turn")
+	}
+	s.calls++
+	s.turn.sdkCalls++
+	if name == "results" {
+		return s.saved("", true)
+	}
+	if name == "result" {
+		var args struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			return nil, errors.New("dxh.result expects a result_id string")
+		}
+		if strings.HasPrefix(args.ID, "e_") {
+			return s.saved(args.ID, false)
+		}
+		return s.turn.load(args.ID, s.gen)
+	}
+	s.rowsField = ""
+	id := fmt.Sprintf("%s.read%d", s.callID, s.turn.sdkCalls)
+	out, err := s.agent.invokeTool(ctx, s.turn, id, name, raw, s)
+	if err != nil {
+		return nil, fmt.Errorf("dxh.%s: %w", name, err)
+	}
+	if err := validateRead(out, false); err != nil {
+		return nil, err
+	}
+	receipt := s.turn.remember(out, s.gen, s.rowsField)
+	s.receipts = append(s.receipts, "dxh."+name+" "+receipt)
+	return pythonValue(out, json.Valid([]byte(out))), nil
+}
+
+func (t *turnResults) calculate(ctx context.Context, a *Agent, callID, code, label string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(code) == "" || len(code) > 16<<10 || strings.ContainsRune(code, 0) {
 		return "", errors.New("python requires 1–16384 bytes of code without NUL characters")
-	}
-	if len(ids) > maxTurnResults {
-		return "", errors.New("too many result IDs")
 	}
 	select {
 	case pythonSlots <- struct{}{}:
@@ -43,80 +103,109 @@ func (t *turnResults) calculate(ctx context.Context, a *Agent, callID string, id
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	// Supply native JSON values without a float64 round trip or injecting
-	// untrusted response text into the script.
-	data := make([]any, 0, len(ids))
-	size := 0
-	for _, id := range ids {
-		v, ok := t.values[id]
-		if !ok || (v.gen != 0 && v.gen != a.reg.CatalogGeneration()) {
-			return "", fmt.Errorf("result %.64q is unavailable in this turn or the integration changed. Read it again", id)
-		}
-		size += len(v.raw)
-		if size > maxTurnBytes {
-			return "", errors.New("Python inputs exceed 8 MiB. Select fewer results")
-		}
-		if v.json {
-			data = append(data, json.RawMessage(v.raw))
-		} else {
-			data = append(data, v.raw)
-		}
-	}
 	runner, err := sharedMontyRunner()
 	if err != nil {
 		return "", err
 	}
-	header, _ := a.pythonSDK(a.nativeTools())
-	// MaxDuration bounds Python computation independently of slow reads.
+	s := pythonRun{agent: a, turn: t, callID: callID, gen: a.reg.CatalogGeneration(), tools: a.reg.workTools()}
+	s.session, s.scope = a.resultScope()
+	header := s.tools.header()
+	program := header + "    " + strings.ReplaceAll(code, "\n", "\n    ") + "\n_json.dumps(_work())"
 	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var printed limitedBuf
 	printed.limit = 16 << 10
 	var hostErr error
-	reads := 0
 	read := func(ctx context.Context, c *montygo.FunctionCall) (any, error) {
-		reads++
-		if reads > maxScriptReads {
-			hostErr = errors.New("Python read limit reached for this script")
-			return nil, hostErr
-		}
 		var value any
-		value, hostErr = t.pythonRead(ctx, a, callID, c)
+		value, hostErr = s.read(ctx, c)
 		return value, hostErr
 	}
-	_, err = runner.Execute(runCtx, header+code, map[string]any{"data": data},
+	value, err := runner.Execute(runCtx, program, nil,
 		montygo.WithExternalFunc(read, montygo.Func("_dxh_read", "name", "args_json")),
 		montygo.WithLimits(montygo.Limits{MaxDuration: 5 * time.Second, MaxMemoryBytes: 16 << 20, MaxRecursionDepth: 100}),
 		montygo.WithOsCallFunc(func(_ context.Context, _ *montygo.OsCall) (any, error) {
-			return nil, errors.New("Python cannot access the operating system")
+			hostErr = errors.New("Python cannot access the operating system")
+			return nil, hostErr
 		}),
-		montygo.WithPrintFunc(func(s string) {
-			_, _ = printed.Write([]byte(s))
-			if printed.truncated {
-				cancel()
+		montygo.WithPrintFunc(func(text string) {
+			if !printed.truncated {
+				_, _ = printed.Write([]byte(text))
 			}
 		}))
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if printed.truncated {
-		return "", errors.New("Python output exceeds 16 KiB. Print a smaller summary")
-	}
-	if runCtx.Err() != nil {
-		return "", errors.New("Python and its reads exceeded 45 seconds. Request fewer results")
-	}
 	if hostErr != nil {
 		return "", hostErr
 	}
-	if err != nil && strings.Contains(err.Error(), "TimeoutError") {
-		return "", errors.New("Python computation exceeded its time budget. Reduce iterations or input size")
+	if sid, scope := a.resultScope(); sid != s.session || scope != s.scope || s.gen != a.reg.CatalogGeneration() {
+		return "", errors.New("integration catalog changed during this script. Read the data again")
+	}
+	receipts := strings.Join(s.receipts, "\n")
+	// A Python mistake after a successful read should not force another
+	// request. Give the model the IDs, but never a partial calculation.
+	fail := func(problem error) (string, error) {
+		if receipts == "" {
+			return "", problem
+		}
+		return "", fmt.Errorf("%w\nCompleted reads (reuse with dxh.result):\n%s", problem, receipts)
+	}
+	if runCtx.Err() != nil {
+		return fail(errors.New("Python and its reads exceeded 45 seconds. Request fewer results"))
 	}
 	if err != nil {
-		return "", scriptError(err.Error(), header)
+		if strings.Contains(err.Error(), "TimeoutError: time limit exceeded") {
+			return fail(errors.New("Python computation exceeded its time budget. Reduce iterations or input size"))
+		}
+		return fail(scriptError(err.Error(), header, code))
 	}
-	out := strings.TrimRight(printed.String(), "\n")
+	out := receipts
+	if line := strings.TrimRight(strings.ToValidUTF8(printed.String(), ""), "\n"); line != "" {
+		out += "\n" + line
+	}
+	if printed.truncated {
+		out += "\n[Printed output clipped at 16 KiB. Reads and the return value are unaffected.]"
+	}
+	if result, ok := value.(string); !ok {
+		return fail(errors.New("return a JSON value"))
+	} else if result != "null" {
+		reply, err := s.returned(label, result)
+		if err != nil {
+			return fail(err)
+		}
+		out += "\n" + reply
+	}
 	if out == "" {
-		return "No output. Use print() to show the calculation.", nil
+		return "No output. Use print() to inspect a value or return a JSON result.", nil
 	}
-	return out, nil
+	return strings.TrimPrefix(out, "\n"), nil
+}
+
+var pythonFrame = regexp.MustCompile(`(?m)^  File "script\.py", line ([0-9]+)[^\n]*\n(?:    [^\n]*\n)*`)
+
+// Hide the SDK and the wrapper call while preserving user frames and errors.
+func scriptError(msg, header, code string) error {
+	prefix := strings.Count(header, "\n")
+	last := 1 + strings.Count(strings.TrimRight(code, " \t\r\n"), "\n")
+	past, inBody := false, false
+	msg = pythonFrame.ReplaceAllStringFunc(msg, func(frame string) string {
+		num := pythonFrame.FindStringSubmatch(frame)[1]
+		line, _ := strconv.Atoi(num)
+		line -= prefix
+		if line <= 0 {
+			return ""
+		}
+		if line > last {
+			past = true
+			return ""
+		}
+		inBody = true
+		return strings.Replace(frame, "line "+num, "line "+strconv.Itoa(line), 1)
+	})
+	if past && !inBody && strings.Contains(msg, "SyntaxError:") {
+		return fmt.Errorf("SyntaxError: incomplete input at line %d", last)
+	}
+	msg, _ = truncateTextPreview(msg, 2048)
+	return errors.New(msg)
 }
