@@ -95,7 +95,8 @@ export class Engine {
       return { name, title, hint };
     });
     const mats = ex.mat_count();
-    this.palette = new Uint8Array(ex.memory.buffer, ex.palette(), (6 + mats) * 4).slice();
+    const palette = ex.palette(); // (first: a call can grow the memory, which replaces its buffer)
+    this.palette = new Uint8Array(ex.memory.buffer, palette, (6 + mats) * 4).slice();
     this.colors = new Map(); // accent → css colour per (ink, mat)
     // A frame cell: dot bits, ink, then the material as two bytes, low first.
     this.cellBytes = ex.cell_bytes();
