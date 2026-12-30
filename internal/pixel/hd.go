@@ -23,6 +23,12 @@ type HDOptions struct {
 	// Logical pixel-art is rendered at half-cell resolution and integer 2× nearest-neighbor upscaled to 1:1
 	// physical device pixels so every pixel edge is razor-sharp with zero linear filtering blur.
 	FullRetina bool
+	// HalfBlock renders natively at 1×2 square truecolor pixels per terminal cell (for ▀/▄/█
+	// text-grid rendering with zero Kitty graphics / GPU texture overhead).
+	HalfBlock bool
+	// MaxBoxCols and MaxBoxRows optionally cap the rendered diorama window (in terminal cells)
+	// centered on the anchor so Kitty HD stays lightweight even on 327×95 displays.
+	MaxBoxCols, MaxBoxRows int
 	// CellAspect is cell height / cell width (default 2.05, or CellPxH/CellPxW when known).
 	CellAspect float64
 	// MaxRawBytes caps uncompressed RGBA bytes of the emitted HDFrame.Image (default 6 MiB)
@@ -741,6 +747,11 @@ func (opt *HDOptions) resolveGrid() (cellW, cellH, pixelScale int, scaleX, scale
 		opt.MaxRawBytes = 6 << 20 // 6 MiB raw RGBA cap keeps encode + terminal decode snappy on 327×95 displays
 	}
 
+	// HalfBlock: native 1×2 square pixels per terminal cell (0 Kitty overhead).
+	if opt.HalfBlock {
+		return 1, 2, 1, 0.5, 0.5
+	}
+
 	// FullRetina: 1/2-cell logical art upscaled 2× nearest-neighbor to exact 1:1 device pixels
 	// (e.g. 9×17 logical -> 18×34 physical on Retina iTerm2), eliminating Metal linear filtering blur.
 	if opt.FullRetina && opt.CellPxW >= 8 && opt.CellPxH >= 16 && opt.CellPxW%2 == 0 && opt.CellPxH%2 == 0 {
@@ -806,6 +817,7 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 	// the columns/rows that the scene can actually occupy (skips chat prose on 327×95 displays).
 	winCol0, winCol1 := 0, cols-1
 	winRow0, winRow1 := cropTop, cropBottom
+	effAn := an
 	if (scene == SceneHole || scene == SceneEmbers) && an.r >= 30 && an.cx > float64(cols)*1.1 {
 		// Scene is anchored in the open side column beside chat prose.
 		halfCols := int(math.Ceil(an.r/2.0/0.95)) + 6
@@ -813,11 +825,37 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		winCol0 = max(0, centerCol-halfCols)
 		winCol1 = min(cols-1, centerCol+halfCols)
 	}
+	// Optional compact diorama cap (used by ultra-light Kitty HD so 327×95 displays stay tiny & fast).
+	if opt.MaxBoxCols > 0 && winCol1-winCol0+1 > opt.MaxBoxCols {
+		centerCol := int(math.Round(an.cx / 2.0))
+		if centerCol < winCol0 || centerCol > winCol1 {
+			centerCol = (winCol0 + winCol1) / 2
+		}
+		half := opt.MaxBoxCols / 2
+		winCol0 = max(0, min(cols-opt.MaxBoxCols, centerCol-half))
+		winCol1 = min(cols-1, winCol0+opt.MaxBoxCols-1)
+		effAn.cx = float64(winCol0+winCol1+1) // *2 / 2
+		effAn.r = float64(winCol1-winCol0+1) * 0.95
+	}
+	if opt.MaxBoxRows > 0 && winRow1-winRow0+1 > opt.MaxBoxRows {
+		centerRow := int(math.Round(an.cy / 4.0))
+		if centerRow < winRow0 || centerRow > winRow1 {
+			centerRow = (winRow0 + winRow1) / 2
+		}
+		half := opt.MaxBoxRows / 2
+		winRow0 = max(cropTop, min(cropBottom-opt.MaxBoxRows+1, centerRow-half))
+		winRow1 = min(cropBottom, winRow0+opt.MaxBoxRows-1)
+		effAn.top = float64(winRow0) * 4
+		effAn.bottom = float64(winRow1+1) * 4
+		effAn.chatTop = effAn.top
+		effAn.chatBottom = effAn.bottom
+		effAn.cy = (effAn.top + effAn.bottom) / 2
+	}
 
 	// Cap (cellW, cellH) BEFORE drawing when the active viewport would exceed MaxRawBytes
 	// so we never waste CPU drawing pixels only to downsample them afterwards (and keep
 	// 1-pixel features like the black hole's photon ring intact without down=2 thinning).
-	if opt.MaxRawBytes > 0 {
+	if !opt.HalfBlock && opt.MaxRawBytes > 0 {
 		winCols := winCol1 - winCol0 + 1
 		winRows := winRow1 - winRow0 + 1
 		// Blackhole and embers occupy roughly ~60% of the open side column (elliptical crop);
@@ -851,15 +889,15 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 	case SceneHole:
 		mo.holeHD.flares = mo.hole.flares
 		mo.holeHD.cam = mo.hole.cam
-		mo.holeHD.drawHD(c, an, st, mo.Tick, opt, scaleX, scaleY)
+		mo.holeHD.drawHD(c, effAn, st, mo.Tick, opt, scaleX, scaleY)
 	case SceneEmbers:
-		drawEmbersHD(c, an, st, opt, scaleX, scaleY, &mo.hdBuf)
+		drawEmbersHD(c, effAn, st, opt, scaleX, scaleY, &mo.hdBuf)
 	default:
-		mo.drawGenericHD(c, scene, cols, rows, an, opt, cellW, cellH)
+		mo.drawGenericHD(c, scene, cols, rows, effAn, opt, cellW, cellH)
 	}
 
 	c.applyPostTheme(opt)
-	return c.toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, cropTop, cropBottom, opt.MaxRawBytes, &mo.hdBuf)
+	return c.toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, winRow0, winRow1, opt.MaxRawBytes, &mo.hdBuf)
 }
 
 func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an Anchor, opt HDOptions, cellW, cellH int) {

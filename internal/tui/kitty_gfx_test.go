@@ -240,6 +240,22 @@ func TestPixelHDAutoSceneGatingToggleAndFocusRecovery(t *testing.T) {
 		t.Fatalf("expected braille mode persisted, got %q", again.pixelRenderMode)
 	}
 
+	// /pixel halfblock enables solid truecolor half-block rendering with zero Kitty uploads.
+	m.setPixelCommand("halfblock")
+	if !m.pixelHalfBlockActive() || m.pixelHDActive() {
+		t.Fatalf("expected /pixel halfblock active and HD inactive")
+	}
+	if again := NewModel(m.mgr); again.pixelRenderMode != "halfblock" {
+		t.Fatalf("expected halfblock mode persisted, got %q", again.pixelRenderMode)
+	}
+	viewHB := m.View()
+	if strings.ContainsRune(viewHB, kitty.Placeholder) {
+		t.Fatalf("expected no Kitty placeholders in halfblock View()")
+	}
+	if !strings.ContainsAny(viewHB, "▀▄█") {
+		t.Fatalf("expected half-block glyphs (▀/▄/█) in halfblock View()")
+	}
+
 	// /pixel hd enables HD even for non-flagship scenes and persists.
 	m.pixelScene = pixel.ScenePond
 	m.setPixelCommand("hd")
@@ -248,6 +264,70 @@ func TestPixelHDAutoSceneGatingToggleAndFocusRecovery(t *testing.T) {
 	}
 	if again := NewModel(m.mgr); again.pixelRenderMode != "hd" {
 		t.Fatalf("expected hd mode persisted, got %q", again.pixelRenderMode)
+	}
+}
+
+func TestCompareMockups327x95CPUAndBytes(t *testing.T) {
+	cols, rows := 327, 95
+	m := &Model{width: cols}
+	an := m.spaceAnchorFor(2, rows-8)
+
+	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers} {
+		// 1. HalfBlock mockup (zero Kitty / GPU uploads).
+		moHB := pixel.Motion{Seed: 7}
+		for range 20 {
+			moHB.Step(sc, true)
+		}
+		optHB := pixel.HDOptions{HalfBlock: true, MaxBoxCols: 160, MaxBoxRows: 70, CellPxW: 18, CellPxH: 34, CropTop: 2, CropBottom: rows - 8, HeroHex: "#D97757"}
+		_ = moHB.FrameHD(sc, cols, rows, an, optHB)
+		t0 := time.Now()
+		var hbBytes, hbCells int
+		const iters = 10
+		for range iters {
+			moHB.Advance(sc, true, 0.5)
+			f := moHB.FrameHD(sc, cols, rows, an, optHB)
+			grid := HalfBlockCells(f)
+			for _, row := range grid {
+				for _, cell := range row {
+					if cell != "" {
+						hbBytes += len(cell)
+						hbCells++
+					}
+				}
+			}
+		}
+		hbMs := float64(time.Since(t0).Microseconds()) / 1000 / float64(iters)
+
+		// 2. Ultra-light Kitty mockup (<= 64x30 cells, <= 384 KB raw, paletted PNG @ 6 fps).
+		moKL := pixel.Motion{Seed: 7}
+		for range 20 {
+			moKL.Step(sc, true)
+		}
+		optKL := pixel.HDOptions{ArtScale: 2, PixelScale: 1, MaxBoxCols: 64, MaxBoxRows: 30, MaxRawBytes: 384 << 10, CellPxW: 18, CellPxH: 34, CropTop: 2, CropBottom: rows - 8, HeroHex: "#D97757"}
+		_ = moKL.FrameHD(sc, cols, rows, an, optKL)
+		t1 := time.Now()
+		var klUpload, klRaw, klCells int
+		for range iters {
+			moKL.Advance(sc, true, 0.5)
+			f := moKL.FrameHD(sc, cols, rows, an, optKL)
+			up, err := EncodeKittyVirtualImage(f.Image, 0x123456, f.BoxCols, f.BoxRows, KittyFormatPalettedPNG, true)
+			if err != nil {
+				t.Fatalf("kitty-lite encode: %v", err)
+			}
+			klUpload += len(up)
+			klRaw = len(f.Image.Pix)
+			for _, lit := range f.CellLit {
+				if lit {
+					klCells++
+				}
+			}
+		}
+		klMs := float64(time.Since(t1).Microseconds()) / 1000 / float64(iters)
+		if klRaw > 384<<10 {
+			t.Fatalf("kitty-lite %s exceeded 384KB raw cap: %d", sc, klRaw)
+		}
+		t.Logf("327x95 %-10s HALFBLOCK: %.2fms/f  %dKB text  %d cells  0KB GPU  |  KITTY-LITE: %.2fms/f  %dKB PNG  %dKB raw  %d cells",
+			sc, hbMs, hbBytes/iters/1024, hbCells/iters, klMs, klUpload/iters/1024, klRaw/1024, klCells/iters)
 	}
 }
 

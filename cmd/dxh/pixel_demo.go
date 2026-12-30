@@ -43,19 +43,19 @@ func detectKittyCapsWithTmux(getenv func(string) string) tui.KittyCaps {
 func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	fs := flag.NewFlagSet("pixel-demo", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	artScale := fs.Int("scale", 2, "logical art pixels per Braille dot (1=2x4, 2=4x8, 3=6x12 per cell)")
-	pixelScale := fs.Int("pixel-scale", 2, "integer nearest-neighbor upscale multiplier (1..4)")
-	exactRetina := fs.Bool("retina", true, "exact 1/2-cell Retina pixels (e.g. 9x17 on 18x34 cells)")
-	fullRetina := fs.Bool("full-retina", false, "1:1 native physical cell pixels (e.g. 18x34 on 18x34 cells, zero linear blur)")
-	fps := fs.Int("fps", 15, "target animation FPS (1..30)")
+	modeFlag := fs.String("mode", "halfblock", "mockup mode: halfblock (zero-GPU ▀/▄), kitty-lite (compact ~10KB PNG @ 6fps), kitty-inplace (zero cell rewrites), or braille")
+	fps := fs.Int("fps", 0, "target animation FPS (default: 8 for halfblock/braille, 6 for kitty-lite/kitty-inplace; max 15)")
+	maxCols := fs.Int("max-cols", 64, "max diorama width in cells for kitty-lite/kitty-inplace (keeps CPU tiny)")
+	maxRows := fs.Int("max-rows", 30, "max diorama height in cells for kitty-lite/kitty-inplace (keeps CPU tiny)")
+	artScale := fs.Int("scale", 2, "logical art pixels per Braille dot for kitty modes (1=2x4, 2=4x8)")
+	pixelScale := fs.Int("pixel-scale", 1, "integer nearest-neighbor upscale multiplier for kitty modes (1..2)")
 	formatFlag := fs.String("format", "paletted", "Kitty payload format: paletted (default, compact), zlib, or png")
-	modeFlag := fs.String("mode", "unicode", "graphics transport: unicode (tmux-safe), direct, iterm2, or braille")
 	mono := fs.Bool("mono", false, "monochrome atmospheric greys with accent")
 	light := fs.Bool("light", false, "light terminal theme palette")
 	forceCat := fs.Bool("cat", false, "show the 3D firelit cat immediately in embers")
 	dumpPath := fs.String("dump", "", "render one headless PNG snapshot to this path and exit")
-	dumpCols := fs.Int("cols", 120, "terminal columns for --dump")
-	dumpRows := fs.Int("rows", 36, "terminal rows for --dump")
+	dumpCols := fs.Int("cols", 140, "terminal columns for --dump")
+	dumpRows := fs.Int("rows", 44, "terminal rows for --dump")
 	dumpTicks := fs.Int("ticks", 24, "ticks to advance before --dump")
 	dumpEvent := fs.Bool("event", false, "trigger Enter micro-event before --dump")
 	dumpBG := fs.String("bg", "#0d1117", "background hex composited under alpha for --dump (empty = transparent)")
@@ -93,12 +93,16 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		scene = pixel.Parse(fs.Arg(0))
 	}
 
+	mode := normalizeDemoMode(*modeFlag)
+
 	if *dumpPath != "" {
-		return dumpPixelDemoPNG(scene, *dumpPath, *dumpCols, *dumpRows, *dumpTicks, *dumpEvent, *dumpBG, pixel.HDOptions{
+		return dumpPixelDemoPNG(scene, mode, *dumpPath, *dumpCols, *dumpRows, *dumpTicks, *dumpEvent, *dumpBG, pixel.HDOptions{
 			ArtScale:    *artScale,
 			PixelScale:  *pixelScale,
-			ExactRetina: *exactRetina,
-			FullRetina:  *fullRetina,
+			HalfBlock:   mode == "halfblock",
+			MaxBoxCols:  *maxCols,
+			MaxBoxRows:  *maxRows,
+			MaxRawBytes: 512 << 10,
 			CellPxW:     18,
 			CellPxH:     34,
 			Mono:        *mono,
@@ -129,13 +133,15 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	case "png":
 		format = tui.KittyFormatPNG
 	}
-	mode := strings.ToLower(strings.TrimSpace(*modeFlag))
-	if mode != "unicode" && mode != "direct" && mode != "iterm2" && mode != "braille" {
-		mode = "unicode"
-	}
 
 	ring := tui.NewKittyImageRing()
 	var onScreenID, retireID uint32
+	var inplaceID uint32
+	var inplacePainted bool
+	var inplaceMinCol, inplaceMinRow, inplaceBoxCols, inplaceBoxRows int
+	var prevTextRows []string
+	var prevCols, prevRows int
+
 	deleteOwned := func() []byte {
 		var b bytes.Buffer
 		if retireID != 0 {
@@ -146,6 +152,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			b.Write(tui.EncodeKittyDelete(onScreenID, caps.InTmux))
 			onScreenID = 0
 		}
+		if inplaceID != 0 {
+			b.Write(tui.EncodeKittyDelete(inplaceID, caps.InTmux))
+			inplaceID = 0
+		}
+		inplacePainted = false
 		return b.Bytes()
 	}
 
@@ -175,16 +186,21 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	targetFPS := *fps
-	if targetFPS < 1 {
-		targetFPS = 1
+	fpsForMode := func(m string) int {
+		if *fps > 0 {
+			return min(max(*fps, 1), 15)
+		}
+		if m == "kitty-lite" || m == "kitty-inplace" {
+			return 6
+		}
+		return 8
 	}
-	if targetFPS > 30 {
-		targetFPS = 30
-	}
-	frameDur := time.Second / time.Duration(targetFPS)
-	ticker := time.NewTicker(frameDur)
+
+	ticker := time.NewTicker(time.Second / time.Duration(fpsForMode(mode)))
 	defer ticker.Stop()
+	resetTicker := func() {
+		ticker.Reset(time.Second / time.Duration(fpsForMode(mode)))
+	}
 
 	var mo pixel.Motion
 	mo.Seed = uint32(time.Now().UnixNano())
@@ -196,43 +212,111 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		mo.Step(scene, true)
 	}
 
-	curArtScale := *artScale
-	curPixelScale := *pixelScale
-	curRetina := *exactRetina
-	curFullRetina := *fullRetina
+	curArtScale := min(max(*artScale, 1), 2)
+	curPixelScale := min(max(*pixelScale, 1), 2)
 	curMono := *mono
 	curCat := *forceCat
-	lastFrame := time.Now()
-	lastKB := 0.0
+	lastAdvance := time.Now()
+	lastRenderAt := time.Time{}
+	lastOutKB := 0.0
+	lastRawKB := 0.0
 	lastRenderMs := 0.0
-	lastCellArtW, lastCellArtH, lastOutScale := 2*curArtScale, 4*curArtScale, curPixelScale
+	lastCells := 0
 
-	render := func() {
+	render := func(forceFull bool) {
 		cols, rows, err := term.GetSize(stdout.Fd())
 		if err != nil || cols < 20 || rows < 6 {
 			cols, rows = 100, 30
 		}
+		if cols != prevCols || rows != prevRows {
+			forceFull = true
+			prevCols, prevRows = cols, rows
+			prevTextRows = nil
+			inplacePainted = false
+		}
 		caps.CellPxW, caps.CellPxH = tui.QueryTerminalCellSize(stdout)
 		caps.CellAspect = tui.QueryTerminalCellAspect(stdout)
-		sceneRows := rows - 1 // reserve bottom row for controls HUD
+		sceneRows := rows - 1
 		an := pixel.CenteredAnchor(cols, sceneRows)
 
 		t0 := time.Now()
 		var out bytes.Buffer
+		lastRawKB = 0
+		lastCells = 0
 
-		if mode == "braille" {
+		switch mode {
+		case "halfblock":
+			if del := deleteOwned(); len(del) > 0 {
+				out.Write(del)
+			}
+			// Native 1×2 square pixels per cell — zero Kitty graphics, zero GPU uploads!
+			// Cap to a pleasing generous frame (max 160x70 cells) so even on 327x95 it stays ultra-light.
+			hb := mo.FrameHD(scene, cols, sceneRows, an, pixel.HDOptions{
+				HalfBlock:  true,
+				MaxBoxCols: min(cols, 160),
+				MaxBoxRows: min(sceneRows, 70),
+				CellPxW:    caps.CellPxW,
+				CellPxH:    caps.CellPxH,
+				CellAspect: caps.CellAspect,
+				CropTop:    0,
+				CropBottom: sceneRows - 1,
+				Mono:       curMono,
+				LightTheme: *light,
+				HeroHex:    "#58A6FF",
+				ForceCat:   curCat,
+			})
+			cells := tui.HalfBlockCells(hb)
+			out.WriteString(seqSyncStart)
+			if forceFull || len(prevTextRows) != sceneRows {
+				out.WriteString(seqEraseScreen)
+				prevTextRows = make([]string, sceneRows)
+			}
+			for r := 0; r < sceneRows; r++ {
+				var line strings.Builder
+				pending := 0
+				for c := 0; c < cols; c++ {
+					g := cells[r][c]
+					if g == "" {
+						pending++
+						continue
+					}
+					if pending > 0 {
+						line.WriteString(strings.Repeat(" ", pending))
+						pending = 0
+					}
+					line.WriteString(g)
+					lastCells++
+				}
+				rowStr := line.String()
+				if forceFull || prevTextRows[r] != rowStr {
+					fmt.Fprintf(&out, "\x1b[%d;1H\x1b[2K%s", r+1, rowStr)
+					prevTextRows[r] = rowStr
+				}
+			}
+			lastOutKB = float64(out.Len()) / 1024.0
+
+		case "braille":
 			if del := deleteOwned(); len(del) > 0 {
 				out.Write(del)
 			}
 			cells, _ := mo.Frame(scene, cols, sceneRows, an, nil)
-			out.WriteString(seqSyncStart + seqCursorHome)
+			out.WriteString(seqSyncStart)
+			if forceFull || len(prevTextRows) != sceneRows {
+				out.WriteString(seqEraseScreen)
+				prevTextRows = make([]string, sceneRows)
+			}
 			for r := 0; r < sceneRows; r++ {
-				out.WriteString("\x1b[2K")
+				var line strings.Builder
+				pending := 0
 				for c := 0; c < cols; c++ {
 					cell := cells[r*cols+c]
 					if cell.Bits == 0 {
-						out.WriteByte(' ')
+						pending++
 						continue
+					}
+					if pending > 0 {
+						line.WriteString(strings.Repeat(" ", pending))
+						pending = 0
 					}
 					hex := pixel.WebHex(cell.Ink, cell.Mat, "#58A6FF")
 					if curMono {
@@ -243,28 +327,37 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 						}
 					}
 					if cr, cg, cb, ok := parseHexRGB(hex); ok {
-						fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm%c\x1b[0m", cr, cg, cb, rune(0x2800+int(cell.Bits)))
+						fmt.Fprintf(&line, "\x1b[38;2;%d;%d;%dm%c\x1b[0m", cr, cg, cb, rune(0x2800+int(cell.Bits)))
 					} else {
-						out.WriteRune(rune(0x2800 + int(cell.Bits)))
+						line.WriteRune(rune(0x2800 + int(cell.Bits)))
 					}
+					lastCells++
 				}
-				out.WriteString("\r\n")
+				rowStr := line.String()
+				if forceFull || prevTextRows[r] != rowStr {
+					fmt.Fprintf(&out, "\x1b[%d;1H\x1b[2K%s", r+1, rowStr)
+					prevTextRows[r] = rowStr
+				}
 			}
-			lastKB = float64(out.Len()) / 1024.0
-		} else {
-			maxRaw := 6 << 20
-			if curFullRetina {
-				maxRaw = 24 << 20 // allow 1:1 18x34 test comparison in demo
+			lastOutKB = float64(out.Len()) / 1024.0
+
+		case "kitty-inplace":
+			// Fixed compact box; paint U+10EEEE grid ONCE, then overwrite same imageID in place!
+			// Zero combining-diacritic cell rewrites per frame -> tests iTerm2 in-place repainting.
+			if retireID != 0 || onScreenID != 0 {
+				out.Write(deleteOwned())
 			}
+			boxW := min(cols, max(24, *maxCols))
+			boxH := min(sceneRows, max(12, *maxRows))
 			hd := mo.FrameHD(scene, cols, sceneRows, an, pixel.HDOptions{
 				ArtScale:    curArtScale,
 				PixelScale:  curPixelScale,
-				ExactRetina: curRetina,
-				FullRetina:  curFullRetina,
+				MaxBoxCols:  boxW,
+				MaxBoxRows:  boxH,
+				MaxRawBytes: 384 << 10,
 				CellPxW:     caps.CellPxW,
 				CellPxH:     caps.CellPxH,
 				CellAspect:  caps.CellAspect,
-				MaxRawBytes: maxRaw,
 				CropTop:     0,
 				CropBottom:  sceneRows - 1,
 				Mono:        curMono,
@@ -273,120 +366,137 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 				ForceCat:    curCat,
 			})
 			if !hd.Empty() {
-				lastCellArtW, lastCellArtH, lastOutScale = hd.CellArtW, hd.CellArtH, hd.PixelScale
+				lastRawKB = float64(len(hd.Image.Pix)) / 1024.0
+				if inplaceID == 0 {
+					inplaceID = ring.NextID()
+				}
+				boxChanged := !inplacePainted || forceFull ||
+					hd.MinCol != inplaceMinCol || hd.MinRow != inplaceMinRow ||
+					hd.BoxCols != inplaceBoxCols || hd.BoxRows != inplaceBoxRows
+				up, _ := tui.EncodeKittyVirtualImage(hd.Image, inplaceID, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
+				out.Write(up)
+				out.WriteString(seqSyncStart)
+				if boxChanged {
+					// Repaint placeholder grid ONLY when geometry changed (once at startup/resize).
+					out.WriteString(seqEraseScreen)
+					fgSGR := tui.KittyPlaceholderSGR(inplaceID)
+					for br := 0; br < hd.BoxRows; br++ {
+						fmt.Fprintf(&out, "\x1b[%d;%dH%s", hd.MinRow+br+1, hd.MinCol+1, fgSGR)
+						for bc := 0; bc < hd.BoxCols; bc++ {
+							out.WriteString(tui.KittyPlaceholderGlyph(br, bc))
+						}
+						out.WriteString("\x1b[0m")
+					}
+					inplaceMinCol, inplaceMinRow = hd.MinCol, hd.MinRow
+					inplaceBoxCols, inplaceBoxRows = hd.BoxCols, hd.BoxRows
+					inplacePainted = true
+					lastCells = hd.BoxCols * hd.BoxRows
+				}
+				lastOutKB = float64(out.Len()) / 1024.0
+			} else {
+				out.WriteString(seqSyncStart)
 			}
 
-			switch mode {
-			case "unicode":
-				nextID := ring.NextID()
-				var pre []byte
-				if retireID != 0 {
-					pre = append(pre, tui.EncodeKittyDelete(retireID, caps.InTmux)...)
-					retireID = 0
-				}
-				if !hd.Empty() {
-					up, _ := tui.EncodeKittyVirtualImage(hd.Image, nextID, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
-					pre = append(pre, up...)
-				}
-				lastKB = float64(len(pre)) / 1024.0
-				out.Write(pre)
-				out.WriteString(seqSyncStart + seqCursorHome)
-				fgSGR := tui.KittyPlaceholderSGR(nextID)
-				for r := 0; r < sceneRows; r++ {
-					out.WriteString("\x1b[2K")
-					if !hd.Empty() && r >= hd.MinRow && r < hd.MinRow+hd.BoxRows {
-						br := r - hd.MinRow
-						if hd.MinCol > 0 {
-							out.WriteString(strings.Repeat(" ", hd.MinCol))
-						}
-						inRun := false
-						for bc := 0; bc < hd.BoxCols; bc++ {
-							if hd.CellLit[br*hd.BoxCols+bc] {
-								if !inRun {
-									out.WriteString(fgSGR)
-									inRun = true
-								}
-								out.WriteString(tui.KittyPlaceholderGlyph(br, bc))
-							} else {
+		default: // "kitty-lite"
+			// Ultra-light rotating-ID Kitty HD: compact <= 64x30 box, ~200 KB raw, ~10 KB PNG, 6 fps,
+			// retiring replaced ID one frame late (zero flicker) and diffing only changed rows!
+			if inplaceID != 0 {
+				out.Write(tui.EncodeKittyDelete(inplaceID, caps.InTmux))
+				inplaceID = 0
+				inplacePainted = false
+			}
+			boxW := min(cols, max(24, *maxCols))
+			boxH := min(sceneRows, max(12, *maxRows))
+			hd := mo.FrameHD(scene, cols, sceneRows, an, pixel.HDOptions{
+				ArtScale:    curArtScale,
+				PixelScale:  curPixelScale,
+				MaxBoxCols:  boxW,
+				MaxBoxRows:  boxH,
+				MaxRawBytes: 384 << 10,
+				CellPxW:     caps.CellPxW,
+				CellPxH:     caps.CellPxH,
+				CellAspect:  caps.CellAspect,
+				CropTop:     0,
+				CropBottom:  sceneRows - 1,
+				Mono:        curMono,
+				LightTheme:  *light,
+				HeroHex:     "#58A6FF",
+				ForceCat:    curCat,
+			})
+			nextID := ring.NextID()
+			if retireID != 0 {
+				out.Write(tui.EncodeKittyDelete(retireID, caps.InTmux))
+				retireID = 0
+			}
+			if !hd.Empty() {
+				lastRawKB = float64(len(hd.Image.Pix)) / 1024.0
+				up, _ := tui.EncodeKittyVirtualImage(hd.Image, nextID, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
+				out.Write(up)
+			}
+			out.WriteString(seqSyncStart)
+			if forceFull || len(prevTextRows) != sceneRows {
+				out.WriteString(seqEraseScreen)
+				prevTextRows = make([]string, sceneRows)
+			}
+			fgSGR := tui.KittyPlaceholderSGR(nextID)
+			for r := 0; r < sceneRows; r++ {
+				var line strings.Builder
+				if !hd.Empty() && r >= hd.MinRow && r < hd.MinRow+hd.BoxRows {
+					br := r - hd.MinRow
+					pending := hd.MinCol
+					inRun := false
+					for bc := 0; bc < hd.BoxCols; bc++ {
+						if hd.CellLit[br*hd.BoxCols+bc] {
+							if pending > 0 {
 								if inRun {
-									out.WriteString("\x1b[0m")
+									line.WriteString("\x1b[0m")
 									inRun = false
 								}
-								out.WriteByte(' ')
+								line.WriteString(strings.Repeat(" ", pending))
+								pending = 0
 							}
-						}
-						if inRun {
-							out.WriteString("\x1b[0m")
+							if !inRun {
+								line.WriteString(fgSGR)
+								inRun = true
+							}
+							line.WriteString(tui.KittyPlaceholderGlyph(br, bc))
+							lastCells++
+						} else {
+							pending++
 						}
 					}
-					out.WriteString("\r\n")
+					if inRun {
+						line.WriteString("\x1b[0m")
+					}
 				}
-				retireID = onScreenID
-				onScreenID = nextID
-
-			case "direct":
-				nextID := ring.NextID()
-				var gfx []byte
-				if retireID != 0 {
-					gfx = append(gfx, tui.EncodeKittyDelete(retireID, caps.InTmux)...)
-					retireID = 0
+				rowStr := line.String()
+				if forceFull || prevTextRows[r] != rowStr {
+					fmt.Fprintf(&out, "\x1b[%d;1H\x1b[2K%s", r+1, rowStr)
+					prevTextRows[r] = rowStr
 				}
-				if !hd.Empty() {
-					up, _ := tui.EncodeKittyDirectImage(hd.Image, nextID, hd.MinRow, hd.MinCol, hd.BoxCols, hd.BoxRows, format, caps.InTmux)
-					gfx = append(gfx, up...)
-				}
-				lastKB = float64(len(gfx)) / 1024.0
-				out.WriteString(seqSyncStart + seqEraseScreen)
-				out.Write(gfx)
-				retireID = onScreenID
-				onScreenID = nextID
-
-			case "iterm2":
-				if del := deleteOwned(); len(del) > 0 {
-					out.Write(del)
-				}
-				var gfx []byte
-				if !hd.Empty() {
-					gfx, _ = tui.EncodeITerm2Inline(hd.Image, hd.MinRow, hd.MinCol, hd.BoxCols, hd.BoxRows, caps.InTmux)
-				}
-				lastKB = float64(len(gfx)) / 1024.0
-				out.WriteString(seqSyncStart + seqEraseScreen)
-				out.Write(gfx)
 			}
+			retireID = onScreenID
+			onScreenID = nextID
+			lastOutKB = float64(out.Len()) / 1024.0
 		}
 
 		lastRenderMs = float64(time.Since(t0).Microseconds()) / 1000.0
+		lastRenderAt = time.Now()
 
-		fmtName := "paletted"
-		switch format {
-		case tui.KittyFormatZlibRGBA:
-			fmtName = "zlib"
-		case tui.KittyFormatPNG:
-			fmtName = "png"
-		}
-		tmuxTag := "direct"
-		if caps.InTmux {
-			tmuxTag = "tmux"
-		}
-		if caps.Terminal != "" {
-			tmuxTag = caps.Terminal + "/" + tmuxTag
-		}
 		caption, fig := mo.Status(scene, nil)
 		if fig != "" {
 			fig = " · " + fig
 		}
-		resTag := fmt.Sprintf("%dx%d×%d", lastCellArtW, lastCellArtH, lastOutScale)
-		if curFullRetina && caps.CellPxW > 0 {
-			resTag = fmt.Sprintf("1:1 %dx%dpx", lastCellArtW*lastOutScale, lastCellArtH*lastOutScale)
-		} else if curRetina && caps.CellPxW > 0 {
-			resTag = fmt.Sprintf("half %dx%d on %dx%dpx", lastCellArtW, lastCellArtH, caps.CellPxW, caps.CellPxH)
+		stats := fmt.Sprintf("%.1fms  %.0fKB out  %d cells  %dfps", lastRenderMs, lastOutKB, lastCells, fpsForMode(mode))
+		if lastRawKB > 0 {
+			stats = fmt.Sprintf("%.1fms  %.0fKB out  %.0fKB raw  %d cells  %dfps", lastRenderMs, lastOutKB, lastRawKB, lastCells, fpsForMode(mode))
 		}
 		catTag := ""
 		if scene == pixel.SceneEmbers && curCat {
 			catTag = " · cat"
 		}
-		hud := fmt.Sprintf(" ✦ %s%s │ %s (%s, %s, %s) %.1fms %.0fKB%s │ [Enter] flare [Space] feed [Tab] scene [b] hd/braille [r] res [c] cat [f] fmt [m] proto [q] quit",
-			caption, fig, mode, fmtName, tmuxTag, resTag, lastRenderMs, lastKB, catTag)
+		hud := fmt.Sprintf(" ✦ %s%s │ mode=%s │ %s%s │ [m] switch mockup (halfblock/kitty-lite/kitty-inplace/braille) [Tab] scene [Enter] flare [Space] feed [c] cat [q] quit",
+			caption, fig, mode, stats, catTag)
 		if len(hud) > cols {
 			hud = hud[:cols]
 		}
@@ -395,7 +505,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		_, _ = stdout.Write(out.Bytes())
 	}
 
-	render()
+	render(true)
 
 	for {
 		select {
@@ -405,8 +515,9 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			if !ok {
 				return nil
 			}
+			forceFull := false
 			switch b {
-			case 'q', 'Q', 0x03, 0x1b: // q, Ctrl+C, Esc
+			case 'q', 'Q', 0x03, 0x1b:
 				return nil
 			case '\r', '\n':
 				mo.Send(scene, true)
@@ -417,75 +528,68 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 				if del := deleteOwned(); len(del) > 0 {
 					_, _ = stdout.Write(del)
 				}
-			case 'b', 'B':
-				if mode == "braille" {
-					mode = "unicode"
-				} else {
-					mode = "braille"
-				}
-			case 'r', 'R':
-				// Cycle: half-cell Retina (9x17) -> 1:1 full Retina (18x34) -> retro chunky (4x8x2).
-				switch {
-				case curRetina && !curFullRetina:
-					curRetina, curFullRetina = false, true
-				case curFullRetina:
-					curRetina, curFullRetina = false, false
-				default:
-					curRetina, curFullRetina = true, false
-				}
-			case 'm', 'M':
+				forceFull = true
+			case 'm', 'M', 'b', 'B':
 				if del := deleteOwned(); len(del) > 0 {
 					_, _ = stdout.Write(del)
 				}
 				switch mode {
-				case "unicode":
-					mode = "direct"
-				case "direct":
-					mode = "iterm2"
-				case "iterm2":
+				case "halfblock":
+					mode = "kitty-lite"
+				case "kitty-lite":
+					mode = "kitty-inplace"
+				case "kitty-inplace":
 					mode = "braille"
 				default:
-					mode = "unicode"
+					mode = "halfblock"
 				}
-			case 'f', 'F':
-				switch format {
-				case tui.KittyFormatPalettedPNG:
-					format = tui.KittyFormatZlibRGBA
-				case tui.KittyFormatZlibRGBA:
-					format = tui.KittyFormatPNG
-				default:
-					format = tui.KittyFormatPalettedPNG
-				}
+				resetTicker()
+				forceFull = true
 			case 'c', 'C':
 				curCat = !curCat
 			case '1':
-				curRetina, curFullRetina, curArtScale = false, false, 1
+				curArtScale = 1
+				forceFull = true
 			case '2':
-				curRetina, curFullRetina, curArtScale = false, false, 2
-			case '3':
-				curRetina, curFullRetina, curArtScale = false, false, 3
-			case 'p', 'P':
-				curPixelScale = (curPixelScale % 3) + 1
+				curArtScale = 2
+				forceFull = true
 			case ' ':
-				mo.Key(false)
 				mo.Key(false)
 			default:
 				mo.Key(false)
 			}
-			render()
+			// Rate-limit key-triggered renders so holding down a key can never spam iTerm2/tmux.
+			if forceFull || time.Since(lastRenderAt) >= 80*time.Millisecond {
+				render(forceFull)
+			}
 		case now := <-ticker.C:
-			dt := now.Sub(lastFrame)
+			dt := now.Sub(lastAdvance)
 			if dt > 250*time.Millisecond {
 				dt = 250 * time.Millisecond
 			}
-			lastFrame = now
+			lastAdvance = now
 			mo.Advance(scene, true, float64(dt)/float64(120*time.Millisecond))
-			render()
+			render(false)
 		}
 	}
 }
 
-func dumpPixelDemoPNG(scene pixel.Scene, outPath string, cols, rows, ticks int, fireEvent bool, bgHex string, opt pixel.HDOptions) error {
+func normalizeDemoMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "halfblock", "half", "blocks", "block":
+		return "halfblock"
+	case "kitty-lite", "kitty", "unicode", "hd":
+		return "kitty-lite"
+	case "kitty-inplace", "inplace":
+		return "kitty-inplace"
+	case "braille":
+		return "braille"
+	default:
+		return "halfblock"
+	}
+}
+
+func dumpPixelDemoPNG(scene pixel.Scene, mode, outPath string, cols, rows, ticks int, fireEvent bool, bgHex string, opt pixel.HDOptions) error {
 	var mo pixel.Motion
 	mo.Seed = 1
 	mo.Day = pixel.DayNumber(time.Now())
@@ -496,15 +600,29 @@ func dumpPixelDemoPNG(scene pixel.Scene, outPath string, cols, rows, ticks int, 
 		mo.Step(scene, true)
 	}
 	an := pixel.CenteredAnchor(cols, rows)
+	if mode == "halfblock" {
+		opt.HalfBlock = true
+		opt.MaxBoxCols = min(cols, 160)
+		opt.MaxBoxRows = min(rows, 70)
+	}
 	hd := mo.FrameHD(scene, cols, rows, an, opt)
 	if hd.Empty() {
-		return fmt.Errorf("scene %q produced an empty HD frame", scene)
+		return fmt.Errorf("scene %q produced an empty frame", scene)
 	}
-	var outImg image.Image = hd.Image
+	bg := color.RGBA{R: 0x0D, G: 0x11, B: 0x17, A: 255}
+	hasBG := false
 	if r, g, b, ok := parseHexRGB(bgHex); ok {
+		bg = color.RGBA{R: r, G: g, B: b, A: 255}
+		hasBG = true
+	}
+
+	var outImg image.Image = hd.Image
+	if mode == "halfblock" {
+		// Render exact 18×34 terminal-cell mockup (each half-block pixel = 18×17 px -> scaled 9×17 for preview).
+		outImg = tui.HalfBlockRenderImage(hd, bg, 9, 17)
+	} else if hasBG {
 		bounds := hd.Image.Bounds()
 		flat := image.NewRGBA(bounds)
-		bg := color.RGBA{R: r, G: g, B: b, A: 255}
 		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
 				src := hd.Image.NRGBAAt(x, y)
@@ -535,8 +653,9 @@ func dumpPixelDemoPNG(scene pixel.Scene, outPath string, cols, rows, ticks int, 
 	if err := png.Encode(f, outImg); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s (%dx%d px, %dx%d cells, cellArt=%dx%d, nn=%dx, scene=%s)\n",
-		outPath, hd.Image.Rect.Dx(), hd.Image.Rect.Dy(), hd.BoxCols, hd.BoxRows, hd.CellArtW, hd.CellArtH, hd.PixelScale, scene)
+	b := outImg.Bounds()
+	fmt.Printf("wrote %s (mode=%s, %dx%d px, %dx%d cells, raw=%.0fKB, scene=%s)\n",
+		outPath, mode, b.Dx(), b.Dy(), hd.BoxCols, hd.BoxRows, float64(len(hd.Image.Pix))/1024.0, scene)
 	return nil
 }
 

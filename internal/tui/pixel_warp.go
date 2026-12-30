@@ -41,6 +41,7 @@ type warpCacheKey struct {
 	theme      string
 	mono       bool
 	hd         bool
+	halfBlock  bool
 	cropTop    int
 	cropBottom int
 	day        int // the calendar day, for weather that changes daily
@@ -111,6 +112,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	}
 	m.pix.Day = pixel.DayNumber(m.currentNow())
 	hd := m.pixelHDActive()
+	halfBlock := m.pixelHalfBlockActive()
 	if !hd {
 		m.clearKittyGraphics()
 	}
@@ -119,9 +121,9 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
 		drift: m.pix.DriftFor(m.pixelScene), extra: extra, seed: m.pix.Seed,
 		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
-		hd: hd, day: m.pix.Day,
+		hd: hd, halfBlock: halfBlock, day: m.pix.Day,
 	}
-	if hd {
+	if hd || halfBlock {
 		key.cropTop, key.cropBottom = cropTop, cropBottom
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
@@ -131,15 +133,35 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	if snap.Task.ActiveHarness != "" {
 		hero = harnessColor(snap.Task.ActiveHarness)
 	}
+	heroHex := hero.Dark
+	if !lipgloss.HasDarkBackground() && hero.Light != "" {
+		heroHex = hero.Light
+	}
+	if halfBlock {
+		hbFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
+			HalfBlock:  true,
+			CellPxW:    m.kittyCaps.CellPxW,
+			CellPxH:    m.kittyCaps.CellPxH,
+			CellAspect: m.kittyCaps.CellAspect,
+			CropTop:    cropTop,
+			CropBottom: cropBottom,
+			Mono:       m.pixelMono,
+			LightTheme: !lipgloss.HasDarkBackground(),
+			HeroHex:    heroHex,
+		})
+		cells := HalfBlockCells(hbFrame)
+		m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
+		return cells
+	}
 	if hd {
-		heroHex := hero.Dark
-		if !lipgloss.HasDarkBackground() && hero.Light != "" {
-			heroHex = hero.Light
-		}
+		// Ultra-light compact Kitty HD diorama: capped to <= 64x30 cells (~200 KB raw,
+		// ~8-14 KB paletted PNG) so iTerm2 + tmux stay cool even on 327x95 displays.
 		hdFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
 			ArtScale:    2,
-			PixelScale:  2,
-			ExactRetina: m.kittyCaps.CellPxW > 0 && m.kittyCaps.CellPxH > 0,
+			PixelScale:  1,
+			MaxBoxCols:  64,
+			MaxBoxRows:  30,
+			MaxRawBytes: 384 << 10,
 			CellPxW:     m.kittyCaps.CellPxW,
 			CellPxH:     m.kittyCaps.CellPxH,
 			CellAspect:  m.kittyCaps.CellAspect,

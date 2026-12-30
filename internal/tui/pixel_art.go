@@ -27,6 +27,8 @@ func normalizePixelRenderMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hd", "retina", "kitty", "pixels":
 		return "hd"
+	case "halfblock", "half", "blocks", "block":
+		return "halfblock"
 	case "braille", "dots", "classic":
 		return "braille"
 	default:
@@ -43,8 +45,12 @@ func (m *Model) SetKittyStager(stager KittyFrameStager, caps KittyCaps) {
 	m.kittyCaps = caps
 }
 
+func (m *Model) pixelHalfBlockActive() bool {
+	return m.pixelRenderMode == "halfblock"
+}
+
 func (m *Model) pixelHDActive() bool {
-	if m.kittyStager == nil {
+	if m.kittyStager == nil || m.pixelRenderMode == "halfblock" {
 		return false
 	}
 	switch m.pixelRenderMode {
@@ -100,10 +106,11 @@ func (m *Model) triggerPixelSendEvent() {
 // gets pixelFrameBudget bytes a second, down to once a tick; motion keeps its speed, as each
 // frame moves on by the time that has passed.
 const (
-	pixelFrameEvery  = 50 * time.Millisecond
-	pixelTickLength  = 120 * time.Millisecond // one pixel.Motion tick
-	pixelFrameMaxGap = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
-	pixelFrameBudget = 2 << 20                // bytes a second the scene's rows may send
+	pixelFrameEvery    = 50 * time.Millisecond
+	pixelHDFrameEvery  = 140 * time.Millisecond // ~7 fps calm pixel-art cadence for Kitty HD (keeps iTerm2/tmux CPU tiny)
+	pixelTickLength    = 120 * time.Millisecond // one pixel.Motion tick
+	pixelFrameMaxGap   = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
+	pixelFrameBudget   = 2 << 20                // bytes a second the scene's rows may send
 )
 
 type pixelFrameMsg time.Time
@@ -117,6 +124,13 @@ func pixelFrameCmd(every time.Duration) tea.Cmd {
 func pixelFrameInterval(rowBytes int) time.Duration {
 	every := time.Duration(float64(rowBytes) / pixelFrameBudget * float64(time.Second))
 	return min(max(every, pixelFrameEvery), pixelTickLength)
+}
+
+func (m *Model) activePixelFrameInterval() time.Duration {
+	if m.pixelHDActive() {
+		return max(pixelHDFrameEvery, pixelFrameInterval(m.warpCache.rowBytes))
+	}
+	return pixelFrameInterval(m.warpCache.rowBytes)
 }
 
 // pixelFramesWanted: the scene is on screen and the terminal has focus.
@@ -134,7 +148,7 @@ func (m *Model) startPixelFrames(now time.Time) tea.Cmd {
 		return nil
 	}
 	m.pixelFrameOn, m.pixelFrameAt = true, now
-	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
+	return pixelFrameCmd(m.activePixelFrameInterval())
 }
 
 // pixelFrame moves the scene on by the time since the last frame and asks for the next one;
@@ -151,7 +165,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	m.pixelFrameAt = now
 	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
-	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
+	return pixelFrameCmd(m.activePixelFrameInterval())
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction
@@ -187,6 +201,8 @@ func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono bool, renderMo
 		return scene, true, mono, renderMode, true
 	case "hd":
 		return scene, false, mono, "hd", true
+	case "halfblock":
+		return scene, false, mono, "halfblock", true
 	case "braille":
 		return scene, false, mono, "braille", true
 	case "auto":
@@ -235,7 +251,7 @@ func (m *Model) setPixelCommand(args string) {
 		m.pixelArtOff = false
 	case "off", "hide":
 		m.pixelArtOff = true
-	case "hd", "retina", "kitty", "pixels", "braille", "dots", "classic", "auto":
+	case "hd", "retina", "kitty", "pixels", "halfblock", "half", "blocks", "block", "braille", "dots", "classic", "auto":
 		m.pixelArtOff = false
 		m.pixelRenderMode = normalizePixelRenderMode(arg)
 		if !m.pixelHDActive() {
@@ -273,7 +289,7 @@ func (m *Model) setPixelCommand(args string) {
 	default:
 		scene, ok := pixel.Alias(arg)
 		if !ok {
-			m.setErrorToast("Usage: /pixel [on|off|hd|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
+			m.setErrorToast("Usage: /pixel [on|off|hd|halfblock|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
 			return
 		}
 		m.pixelArtOff = false
@@ -306,6 +322,8 @@ func (m *Model) setPixelCommand(args string) {
 		} else {
 			m.setToast("✦ HD pixel art requested (Braille active on this terminal)")
 		}
+	case arg == "halfblock" || arg == "half" || arg == "blocks" || arg == "block":
+		m.setToast("✦ Solid truecolor half-block pixels (▀/▄) · /pixel hd or /pixel braille to switch")
 	case arg == "braille" || arg == "dots" || arg == "classic":
 		m.setToast("✦ Classic Braille pixel art · /pixel hd for Retina pixels")
 	case arg == "auto":

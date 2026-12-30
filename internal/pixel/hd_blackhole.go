@@ -45,16 +45,23 @@ func bhStretchForHD(opt HDOptions, scaleX, scaleY float64) float64 {
 func bhViewForHD(c *rgbaCanvas, an spaceAnchor, opt HDOptions, scaleX, scaleY float64) (bhView, float64) {
 	han := scaleAnchorXY(an, scaleX, scaleY)
 	stretch := bhStretchForHD(opt, scaleX, scaleY)
-	w, h := float64(c.w), float64(c.h)
-	cx, half := w/2, w/2
-	top, bottom := han.chatTop, math.Min(han.chatBottom, h)
-	if han.r >= 30*scaleX && han.bottom-han.top >= 40*scaleY && han.cx > w*0.55 {
-		cx, half = han.cx, han.r
-		top, bottom = han.top, math.Min(han.bottom, h)
+	// Respect the canvas's active window (c.ox..c.ox+c.bw, c.oy..c.oy+c.bh) so compact
+	// dioramas (MaxBoxCols/MaxBoxRows) frame the companion star & planet cleanly inside the box.
+	cx := float64(c.ox) + float64(c.bw)/2
+	half := float64(c.bw) / 2
+	top := math.Max(han.chatTop, float64(c.oy))
+	bottom := math.Min(han.chatBottom, float64(c.oy+c.bh))
+	if han.r >= 30*scaleX && han.bottom-han.top >= 40*scaleY && han.cx > float64(c.w)*0.55 {
+		cx, half = han.cx, math.Min(han.r, float64(c.bw)/2)
+		top, bottom = math.Max(han.top, float64(c.oy)), math.Min(han.bottom, float64(c.oy+c.bh))
 	}
 	fit := math.Min(half/(bhHalfW*stretch), (bottom-top)/(2*bhHalfH))
 	// Slightly bolder presence in HD so the shadow, photon ring and orbital lanes shine cleanly.
-	scale := clampF(fit*bhScale*1.12, 1.1*scaleY, 4.0*scaleY)
+	minS, maxS := 1.1*scaleY, 4.0*scaleY
+	if opt.HalfBlock {
+		minS, maxS = 0.85, 2.8
+	}
+	scale := clampF(fit*bhScale*1.12, minS, maxS)
 	v := bhView{
 		w:  roundInt(2 * half),
 		h:  roundInt(bottom - top),
