@@ -64,6 +64,7 @@ The same distributed PWA (hosted on GitHub Pages or served by a `dxh` relay/gate
   - **Topics & Agents** and **Needs you** float cleanly over the top-right corner of the chat timeline without eating a full header row. While agents work, the Topics button shows a moving light and how many are running.
   - Inside a sub-agent's chat, the input box says `↳ sub-agent of <main chat>` (the terminal shows the same on the line above its input box). **← Main** beside the Topics button goes back.
   - **`←` / `→`** in the header go back and forward through the sessions you opened, like a browser (`⌘[` / `⌘]` on a Mac), however you opened them and across paired hosts. Closed sessions and offline hosts are skipped. On phones an arrow shows only when it leads somewhere.
+  - **Enter** sends the message and **Shift+Enter** starts a new line (`⌘/Ctrl+Enter` also sends). On phones the keyboard's Enter starts a new line and the button sends.
 - **Offline Camera QR Pairing & Reload**: In-app `📷 Scan QR` (`/scan`), GFM tables, sticky question header, `/` command palette, Notes & Parked, Cron tab, and `⋮ → Reload app` to pull new PWA versions.
 
 ## 5. Multi-User Gateway (`dxh gateway` & `dxh relay --config`)
