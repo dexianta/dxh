@@ -183,7 +183,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			if t := math.Mod(d*5, 1); r > .5 && t < (r-.5)*.5 {
 				ny = -.1
 			}
-			if r > .62 && math.Mod(d*5, 1) < .03 && float64(y) > hz+3 { // a drift's edge, here and there
+			if r > .62 && math.Mod(d*5, 1) < .03 && float64(y) > hz+3 && (float64(y) < by-10*q || math.Abs(fx-(doorX+lx)/2) > 34*q) { // a drift's edge, here and there
 				f.set(x, y, litPx{c: hexc(0x525f78), emit: true})
 				continue
 			}
