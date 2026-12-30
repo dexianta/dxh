@@ -360,7 +360,6 @@
       type: 'cli',
       command: 'my-cli',
       read_only_subcommands: ['list', 'read'],
-      allow_subcommands: ['list', 'read'],
       confirm_subcommands: ['create', 'update', 'delete'],
       per_user_config: false,
     },

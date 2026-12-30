@@ -94,6 +94,25 @@ func buildCatalogSnapshot(gen uint64, cfg Config) *catalogSnapshot {
 	}
 	for _, ig := range cfg.Integrations {
 		cp := cloneIntegration(ig)
+		// Older configurations also list reads in allow_subcommands. Apply
+		// the dispatcher's tie order on this copy so each command appears
+		// once. Different-length prefixes still use longest-match dispatch.
+		if cp.Type == "cli" {
+			seen := make(map[string]bool)
+			unique := func(group []string) []string {
+				out := group[:0]
+				for _, sub := range group {
+					if !seen[sub] {
+						seen[sub] = true
+						out = append(out, sub)
+					}
+				}
+				return out
+			}
+			cp.ConfirmSubcommands = unique(cp.ConfirmSubcommands)
+			cp.ReadOnlySubcommands = unique(cp.ReadOnlySubcommands)
+			cp.AllowSubcommands = unique(cp.AllowSubcommands)
+		}
 		snap.byName[cp.Name] = cp
 		snap.order = append(snap.order, cp.Name)
 	}

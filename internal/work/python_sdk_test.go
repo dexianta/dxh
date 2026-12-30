@@ -27,6 +27,35 @@ func runPython(t *testing.T, a *Agent, turn *turnResults, code string) (string, 
 	return a.executeToolCall(t.Context(), turn, "py", "python", string(args))
 }
 
+func TestPythonSDKOverlappingCLILists(t *testing.T) {
+	ig := IntegrationConfig{Name: "records", Type: "cli", Command: "echo",
+		ReadOnlySubcommands: []string{"list", "get"},
+		AllowSubcommands:    []string{"list", "get"},
+	}
+	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
+	if strings.Contains(nativeToolNames(a), "run_cli") || strings.Contains(a.buildSystemPrompt(), "run_cli actions") {
+		t.Fatal("duplicate reads registered as actions")
+	}
+	ig.AllowSubcommands = append(ig.AllowSubcommands, "export")
+	ig.ConfirmSubcommands = []string{"get", "export all"}
+	a.reg.UpdateCatalog([]IntegrationConfig{ig}, nil)
+	prompt := a.buildSystemPrompt()
+	for _, line := range []string{`dxh.run_cli("records", args) reads list`, "run_cli actions export", "run_cli actions requiring approval get, export all"} {
+		if !strings.Contains(prompt, line+"\n") {
+			t.Errorf("missing %q in %s", line, prompt)
+		}
+	}
+	for _, c := range []struct {
+		name        string
+		confirm, ro bool
+	}{{"list", false, true}, {"get", true, false}, {"export", false, false}, {"export all", true, false}} {
+		_, _, confirm, read, sub, err := a.reg.CLIConfirmationCheckSnapshot("records", strings.Fields(c.name))
+		if err != nil || sub != c.name || confirm != c.confirm || read != c.ro {
+			t.Errorf("route %s: %q, confirm=%t read=%t err=%v", c.name, sub, confirm, read, err)
+		}
+	}
+}
+
 func TestPythonSDKDependentReads(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fixture")
