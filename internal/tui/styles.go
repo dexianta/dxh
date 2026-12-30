@@ -48,7 +48,7 @@ var (
 	styleUserLabel         = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleUserPromptBg      = lipgloss.NewStyle().Foreground(colorBright).Background(colorUserBg)
 	styleUserPromptMutedBg = lipgloss.NewStyle().Foreground(colorText).Background(colorUserBg)
-	styleAgentMsgLabel     = lipgloss.NewStyle().Bold(true).Foreground(colorCmd) // ✉ sender of a cross-session message
+	styleAgentMsgLabel     = lipgloss.NewStyle().Bold(true).Foreground(colorCmd) // → sender of a cross-session message
 	styleAgentMsgBar       = lipgloss.NewStyle().Foreground(colorCmd)
 	styleQuoteBar          = lipgloss.NewStyle().Foreground(colorDim)
 	styleThinking          = lipgloss.NewStyle().Italic(true).Foreground(colorDim)
@@ -118,7 +118,7 @@ func rebuildStyles() {
 	styleUserLabel = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
 	styleUserPromptBg = lipgloss.NewStyle().Foreground(colorBright).Background(colorUserBg)
 	styleUserPromptMutedBg = lipgloss.NewStyle().Foreground(colorText).Background(colorUserBg)
-	styleAgentMsgLabel = lipgloss.NewStyle().Bold(true).Foreground(colorCmd) // ✉ sender of a cross-session message
+	styleAgentMsgLabel = lipgloss.NewStyle().Bold(true).Foreground(colorCmd) // → sender of a cross-session message
 	styleAgentMsgBar = lipgloss.NewStyle().Foreground(colorCmd)
 	styleQuoteBar = lipgloss.NewStyle().Foreground(colorDim)
 	styleThinking = lipgloss.NewStyle().Italic(true).Foreground(colorDim)

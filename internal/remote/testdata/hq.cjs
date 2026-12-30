@@ -209,11 +209,16 @@ const { [engine]: playwright } = require('playwright');
     await title(phone, 'Build');
     await phone.getByRole('button', {name: 'Allow once'}).waitFor();
     assert.equal(await phone.inputValue('#promptInput'), '');
-    await phone.getByRole('button', {name: '← Main', exact: true}).waitFor();
+    await phone.getByRole('button', {name: 'Back to main', exact: true}).waitFor();
     await send(phone, '/clear');
     await toast(phone, 'Return to Main');
     await phone.click('#hqAgents');
-    await phone.locator('#hqMain').getByRole('button', {name: /← Project chat/}).waitFor();
+    await phone.locator('#hqMain').getByRole('button', {name: 'Back to Project chat', exact: true}).waitFor();
+    // It is a row like those below it, not a bare browser button.
+    assert.deepEqual(await phone.locator('#hqMain .hq-row').evaluate(el => {
+      const c = getComputedStyle(el);
+      return [c.backgroundColor, c.borderTopWidth, c.borderLeftWidth];
+    }), ['rgba(0, 0, 0, 0)', '0px', '0px']);
     await hidden(phone.locator('#hqClear'));
     await shot(phone, 'phone-sub-agent');
     await phone.click('#hqClose');
@@ -338,7 +343,7 @@ const { [engine]: playwright } = require('playwright');
     await send(phone, '/clear --fresh');
     await toast(phone, 'Fresh thread ready');
     await hidden(msg(phone, 'Review the release checklist'));
-    await msg(phone, 'Staging verification finished after the fresh thread.').waitFor();
+    await phone.locator('#timelineInner .agent-msg', {hasText: 'Staging verification finished after the fresh thread.'}).waitFor();
     await send(phone, '/hq');
     await agent(phone, 'Build').waitFor();
     await hidden(agent(phone, 'Docs <strong>QA</strong>'));

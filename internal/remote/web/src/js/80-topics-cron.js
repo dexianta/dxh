@@ -613,8 +613,8 @@
     const extraTopics = Array.isArray(multiTopics) && multiTopics.length > 1
       ? ` · <span class="hq-multi-topics" title="${esc(multiTopics.join(' · '))}">+${multiTopics.length - 1} ${multiTopics.length === 2 ? 'topic' : 'topics'}</span>`
       : '';
-    return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
-      <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
+    return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}"${isMain ? ` aria-label="Back to ${esc(s.name || 'main')}"` : ''} data-hq="${esc(s.task_id)}">
+      <span class="hq-title">${isMain ? '<span class="back-mark" aria-hidden="true"></span>' : ''}<strong>${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
       <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}${extraTopics}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }

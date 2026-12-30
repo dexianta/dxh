@@ -702,7 +702,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 				if isAgentReply {
 					kindSuffix = " · reply"
 				}
-				whoLabel = styleAgentMsgLabel.Render("✉ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(kindSuffix)
+				whoLabel = styleAgentMsgLabel.Render("→ "+truncateDisplay(agentFrom, max(8, proseWidth-16))) + styleDim.Render(kindSuffix)
 				if h, status, ok := core.ParseSupervisorLabel(agentFrom); ok {
 					whoLabel = supervisorHeader(h, truncateDisplay(status, max(8, proseWidth-24)))
 					agentBar = harnessStyle(h).Bold(false)
@@ -722,7 +722,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 			var wrapped []string
 			var wrapJoins []selJoin
 			if isAgentMsg {
-				spanPrompt = "✉ " + agentFrom + ": " + agentBody
+				spanPrompt = "→ " + agentFrom + ": " + agentBody
 				body, metas := renderMD(agentBody, max(10, proseWidth-2), true)
 				folded := false
 				if !expandTools && len(body) > agentMsgFoldLines+2 {

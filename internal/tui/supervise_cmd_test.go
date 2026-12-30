@@ -100,7 +100,7 @@ func TestSupervisorMessageRendersUnderItsName(t *testing.T) {
 	msg := core.FormatSupervisorMessage(core.HarnessCodex, "round 1 of 5", "Not done yet.\n\n- An empty file crashes it.")
 	out := stripANSI(strings.Join(renderTimeline(agentMsgSnap(msg), 100, false, false, ""), "\n"))
 	wantText(t, out, "codex · supervisor · round 1 of 5", "An empty file crashes it")
-	for _, bad := range []string{"[Message from", "dxh-meta", "✉", "─ You"} {
+	for _, bad := range []string{"[Message from", "dxh-meta", "→ codex", "─ You"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("%q in:\n%s", bad, out)
 		}
