@@ -1,0 +1,165 @@
+package work
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dexianta/dxh/internal/core"
+)
+
+func runPython(t *testing.T, a *Agent, turn *turnResults, code string) (string, error) {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"code": code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.executeToolCall(t.Context(), turn, "py", "python", string(args))
+}
+
+func TestPythonSDKDependentReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CATALOG_TOKEN", "secret-do-not-print")
+	stub := `#!/bin/sh
+case "$1" in
+  list) printf '[{"detail":"%090000d"},{"id":9007199254740993}]' 0 ;;
+  get) [ "$2" = "9007199254740993" ] || exit 2
+       printf '{"units":41,"token":"%s"}' "$CATALOG_TOKEN" ;;
+  *) touch should-never-run ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "catalog"), []byte(stub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := IntegrationConfig{Name: "catalog", Type: "cli", Command: "catalog", ReadOnlySubcommands: []string{"list", "get"}, AllowSubcommands: []string{"export"}, ConfirmSubcommands: []string{"delete"}, EnvPassthrough: []string{"CATALOG_TOKEN"}}
+	a := nativeAgent(t, "http://127.0.0.1:8080", cfg)
+	if _, err := a.fs.WriteFile("options.json", `{"offset":1}`); err != nil {
+		t.Fatal(err)
+	}
+	turn := new(turnResults)
+	out, err := runPython(t, a, turn, `items=dxh.run_cli("catalog", ["list"])
+record=dxh.run_cli("catalog", ["get", str(items[-1]["id"])])
+opts=dxh.read_file("options.json")
+print(len(items), record["units"]+opts["offset"],record["token"])`)
+	if err != nil || out != "2 42 [REDACTED]" {
+		t.Fatalf("nested data: %.200s %v", out, err)
+	}
+	if len(turn.values) != 0 || turn.sdkCalls != 3 {
+		t.Fatalf("unexpected retained values or read count: %d / %d", len(turn.values), turn.sdkCalls)
+	}
+	for _, code := range []string{
+		`dxh.run_cli("catalog", ["delete"])`, `dxh.run_cli("catalog", ["export"])`,
+		`dxh.run_cli("catalog", ["unknown"])`, `dxh.read_file("../outside")`,
+		`dxh.write_file("oops","x")`, `_dxh_read("write_file",'{"path":"oops","content":"x"}')`,
+		`_dxh_read("python", "{}")`, `_dxh_read("commit_changes","{}")`,
+	} {
+		if out, err := runPython(t, a, turn, code); err == nil || out != "" || strings.Contains(err.Error(), "montygo: external function") {
+			t.Errorf("script %s: %.120s, %v", code, out, err)
+		}
+	}
+	if a.fs.Exists("oops") || a.fs.Exists("should-never-run") {
+		t.Fatal("write from Python")
+	}
+}
+
+func TestPythonSDKHTTP(t *testing.T) {
+	var count atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/search":
+			if string(b) != `{"max_results":2,"query":"public query"}` {
+				t.Errorf("search request: %s", b)
+			}
+			fmt.Fprint(w, `{"results":[{"key":9007199254740993}]}`)
+		case "/details":
+			if r.URL.Query().Get("id") != "9007199254740993" {
+				t.Errorf("details: %s", r.URL)
+			}
+			fmt.Fprint(w, "Example")
+		default:
+			t.Error("mutation or unknown path reached server")
+		}
+	}))
+	defer api.Close()
+	ig := IntegrationConfig{Name: "web-search", Type: "http", BaseURL: api.URL, Endpoints: []HTTPEndpointConfig{
+		{Name: "search", Path: "/search", Method: "POST", ReadOnly: true, Params: []HTTPParamConfig{{Name: "query", In: "body", Required: true}, {Name: "max_results", In: "body"}}},
+		{Name: "details", Path: "/details", Params: []HTTPParamConfig{{Name: "id", Required: true}}},
+		{Name: "update", Path: "/update", Method: "POST"},
+		{Name: "private", Path: "/private", Method: "GET", Confirm: true},
+	}}
+	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
+	turn := new(turnResults)
+	out, err := runPython(t, a, turn, `search=dxh.web_search("public query",max_results=2)
+print(dxh.call_http("web-search","details",{"id":search["results"][0]["key"]}))`)
+	if err != nil || out != "Example" {
+		t.Fatalf("search: %.120s %v", out, err)
+	}
+	for _, code := range []string{`dxh.call_http("web-search","update")`, `dxh.call_http("web-search","private")`, `dxh.web_search("x",unexpected=3)`} {
+		if _, err := runPython(t, a, turn, code); err == nil {
+			t.Errorf("accepted %s", code)
+		}
+	}
+	a.SetPermissionMode(core.PermAsk)
+	if _, err := runPython(t, a, turn, `_dxh_read("web_search",'{"query":"no"}')`); err == nil || !strings.Contains(err.Error(), "approval") {
+		t.Fatalf("missing approval guard: %v", err)
+	}
+	if _, sigs := a.pythonSDK(a.nativeTools()); len(sigs) != 1 || sigs[0] != "dxh.read_file(path)" {
+		t.Fatalf("Ask methods %q", sigs)
+	}
+	if count.Load() != 2 {
+		t.Fatalf("unexpected HTTP calls: %d", count.Load())
+	}
+}
+
+func TestPythonSDKRechecksPermissionBetweenReads(t *testing.T) {
+	api := httptest.NewUnstartedServer(nil)
+	ig := IntegrationConfig{Name: "inventory", Type: "http", BaseURL: "http://" + api.Listener.Addr().String(),
+		Endpoints: []HTTPEndpointConfig{{Name: "list", Path: "/list"}}}
+	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
+	var count atomic.Int32
+	api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count.Add(1)
+		a.SetPermissionMode(core.PermAsk)
+		fmt.Fprint(w, `[1,2]`)
+	})
+	api.Start()
+	defer api.Close()
+	out, err := runPython(t, a, new(turnResults), `for i in range(2):
+    print(dxh.call_http("inventory", "list"))`)
+	if err == nil || !strings.Contains(err.Error(), "approval") || count.Load() != 1 || out != "" {
+		t.Fatalf("changed permission: %q, %v, %d requests", out, err, count.Load())
+	}
+}
+
+func TestPythonSDKCapsAndDiagnostics(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	if _, err := a.fs.WriteFile("notes.txt", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	turn := new(turnResults)
+	out, err := runPython(t, a, turn, "print('first')\nfor i in range(9):\n    dxh.read_file('notes.txt')")
+	if err == nil || !strings.Contains(err.Error(), "read limit") || out != "" || turn.sdkCalls != maxScriptReads {
+		t.Fatalf("script cap %.120s / %v / %d", out, err, turn.sdkCalls)
+	}
+	turn.sdkCalls = maxSDKReadsPerTurn
+	if _, err := runPython(t, a, turn, `dxh.read_file("notes.txt")`); err == nil || !strings.Contains(err.Error(), "turn") {
+		t.Fatal(err)
+	}
+	if _, err := runPython(t, a, turn, "x = 0\nprint(2 / x)"); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatal(err)
+	}
+}

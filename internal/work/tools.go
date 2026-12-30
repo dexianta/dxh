@@ -270,7 +270,7 @@ func (w *WorkspaceFS) ReadFile(rawPath string, startLine, endLine int) (string, 
 	return w.readFile(rawPath, startLine, endLine, nil)
 }
 
-func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, results *turnResults) (string, error) {
+func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, deliver func(string, bool, uint64, string) (string, error)) (string, error) {
 	rel, err := cleanWorkspaceRel(rawPath, false)
 	if err != nil {
 		return "", err
@@ -293,14 +293,14 @@ func (w *WorkspaceFS) readFile(rawPath string, startLine, endLine int, results *
 	if err != nil {
 		return "", err
 	}
+	if deliver != nil && startLine == 0 && endLine == 0 {
+		if len(raw) > maxToolEditFileSize {
+			return "", errors.New("file exceeds 2 MiB. Request a line range with the native read_file tool")
+		}
+		return deliver(string(raw), false, 0, "")
+	}
 	if bytes.IndexByte(raw, 0) >= 0 {
 		return fmt.Sprintf("Binary file %s (%d bytes) — cannot display as text.", filepath.ToSlash(rel), st.Size()), nil
-	}
-	if results != nil && startLine == 0 && endLine == 0 {
-		if len(raw) > maxToolEditFileSize {
-			return "File exceeds 2 MiB. Request a line range to inspect its beginning. No complete Python input is available.", nil
-		}
-		return results.observe(string(raw), false, 0, ""), nil
 	}
 	if !utf8.Valid(raw) {
 		raw = bytes.ToValidUTF8(raw, []byte(""))

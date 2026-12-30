@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -12,8 +13,9 @@ import (
 // Only the header and preview enter chat history. Full reads belong to one
 // runTurn, including when a session is resumed or a provider reuses call IDs.
 type turnResults struct {
-	values map[string]turnValue
-	bytes  int
+	values   map[string]turnValue
+	bytes    int
+	sdkCalls int
 }
 
 type turnValue struct {
@@ -31,13 +33,17 @@ const (
 	maxTurnResults   = 64
 )
 
-func (t *turnResults) observe(raw string, truncated bool, gen uint64, field string) string {
+func validateRead(raw string, truncated bool) error {
 	if truncated || len(raw) > maxResultBytes {
-		return "Incomplete response. Narrow the request or fetch a page. No count or Python input is available."
+		return errors.New("incomplete response. Narrow the request or fetch a page. No count or Python input is available")
 	}
 	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
-		return "Binary response. Request text or JSON instead."
+		return errors.New("binary response. Request text or JSON instead")
 	}
+	return nil
+}
+
+func (t *turnResults) observe(raw string, gen uint64, field string) string {
 	data := []byte(raw)
 	isJSON := json.Valid(data)
 	var b strings.Builder

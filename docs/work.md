@@ -22,19 +22,50 @@ records, the model can call `python` with these arguments.
 The input list `data` follows the order of `result_ids`. JSON becomes Python
 values and plain text remains a string. Python can calculate without inputs
 too. Each invocation gets a fresh Monty sandbox with a limited standard library.
-It can print a summary. It has no filesystem, network, CLI or HTTP callbacks.
+Use `print()` to return a summary. Variables last for one script.
+
+## Reading from Python
+
+Use the native tools for a simple lookup. When one read determines the next,
+the same tools are available through a small `dxh` object inside Python.
+For example, with a read-only inventory integration, a script can look up
+an item selected from a list.
+
+```python
+items = dxh.run_cli("inventory", ["list"])
+if items:
+    item = dxh.run_cli("inventory", ["get", str(items[0]["id"])])
+    print(item["units"])
+```
+
+| Method | Reads |
+| --- | --- |
+| `dxh.read_file(path)` | A complete file in the project workspace |
+| `dxh.run_cli(integration, args)` | A configured command listed in `read_only_subcommands` |
+| `dxh.call_http(integration, endpoint, params=None)` | A configured GET or read-only POST endpoint |
+| `dxh.web_search(query, **options)` | Public search with the configured provider |
+
+These methods return JSON as Python values and other text as strings. Each
+read checks current permissions. Only `dxh.read_file` is available in Ask
+mode. For an external read that needs approval, call the native tool directly
+and pass the returned `result_id` to Python. Python cannot perform writes,
+approve requests, or access the operating system or network directly.
+
+## Limits
 
 - `read_file` without a line range captures a complete text file up to 2 MiB.
   A line range is for viewing only.
 - An explicitly read-only CLI command (`read_only_subcommands`), a GET or a
   read-only POST can provide a result up to 4 MiB. Confirmed actions do not
   produce Python inputs. The server redacts configured secrets before capture.
-- Chat history keeps the first 8 KiB of a captured result. Full inputs stay
+- Chat history keeps the first 8 KiB of a captured native result. Full inputs stay
   in memory for the current turn only, up to 8 MiB and 64 results. Changes
   to the integration catalog invalidate its prior inputs. Oversized responses
   provide neither a count nor a Python input. Request a smaller page.
-- Each calculation has a 16 KiB script limit, a 16 MiB Python memory budget,
-  a five-second execution deadline and a 16 KiB print limit.
+- Python can make up to eight reads per script and 24 per turn. Values fetched
+  inside a script stay in that script. Each calculation has a 16 KiB script
+  limit, a 16 MiB Python memory budget, a five-second compute budget and a
+  16 KiB print limit. The whole invocation, including reads, has 45 seconds.
 
 ## Public web search
 

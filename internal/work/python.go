@@ -19,14 +19,15 @@ var sharedMontyRunner = sync.OnceValues(montygo.New)
 // when server CPU and memory budgets become configurable.
 var pythonSlots = make(chan struct{}, 16)
 
-func pythonTool() map[string]any {
-	return fnTool("python", "Calculate in a fresh, isolated Python sandbox. Use print() for output. No files, network or tool calls. data[0] is the first result in result_ids, data[1] the second, etc. Each is the full JSON value or a text string, even when chat shows a preview.", map[string]any{
+func pythonTool(methods []string) map[string]any {
+	desc := fmt.Sprintf("Use print() in a fresh Python sandbox. data[0] is the first selected result, data[1] the second. For dependent reads use %s. Reads return complete JSON values or text. Only read-only operations are allowed. No writes or direct OS or network access. Up to %d reads per script.", strings.Join(methods, ", "), maxScriptReads)
+	return fnTool("python", desc, map[string]any{
 		"result_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional result IDs from reads in this turn, in order."},
 		"code":       map[string]any{"type": "string", "description": "Python code, e.g. print(len(data[0])). Limited standard library. Import json or math if needed."},
 	}, []string{"code"})
 }
 
-func (t *turnResults) calculate(ctx context.Context, reg *Registry, ids []string, code string) (string, error) {
+func (t *turnResults) calculate(ctx context.Context, a *Agent, callID string, ids []string, code string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -48,7 +49,7 @@ func (t *turnResults) calculate(ctx context.Context, reg *Registry, ids []string
 	size := 0
 	for _, id := range ids {
 		v, ok := t.values[id]
-		if !ok || (v.gen != 0 && v.gen != reg.CatalogGeneration()) {
+		if !ok || (v.gen != 0 && v.gen != a.reg.CatalogGeneration()) {
 			return "", fmt.Errorf("result %.64q is unavailable in this turn or the integration changed. Read it again", id)
 		}
 		size += len(v.raw)
@@ -65,11 +66,26 @@ func (t *turnResults) calculate(ctx context.Context, reg *Registry, ids []string
 	if err != nil {
 		return "", err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	header, _ := a.pythonSDK(a.nativeTools())
+	// MaxDuration bounds Python computation independently of slow reads.
+	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var printed limitedBuf
 	printed.limit = 16 << 10
-	_, err = runner.Execute(runCtx, code, map[string]any{"data": data},
+	var hostErr error
+	reads := 0
+	read := func(ctx context.Context, c *montygo.FunctionCall) (any, error) {
+		reads++
+		if reads > maxScriptReads {
+			hostErr = errors.New("Python read limit reached for this script")
+			return nil, hostErr
+		}
+		var value any
+		value, hostErr = t.pythonRead(ctx, a, callID, c)
+		return value, hostErr
+	}
+	_, err = runner.Execute(runCtx, header+code, map[string]any{"data": data},
+		montygo.WithExternalFunc(read, montygo.Func("_dxh_read", "name", "args_json")),
 		montygo.WithLimits(montygo.Limits{MaxDuration: 5 * time.Second, MaxMemoryBytes: 16 << 20, MaxRecursionDepth: 100}),
 		montygo.WithOsCallFunc(func(_ context.Context, _ *montygo.OsCall) (any, error) {
 			return nil, errors.New("Python cannot access the operating system")
@@ -86,12 +102,17 @@ func (t *turnResults) calculate(ctx context.Context, reg *Registry, ids []string
 	if printed.truncated {
 		return "", errors.New("Python output exceeds 16 KiB. Print a smaller summary")
 	}
-	if runCtx.Err() != nil || (err != nil && strings.Contains(err.Error(), "TimeoutError")) {
+	if runCtx.Err() != nil {
+		return "", errors.New("Python and its reads exceeded 45 seconds. Request fewer results")
+	}
+	if hostErr != nil {
+		return "", hostErr
+	}
+	if err != nil && strings.Contains(err.Error(), "TimeoutError") {
 		return "", errors.New("Python computation exceeded its time budget. Reduce iterations or input size")
 	}
 	if err != nil {
-		msg, _ := truncateTextPreview(err.Error(), 2048)
-		return "", errors.New(msg)
+		return "", scriptError(err.Error(), header)
 	}
 	out := strings.TrimRight(printed.String(), "\n")
 	if out == "" {

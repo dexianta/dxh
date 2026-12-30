@@ -132,14 +132,15 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 		}
 	}
 	id := resultID(messages[2].Content)
-	if _, err := new(turnResults).calculate(t.Context(), a.reg, []string{id}, "print(data)"); err == nil {
+	if _, err := new(turnResults).calculate(t.Context(), a, "p", []string{id}, "print(data)"); err == nil {
 		t.Fatal("cross-turn ID accepted")
 	}
 }
 
 func TestNativePythonIsolation(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
 	reads := new(turnResults)
-	calc := func(script string) (string, error) { return reads.calculate(t.Context(), nil, nil, script) }
+	calc := func(script string) (string, error) { return reads.calculate(t.Context(), a, "p", nil, script) }
 	out, err := calc("import math\nx = 9\nprint(math.sqrt(x))")
 	if err != nil || out != "3.0" {
 		t.Fatalf("calculation: %q, %v", out, err)
@@ -154,35 +155,32 @@ func TestNativePythonIsolation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := reads.calculate(ctx, nil, nil, "print(2+2)"); !errors.Is(err, context.Canceled) {
+	if _, err := reads.calculate(ctx, a, "p", nil, "print(2+2)"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
 }
 
 func TestNativeResultBounds(t *testing.T) {
 	reads := new(turnResults)
-	for _, out := range []string{reads.observe("[]", true, 0, ""), reads.observe(strings.Repeat("x", maxResultBytes+1), false, 0, ""), reads.observe("bin\x00", false, 0, "")} {
-		if strings.Contains(out, "returned_items") || strings.Contains(out, "result_id=") {
-			t.Errorf("incomplete result: %.90s", out)
+	for _, err := range []error{validateRead("[]", true), validateRead(strings.Repeat("x", maxResultBytes+1), false), validateRead("bin\x00", false)} {
+		if err == nil {
+			t.Fatal("incomplete or binary input accepted")
 		}
 	}
-	if len(reads.values) != 0 {
-		t.Fatal("incomplete data stored")
-	}
-	if out := reads.observe("[]", false, 0, ""); !strings.Contains(out, "returned_items=0 ") {
+	if out := reads.observe("[]", 0, ""); !strings.Contains(out, "returned_items=0 ") {
 		t.Fatal(out)
 	}
-	if out := reads.observe(`{"items":[1,2],"total":200}`, false, 0, "items"); !strings.Contains(out, `returned_items=2 field="items"`) {
+	if out := reads.observe(`{"items":[1,2],"total":200}`, 0, "items"); !strings.Contains(out, `returned_items=2 field="items"`) {
 		t.Fatal(out)
 	}
-	if out := reads.observe("[1,", false, 0, ""); strings.Contains(out, "returned_items=") {
+	if out := reads.observe("[1,", 0, ""); strings.Contains(out, "returned_items=") {
 		t.Fatal(out)
 	}
-	if out := reads.observe(strings.Repeat("好", 5000), false, 0, ""); !utf8.ValidString(out) {
+	if out := reads.observe(strings.Repeat("好", 5000), 0, ""); !utf8.ValidString(out) {
 		t.Fatal("invalid preview")
 	}
 	reads.bytes = maxTurnBytes
-	if out := reads.observe("[1]", false, 0, ""); strings.Contains(out, "result_id=") || !strings.Contains(out, "returned_items=1 ") {
+	if out := reads.observe("[1]", 0, ""); strings.Contains(out, "result_id=") || !strings.Contains(out, "returned_items=1 ") {
 		t.Fatal(out)
 	}
 }
@@ -222,7 +220,7 @@ func TestNativeWebSearch(t *testing.T) {
 		t.Fatalf("%.150s %v", out, err)
 	}
 	id := resultID(out)
-	data, err := reads.calculate(t.Context(), a.reg, []string{id}, "hits=data[0]['results']\nprint(hits[0]['title'],hits[1]['url'])")
+	data, err := reads.calculate(t.Context(), a, "p", []string{id}, "hits=data[0]['results']\nprint(hits[0]['title'],hits[1]['url'])")
 	if err != nil || data != "[REDACTED] https://example.org" {
 		t.Fatalf("%.100s %v", data, err)
 	}
@@ -239,7 +237,7 @@ func TestNativeWebSearch(t *testing.T) {
 	if _, err := a.executeToolCall(t.Context(), reads, "s", "web_search", args); err == nil {
 		t.Fatal("called mutating search endpoint")
 	}
-	if _, err := reads.calculate(t.Context(), a.reg, []string{id}, "print(data)"); err == nil {
+	if _, err := reads.calculate(t.Context(), a, "p", []string{id}, "print(data)"); err == nil {
 		t.Fatal("stale result after config change")
 	}
 	if calls.Load() != 1 {
@@ -261,7 +259,7 @@ func TestNativeWorkspaceInputs(t *testing.T) {
 		}
 		ids = append(ids, resultID(res))
 	}
-	res, err := reads.calculate(t.Context(), a.reg, ids, "print(data[1].strip(),sum(x['n'] for x in data[0]))")
+	res, err := reads.calculate(t.Context(), a, "p", ids, "print(data[1].strip(),sum(x['n'] for x in data[0]))")
 	if err != nil || res != "label 17" {
 		t.Fatalf("got %q %v", res, err)
 	}
@@ -358,7 +356,7 @@ func TestNativeHTTPResponseLimit(t *testing.T) {
 	}})
 	reads := new(turnResults)
 	out, err := a.executeToolCall(t.Context(), reads, "http", "call_http", `{"integration":"records","endpoint":"read"}`)
-	if err != nil || !strings.Contains(out, "Incomplete response") || strings.Contains(out, "returned_items=") || len(reads.values) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "incomplete response") || out != "" || len(reads.values) != 0 {
 		t.Fatalf("incomplete reply %.120s, %v", out, err)
 	}
 	out, err = a.executeToolCall(t.Context(), reads, "http", "call_http", `{"integration":"records","endpoint":"write"}`)
