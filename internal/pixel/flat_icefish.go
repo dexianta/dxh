@@ -156,14 +156,14 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			h := top(float64(x))
 			lean := (top(float64(x)+2) - top(float64(x)-2)) * dir
 			for y := int(hz - h); y < int(hz); y++ {
-				c := hexc(0x3c4a63)
-				if lean < -.2 { // the side towards the moon
-					c = hexc(0x7389a8)
+				switch {
+				case y == int(hz-h): // its outline
+					f.dot(x, y, hexc(0x66748e))
+				case lean < -.2 && y < int(hz-h*.45) && bayer(x, y) < .5: // the side towards the moon
+					f.dot(x, y, hexc(0x3d4a60))
+				default:
+					f.dark(x, y)
 				}
-				if k == 0 {
-					c = c.mix(hexc(0x2a3244), .5)
-				}
-				f.dot(x, y, c)
 			}
 		}
 	}
@@ -171,8 +171,8 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	// The snow: low cushions, blue under the moon, amber where the door and the lantern reach.
 	flick := .92 + .16*flatNoise(T*3.1, salt+8)
 	moon := flatLamp{x: dir * .55, y: -.75, z: .5, power: .62, tone: &toneMoon, far: true}
-	door := flatLamp{x: doorX + dir*5*q, y: doorY - 6*q, z: 12 * q, power: 2.1 * flick, reach: 30 * q, tone: &toneLantern}
-	lamp := flatLamp{x: lx, y: by - 1*q, z: 11 * q, power: 1.9 * flick, reach: 24 * q, tone: &toneLantern}
+	door := flatLamp{x: doorX + dir*5*q, y: doorY - 6*q, z: 12 * q, power: 1.7 * flick, reach: 26 * q, tone: &toneLantern}
+	lamp := flatLamp{x: lx, y: by - 1*q, z: 11 * q, power: 1.45 * flick, reach: 21 * q, tone: &toneLantern}
 	for x := int(f.lo); x < int(f.hi); x++ {
 		fx := float64(x)
 		for y := int(hz); y < int(f.bot); y++ {
@@ -183,7 +183,14 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			if t := math.Mod(d*5, 1); r > .5 && t < (r-.5)*.5 {
 				ny = -.1
 			}
-			f.face(x, y, snowFlat, w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
+			if r > .62 && math.Mod(d*5, 1) < .03 && float64(y) > hz+3 { // a drift's edge, here and there
+				f.set(x, y, litPx{c: hexc(0x525f78), emit: true})
+				continue
+			}
+			if opt.LightTheme { // (on paper, light on the snow is just paper)
+				continue
+			}
+			f.face(x, y, snowFlat.mul(.8), w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
 		}
 	}
 	f.light(moon, door, lamp)
@@ -217,7 +224,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		for X := iround(x - w); X <= iround(x+w); X++ {
 			u := (float64(X) - x) / w
 			for Y := iround(y - 1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y <= iround(y+1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y++ {
-				f.dot(X, Y, hexc(0x35435f))
+				f.dark(X, Y)
 			}
 		}
 	}
@@ -244,6 +251,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			flip = (dir < 0) != (hv.t >= b.back)
 		}
 		if m.presence > .5 {
+			f.rim = 0
 			shade(x, y, 7*size)
 			f.sprite(s, huskyPal, x, y+bob, size, 4, 4, 0, flip)
 			f.light(moon, door, flatLamp{x: lamp.x, y: lamp.y, z: 14 * q, power: 1.1 * flick, reach: 34 * q, tone: &toneLantern})
@@ -252,6 +260,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 
 	// The lantern, then him: his back to us, one arm out over the ice.
 	shade(fx-dir*1*q, by+.5*q, 13*q)
+	f.rim = 0 // (they show whole)
 	f.sprite(&iceFisher, iceFisherPal, fx, by+1*q, q, 5, 4, 0, dir < 0)
 	f.light(moon, flatLamp{x: lamp.x, y: lamp.y - 6*q, z: 16 * q, power: 2.3 * flick, reach: 34 * q, tone: &toneLantern},
 		flatLamp{x: -dir * .7, y: -.3, z: .6, power: .25, tone: &toneLantern, far: true})
@@ -309,7 +318,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			y0 := hz + 4 + (f.bot-hz-6)*hash01(id, salt+18)
 			x0 := f.lo + wrapModF(hash01(id, salt+19)*f.w()+v.wind*age*(13+8*hash01(id, salt+20)), f.w())
 			for d := 0.0; d < env*q*(16+18*hash01(id, salt+21)); d++ {
-				if x := x0 - v.wind*d; x >= f.lo && x < f.hi {
+				if x := x0 - v.wind*d; x >= f.lo && x < f.hi && (math.Abs(x-fx) > 14*q || y0 > by+2*q) {
 					f.dot(iround(x), iround(y0-1.2*math.Sin(x*.12+age*2)), hexc(0xdce8f8))
 				}
 			}
@@ -320,7 +329,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 // igloo is the dome: courses of snow blocks getting smaller towards the crown, and a low arched
 // tunnel whose door glows.
 func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLamp) {
-	courses := 6.0
+	courses := 5.0
 	block, seam := hexc(0xdfe8f6), hexc(0x9fb0cc)
 	for Y := int(y - h); Y <= int(y+3*q); Y++ {
 		for X := int(x - r); X <= int(x+r); X++ {
@@ -343,7 +352,7 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 			c := block
 			row := math.Floor(lat)
 			lon := math.Atan2(nx, nz)
-			n := math.Max(3, math.Round(11*math.Cos((row+.5)/courses*math.Pi/2)))
+			n := math.Max(3, math.Round(9*math.Cos((row+.5)/courses*math.Pi/2)))
 			at := lon/math.Pi*n + .5*math.Mod(row, 2) + .13*row
 			px := courses / (math.Pi / 2) / h // a pixel, in courses
 			pw := n / math.Pi / (r * math.Max(.25, nz))
@@ -351,10 +360,26 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 			c = c.mul(tint)
 			if lat-row < px*1.1/math.Max(.35, math.Cos((row)/courses*math.Pi/2)) && row > 0 || at-math.Floor(at) < pw {
 				c = seam
+				if g := dir * nx; g < .5 && fireHash(X/4, Y/3, 0x1D0) < .72 { // its joints, faintly
+					c = hexc(0x475268)
+					if g > .1 {
+						c = hexc(0x5d6a84)
+					}
+					f.set(X, Y, litPx{c: c, emit: true})
+					continue
+				}
 				// a little of the light inside seeps through on the door's side
 				if g := dir*nx - .15 - .5*ny; g > 0 && fireHash(X/3, Y/2, 0x1CF) < g*1.2 {
 					c = hexc(0xffb765)
 				}
+			}
+			if d > 1-3/r { // its round outline, brighter towards the moon
+				c = hexc(0x5b6880)
+				if dir*nx+.4*ny > .3 {
+					c = hexc(0xb4c4e0)
+				}
+				f.set(X, Y, litPx{c: c, emit: true})
+				continue
 			}
 			f.face(X, Y, c, 2.2*nx, -1.9*ny-.1, nz*r*.4)
 		}
@@ -379,14 +404,18 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 				}
 				f.set(X, Y, litPx{c: c, emit: true})
 			default:
-				c := block
-				if a := math.Atan2(dy, dx) / math.Pi * 7; a-math.Floor(a) < .16 {
-					c = seam
+				// Its blocks are dark: a warm inner edge, the joints, and a pale outline.
+				a := math.Atan2(dy, dx) / math.Pi * 7
+				switch {
+				case i < 1.16:
+					f.set(X, Y, litPx{c: hexc(0xb07848), emit: true})
+				case o > 1-1.5/aw:
+					f.set(X, Y, litPx{c: hexc(0x8e9cb8), emit: true})
+				case a-math.Floor(a) < .14:
+					f.set(X, Y, litPx{c: hexc(0x5d6a84), emit: true})
+				default:
+					f.dark(X, Y)
 				}
-				if i < 1.16 {
-					c = hexc(0xffc98a)
-				}
-				f.face(X, Y, c, dx/aw*1.6, -dy/ah*1.6, 6*q)
 			}
 		}
 	}

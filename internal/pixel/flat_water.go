@@ -52,11 +52,6 @@ func drawFlatPond(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		u := math.Pow(depth(float64(y)), .8)*5 + .35*(bayer(x, y)-.5) + .3*math.Sin(float64(x)*.05+float64(y)*.4)
 		return pondWater[int(clampF(u, 0, 4))]
 	}
-	for y := int(bank); y < int(bot); y++ {
-		for x := int(f.lo); x < int(f.hi); x++ {
-			f.dot(x, y, at(x, y))
-		}
-	}
 	// The moon in the water: a disc cut into strips that slide as the water moves.
 	my, mr := bank+(bot-bank)*.2, 11*s
 	for y := int(my - mr); y <= int(my+mr*2.6); y++ {
@@ -93,7 +88,7 @@ func drawFlatPond(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		if math.Cos(t+float64(i)*2.4) < 0 {
 			dir = -1
 		}
-		f.carp(x, y, dir*(.95+.2*float64(i))*s, .18*math.Sin(f.secs*2.1+float64(i)), .34, i, at)
+		f.carp(x, y, dir*(.95+.2*float64(i))*s, .18*math.Sin(f.secs*2.1+float64(i)), .42, i, at)
 	}
 
 	// The rings: each a low ridge of water, its moonward side bright, its other side dark.
@@ -133,9 +128,6 @@ func drawFlatPond(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		if hash01(i, salt+7) < .35 {
 			leaf = hexc(0x7a9a58)
 		}
-		for X := iround(x - rx); X <= iround(x+rx); X++ { // its shadow on the water
-			f.dot(X, iround(y+ry)+1, pondWater[4].mul(.7))
-		}
 		f.blob(int(x-rx)-1, int(y-ry)-1, int(x+rx)+1, int(y+ry)+1, 2.2, 0, func(X, Y float64) bool {
 			p, q := (X-x)/rx, (Y-y)/ry
 			if p*p+q*q >= 1 {
@@ -153,6 +145,7 @@ func drawFlatPond(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 			f.sprite(&lotus, lotusPal, x+rx*.2, y, math.Max(k, .6), 2, 2, 0, false)
 		}
 	}
+	f.rim = .5
 	f.light(moon)
 
 	// The far bank: a dark line of grass with a few reeds, their tips catching the moon.
@@ -165,16 +158,16 @@ func drawFlatPond(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		sway := math.Sin(f.secs*.9+float64(x)*.07) * .8
 		n := h + blade
 		for j := 0.0; j < n; j++ {
-			c := hexc(0x1b2a2c)
-			if j > h {
-				c = hexc(0x2a4038)
+			X, Y := x+iround(sway*j/(16*s)), int(bank-j)
+			switch {
+			case j > n-2 && n > 9*s:
+				f.dot(X, Y, hexc(0x8fa694))
+			case j > h && blade > 3*s:
+				f.dot(X, Y, hexc(0x4a6258))
+			default:
+				f.dark(X, Y)
 			}
-			if j > n-2 && n > 9*s {
-				c = hexc(0x8fa694)
-			}
-			f.dot(x+iround(sway*j/(16*s)), int(bank-j), c)
 		}
-		f.dot(x, int(bank)+1, pondWater[4])
 	}
 
 	// Enter: the carp rises, turns with a flash of its flank, and one wide ring spreads.
@@ -229,8 +222,8 @@ func (f *flatArt) ring(x, y, a, b, k, mx float64, bright, pale frgb, water func(
 		switch {
 		case l*k > .52:
 			c = bright
-		case l < .25:
-			c = water(X, Y).mul(.62)
+		case l < .25: // its far side holds no light
+			continue
 		}
 		if k < .3 {
 			if i%3 == 0 {
@@ -239,9 +232,6 @@ func (f *flatArt) ring(x, y, a, b, k, mx float64, bright, pale frgb, water func(
 			c = c.mix(water(X, Y), .5)
 		}
 		f.dot(X, Y, c)
-		if a > 5 && l > .3 && k > .35 { // the trough just inside it
-			f.dot(iround(x+(a-1.4)*math.Cos(th)-.5), iround(y+(b-1)*math.Sin(th)-.5), water(X, Y).mul(.74))
-		}
 	}
 }
 
@@ -363,8 +353,9 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 	for y := int(hz); y < int(ys)+1; y++ {
 		half := mr*.9 + (float64(y)-hz)*.24
 		for x := int(f.lo); x < int(f.hi); x++ {
-			c := water(x, y)
-			if y == int(hz) {
+			var c frgb
+			show := y == int(hz)
+			if show {
 				c = hexc(0x5d7a9a)
 			}
 			// The moon's path: short dashes, wider nearer us, that come and go.
@@ -372,31 +363,33 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 				g := fireHash((x+y*5)/4, y, salt+4)
 				tw := flatNoise(f.secs*1.3+g*40, salt+5)
 				if (1-d/half)*.62+tw*.5 > .74 {
-					c = hexc(0xdfe3da)
+					c, show = hexc(0xdfe3da), true
 					if d > half*.5 {
 						c = hexc(0x90a5b8)
 					}
 				}
 			}
-			f.dot(x, y, c)
+			if show {
+				f.dot(x, y, c)
+			}
 		}
 	}
-	// The sand: dry and pale further up the beach, dark where the water's just been.
+	// The sand: a few grains that catch the light.
 	sand := [4]frgb{hexc(0x3a3d47), hexc(0x4d4a4c), hexc(0x676054), hexc(0x7d735f)}
 	for y := int(ys); y < int(f.bot); y++ {
 		for x := int(f.lo); x < int(f.hi); x++ {
 			u := (float64(y)-ys)/(f.bot-ys) + .12*(flatNoise(float64(x)*.04, salt+6)-.5)
 			c := sand[int(clampF(u*4.6+(bayer(x, y)-.5)*.5, 0, 3))]
-			if h := fireHash(x, y, salt+7); h < .012 {
-				c = c.mul(1.4)
-			} else if h > .985 {
-				c = c.mul(.75)
-			}
+			show := fireHash(x, y, salt+7) < .012+.02*u
 			// The waves' glow falls on the wet sand too.
 			if near := 1 - (float64(y)-ys)/(26*s); near > 0 && glow.on {
-				c = lit(c, blue(float64(x), shoreSpill, .5*near), x, y)
+				if g := blue(float64(x), shoreSpill, .5*near); g > .07 && fireHash(x/2, y, salt+18) < .5*near {
+					c, show = lit(c, g, x, y), true
+				}
 			}
-			f.dot(x, y, c)
+			if show {
+				f.dot(x, y, c)
+			}
 		}
 	}
 
@@ -436,10 +429,7 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 					c = hexc(0xd6dde0)
 				}
 				f.dot(x, Y, lit(c, blue(float64(x), 0, .5*near), x, Y))
-				f.dot(x, Y+1, sea[4].mul(.85))
-				if near > .55 {
-					f.dot(x, Y+2, sea[4])
-				}
+				f.dark(x, Y+1)
 			}
 		case u < shoreBore: // rising, breaking, running in
 			f.breaker(v, u, w, cx, half, e, s, salt, lit, blue, foam, foamLow)
@@ -456,11 +446,13 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 				for y := int(ys) - 1; y <= int(high); y++ {
 					switch {
 					case float64(y) < edge-1.5: // a thin sheet of water, holding the sky
-						c := hexc(0x2f4964)
-						if fireHash(x/5, y, uint32(n)) < .16 {
-							c = hexc(0x4b6a88)
+						if g*.7 > .07 && fireHash(x/3, y, uint32(n)+5) < .3 {
+							f.dot(x, y, lit(hexc(0x2f4964), g*.7, x, y))
+						} else if fireHash(x/5, y, uint32(n)) < .07 {
+							f.dot(x, y, hexc(0x4b6a88))
+						} else {
+							f.dark(x, y)
 						}
-						f.dot(x, y, lit(c, g*.7, x, y))
 					case float64(y) <= edge: // its lace edge
 						c := foam
 						if sp > .5 {
@@ -470,8 +462,6 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 							continue
 						}
 						f.dot(x, y, lit(c, g, x, y))
-					case sp > .5: // the wet it leaves, drying
-						f.dot(x, y, sand[0].mix(hexc(0x2c3644), 1-back))
 					}
 				}
 			}
@@ -480,12 +470,9 @@ func drawFlatShore(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 	// A rowboat hauled up on the dry sand.
 	bx := f.lo + f.w()*(.24+.05*st.vary(flatWaterSalt+21, 0))
 	by := f.bot - 6*s
-	for x := int(bx - 17*s); x < int(bx+17*s); x++ {
-		f.dot(x, int(by), sand[0])
-		f.dot(x, int(by)+1, sand[1])
-	}
 	f.sprite(&rowboat, rowboatPal, bx, by, math.Max(s, .5), 4, 4, 0, st.chance(flatWaterSalt+22, 0, .5))
 	sea1 := flatLamp{x: glow.x0 * .5, y: ys - 6, z: 14, power: 2.4 * shoreGlowLevel(st), reach: 60 * s, tone: &toneSea}
+	f.rim = .4
 	f.light(flatLamp{x: (mx - bx) / f.w() * 1.6, y: -.8, z: .55, power: 1.25, tone: &toneMoon, far: true}, sea1)
 }
 
@@ -530,9 +517,12 @@ func (f *flatArt) breaker(v shoreView, u float64, w shoreWave, cx, half, e, s fl
 					c = foamLow.mul(.85)
 				}
 				Y := iround(y + wob - hh + q)
+				if q > 1.5 && fireHash(x/2, int(q)+int(f.secs*5), salt+17) > .3 {
+					f.dark(x, Y) // (mostly just its top shows)
+					continue
+				}
 				f.dot(x, Y, lit(c, g, x, Y))
 			}
-			f.dot(x, iround(y+wob)+1, hexc(0x14283c))
 			continue
 		}
 		hh := h * taper * (1 + .45*peak*math.Exp(-(d-math.Max(0, peel))/(16*s)))
@@ -560,9 +550,12 @@ func (f *flatArt) breaker(v shoreView, u float64, w shoreWave, cx, half, e, s fl
 				}
 			}
 			Y := iround(top + q)
+			if q >= 1 && t > .12+.3*peak*bayer(x, int(q)) && (g < .07 || fireHash(x/2, int(q), salt+19) > .3) {
+				f.dark(x, Y)
+				continue
+			}
 			f.dot(x, Y, lit(c, g*(1-.6*t), x, Y))
 		}
-		f.dot(x, iround(y+wob)+1, hexc(0x122234))
 		if peel >= 0 && near < 5*s && fireHash(x, int(f.secs*8), salt+14) < .5 { // spray
 			f.dot(x, iround(top-2-4*s*fireHash(x, int(f.secs*8), salt+15)), lit(foamLow, g, x, int(top)))
 		}

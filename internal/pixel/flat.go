@@ -88,13 +88,16 @@ type flatArt struct {
 	bx1, by1       int
 	secs           float64 // real seconds the scene has been shown
 	mono, bareEdge bool
+	// rim is how brightly the moon must light a thing for it to show; dimmer, it's left dark. The
+	// scenes lie behind a conversation: they draw what the light touches and leave the rest.
+	rim float64
 }
 
 // flatFade is how many pixels a solid thing takes to dissolve towards the prose.
 const flatFade = 16
 
 func newFlatArt(c *RGBACanvas, an spaceAnchor, st ambientState, buf *hdScratch) *flatArt {
-	f := &flatArt{c: c, secs: st.drift * 3}
+	f := &flatArt{c: c, secs: st.drift * 3, rim: .78}
 	f.lo, f.hi = (an.cx-an.r)*.5, (an.cx+an.r)*.5
 	f.side = an.cx > float64(c.w)*1.1
 	if f.side {
@@ -145,7 +148,14 @@ func (f *flatArt) dot(x, y int, c frgb) {
 	}
 }
 
-// sky paints a pixel anywhere in the scene's rows, behind the prose too (rain, snow, stars).
+// dark leaves a pixel empty, hiding whatever is behind it: the terminal's own dark is the night.
+func (f *flatArt) dark(x, y int) {
+	if f.shows(x, y) {
+		f.c.erase(x, y)
+	}
+}
+
+// sky lights a pixel anywhere in the chat, behind the prose too.
 func (f *flatArt) sky(x, y int, c frgb) {
 	if float64(y) >= f.top && float64(y) < f.bot {
 		f.c.setOpaque(x, y, c.rgb())
@@ -303,6 +313,11 @@ func (f *flatArt) light(lamps ...flatLamp) {
 				f.dot(x, y, p.c)
 			} else {
 				v, tone := litLevel(p, x, y, lamps)
+				if tone == &toneMoon && v < f.rim {
+					f.dark(x, y)
+					*p = litPx{}
+					continue
+				}
 				f.dot(x, y, tone.shade(p.c, v+(bayer(x, y)-.5)*.07))
 			}
 			*p = litPx{}

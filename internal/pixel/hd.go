@@ -459,6 +459,32 @@ func clampU8(v float64) uint8 {
 	return uint8(v + 0.5)
 }
 
+// hush quiets a picture that lies behind a conversation: colours nearly grey, the warm lights
+// keeping some of theirs, and everything drawn back towards the paper (its grey level), so the
+// text stays the brightest thing on the screen. keep is how much of its colour it keeps at all.
+func (c *RGBACanvas) hush(paper, keep float64) {
+	for i := 0; i < len(c.pix); i += 4 {
+		if c.pix[i+3] == 0 {
+			continue
+		}
+		r, g, b := float64(c.pix[i]), float64(c.pix[i+1]), float64(c.pix[i+2])
+		l := 0.3*r + 0.59*g + 0.11*b
+		warm := clampF((r-b-20)/80, 0, 1)
+		sat, k := keep*(0.55+0.25*warm), 0.36+0.1*warm+0.36*math.Abs(l-paper)/255
+		for j, v := range [3]float64{r, g, b} {
+			c.pix[i+j] = clampU8(paper + (l+(v-l)*sat-paper)*k)
+		}
+	}
+}
+
+// erase makes a pixel empty again.
+func (c *RGBACanvas) erase(x, y int) {
+	x, y = x-c.ox, y-c.oy
+	if x >= 0 && y >= 0 && x < c.bw && y < c.bh {
+		c.pix[(y*c.bw+x)*4+3] = 0
+	}
+}
+
 // applyPostTheme adjusts the logical canvas for mono or light terminal themes.
 func (c *RGBACanvas) applyPostTheme(opt HDOptions) {
 	if !opt.Mono && !opt.LightTheme {
@@ -923,7 +949,18 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		mo.drawGenericHD(c, scene, cols, rows, effAn, opt, cellW, cellH)
 	}
 
+	quiet := opt.HalfBlock && scene != SceneHole && scene != SceneEmbers
+	keep := 1.0
+	if scene == SceneVending { // (a big red box full of colours)
+		keep = .6
+	}
+	if quiet && !opt.LightTheme {
+		c.hush(28, keep)
+	}
 	c.applyPostTheme(opt)
+	if quiet && opt.LightTheme {
+		c.hush(248, keep)
+	}
 	return c.toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, winRow0, winRow1, opt.MaxRawBytes, &mo.hdBuf)
 }
 

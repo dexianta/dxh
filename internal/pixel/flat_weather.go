@@ -138,10 +138,14 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 			if flash > .5 {
 				c = c.mix(hexc(0x9fb4e0), .3*flash)
 			}
-			if y == int(street) {
-				c = c.mul(1.35)
+			switch {
+			case y == int(street) && l <= 1.6:
+				if chrNoise(float64(x)*.05, salt) > .4 { // the kerb, in a few broken strokes
+					f.dot(x, y, wet[1].mul(1.5))
+				}
+			case l > 1.6 && (!opt.LightTheme || l > 3):
+				f.dot(x, y, c)
 			}
-			f.dot(x, y, c)
 		}
 	}
 	// The post, its foot and its lantern.
@@ -166,6 +170,7 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	lineTo(ux+3*s, uy-1, ux+3*s, uy-26*size, func(x, y, i int) { f.face(x, y, hexc(0x8a90a0), .3, 0, 1) })
 	f.sprite(cat, pal, ux-4*s, uy, size, 5, 3, 0, true)
 	f.sprite(&umbrella, umbrellaPal, ux+1*s, uy-18*size, size, 7, 6, 0, false)
+	f.rim = 0
 	f.light(lamp, bolt)
 
 	// The rain: it falls behind the whole chat, and shows warm where the lamp lights it.
@@ -359,14 +364,25 @@ func drawFlatSnow(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		fx := float64(x)
 		h := hill(fx)
 		slope := (hill(fx+2) - hill(fx-2)) / 4
-		for y := int(h); y < int(f.bot); y++ {
+		for y := int(h); y < int(f.bot) && !opt.LightTheme; y++ {
 			d := float64(y) - h
+			// The lantern's pool of light, round, its edge broken; past it the snow is dark.
+			px, py := (fx-lx)/(42*s), (float64(y)-foot)/(15*s)
+			if r := px*px + py*py; r > 1 || r > .72 && (1-r)/.28 < bayer(x, y) {
+				continue
+			}
 			ny := -1.2 + .12*d
 			if d > 6 { // rolling down towards us, in soft waves
 				w := flatNoise(fx*.035+float64(y)*.09, salt+3) - .5
 				ny, slope = -.3+1.3*w, slope*.6
 			}
 			f.face(x, y, snowFlat, slope*2.2, ny, -4+d*.6)
+		}
+	}
+	f.light(lamp, moon)
+	for x := int(f.lo); x < int(f.hi); x++ { // and just the line of them against the night
+		if (opt.LightTheme || math.Abs(float64(x)-lx) > 40*s) && bayer(x, int(hill(float64(x)))) < .8 {
+			f.dot(x, int(hill(float64(x))), hexc(0x6f7c96))
 		}
 	}
 	f.stoneLantern(lx, foot, s, depth*.5)
@@ -476,7 +492,11 @@ func drawFlatFireflies(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, 
 		ground := func(x float64) float64 { return row.base - 7*s*(flatNoise(x*.02, rs)-.5) }
 		for x := int(f.lo); x < int(f.hi); x++ { // the ground between the blades
 			for y := iround(ground(float64(x))) - 1; y < int(f.bot); y++ {
-				f.dot(x, y, stepOf(row.ramp[:4], g.at(x, y)*.7, x, y))
+				if v := g.at(x, y) * .7; v > .3 {
+					f.dot(x, y, stepOf(row.ramp[:4], v, x, y))
+				} else {
+					f.dark(x, y)
+				}
 			}
 		}
 		for i := 0; i < int(f.w()*.9); i++ {
@@ -492,6 +512,12 @@ func drawFlatFireflies(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, 
 				u := h / tall
 				X, Y := iround(x+lean*u*u), iround(y0-h)
 				v := g.at(X, Y) + .1*u
+				if v < .22 { // in the dark: only a blade here and there, faintly
+					if i%4 == 0 && u > .3 {
+						f.dot(X, Y, hexc(0x3a4a3c))
+					}
+					continue
+				}
 				f.dot(X, Y, stepOf(row.ramp[:], v, X, Y).mul(hue))
 				if u < .45 && r > 0 {
 					f.dot(X+1, Y, stepOf(row.ramp[:], v*.6, X, Y).mul(hue))
@@ -635,19 +661,6 @@ func drawFlatAurora(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 		q := 1 - math.Abs(2*(flatNoise(u*2.7, salt+32+uint32(k)))-1)
 		return shore - H*(.05+(.17-.05*float64(k))*p*p+.05*q-.03*float64(k))
 	}
-	// The lake holds the dark mountains upside down.
-	for x := int(f.lo); x < int(f.hi); x++ {
-		deep := math.Max(shore-ridge(float64(x), 0), shore-ridge(float64(x), 1)) * .55
-		for y := int(shore) + 1; y < int(f.bot); y++ {
-			c := hexc(0x18242c)
-			if float64(y)-shore < deep+1.5*math.Sin(float64(y)*1.3+f.secs*.6) {
-				c = hexc(0x223440)
-			} else if (y*7+x/9)%23 == 0 {
-				c = hexc(0x20323a)
-			}
-			f.dot(x, y, c)
-		}
-	}
 	step := 2 // rays are two pixels wide: broad strokes, and long runs of one colour
 	for x := int(f.lo); x < int(f.hi); x += step {
 		X := float64(x) + float64(step)/2
@@ -661,7 +674,10 @@ func drawFlatAurora(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 			for y := int(math.Max(f.top, foot-high)); y <= int(foot); y++ {
 				u := (foot - float64(y)) / high
 				hue, lv := paint(b, u, pink)
-				if k == 0 { // the far curtain: violet, soft at its foot
+				if k == 0 { // the far curtain: too faint to see but in a storm
+					if flare < .3 {
+						continue
+					}
 					hue, lv = 2, min(lv, 1)
 					if u < .12 && bayer(x/step, y) > u/.12 {
 						continue
@@ -671,9 +687,9 @@ func drawFlatAurora(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 					continue
 				}
 				for i := 0; i < step; i++ {
-					f.dot(x+i, y, auroraRamps[hue][lv])
+					f.dot(x+i, y, auroraRamps[hue][lv].mul([4]float64{.62, .72, .85, 1}[lv]))
 					// ...and the lake: the same light upside down, dimmer, broken by the water.
-					if v := shore + (shore-float64(y))*.42; v > shore+1 && v < f.bot && int(v)%3 != 0 {
+					if v := shore + (shore-float64(y))*.42; lv > 0 && v > shore+1 && v < f.bot && int(v)%3 != 0 {
 						f.dot(x+i+iround(1.3*math.Sin(v*.9+f.secs*.7)), int(v), auroraRamps[hue][max(0, lv-1)].mul(.62))
 					}
 				}
@@ -697,10 +713,12 @@ func drawFlatAurora(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 					} else {
 						c = stepOf([]frgb{hexc(0x1d2532), hexc(0x24333c), hexc(0x2f4b48)}, v, x+i, y)
 					}
-					if k == 0 {
-						c = c.mix(hexc(0x28303f), .45)
+					switch {
+					case snow && v*4 > 1.6 || y == int(top):
+						f.dot(x+i, y, c)
+					default:
+						f.dark(x+i, y)
 					}
-					f.dot(x+i, y, c)
 				}
 			}
 		}
