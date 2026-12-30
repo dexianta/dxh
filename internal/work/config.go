@@ -648,6 +648,19 @@ func (c Config) ProjectsRoot() string {
 	return p
 }
 
+// SessionsRoot returns <DataDir>/sessions where private per-thread scratch caches live
+// (isolated from ProjectsRoot so raw cached reads never clutter user-facing project files).
+func (c Config) SessionsRoot() string {
+	if strings.TrimSpace(c.DataDir) == "" {
+		return ""
+	}
+	p := filepath.Join(c.DataDir, "sessions")
+	if realP, err := filepath.EvalSymlinks(p); err == nil && realP != "" {
+		return realP
+	}
+	return p
+}
+
 // DBPath returns <DataDir>/work.db.
 func (c Config) DBPath() string {
 	return filepath.Join(c.DataDir, "work.db")
@@ -1080,7 +1093,8 @@ func ExampleConfigJSON() string {
         "logout_command": "logout"
       },
       "read_only_subcommands": ["folders", "tags", "list", "read"],
-      "confirm_subcommands": ["create", "append", "replace", "archive"]
+      "allow_subcommands": ["create"],
+      "confirm_subcommands": ["append", "replace", "archive"]
     }
   ]
 }

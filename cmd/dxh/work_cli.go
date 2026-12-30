@@ -675,6 +675,20 @@ func (p *workUserPool) runtimeAdminHooks(userID string) *workRuntimeAdminHooks {
 			p.ReloadCatalog()
 			return res.ScriptOutput, nil
 		},
+		detectSkill: func(ctx context.Context, setupScript string) (json.RawMessage, string, string, string, error) {
+			if !isAdmin() {
+				return nil, "", "", "", errors.New("admin access required")
+			}
+			res, err := p.adminMgr.DetectFromScript(ctx, uid, p.userEmail(uid), setupScript)
+			if err != nil {
+				return nil, "", "", res.ScriptOutput, err
+			}
+			rawIg, merr := json.Marshal(res.Integration)
+			if merr != nil {
+				return nil, "", "", res.ScriptOutput, merr
+			}
+			return rawIg, res.Source, res.Summary, res.ScriptOutput, nil
+		},
 		deleteIntegration: func(_ context.Context, name string) error {
 			if !isAdmin() {
 				return errors.New("admin access required")
@@ -1228,6 +1242,7 @@ type workRuntimeAdminHooks struct {
 	adminMgr          *work.AdminManager
 	isAdmin           func() bool
 	saveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (string, error)
+	detectSkill       func(ctx context.Context, setupScript string) (json.RawMessage, string, string, string, error)
 	deleteIntegration func(ctx context.Context, name string) error
 }
 
@@ -1250,6 +1265,7 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 	if err != nil {
 		return nil, err
 	}
+	work.PruneThreadCaches(cfg.SessionsRoot(), 0)
 	defaultCwd := ""
 	if len(defaultProjects) > 0 {
 		defaultCwd = defaultProjects[0]
@@ -1317,6 +1333,7 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 	}
 	if adminHooks != nil {
 		agentCfg.WorkAdminSaveIntegration = adminHooks.saveIntegration
+		agentCfg.WorkAdminDetectSkill = adminHooks.detectSkill
 		agentCfg.WorkAdminDeleteIntegration = adminHooks.deleteIntegration
 	}
 

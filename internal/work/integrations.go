@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -460,8 +461,8 @@ func resolvedPathWithinRoot(root, cand string) bool {
 		return false
 	}
 	// Walk up to the nearest existing ancestor via Lstat (without following the final link yet).
-	// Any non-NotExist error (such as ELOOP, EACCES, or ENOTDIR from traversing through a file
-	// symlink) fails closed. Once an existing path is found, EvalSymlinks must succeed (rejecting
+	// Errors such as ELOOP, EACCES, or ENOTDIR fail closed. Once an existing
+	// path is found, EvalSymlinks must succeed (rejecting
 	// dangling/unresolved symlinks) and the reconstructed canonical target must remain under absRoot.
 	cur := cleanCand
 	var tail []string
@@ -478,6 +479,23 @@ func resolvedPathWithinRoot(root, cand string) bool {
 			}
 			rel, rerr := filepath.Rel(absRoot, resolved)
 			return rerr == nil && rel != "" && filepath.IsLocal(rel)
+		}
+		if errors.Is(err, syscall.ENAMETOOLONG) {
+			// A CLI argument can be an entire document. Check the first
+			// component relative to the workspace so a long suffix can't
+			// hide a symlink or an existing directory.
+			rel, err := filepath.Rel(absRoot, cleanCand)
+			if err != nil || !filepath.IsLocal(rel) {
+				return false
+			}
+			dir, err := os.OpenRoot(absRoot)
+			if err != nil {
+				return false
+			}
+			defer dir.Close()
+			first, _, _ := strings.Cut(rel, string(filepath.Separator))
+			_, err = dir.Lstat(first)
+			return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return false
@@ -1543,7 +1561,11 @@ func (r *Registry) SystemPromptCatalog() string {
 				}
 			}
 			if st.HasSkill && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " (first read dxh.read_skill(%q))", st.Name)
+				if refs := catalog.skills.ReferenceFiles(st.Name); len(refs) > 0 {
+					fmt.Fprintf(&b, " (first print full dxh.read_skill(%q); %d reference docs available)", st.Name, len(refs))
+				} else {
+					fmt.Fprintf(&b, " (first print full dxh.read_skill(%q))", st.Name)
+				}
 			}
 			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
 				writeWorkOperations(&b, catalog.byName[st.Name])

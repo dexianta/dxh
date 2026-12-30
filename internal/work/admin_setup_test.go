@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dexianta/dxh/internal/core"
 )
 
 func baseTestWorkConfig(t *testing.T) Config {
@@ -39,6 +42,71 @@ func baseTestWorkConfig(t *testing.T) Config {
 	}
 	cfg.ApplyDefaults()
 	return cfg
+}
+
+func TestAdminCLIApprovalDefaults(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/echo as a harmless integration")
+	}
+	var example Config
+	if err := json.Unmarshal([]byte(ExampleConfigJSON()), &example); err != nil {
+		t.Fatal(err)
+	}
+	ig := example.Integrations[0]
+	ig.Command, ig.Skill, ig.DeviceAuth = "/bin/echo", "", nil
+	cfg := baseTestWorkConfig(t)
+	cfg.BootstrapAdminUserID = "admin"
+	cfg.Integrations = nil
+	mgr, err := NewAdminManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SaveAndInstall(t.Context(), "admin", "", AdminIntegrationInput{Integration: ig}); err != nil {
+		t.Fatal(err)
+	}
+	a := nativeAgent(t, "http://127.0.0.1:8080", mgr.EffectiveConfig().Integrations...)
+	if _, err := runPython(t, a, new(turnResults), `dxh.run_cli("markfile", ["create", "Draft"])`); err == nil {
+		t.Fatal("Python was allowed to write")
+	}
+	// Deny every request. Only an automatically permitted command can succeed.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-a.Events():
+				if !ok {
+					return
+				}
+				if ev.Type == core.EventInputRequest {
+					_ = a.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "deny"})
+				}
+			}
+		}
+	}()
+	run := func(args ...string) (string, error) {
+		raw, err := json.Marshal(map[string]any{"integration": ig.Name, "args": args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.executeToolCall(ctx, new(turnResults), "test", "run_cli", string(raw))
+	}
+	body := "# Overview\n\n" + strings.Repeat("One paragraph of the report.\n", 200) + "[Source](https://example.org/report)"
+	if out, err := run("create", "Draft", body); err != nil || strings.TrimSpace(out) != "create Draft "+body {
+		t.Fatalf("admin-approved draft in Auto: %d bytes, %.160v", len(out), err)
+	}
+	if _, err := run("archive"); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("protected command in Auto: %v", err)
+	}
+	if _, err := run("unknown"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("unlisted command: %v", err)
+	}
+	a.SetPermissionMode(core.PermAsk)
+	if _, err := run("create"); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("draft in Ask: %v", err)
+	}
 }
 
 func TestAdminManagerAuthFailClosedAndPinning(t *testing.T) {

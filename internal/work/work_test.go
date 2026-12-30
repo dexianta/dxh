@@ -793,6 +793,12 @@ cat "$cfg"
 	if _, err := argReg.RunCLI(t.Context(), "markfile", []string{"read", "out-link/new-output.txt"}, projDir); err == nil {
 		t.Fatal("expected non-existent output beneath symlinked directory to be rejected")
 	}
+	longText := strings.Repeat("Long text\n", 600)
+	for _, prefix := range []string{"out-link/", "out-link/new/", "../", outsideDir + "/", "--file=out-link/"} {
+		if err := validateCLIArgs("read", []string{"read", prefix + longText}, "", projDir); err == nil {
+			t.Errorf("long suffix bypassed path validation for %q", prefix)
+		}
+	}
 	// Dangling symlink pointing outside workspace must be rejected (never fall back to parent dir).
 	danglingLink := filepath.Join(projDir, "dangling.txt")
 	if err := os.Symlink(filepath.Join(outsideDir, "does-not-exist.txt"), danglingLink); err != nil {

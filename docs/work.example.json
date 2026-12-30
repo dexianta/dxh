@@ -17,12 +17,12 @@
     {
       "name": "markfile",
       "label": "Markfile",
-      "description": "Query and export Markfile records",
+      "description": "Find, create and export Markfile documents",
       "type": "cli",
       "command": "markfile",
       "skill": "~/dxh-work/skills/markfile/SKILL.md",
       "read_only_subcommands": ["search", "list", "get"],
-      "allow_subcommands": ["export"],
+      "allow_subcommands": ["create", "export"],
       "confirm_subcommands": ["update", "delete"],
       "env_passthrough": ["MARKFILE_URL", "MARKFILE_TOKEN"]
     },

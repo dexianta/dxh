@@ -17,14 +17,15 @@ import (
 // Only the compiled WASM module is shared. Each Execute has its own heap.
 var sharedMontyRunner = sync.OnceValues(montygo.New)
 
-// ponytail: share the process execution cap across Work sessions. Revisit
-// when server CPU and memory budgets become configurable.
-var pythonSlots = make(chan struct{}, 16)
+// Bound concurrent Monty WASM sandboxes so transient heap usage stays bounded
+// across shared Work sessions even when processing multi-megabyte JSON reads.
+var pythonSlots = make(chan struct{}, 8)
 
-// ponytail: keep fan-out small until workloads require longer chains.
 const (
-	maxScriptReads     = 8
-	maxSDKReadsPerTurn = 24
+	maxScriptReads       = 8
+	maxSDKReadsPerTurn   = 24
+	maxPythonMemoryBytes = 96 << 20
+	maxPythonDuration    = 10 * time.Second
 )
 
 type pythonRun struct {
@@ -109,6 +110,7 @@ func (t *turnResults) calculate(ctx context.Context, a *Agent, callID, code, lab
 	}
 	s := pythonRun{agent: a, turn: t, callID: callID, gen: a.reg.CatalogGeneration(), tools: a.reg.workTools()}
 	s.session, s.scope = a.resultScope()
+	t.bindThreadCache(a.cfg.SessionsRoot(), s.session, s.scope)
 	header := s.tools.header()
 	program := header + "    " + strings.ReplaceAll(code, "\n", "\n    ") + "\n_json.dumps(_work())"
 	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -123,7 +125,7 @@ func (t *turnResults) calculate(ctx context.Context, a *Agent, callID, code, lab
 	}
 	value, err := runner.Execute(runCtx, program, nil,
 		montygo.WithExternalFunc(read, montygo.Func("_dxh_read", "name", "args_json")),
-		montygo.WithLimits(montygo.Limits{MaxDuration: 5 * time.Second, MaxMemoryBytes: 16 << 20, MaxRecursionDepth: 100}),
+		montygo.WithLimits(montygo.Limits{MaxDuration: maxPythonDuration, MaxMemoryBytes: maxPythonMemoryBytes, MaxRecursionDepth: 100}),
 		montygo.WithOsCallFunc(func(_ context.Context, _ *montygo.OsCall) (any, error) {
 			hostErr = errors.New("Python cannot access the operating system")
 			return nil, hostErr

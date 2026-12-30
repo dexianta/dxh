@@ -23,11 +23,12 @@ type Skill struct {
 
 // SkillSummary is the lightweight metadata shared with the system prompt and PWA UI.
 type SkillSummary struct {
-	Name          string `json:"name"`
-	Description   string `json:"description,omitempty"`
-	Integration   string `json:"integration,omitempty"`
-	MainFile      string `json:"main_file,omitempty"`
-	HasReferences bool   `json:"has_references,omitempty"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Integration   string   `json:"integration,omitempty"`
+	MainFile      string   `json:"main_file,omitempty"`
+	HasReferences bool     `json:"has_references,omitempty"`
+	References    []string `json:"references,omitempty"`
 }
 
 // SkillStore indexes and safely reads server-wide SKILL.md directories.
@@ -149,19 +150,75 @@ func (s *SkillStore) Summaries() []SkillSummary {
 	out := make([]SkillSummary, 0, len(s.order))
 	for _, name := range s.order {
 		sk := s.byName[name]
-		hasRefs := false
-		if st, err := os.Stat(filepath.Join(sk.Dir, "references")); err == nil && st.IsDir() {
-			hasRefs = true
-		}
+		refs := listSkillReferences(sk.Dir)
 		out = append(out, SkillSummary{
 			Name:          sk.Name,
 			Description:   sk.Description,
 			Integration:   sk.Integration,
 			MainFile:      sk.MainFile,
-			HasReferences: hasRefs,
+			HasReferences: len(refs) > 0,
+			References:    refs,
 		})
 	}
 	return out
+}
+
+// ReferenceFiles returns relative paths (e.g. "references/doc-formatting.md") for a skill.
+func (s *SkillStore) ReferenceFiles(name string) []string {
+	if s == nil {
+		return nil
+	}
+	sk, ok := s.byName[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return nil
+	}
+	return listSkillReferences(sk.Dir)
+}
+
+func listSkillReferences(skillDir string) []string {
+	if strings.TrimSpace(skillDir) == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(skillDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	st, err := root.Lstat("references")
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil
+	}
+	refRoot, err := os.OpenRoot(filepath.Join(skillDir, "references"))
+	if err != nil {
+		return nil
+	}
+	defer refRoot.Close()
+	entries, err := os.ReadDir(filepath.Join(skillDir, "references"))
+	if err != nil {
+		return nil
+	}
+	const maxSkillRefList = 32
+	var refs []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		est, err := refRoot.Lstat(name)
+		if err != nil || est.Mode()&os.ModeSymlink != 0 || !est.Mode().IsRegular() {
+			continue
+		}
+		low := strings.ToLower(name)
+		if !strings.HasSuffix(low, ".md") && !strings.HasSuffix(low, ".txt") {
+			continue
+		}
+		refs = append(refs, "references/"+name)
+	}
+	sort.Strings(refs)
+	if len(refs) > maxSkillRefList {
+		refs = refs[:maxSkillRefList]
+	}
+	return refs
 }
 
 // Has reports whether a skill with name is registered.
@@ -220,7 +277,23 @@ func (s *SkillStore) Read(name, relFile string) (string, error) {
 	if len(data) > maxSkillReadBytes {
 		return string(data[:maxSkillReadBytes]) + "\n…(truncated)", nil
 	}
-	return string(data), nil
+	body := string(data)
+	if strings.TrimSpace(relFile) == "" {
+		if refs := listSkillReferences(sk.Dir); len(refs) > 0 {
+			var b strings.Builder
+			b.WriteString(strings.TrimRight(body, "\n"))
+			b.WriteString("\n\n---\nAvailable reference docs (read with dxh.read_skill(\"")
+			b.WriteString(sk.Name)
+			b.WriteString("\", \"<file>\")):\n")
+			for _, ref := range refs {
+				b.WriteString("- ")
+				b.WriteString(ref)
+				b.WriteByte('\n')
+			}
+			return b.String(), nil
+		}
+	}
+	return body, nil
 }
 
 func readCapped(path string, limit int64) ([]byte, error) {

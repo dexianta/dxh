@@ -42,11 +42,31 @@ func TestWorkPaneBrowser(t *testing.T) {
 		out, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": delta}}})
 		_, _ = io.WriteString(w, "data: "+string(out)+"\n\ndata: [DONE]\n\n")
 	}
-	_, cfg, _, link := setupWorkTestStack(t, llm, func(v *WorkModeView) {
+	ag, cfg, _, link := setupWorkTestStack(t, llm, func(v *WorkModeView) {
 		v.IsAdmin = true
-		v.AdminIntegrations = []work.AdminIntegrationRecord{{Config: work.IntegrationConfig{Name: "markfile", Label: "Markfile", Type: "cli", Command: "markfile"}, Managed: true}}
+		v.AdminIntegrations = []work.AdminIntegrationRecord{{
+			Managed: true,
+			Config: work.IntegrationConfig{
+				Name: "markfile", Label: "Markfile", Type: "cli", Command: "markfile",
+				ReadOnlySubcommands: []string{"search"},
+				ConfirmSubcommands:  []string{"create", "base row delete"},
+			},
+			SetupScript: "echo installed",
+		}}
 		v.Integrations[0].AuthSupported, v.Integrations[0].Connected, v.Integrations[0].Account = true, true, "someone@example.com"
 	})
+	ag.cfg.WorkAdminDetectSkill = func(_ context.Context, setupScript string) (json.RawMessage, string, string, string, error) {
+		raw, _ := json.Marshal(work.IntegrationConfig{
+			Name:                "vaca",
+			Label:               "Vaca",
+			Description:         "Request and review time off",
+			Type:                "cli",
+			Command:             "vaca",
+			ReadOnlySubcommands: []string{"whoami", "requests list"},
+			AllowSubcommands:    []string{"requests create", "requests approve"},
+		})
+		return raw, "llm", `Detected CLI "vaca" + SKILL.md (2 read-only, 2 automatic actions) — review and publish.`, "installed vaca via " + strings.TrimSpace(setupScript), nil
+	}
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 	general := filepath.Join(cfg.ProjectsRoot(), "General")
 	for name, data := range map[string]string{

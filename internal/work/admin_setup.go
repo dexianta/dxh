@@ -75,8 +75,9 @@ type adminAuditRecord struct {
 // AdminManager manages bootstrap-admin authorization, one-time setup script execution, persistent
 // managed_integrations.json storage (separate from startup work.json), and append-only audit logs.
 type AdminManager struct {
-	baseCfg      Config
-	setupTimeout time.Duration
+	baseCfg       Config
+	setupTimeout  time.Duration
+	detectDraftFn func(ctx context.Context, prompt string) (string, error) // optional test hook for DetectFromScript
 
 	opMu sync.Mutex // single-flight lock: at most one admin setup/delete runs at a time
 

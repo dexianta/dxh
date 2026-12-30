@@ -298,7 +298,12 @@
     editingName: '', // non-empty when editing an existing integration
     type: 'cli',
     saving: false,
+    detecting: false,
+    detected: false,
+    addMode: 'install', // 'install' (paste curl | sh) | 'manual' (JSON / HTTP API)
     runningScript: false,
+    detectNote: '',
+    detectOutput: '',
     error: '',
     output: '',
     banner: null, // { ok: boolean, text: string, output?: string }
@@ -323,8 +328,13 @@
     workAdminState.mode = 'list';
     workAdminState.editingName = '';
     workAdminState.type = 'cli';
+    workAdminState.addMode = 'install';
     workAdminState.saving = false;
+    workAdminState.detecting = false;
+    workAdminState.detected = false;
     workAdminState.runningScript = false;
+    workAdminState.detectNote = '';
+    workAdminState.detectOutput = '';
     workAdminState.error = '';
     workAdminState.output = '';
     $('workToolsDialog')?.classList.remove('admin-editing');
@@ -344,8 +354,13 @@
     workAdminState.mode = 'edit';
     workAdminState.editingName = cfg ? cfg.name : '';
     workAdminState.type = cfg?.type || 'cli';
+    workAdminState.addMode = 'install';
     workAdminState.saving = false;
+    workAdminState.detecting = false;
+    workAdminState.detected = false;
     workAdminState.runningScript = false;
+    workAdminState.detectNote = '';
+    workAdminState.detectOutput = '';
     workAdminState.error = '';
     workAdminState.output = '';
     workAdminState.banner = null;
@@ -360,7 +375,7 @@
       type: 'cli',
       command: 'my-cli',
       read_only_subcommands: ['list', 'read'],
-      confirm_subcommands: ['create', 'update', 'delete'],
+      allow_subcommands: ['create', 'update', 'delete'],
       per_user_config: false,
     },
     http: {
@@ -396,7 +411,8 @@
     '- label: display name',
     '- description: one-line summary for team members',
     '- type: "cli" | "http" | "skill"',
-    'For type="cli": command, read_only_subcommands (commands that only read data), allow_subcommands, confirm_subcommands (always require human approval), optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
+    'For type="cli": command, optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
+    'List each permitted CLI command once. Use read_only_subcommands for reads, allow_subcommands for routine actions like creating a draft (automatic in Auto mode), and confirm_subcommands for sensitive actions such as deleting, sharing or publishing (always ask).',
     'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, read_only (a POST that changes nothing, e.g. search), rows_field (response key holding the result list), params:[{name, in:"query"|"path"|"body", required}]}]).',
     'For type="skill": skill (path to SKILL.md).',
     'If a one-time bash setup script is needed, install binaries to $DXH_WORK_BIN_DIR and skills to $DXH_WORK_SKILL_DIR without interactive login.',
@@ -437,7 +453,99 @@
     return { ok: true, msg: `Valid ${t.toUpperCase()} config`, obj };
   }
 
-  function renderWorkAdminEditor(initialRec) {
+  function workSkillMetaText(config) {
+    if (!config || typeof config !== 'object') return '';
+    const t = String(config.type || (config.command ? 'cli' : config.base_url ? 'http' : config.skill ? 'skill' : '')).trim().toLowerCase();
+    const parts = [];
+    if (t === 'cli') {
+      parts.push('CLI');
+      if (config.command) parts.push(String(config.command));
+      if (config.skill) parts.push('SKILL.md');
+      const reads = Array.isArray(config.read_only_subcommands) ? config.read_only_subcommands.length : 0;
+      if (reads) parts.push(`${reads} read-only`);
+      if (config.device_auth || config.per_user_config) parts.push('per-user sign-in');
+    } else if (t === 'http') {
+      parts.push('HTTP API');
+      if (config.base_url) parts.push(String(config.base_url).replace(/^https?:\/\//, ''));
+      const eps = Array.isArray(config.endpoints) ? config.endpoints.length : 0;
+      if (eps) parts.push(`${eps} endpoint${eps === 1 ? '' : 's'}`);
+    } else if (t === 'skill') {
+      parts.push('Guide');
+      if (config.skill) parts.push(String(config.skill).split('/').slice(-2).join('/'));
+    }
+    return parts.join(' · ');
+  }
+
+  // Edit only the two action lists in the JSON draft. Saving still goes
+  // through the normal admin validation and live catalog update.
+  function renderWorkAutoActions(config, editor) {
+    const section = $('waAutoActions');
+    const list = $('waAutoList');
+    if (!section || !list) return;
+    section.hidden = true;
+    list.replaceChildren();
+    if (!config || String(config.type || (config.command ? 'cli' : '')).trim().toLowerCase() !== 'cli') return;
+    const groups = ['read_only_subcommands', 'allow_subcommands', 'confirm_subcommands'];
+    const valid = items => Array.isArray(items) && items.every(s => typeof s === 'string');
+    if (!groups.every(key => config[key] == null || valid(config[key]))) return;
+    const normalize = s => s.trim().replace(/\s+/g, ' ');
+    const [reads, allowed, confirmed] = groups.map(key => new Set((config[key] || []).map(normalize)));
+    const commands = [...new Set([...allowed, ...confirmed])].filter(s => s && !reads.has(s)).sort();
+    if (!commands.length) return;
+    section.hidden = false;
+    const refresh = () => {
+      const checked = list.querySelectorAll('input:checked').length;
+      const cnt = $('waAutoCount');
+      if (cnt) cnt.textContent = checked + ' of ' + commands.length;
+      const allBtn = $('btnWorkAutoAll');
+      const noneBtn = $('btnWorkAutoNone');
+      if (allBtn) allBtn.disabled = checked === commands.length;
+      if (noneBtn) noneBtn.disabled = checked === 0;
+    };
+    const setAll = selected => {
+      const cmdSet = new Set(commands);
+      const target = selected ? 'allow_subcommands' : 'confirm_subcommands';
+      for (const key of ['allow_subcommands', 'confirm_subcommands']) {
+        const items = (config[key] || []).filter(s => !cmdSet.has(normalize(s)));
+        if (key === target) items.push(...commands);
+        if (items.length) config[key] = items;
+        else delete config[key];
+      }
+      list.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = selected; });
+      editor.value = JSON.stringify(config, null, 2);
+      refresh();
+    };
+    const allBtn = $('btnWorkAutoAll');
+    const noneBtn = $('btnWorkAutoNone');
+    if (allBtn?.parentElement) allBtn.parentElement.hidden = commands.length < 2;
+    if (allBtn) allBtn.onclick = () => setAll(true);
+    if (noneBtn) noneBtn.onclick = () => setAll(false);
+    for (const command of commands) {
+      const label = document.createElement('label');
+      label.className = 'work-action-pill';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = !confirmed.has(command);
+      box.onchange = () => {
+        const target = box.checked ? 'allow_subcommands' : 'confirm_subcommands';
+        for (const key of ['allow_subcommands', 'confirm_subcommands']) {
+          const items = (config[key] || []).filter(s => normalize(s) !== command);
+          if (key === target) items.push(command);
+          if (items.length) config[key] = items;
+          else delete config[key];
+        }
+        editor.value = JSON.stringify(config, null, 2);
+        refresh();
+      };
+      const text = document.createElement('span');
+      text.textContent = command;
+      label.append(box, text);
+      list.append(label);
+    }
+    refresh();
+  }
+
+  function renderWorkAdminEditor(initialRec, opts = {}) {
     const dlg = $('workToolsDialog');
     const titleEl = $('workToolsTitle');
     const subEl = $('workToolsSub');
@@ -456,94 +564,203 @@
     wrapEl.hidden = false;
 
     const editing = !!workAdminState.editingName;
-    const cfg = initialRec?.config || null;
-    const savedScript = String(initialRec?.setup_script || '');
-    const hasSavedScript = !!savedScript.trim();
-    const type = workAdminState.type || cfg?.type || 'cli';
+    const cfg = opts.configOverride || initialRec?.config || null;
+    const savedScript = opts.scriptOverride != null ? String(opts.scriptOverride) : String(initialRec?.setup_script || '');
+    const type = (cfg?.type || workAdminState.type || 'cli').toLowerCase();
+    const isInstallFlow = !editing && workAdminState.addMode === 'install';
+    const awaitingDetect = isInstallFlow && !workAdminState.detected;
+    const showDetailsForm = !awaitingDetect;
+    const openAdvanced = !editing && workAdminState.addMode === 'manual' || (editing && type === 'http');
+
     if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
     if (subEl) subEl.textContent = 'for everyone on this server';
 
-    const initialJSON = JSON.stringify(cfg || WORK_SKILL_TEMPLATES[type] || WORK_SKILL_TEMPLATES.cli, null, 2);
+    const initialObj = cfg || WORK_SKILL_TEMPLATES[type] || WORK_SKILL_TEMPLATES.cli;
+    const initialJSON = JSON.stringify(initialObj, null, 2);
+    const initialLabel = String(initialObj.label || initialObj.name || '');
+    const initialDesc = String(initialObj.description || '');
+    const initialRunSetup = editing || workAdminState.detected ? false : Boolean(savedScript.trim());
 
     wrapEl.innerHTML = `<form id="workAdminForm" class="work-admin-form" novalidate>` +
       (!editing
-        ? `<div class="work-admin-field">` +
-            `<label>Starter template</label>` +
-            `<div class="work-tools-tabs" role="group" aria-label="Skill template">` +
-              `<button type="button" class="work-tools-tab" data-admin-tpl="cli" aria-pressed="${type === 'cli'}">CLI skill</button>` +
-              `<button type="button" class="work-tools-tab" data-admin-tpl="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
-              `<button type="button" class="work-tools-tab" data-admin-tpl="skill" aria-pressed="${type === 'skill'}">Guide (SKILL.md)</button>` +
-            `</div>` +
+        ? `<div class="work-tools-tabs" role="group" aria-label="Setup method">` +
+            `<button type="button" class="work-tools-tab" data-admin-addmode="install" aria-pressed="${workAdminState.addMode === 'install'}">Install command</button>` +
+            `<button type="button" class="work-tools-tab" data-admin-addmode="manual" aria-pressed="${workAdminState.addMode === 'manual'}">Manual / HTTP API</button>` +
           `</div>`
         : '') +
-      `<div class="work-admin-field">` +
-        `<div class="work-admin-label-row">` +
-          `<label for="waJson">Skill config (JSON)</label>` +
-          `<div class="work-admin-label-actions">` +
-            `<span id="waJsonStatus" class="work-admin-status"></span>` +
-            `<button type="button" class="work-tool-link-btn" id="btnWorkAdminFmt">Format</button>` +
-            `<button type="button" class="work-tool-link-btn" id="btnWorkAdminPrompt">Copy agent prompt</button>` +
+      (awaitingDetect
+        ? `<div class="work-admin-field">` +
+            `<label for="waScript">Install command (bash, admin-only)</label>` +
+            `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false">${esc(savedScript)}</textarea>` +
+            `<div class="work-admin-hint">Paste the skill's install command. The server runs it in a clean env (no secrets), detects the installed CLI or <code>SKILL.md</code>, and drafts the setup for you to review before publishing.</div>` +
           `</div>` +
-        `</div>` +
-        `<textarea id="waJson" class="work-admin-json" rows="14" spellcheck="false" autocomplete="off">${esc(initialJSON)}</textarea>` +
-      `</div>` +
-      `<details class="work-admin-section">` +
-        `<summary>Field reference</summary>` +
-        `<dl class="work-admin-schema">` +
-          `<dt>name / label / type</dt><dd>Lowercase ID, display name, and <code>"cli"</code>, <code>"http"</code>, or <code>"skill"</code>.</dd>` +
-          `<dt>command / skill</dt><dd>Executable name on server PATH (or <code>$DXH_WORK_BIN_DIR</code>) and optional <code>SKILL.md</code> path.</dd>` +
-          `<dt>read_only_subcommands</dt><dd>Commands that only read data. Their results can be used in Python.</dd>` +
-          `<dt>allow_subcommands</dt><dd>Other allowed commands. The session permission mode controls approval.</dd>` +
-          `<dt>confirm_subcommands</dt><dd>Mutating CLI commands that always require explicit human approval.</dd>` +
-          `<dt>per_user_config / device_auth</dt><dd>Isolates each user's HOME/XDG credentials and enables browser Connect sign-in.</dd>` +
-          `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
-          `<dt>read_only / rows_field</dt><dd>Mark a POST as read-only only if it never changes data. Use the response field containing a list to count returned items.</dd>` +
-        `</dl>` +
-      `</details>` +
-      `<details class="work-admin-section" id="waScriptSection" ${!editing || hasSavedScript ? 'open' : ''}>` +
-        `<summary>Setup script (bash, admin-only)</summary>` +
-        `<div class="work-admin-field">` +
-          `<textarea id="waScript" rows="4" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false">${esc(savedScript)}</textarea>` +
-          `<label class="work-admin-check">` +
-            `<input type="checkbox" id="waRunSetup" ${!editing ? 'checked' : ''}>` +
-            `<span>Run setup script on save</span>` +
-          `</label>` +
-          `<div class="work-admin-hint">Saved for admin only (never exposed to teammates or the agent). Runs with a clean env — install binaries to <code>$DXH_WORK_BIN_DIR</code> and skills to <code>$DXH_WORK_SKILL_DIR</code>. Nothing publishes if the script fails.</div>` +
-        `</div>` +
-      `</details>` +
-      `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
-      `<div class="work-admin-actions">` +
-        (editing ? `<button type="button" class="work-tool-link-btn" id="btnWorkAdminRemove">Remove for everyone</button>` : '') +
-        `<button type="button" class="opt-btn" id="btnWorkAdminCancel">Cancel</button>` +
-        `<button type="submit" class="opt-btn primary" id="btnWorkAdminSave">${editing ? 'Save changes' : 'Install & publish'}</button>` +
-      `</div>` +
+          `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
+          `<div class="work-admin-actions">` +
+            `<button type="button" class="opt-btn" id="btnWorkAdminCancel">Cancel</button>` +
+            `<button type="button" class="opt-btn primary" id="btnWorkAdminDetect">Install &amp; detect</button>` +
+          `</div>`
+        : '') +
+      (showDetailsForm
+        ? (workAdminState.detectNote
+            ? `<div class="work-detect-banner">` +
+                `<div>✓ ${esc(workAdminState.detectNote)}</div>` +
+                (workAdminState.detectOutput
+                  ? `<details class="work-detect-out"><summary>Install output</summary><pre class="work-admin-output">${esc(workAdminState.detectOutput)}</pre></details>`
+                  : '') +
+              `</div>`
+            : '') +
+          (!editing && workAdminState.addMode === 'manual'
+            ? `<div class="work-admin-field">` +
+                `<label>Starter template</label>` +
+                `<div class="work-tools-tabs" role="group" aria-label="Skill template">` +
+                  `<button type="button" class="work-tools-tab" data-admin-tpl="cli" aria-pressed="${type === 'cli'}">CLI skill</button>` +
+                  `<button type="button" class="work-tools-tab" data-admin-tpl="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
+                  `<button type="button" class="work-tools-tab" data-admin-tpl="skill" aria-pressed="${type === 'skill'}">Guide (SKILL.md)</button>` +
+                `</div>` +
+              `</div>`
+            : '') +
+          `<div class="work-admin-basic">` +
+            `<div class="work-admin-field">` +
+              `<label for="waLabel">Display name</label>` +
+              `<input type="text" id="waLabel" value="${esc(initialLabel)}" placeholder="e.g. Markfile" autocomplete="off">` +
+            `</div>` +
+            `<div class="work-admin-field">` +
+              `<label for="waDesc">Description</label>` +
+              `<input type="text" id="waDesc" value="${esc(initialDesc)}" placeholder="One-line summary shown to teammates" autocomplete="off">` +
+            `</div>` +
+            `<div id="waMetaSummary" class="work-admin-meta-strip"></div>` +
+          `</div>` +
+          `<details class="work-admin-section" id="waAutoActions" open hidden>` +
+            `<summary>Automatic actions <span class="work-admin-status" id="waAutoCount"></span></summary>` +
+            `<div class="work-auto-toolbar">` +
+              `<div class="work-admin-hint">Selected actions run automatically in Auto mode. Unselected actions always ask for confirmation.</div>` +
+              `<div class="work-auto-bulk">` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoAll">Select all</button>` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoNone">Deselect all</button>` +
+              `</div>` +
+            `</div>` +
+            `<div id="waAutoList"></div>` +
+          `</details>` +
+          `<details class="work-admin-section" id="waScriptSection">` +
+            `<summary>Install / update script <span class="work-admin-status">${savedScript.trim() ? 'saved' : 'optional'}</span></summary>` +
+            `<div class="work-admin-field">` +
+              `<textarea id="waScript" rows="3" placeholder="curl -fsSL https://example.com/install.sh | sh" spellcheck="false">${esc(savedScript)}</textarea>` +
+              `<div class="work-admin-script-row">` +
+                `<label class="work-admin-check">` +
+                  `<input type="checkbox" id="waRunSetup" ${initialRunSetup ? 'checked' : ''}>` +
+                  `<span>Run setup script on save</span>` +
+                `</label>` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAdminRedetect">Run &amp; re-detect</button>` +
+              `</div>` +
+              `<div class="work-admin-hint">Admin-only (never shown to teammates or the agent). Clean env with <code>$DXH_WORK_BIN_DIR</code> and <code>$DXH_WORK_SKILL_DIR</code>.</div>` +
+            `</div>` +
+          `</details>` +
+          `<details class="work-admin-section" id="waAdvancedSection" ${openAdvanced ? 'open' : ''}>` +
+            `<summary>Advanced (JSON) <span id="waJsonStatus" class="work-admin-status"></span></summary>` +
+            `<div class="work-admin-field">` +
+              `<div class="work-admin-label-row">` +
+                `<label for="waJson">Skill config (JSON)</label>` +
+                `<div class="work-admin-label-actions">` +
+                  `<button type="button" class="work-tool-link-btn" id="btnWorkAdminFmt">Format</button>` +
+                  `<button type="button" class="work-tool-link-btn" id="btnWorkAdminPrompt">Copy agent prompt</button>` +
+                `</div>` +
+              `</div>` +
+              `<textarea id="waJson" class="work-admin-json" rows="14" spellcheck="false" autocomplete="off">${esc(initialJSON)}</textarea>` +
+            `</div>` +
+            `<details class="work-admin-section">` +
+              `<summary>Field reference</summary>` +
+              `<dl class="work-admin-schema">` +
+                `<dt>name / label / type</dt><dd>Lowercase ID, display name, and <code>"cli"</code>, <code>"http"</code>, or <code>"skill"</code>.</dd>` +
+                `<dt>command / skill</dt><dd>Executable name on server PATH (or <code>$DXH_WORK_BIN_DIR</code>) and optional <code>SKILL.md</code> path.</dd>` +
+                `<dt>read_only_subcommands</dt><dd>Commands that only read data. Their results can be used in Python.</dd>` +
+                `<dt>allow_subcommands</dt><dd>Routine actions such as creating a draft. Run immediately in Auto mode and ask in Ask mode.</dd>` +
+                `<dt>confirm_subcommands</dt><dd>Sensitive actions such as deleting, sharing or publishing. Always ask for approval.</dd>` +
+                `<dt>per_user_config / device_auth</dt><dd>Isolates each user's HOME/XDG credentials and enables browser Connect sign-in.</dd>` +
+                `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
+                `<dt>read_only / rows_field</dt><dd>Mark a POST as read-only only if it never changes data. Use the response field containing a list to count returned items.</dd>` +
+              `</dl>` +
+            `</details>` +
+          `</details>` +
+          `<div id="waFeedback" class="work-admin-feedback" hidden></div>` +
+          `<div class="work-admin-actions">` +
+            (editing ? `<button type="button" class="work-tool-link-btn" id="btnWorkAdminRemove">Remove for everyone</button>` : '') +
+            `<button type="button" class="opt-btn" id="btnWorkAdminCancel">Cancel</button>` +
+            `<button type="submit" class="opt-btn primary" id="btnWorkAdminSave">${editing ? 'Save changes' : 'Publish skill'}</button>` +
+          `</div>`
+        : '') +
     `</form>`;
 
-    const updateLiveStatus = () => {
+    const updateLiveStatus = (fromBasicInput = false) => {
       const stEl = $('waJsonStatus');
       const ta = $('waJson');
-      if (!stEl || !ta) return;
+      if (!ta) return;
       const v = validateWorkSkillJSON(ta.value);
-      stEl.className = 'work-admin-status ' + (v.ok ? 'ok' : 'err');
-      stEl.textContent = v.ok ? `✓ ${v.msg}` : v.msg;
+      renderWorkAutoActions(v.obj, ta);
+      const metaEl = $('waMetaSummary');
+      if (metaEl) metaEl.textContent = v.obj ? workSkillMetaText(v.obj) : '';
+      if (!fromBasicInput && v.obj) {
+        const lbl = $('waLabel');
+        const desc = $('waDesc');
+        if (lbl && document.activeElement !== lbl) lbl.value = String(v.obj.label || v.obj.name || '');
+        if (desc && document.activeElement !== desc) desc.value = String(v.obj.description || '');
+      }
+      if (stEl) {
+        stEl.className = 'work-admin-status ' + (v.ok ? 'ok' : 'err');
+        stEl.textContent = v.ok ? `✓ ${v.msg}` : v.msg;
+      }
+    };
+
+    const syncBasicFieldToJSON = (field, rawVal) => {
+      const ta = $('waJson');
+      if (!ta) return;
+      try {
+        const parsed = JSON.parse(ta.value);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        const val = String(rawVal || '').trim();
+        if (val) parsed[field] = val;
+        else delete parsed[field];
+        ta.value = JSON.stringify(parsed, null, 2);
+        updateLiveStatus(true);
+      } catch {}
     };
 
     const syncRunToggle = (scriptEdited = false) => {
       const ta = $('waScript');
       const cb = $('waRunSetup');
-      if (!ta || !cb) return;
-      const trimmed = ta.value.trim();
-      if (!trimmed) {
-        cb.checked = false;
-        cb.disabled = true;
-      } else {
-        cb.disabled = false;
-        if (scriptEdited && trimmed !== savedScript.trim()) {
-          cb.checked = true;
+      const redetectBtn = $('btnWorkAdminRedetect');
+      const trimmed = (ta?.value || '').trim();
+      if (redetectBtn) redetectBtn.disabled = !trimmed || workAdminState.detecting || workAdminState.saving;
+      if (cb) {
+        if (!trimmed) {
+          cb.checked = false;
+          cb.disabled = true;
+        } else {
+          cb.disabled = false;
+          if (scriptEdited && trimmed !== savedScript.trim()) {
+            cb.checked = true;
+          }
         }
       }
       renderWorkAdminFeedback();
     };
+
+    wrapEl.querySelectorAll('[data-admin-addmode]').forEach(b => {
+      b.onclick = () => {
+        if (workAdminState.saving || workAdminState.detecting) return;
+        const nextMode = b.dataset.adminAddmode || 'install';
+        if (nextMode === workAdminState.addMode) return;
+        const curScript = $('waScript')?.value ?? savedScript;
+        workAdminState.addMode = nextMode;
+        if (nextMode === 'manual') {
+          workAdminState.detected = false;
+          workAdminState.detectNote = '';
+          workAdminState.detectOutput = '';
+        }
+        workAdminState.error = '';
+        workAdminState.output = '';
+        renderWorkAdminEditor(initialRec, { scriptOverride: curScript });
+      };
+    });
 
     wrapEl.querySelectorAll('[data-admin-tpl]').forEach(b => {
       b.onclick = () => {
@@ -559,9 +776,14 @@
         updateLiveStatus();
       };
     });
-    $('waJson')?.addEventListener('input', updateLiveStatus);
+
+    $('waLabel')?.addEventListener('input', ev => syncBasicFieldToJSON('label', ev.target.value));
+    $('waDesc')?.addEventListener('input', ev => syncBasicFieldToJSON('description', ev.target.value));
+    $('waJson')?.addEventListener('input', () => updateLiveStatus(false));
     $('waScript')?.addEventListener('input', () => syncRunToggle(true));
     $('waRunSetup')?.addEventListener('change', () => renderWorkAdminFeedback());
+    $('btnWorkAdminDetect')?.addEventListener('click', () => triggerWorkAdminDetect(initialRec));
+    $('btnWorkAdminRedetect')?.addEventListener('click', () => triggerWorkAdminDetect(initialRec));
     $('btnWorkAdminFmt')?.addEventListener('click', () => {
       const ta = $('waJson');
       if (!ta) return;
@@ -589,27 +811,119 @@
       renderWorkToolsDialog();
     });
     $('btnWorkAdminRemove')?.addEventListener('click', ev => removeWorkSkill(ev.currentTarget, workAdminState.editingName));
-    $('workAdminForm')?.addEventListener('submit', submitWorkAdminForm);
+    $('workAdminForm')?.addEventListener('submit', ev => {
+      if (awaitingDetect) {
+        ev.preventDefault();
+        triggerWorkAdminDetect(initialRec);
+        return;
+      }
+      submitWorkAdminForm(ev);
+    });
     syncRunToggle(false);
-    updateLiveStatus();
-    $('waJson')?.focus();
+    if (showDetailsForm) {
+      updateLiveStatus();
+      if (openAdvanced) $('waJson')?.focus();
+      else $('waLabel')?.focus();
+    } else {
+      $('waScript')?.focus();
+    }
+  }
+
+  function triggerWorkAdminDetect(initialRec) {
+    if (workAdminState.saving || workAdminState.detecting) return;
+    if (!state.connected || !state.hostOnline) {
+      workAdminState.error = 'Server offline — cannot run install command right now.';
+      renderWorkAdminFeedback();
+      return;
+    }
+    const setupScript = ($('waScript')?.value || '').trim();
+    if (!setupScript) {
+      workAdminState.error = 'Paste an install command first (e.g. curl -fsSL https://example.com/install.sh | sh).';
+      renderWorkAdminFeedback();
+      $('waScript')?.focus();
+      return;
+    }
+
+    workAdminState.detecting = true;
+    workAdminState.error = '';
+    workAdminState.output = '';
+    renderWorkAdminFeedback();
+
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workAdminState.detecting = false;
+        workAdminState.error = 'Timed out waiting for install & detect — check host logs and try again.';
+        renderWorkAdminFeedback();
+      }
+    }, 150000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_admin_detect_skill', script: setupScript, initialRec, timer });
+    if (!sendWS({
+      type: 'work_admin_detect_skill',
+      req_id: reqId,
+      setup_script: setupScript,
+    })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workAdminState.detecting = false;
+      workAdminState.error = 'Not connected to server.';
+      renderWorkAdminFeedback();
+    }
+  }
+
+  function handleWorkAdminDetectResult(msg, bgAct) {
+    workAdminState.detecting = false;
+    if (!msg.ok || !msg.integration) {
+      workAdminState.error = msg.error || 'Could not detect skill from install script.';
+      workAdminState.output = String(msg.message || '').trim();
+      renderWorkAdminFeedback();
+      return;
+    }
+    const detected = msg.integration;
+    workAdminState.detected = true;
+    workAdminState.type = detected.type || 'cli';
+    workAdminState.detectNote = String(msg.detect_note || `Detected ${detected.label || detected.name} — review and publish.`);
+    workAdminState.detectOutput = String(msg.message || '').trim();
+    workAdminState.error = '';
+    workAdminState.output = '';
+    renderWorkAdminEditor(bgAct?.initialRec || null, {
+      configOverride: detected,
+      scriptOverride: bgAct?.script || '',
+    });
   }
 
   function renderWorkAdminFeedback() {
     const box = $('waFeedback');
     const saveBtn = $('btnWorkAdminSave');
+    const detectBtn = $('btnWorkAdminDetect');
+    const redetectBtn = $('btnWorkAdminRedetect');
+    const busy = workAdminState.saving || workAdminState.detecting;
     const willRunScript = Boolean(($('waScript')?.value || '').trim() && $('waRunSetup')?.checked);
+    if (detectBtn) {
+      detectBtn.disabled = busy;
+      detectBtn.textContent = workAdminState.detecting ? 'Installing & detecting…' : 'Install & detect';
+    }
+    if (redetectBtn) {
+      redetectBtn.disabled = busy || !($('waScript')?.value || '').trim();
+      redetectBtn.textContent = workAdminState.detecting ? 'Detecting…' : 'Run & re-detect';
+    }
     if (saveBtn) {
-      saveBtn.disabled = workAdminState.saving;
+      saveBtn.disabled = busy;
       if (workAdminState.saving) {
         saveBtn.textContent = workAdminState.runningScript ? 'Running setup…' : 'Saving…';
       } else if (workAdminState.editingName) {
         saveBtn.textContent = willRunScript ? 'Run script & save' : 'Save changes';
       } else {
-        saveBtn.textContent = 'Install & publish';
+        saveBtn.textContent = willRunScript ? 'Install & publish' : 'Publish skill';
       }
     }
     if (!box) return;
+    if (workAdminState.detecting) {
+      box.hidden = false;
+      box.className = 'work-admin-feedback';
+      box.innerHTML = '<div>Running install command and detecting skill on server…</div>';
+      return;
+    }
     if (workAdminState.saving) {
       box.hidden = false;
       box.className = 'work-admin-feedback';

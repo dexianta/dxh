@@ -133,8 +133,17 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 		}
 	}
 	id := resultID(messages[2].Content)
+	// Same-thread follow-up turn can reload the redacted result from the thread cache
+	// without re-fetching from the CLI, while a different thread is rejected.
+	out, err := runPython(t, a, new(turnResults), fmt.Sprintf("items=dxh.result(%q)\nprint(len(items), items[0]['token'])", id))
+	if err != nil || out != "3 [REDACTED]" {
+		t.Fatalf("same-thread disk reload: out=%q err=%v", out, err)
+	}
+	if _, err := a.Start(t.Context(), adapter.StartOptions{Cwd: a.cwd}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := runPython(t, a, new(turnResults), fmt.Sprintf("print(dxh.result(%q))", id)); err == nil {
-		t.Fatal("cross-turn ID accepted")
+		t.Fatal("cross-thread ID accepted")
 	}
 }
 
@@ -173,6 +182,42 @@ func TestPythonPrintPreviewKeepsReturn(t *testing.T) {
 	var result map[string]int
 	if err := json.Unmarshal(turn.pending.Value, &result); err != nil || result["n"] != 3 {
 		t.Fatalf("return %q, %v", turn.pending.Value, err)
+	}
+}
+
+func TestCompactCLIInfoAndApprovalDetail(t *testing.T) {
+	body := "# Spain's economy in 2026\n\n" + strings.Repeat("Paragraph text about GDP, CPI, and jobs.\n", 100)
+	args := []string{"create", "--folder", "Random", "--tags", "economics", "Spain's economy in 2026 – year-end summary", body}
+
+	info := compactCLIInfo(args)
+	if strings.ContainsAny(info, "\r\n") {
+		t.Fatalf("timeline info must be single-line: %q", info)
+	}
+	if len([]rune(info)) > 160 {
+		t.Fatalf("timeline info too long (%d runes): %q", len([]rune(info)), info)
+	}
+	if !strings.Contains(info, "create --folder Random --tags economics") || !strings.Contains(info, "KB)") {
+		t.Fatalf("unexpected timeline info: %q", info)
+	}
+	if strings.Contains(info, "Paragraph text") {
+		t.Fatalf("document body leaked into timeline info: %q", info)
+	}
+
+	detail := formatCLIApprovalDetail("markfile", args)
+	if len([]rune(detail)) > 480 {
+		t.Fatalf("approval detail too long (%d runes): %q", len([]rune(detail)), detail)
+	}
+	if !strings.Contains(detail, "markfile create --folder Random --tags economics") || !strings.Contains(detail, "KB)") {
+		t.Fatalf("unexpected approval detail: %q", detail)
+	}
+
+	// Short commands stay verbatim.
+	shortArgs := []string{"delete-block", "6c1a8c21ec0c69bbc7359ca3c53be439", "b_bd52009bd20c54f9_1"}
+	if got := compactCLIInfo(shortArgs); got != strings.Join(shortArgs, " ") {
+		t.Fatalf("short timeline info changed: got %q", got)
+	}
+	if got := formatCLIApprovalDetail("markfile", shortArgs); got != "markfile "+strings.Join(shortArgs, " ") {
+		t.Fatalf("short approval detail changed: got %q", got)
 	}
 }
 
