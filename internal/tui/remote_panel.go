@@ -150,7 +150,6 @@ func (m *Model) Close() {
 	m.cancelAllShellCmds()
 	m.stopAllSessionTerms()
 	m.closeVoice()
-	m.clearKittyGraphics()
 }
 
 func (m *Model) openRemotePanel() tea.Cmd {

@@ -40,7 +40,6 @@ type warpCacheKey struct {
 	harness    core.Harness
 	theme      string
 	mono       bool
-	hd         bool
 	halfBlock  bool
 	cropTop    int
 	cropBottom int
@@ -48,13 +47,12 @@ type warpCacheKey struct {
 }
 
 type warpRenderCache struct {
-	key         warpCacheKey
-	cells       [][]string  // [row][col] styled braille or Kitty placeholder glyph, "" when empty
-	labels      []warpLabel // text written into the sky, placed whole or not at all
-	ok          bool
-	glyphs      warpGlyphs // styled glyphs, kept from frame to frame
-	rowBytes    int        // the styled bytes of the scene's rows as last drawn (paces frames)
-	uploadBytes int        // bytes of Kitty graphics uploaded for this frame (0 for braille)
+	key      warpCacheKey
+	cells    [][]string  // [row][col] styled braille or truecolor half-block glyph, "" when empty
+	labels   []warpLabel // text written into the sky, placed whole or not at all
+	ok       bool
+	glyphs   warpGlyphs // styled glyphs, kept from frame to frame
+	rowBytes int        // the styled bytes of the scene's rows as last drawn (paces frames)
 }
 
 // warpGlyphs remembers each styled braille glyph (its dots, ink and material) for one palette,
@@ -104,26 +102,22 @@ func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
 	return true
 }
 
-// warpCells renders the starfield as a grid of styled braille or Kitty HD placeholder cells (cached while at rest).
+// warpCells renders the ambient scene as a grid of styled braille or truecolor half-block cells (cached while at rest).
 func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.Anchor, cropTop, cropBottom int) [][]string {
 	extra := uint64(0)
 	if pixel.Animated(m.pixelScene) {
 		extra = uint64(m.pix.Tick) // flashes, shocks and impacts animate in real time
 	}
 	m.pix.Day = pixel.DayNumber(m.currentNow())
-	hd := m.pixelHDActive()
 	halfBlock := m.pixelHalfBlockActive()
-	if !hd {
-		m.clearKittyGraphics()
-	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
 		drift: m.pix.DriftFor(m.pixelScene), extra: extra, seed: m.pix.Seed,
 		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
-		hd: hd, halfBlock: halfBlock, day: m.pix.Day,
+		halfBlock: halfBlock, day: m.pix.Day,
 	}
-	if hd || halfBlock {
+	if halfBlock {
 		key.cropTop, key.cropBottom = cropTop, cropBottom
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
@@ -134,77 +128,22 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 		hero = harnessColor(snap.Task.ActiveHarness)
 	}
 	heroHex := hero.Dark
-	if !lipgloss.HasDarkBackground() && hero.Light != "" {
+	lightTheme := !lipgloss.HasDarkBackground()
+	if lightTheme && hero.Light != "" {
 		heroHex = hero.Light
 	}
 	if halfBlock {
 		hbFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
 			HalfBlock:  true,
-			CellPxW:    m.kittyCaps.CellPxW,
-			CellPxH:    m.kittyCaps.CellPxH,
-			CellAspect: m.kittyCaps.CellAspect,
 			CropTop:    cropTop,
 			CropBottom: cropBottom,
 			Mono:       m.pixelMono,
-			LightTheme: !lipgloss.HasDarkBackground(),
+			LightTheme: lightTheme,
 			HeroHex:    heroHex,
 		})
-		cells := HalfBlockCells(hbFrame)
+		cells := HalfBlockCellsThemed(hbFrame, lightTheme)
 		m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
 		return cells
-	}
-	if hd {
-		// Ultra-light compact Kitty HD diorama: capped to <= 64x30 cells (~200 KB raw,
-		// ~8-14 KB paletted PNG) so iTerm2 + tmux stay cool even on 327x95 displays.
-		hdFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
-			ArtScale:    2,
-			PixelScale:  1,
-			MaxBoxCols:  64,
-			MaxBoxRows:  30,
-			MaxRawBytes: 384 << 10,
-			CellPxW:     m.kittyCaps.CellPxW,
-			CellPxH:     m.kittyCaps.CellPxH,
-			CellAspect:  m.kittyCaps.CellAspect,
-			CropTop:     cropTop,
-			CropBottom:  cropBottom,
-			Mono:        m.pixelMono,
-			LightTheme:  !lipgloss.HasDarkBackground(),
-			HeroHex:     heroHex,
-		})
-		cells := make([][]string, rows)
-		for row := 0; row < rows; row++ {
-			cells[row] = make([]string, cols)
-		}
-		if hdFrame.Empty() {
-			m.clearKittyGraphics()
-			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
-			return cells
-		}
-		nextID := m.kittyRing.NextID()
-		uploadBytes, err := EncodeKittyVirtualImage(hdFrame.Image, nextID, hdFrame.BoxCols, hdFrame.BoxRows, KittyFormatPalettedPNG, m.kittyCaps.InTmux)
-		if err == nil && len(uploadBytes) > 0 {
-			for br := 0; br < hdFrame.BoxRows; br++ {
-				screenRow := hdFrame.MinRow + br
-				if screenRow < 0 || screenRow >= rows {
-					continue
-				}
-				for bc := 0; bc < hdFrame.BoxCols; bc++ {
-					if !hdFrame.CellLit[br*hdFrame.BoxCols+bc] {
-						continue
-					}
-					screenCol := hdFrame.MinCol + bc
-					if screenCol < 0 || screenCol >= cols {
-						continue
-					}
-					cells[screenRow][screenCol] = KittyPlaceholderCell(nextID, br, bc)
-				}
-			}
-			m.kittyStager.StageKittyImage(nextID, uploadBytes, m.kittyCaps.InTmux)
-			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, uploadBytes: len(uploadBytes)}
-			return cells
-		}
-		// Encoding failed unexpectedly: fall through safely to classic Braille.
-		m.clearKittyGraphics()
 	}
 	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, nil)
 	palette := colorPalette(hero)
@@ -294,7 +233,6 @@ func (r warpRect) has(x, y int) bool { return x >= r.x0 && x <= r.x1 && y >= r.y
 func (m *Model) composeWarp(frame string) string {
 	snap, ok := m.chatMeta()
 	if !ok || !m.warpActive(snap) {
-		m.clearKittyGraphics()
 		return frame
 	}
 	lines := strings.Split(frame, "\n")
@@ -304,7 +242,6 @@ func (m *Model) composeWarp(frame string) string {
 	}
 	rows := bottom - top + 1
 	if rows < warpMinRows {
-		m.clearKittyGraphics()
 		return frame
 	}
 	var keepOut []warpRect
@@ -361,9 +298,7 @@ func (m *Model) composeWarp(frame string) string {
 		lines[y] = mergeSGRRuns(warpRow(lines[y], row, m.width, blocked))
 		rowBytes += len(lines[y])
 	}
-	// Image payloads transfer as a single GPU upload rather than per-cell glyph shaping,
-	// so weight them at half the text-cell budget to keep 15-20 fps fluid on 327x95 screens.
-	m.warpCache.rowBytes = rowBytes + m.warpCache.uploadBytes/2
+	m.warpCache.rowBytes = rowBytes
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}

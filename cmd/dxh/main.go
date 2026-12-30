@@ -453,7 +453,6 @@ func runTUI(args []string) error {
 	}
 
 	var model *tui.Model
-	var reloadOut *reloadOutput
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -463,9 +462,6 @@ func runTUI(args []string) error {
 		tui.ResetPointerShape()
 		if model != nil {
 			model.Close()
-		}
-		if reloadOut != nil {
-			reloadOut.FlushKittyCleanup()
 		}
 		wb.close()
 	}
@@ -490,11 +486,7 @@ func runTUI(args []string) error {
 		model.WatchExecutable(exePath)
 	}
 
-	reloadOut = newReloadOutput(os.Stdout, inheritedAltScreen)
-	kittyCaps := detectKittyCapsWithTmux(os.Getenv)
-	kittyCaps.CellPxW, kittyCaps.CellPxH = tui.QueryTerminalCellSize(os.Stdout)
-	kittyCaps.CellAspect = tui.QueryTerminalCellAspect(os.Stdout)
-	model.SetKittyStager(reloadOut, kittyCaps)
+	reloadOut := newReloadOutput(os.Stdout, inheritedAltScreen)
 	// A /reload restarts this window, and when the user confirms restarting a busy server
 	// (or arms wait-until-idle), execReload / this controller forwards the restart to the server.
 	model.SetReloadHooks(nil, reloadOut.KeepAltScreenOnExit)

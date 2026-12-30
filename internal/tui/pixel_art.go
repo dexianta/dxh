@@ -19,15 +19,13 @@ const (
 	pixelArtSettingKey    = "pixel_art"
 	pixelSceneSettingKey  = "pixel_scene"
 	pixelColorSettingKey  = "pixel_color"  // "mono" = greys + harness accent; default full colour
-	pixelRenderSettingKey = "pixel_render" // "hd", "braille", or "" ("auto")
+	pixelRenderSettingKey = "pixel_render" // "halfblock", "braille", or "" ("auto")
 	pixelTriviaSettingKey = "pixel_trivia" // "off" hides the notes on what the scene shows
 )
 
 func normalizePixelRenderMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "hd", "retina", "kitty", "pixels":
-		return "hd"
-	case "halfblock", "half", "blocks", "block":
+	case "halfblock", "half", "blocks", "block", "hd", "pixels":
 		return "halfblock"
 	case "braille", "dots", "classic":
 		return "braille"
@@ -36,40 +34,17 @@ func normalizePixelRenderMode(raw string) string {
 	}
 }
 
-// SetKittyStager connects the TUI to the terminal output wrapper for HD Kitty graphics frames.
-func (m *Model) SetKittyStager(stager KittyFrameStager, caps KittyCaps) {
-	m.kittyStager = stager
-	if caps.CellAspect <= 0 {
-		caps.CellAspect = 2.05
-	}
-	m.kittyCaps = caps
-}
-
 func (m *Model) pixelHalfBlockActive() bool {
-	return m.pixelRenderMode == "halfblock"
-}
-
-func (m *Model) pixelHDActive() bool {
-	if m.kittyStager == nil || m.pixelRenderMode == "halfblock" {
-		return false
-	}
 	switch m.pixelRenderMode {
 	case "braille":
 		return false
-	case "hd":
+	case "halfblock":
 		return true
 	default:
-		// In auto mode, enable HD only on supported terminals AND only for the
-		// flagship HD-crafted scenes (blackhole and embers) until other scenes are opted in.
-		return m.kittyCaps.Supported && (m.pixelScene == pixel.SceneHole || m.pixelScene == pixel.SceneEmbers)
+		// In auto mode, use solid truecolor half-blocks for scenes crafted natively on the
+		// RGBA canvas (blackhole, embers), and classic Braille for Braille-first scenes.
+		return m.pixelScene == pixel.SceneHole || m.pixelScene == pixel.SceneEmbers
 	}
-}
-
-func (m *Model) clearKittyGraphics() {
-	if m.kittyStager == nil {
-		return
-	}
-	m.kittyStager.ClearKittyImages(m.kittyCaps.InTmux)
 }
 
 // noteTypingActivity feeds the throttle on each composer edit.
@@ -106,11 +81,10 @@ func (m *Model) triggerPixelSendEvent() {
 // gets pixelFrameBudget bytes a second, down to once a tick; motion keeps its speed, as each
 // frame moves on by the time that has passed.
 const (
-	pixelFrameEvery    = 50 * time.Millisecond
-	pixelHDFrameEvery  = 140 * time.Millisecond // ~7 fps calm pixel-art cadence for Kitty HD (keeps iTerm2/tmux CPU tiny)
-	pixelTickLength    = 120 * time.Millisecond // one pixel.Motion tick
-	pixelFrameMaxGap   = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
-	pixelFrameBudget   = 2 << 20                // bytes a second the scene's rows may send
+	pixelFrameEvery  = 50 * time.Millisecond
+	pixelTickLength  = 120 * time.Millisecond // one pixel.Motion tick
+	pixelFrameMaxGap = 250 * time.Millisecond // after a stall (sleep, a busy moment), don't leap
+	pixelFrameBudget = 2 << 20                // bytes a second the scene's rows may send
 )
 
 type pixelFrameMsg time.Time
@@ -124,13 +98,6 @@ func pixelFrameCmd(every time.Duration) tea.Cmd {
 func pixelFrameInterval(rowBytes int) time.Duration {
 	every := time.Duration(float64(rowBytes) / pixelFrameBudget * float64(time.Second))
 	return min(max(every, pixelFrameEvery), pixelTickLength)
-}
-
-func (m *Model) activePixelFrameInterval() time.Duration {
-	if m.pixelHDActive() {
-		return max(pixelHDFrameEvery, pixelFrameInterval(m.warpCache.rowBytes))
-	}
-	return pixelFrameInterval(m.warpCache.rowBytes)
 }
 
 // pixelFramesWanted: the scene is on screen and the terminal has focus.
@@ -148,7 +115,7 @@ func (m *Model) startPixelFrames(now time.Time) tea.Cmd {
 		return nil
 	}
 	m.pixelFrameOn, m.pixelFrameAt = true, now
-	return pixelFrameCmd(m.activePixelFrameInterval())
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
 }
 
 // pixelFrame moves the scene on by the time since the last frame and asks for the next one;
@@ -165,7 +132,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	m.pixelFrameAt = now
 	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
-	return pixelFrameCmd(m.activePixelFrameInterval())
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction
@@ -199,8 +166,6 @@ func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono bool, renderMo
 		return scene, false, mono, renderMode, true
 	case "off":
 		return scene, true, mono, renderMode, true
-	case "hd":
-		return scene, false, mono, "hd", true
 	case "halfblock":
 		return scene, false, mono, "halfblock", true
 	case "braille":
@@ -251,12 +216,9 @@ func (m *Model) setPixelCommand(args string) {
 		m.pixelArtOff = false
 	case "off", "hide":
 		m.pixelArtOff = true
-	case "hd", "retina", "kitty", "pixels", "halfblock", "half", "blocks", "block", "braille", "dots", "classic", "auto":
+	case "halfblock", "half", "blocks", "block", "hd", "pixels", "braille", "dots", "classic", "auto":
 		m.pixelArtOff = false
 		m.pixelRenderMode = normalizePixelRenderMode(arg)
-		if !m.pixelHDActive() {
-			m.clearKittyGraphics()
-		}
 		if err := m.local().SaveSetting(pixelRenderSettingKey, m.pixelRenderMode); err != nil {
 			m.setErrorToast("Save pixel renderer failed: " + err.Error())
 			return
@@ -289,7 +251,7 @@ func (m *Model) setPixelCommand(args string) {
 	default:
 		scene, ok := pixel.Alias(arg)
 		if !ok {
-			m.setErrorToast("Usage: /pixel [on|off|hd|halfblock|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
+			m.setErrorToast("Usage: /pixel [on|off|halfblock|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
 			return
 		}
 		m.pixelArtOff = false
@@ -310,25 +272,14 @@ func (m *Model) setPixelCommand(args string) {
 	}
 	switch {
 	case m.pixelArtOff:
-		m.clearKittyGraphics()
 		m.setToast("Pixel scene hidden · /pixel on to bring it back")
-	case arg == "hd" || arg == "retina" || arg == "kitty" || arg == "pixels":
-		if m.kittyStager != nil && (m.kittyCaps.Supported || m.pixelRenderMode == "hd") {
-			term := m.kittyCaps.Terminal
-			if term == "" {
-				term = "Kitty graphics"
-			}
-			m.setToast(fmt.Sprintf("✦ HD pixel art enabled (%s) · /pixel braille to switch back", term))
-		} else {
-			m.setToast("✦ HD pixel art requested (Braille active on this terminal)")
-		}
-	case arg == "halfblock" || arg == "half" || arg == "blocks" || arg == "block":
-		m.setToast("✦ Solid truecolor half-block pixels (▀/▄) · /pixel hd or /pixel braille to switch")
+	case arg == "halfblock" || arg == "half" || arg == "blocks" || arg == "block" || arg == "hd" || arg == "pixels":
+		m.setToast("✦ Solid truecolor half-block pixels (▀/▄) · /pixel braille or /pixel auto to switch")
 	case arg == "braille" || arg == "dots" || arg == "classic":
-		m.setToast("✦ Classic Braille pixel art · /pixel hd for Retina pixels")
+		m.setToast("✦ Classic Braille pixel art · /pixel halfblock for solid square pixels")
 	case arg == "auto":
-		if m.pixelHDActive() {
-			m.setToast("✦ Pixel renderer: auto (HD active)")
+		if m.pixelHalfBlockActive() {
+			m.setToast("✦ Pixel renderer: auto (half-block active)")
 		} else {
 			m.setToast("✦ Pixel renderer: auto (Braille active)")
 		}

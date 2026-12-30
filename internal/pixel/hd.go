@@ -554,19 +554,6 @@ func (c *RGBACanvas) toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, 
 		return &HDFrame{FullCols: cols, FullRows: rows}
 	}
 
-	// Kitty Unicode placeholder diacritics cover indices 0..296 (297 cells).
-	const maxPlaceholderDim = 296
-	if maxCol-minCol+1 > maxPlaceholderDim {
-		excess := (maxCol - minCol + 1) - maxPlaceholderDim
-		minCol += excess / 2
-		maxCol = minCol + maxPlaceholderDim - 1
-	}
-	if maxRow-minRow+1 > maxPlaceholderDim {
-		excess := (maxRow - minRow + 1) - maxPlaceholderDim
-		minRow += excess / 2
-		maxRow = minRow + maxPlaceholderDim - 1
-	}
-
 	boxCols := maxCol - minCol + 1
 	boxRows := maxRow - minRow + 1
 	cellLit := make([]bool, boxCols*boxRows)
@@ -962,6 +949,45 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 
 	sx := float64(cellW) / 2.0
 	sy := float64(cellH) / 4.0
+	if cellW == 1 && cellH == 2 {
+		// Half-block downsample: each 2×2 Braille dot block maps cleanly to one square
+		// half-block pixel. Pick the highest-priority ink in each 2×2 block so bright stars,
+		// highlights, and hero accents never get overwritten by adjacent dim background dots.
+		hbW := cols
+		hbH := rows * 2
+		for py := 0; py < hbH; py++ {
+			for px := 0; px < hbW; px++ {
+				bestInk := uint8(inkNone)
+				bestMat := matNone
+				for dy := 0; dy < 2; dy++ {
+					y := py*2 + dy
+					if y >= dc.h {
+						continue
+					}
+					rowOff := y * dc.w
+					for dx := 0; dx < 2; dx++ {
+						x := px*2 + dx
+						if x >= dc.w {
+							continue
+						}
+						k := dc.ink[rowOff+x]
+						if k == inkNone {
+							continue
+						}
+						m := dc.mat[rowOff+x]
+						if k > bestInk || (k == bestInk && bestMat == matNone && m != matNone) {
+							bestInk = k
+							bestMat = m
+						}
+					}
+				}
+				if bestInk != inkNone {
+					dst.setOpaque(px, py, resolveColor(bestInk, bestMat))
+				}
+			}
+		}
+		return
+	}
 	for y := 0; y < dc.h; y++ {
 		for x := 0; x < dc.w; x++ {
 			k := dc.ink[y*dc.w+x]
