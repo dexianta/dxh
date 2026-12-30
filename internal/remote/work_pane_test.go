@@ -44,7 +44,15 @@ func TestWorkPaneBrowser(t *testing.T) {
 	}
 	_, cfg, _, link := setupWorkTestStack(t, llm, func(v *WorkModeView) {
 		v.IsAdmin = true
-		v.AdminIntegrations = []work.AdminIntegrationRecord{{Config: work.IntegrationConfig{Name: "markfile", Label: "Markfile", Type: "cli", Command: "markfile"}, Managed: true}}
+		v.AdminIntegrations = []work.AdminIntegrationRecord{{
+			Managed: true,
+			Config: work.IntegrationConfig{
+				Name: "markfile", Label: "Markfile", Type: "cli", Command: "markfile",
+				ReadOnlySubcommands: []string{"search"},
+				ConfirmSubcommands:  []string{"create", "base row delete"},
+			},
+			SetupScript: "echo installed",
+		}}
 		v.Integrations[0].AuthSupported, v.Integrations[0].Connected, v.Integrations[0].Account = true, true, "someone@example.com"
 	})
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")

@@ -1502,7 +1502,7 @@ func (a *Agent) toolSchemas() []map[string]any {
 				},
 			},
 		}, []string{"steps"}),
-		fnTool("ask_user", "Ask the user a brief clarifying question with optional choices.", map[string]any{
+		fnTool("ask_user", "Ask for a missing decision with optional choices. Work handles action approvals separately.", map[string]any{
 			"question":   map[string]any{"type": "string", "description": "Clear question for the user."},
 			"options":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional selectable choices."},
 			"allow_text": map[string]any{"type": "boolean", "description": "Whether the user can type a custom reply (default true)."},

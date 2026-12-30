@@ -707,6 +707,16 @@
   height: 16px;
   accent-color: var(--accent);
 }
+#waAutoList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  column-gap: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
+#waAutoList input {
+  flex: none;
+}
 .work-admin-section { border-top: 1px solid var(--border); padding-top: 8px; }
 .work-admin-section[open] { padding-bottom: 8px; }
 .work-admin-section summary {

@@ -1080,7 +1080,8 @@ func ExampleConfigJSON() string {
         "logout_command": "logout"
       },
       "read_only_subcommands": ["folders", "tags", "list", "read"],
-      "confirm_subcommands": ["create", "append", "replace", "archive"]
+      "allow_subcommands": ["create"],
+      "confirm_subcommands": ["append", "replace", "archive"]
     }
   ]
 }

@@ -77,6 +77,19 @@ HTTP reads use GET or an explicitly read-only POST. Use the native action
 tools for other commands, changes and endpoints configured to require
 confirmation. A direct attempt to call a read through an action tool fails.
 
+Admins choose how each CLI command runs. In Auto mode, Work runs commands
+in `allow_subcommands` immediately. The starter configuration puts document
+creation here. Ask mode still prompts. Commands in `confirm_subcommands`
+always require approval, even in Auto. Keep sensitive operations such as
+publishing, sharing and deleting there. Work blocks unlisted actions.
+
+For an existing CLI, open **Skills → Edit → Automatic actions**. Check the
+commands you want to preapprove and save. This moves the selected commands
+from `confirm_subcommands` to `allow_subcommands` for everyone on the server.
+Leave **Run setup script on save** unchecked. To require approval again,
+uncheck a command and save. If both lists contain the same command,
+confirmation takes priority.
+
 The `web-search` integration's read-only `search` endpoint with a `query`
 parameter becomes `dxh.web_search`. The example uses Tavily. Configure
 `TAVILY_API_KEY` in the server environment. Queries go to the search provider.
