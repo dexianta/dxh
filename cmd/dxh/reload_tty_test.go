@@ -166,3 +166,34 @@ func TestReloadOutputWrapsLinesOnlyOutsideItsOwnScreen(t *testing.T) {
 	out = next
 	step(seqEnterAltScreen, seqWrapOff)
 }
+
+func TestReloadOutputKittyFrameStaging(t *testing.T) {
+	var buf bytes.Buffer
+	out := &reloadOutput{out: &buf}
+
+	out.StageKittyFrame([]byte("PRE_KITTY"), nil)
+	if _, err := out.Write([]byte("FRAME_BODY")); err != nil {
+		t.Fatalf("write with staged kitty frame: %v", err)
+	}
+	want := "PRE_KITTY" + seqSyncStart + "FRAME_BODY" + seqSyncEnd
+	if buf.String() != want {
+		t.Fatalf("got %q want %q", buf.String(), want)
+	}
+
+	// Subsequent write has no staged frame and passes straight through.
+	buf.Reset()
+	if _, err := out.Write([]byte("PLAIN")); err != nil {
+		t.Fatalf("plain write: %v", err)
+	}
+	if buf.String() != "PLAIN" {
+		t.Fatalf("expected plain pass-through, got %q", buf.String())
+	}
+
+	// FlushKittyCleanup emits pending delete commands directly.
+	buf.Reset()
+	out.StageKittyFrame(nil, []byte("DEL_KITTY"))
+	out.FlushKittyCleanup()
+	if buf.String() != "DEL_KITTY" {
+		t.Fatalf("expected DEL_KITTY, got %q", buf.String())
+	}
+}

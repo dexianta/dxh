@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 )
 
@@ -36,6 +37,40 @@ type reloadOutput struct {
 	suppressEnterAlt atomic.Bool
 	suppressExitAlt  atomic.Bool
 	keptAltScreen    atomic.Bool
+
+	kittyMu   sync.Mutex
+	kittyPre  []byte
+	kittyPost []byte
+}
+
+// StageKittyFrame queues Kitty graphics upload (pre) and stale-image cleanup (post)
+// to be emitted atomically around the next Bubble Tea frame write.
+func (w *reloadOutput) StageKittyFrame(pre, post []byte) {
+	w.kittyMu.Lock()
+	if len(pre) > 0 {
+		w.kittyPre = append(w.kittyPre[:0], pre...)
+	}
+	if len(post) > 0 {
+		w.kittyPost = append(w.kittyPost, post...)
+	}
+	w.kittyMu.Unlock()
+}
+
+func (w *reloadOutput) takeKittyFrame() (pre, post []byte) {
+	w.kittyMu.Lock()
+	pre, post = w.kittyPre, w.kittyPost
+	w.kittyPre, w.kittyPost = nil, nil
+	w.kittyMu.Unlock()
+	return pre, post
+}
+
+// FlushKittyCleanup immediately flushes any pending Kitty image deletion commands
+// (called during TUI shutdown before leaving the alternate screen).
+func (w *reloadOutput) FlushKittyCleanup() {
+	_, post := w.takeKittyFrame()
+	if len(post) > 0 {
+		_, _ = w.out.Write(post)
+	}
 }
 
 func newReloadOutput(f *os.File, inheritedAltScreen bool) *reloadOutput {
@@ -75,6 +110,20 @@ func (w *reloadOutput) Write(p []byte) (int, error) {
 	if !w.suppressEnterAlt.Load() && !w.suppressExitAlt.Load() {
 		out := swapBytes(p, seqEnterAltScreen, seqEnterAltScreen+seqWrapOff)
 		out = swapBytes(out, seqExitAltScreen, seqExitAltScreen+seqWrapOn)
+		pre, post := w.takeKittyFrame()
+		if len(pre) > 0 || len(post) > 0 {
+			var buf bytes.Buffer
+			buf.Grow(len(pre) + len(seqSyncStart) + len(out) + len(seqSyncEnd) + len(post))
+			buf.Write(pre)
+			buf.WriteString(seqSyncStart)
+			buf.Write(out)
+			buf.WriteString(seqSyncEnd)
+			buf.Write(post)
+			if _, err := w.out.Write(buf.Bytes()); err != nil {
+				return 0, err
+			}
+			return len(p), nil
+		}
 		if _, err := w.out.Write(out); err != nil {
 			return 0, err
 		}

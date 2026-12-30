@@ -26,9 +26,10 @@ type Motion struct {
 	rainWind        float64 // how far the rain has blown sideways: its slant times each bit it fell (ambient.go)
 	rainEase        float64 // the rain's intensity eased over about half a second, so it swells and settles (ambient.go)
 
-	hole holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
-	bio  bioScenes  // abyss (bio.go)
-	held triviaHeld // the last event note, kept up long enough to read (trivia.go)
+	hole   holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
+	holeHD holeScene  // HD-resolution lensing map cache (hd_blackhole.go)
+	bio    bioScenes  // abyss (bio.go)
+	held   triviaHeld // the last event note, kept up long enough to read (trivia.go)
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -147,6 +148,7 @@ func (mo *Motion) glide(step float64, whole bool) {
 // Reset forgets the stateful scenes' memory.
 func (mo *Motion) Reset() {
 	mo.hole = holeScene{}
+	mo.holeHD = holeScene{}
 	mo.bio = bioScenes{}
 	mo.Sends = 0
 }

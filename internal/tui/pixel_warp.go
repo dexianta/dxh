@@ -40,16 +40,20 @@ type warpCacheKey struct {
 	harness    core.Harness
 	theme      string
 	mono       bool
+	hd         bool
+	cropTop    int
+	cropBottom int
 	day        int // the calendar day, for weather that changes daily
 }
 
 type warpRenderCache struct {
-	key      warpCacheKey
-	cells    [][]string  // [row][col] styled braille glyph, "" when empty
-	labels   []warpLabel // text written into the sky, placed whole or not at all
-	ok       bool
-	glyphs   warpGlyphs // styled glyphs, kept from frame to frame
-	rowBytes int        // the styled bytes of the scene's rows as last drawn (paces frames)
+	key         warpCacheKey
+	cells       [][]string  // [row][col] styled braille or Kitty placeholder glyph, "" when empty
+	labels      []warpLabel // text written into the sky, placed whole or not at all
+	ok          bool
+	glyphs      warpGlyphs // styled glyphs, kept from frame to frame
+	rowBytes    int        // the styled bytes of the scene's rows as last drawn (paces frames)
+	uploadBytes int        // bytes of Kitty graphics uploaded for this frame (0 for braille)
 }
 
 // warpGlyphs remembers each styled braille glyph (its dots, ink and material) for one palette,
@@ -99,27 +103,96 @@ func (m *Model) warpActive(snap manager.TaskSnapshot) bool {
 	return true
 }
 
-// warpCells renders the starfield as a grid of styled braille cells (cached while at rest).
-func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.Anchor) [][]string {
+// warpCells renders the starfield as a grid of styled braille or Kitty HD placeholder cells (cached while at rest).
+func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.Anchor, cropTop, cropBottom int) [][]string {
 	extra := uint64(0)
 	if pixel.Animated(m.pixelScene) {
 		extra = uint64(m.pix.Tick) // flashes, shocks and impacts animate in real time
 	}
 	m.pix.Day = pixel.DayNumber(m.currentNow())
+	hd := m.pixelHDActive()
+	if !hd {
+		m.clearKittyGraphics()
+	}
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
 		drift: m.pix.DriftFor(m.pixelScene), extra: extra, seed: m.pix.Seed,
-		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono, day: m.pix.Day,
+		harness: snap.Task.ActiveHarness, theme: ActiveThemeID(), mono: m.pixelMono,
+		hd: hd, day: m.pix.Day,
+	}
+	if hd {
+		key.cropTop, key.cropBottom = cropTop, cropBottom
 	}
 	if m.warpCache.ok && m.warpCache.key == key {
 		return m.warpCache.cells
 	}
-	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, nil)
 	hero := colorAccent
 	if snap.Task.ActiveHarness != "" {
 		hero = harnessColor(snap.Task.ActiveHarness)
 	}
+	if hd {
+		heroHex := hero.Dark
+		if !lipgloss.HasDarkBackground() && hero.Light != "" {
+			heroHex = hero.Light
+		}
+		hdFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
+			ArtScale:    2,
+			PixelScale:  2,
+			ExactRetina: m.kittyCaps.CellPxW > 0 && m.kittyCaps.CellPxH > 0,
+			CellPxW:     m.kittyCaps.CellPxW,
+			CellPxH:     m.kittyCaps.CellPxH,
+			CellAspect:  m.kittyCaps.CellAspect,
+			CropTop:     cropTop,
+			CropBottom:  cropBottom,
+			Mono:        m.pixelMono,
+			LightTheme:  !lipgloss.HasDarkBackground(),
+			HeroHex:     heroHex,
+		})
+		cells := make([][]string, rows)
+		for row := 0; row < rows; row++ {
+			cells[row] = make([]string, cols)
+		}
+		if hdFrame.Empty() {
+			m.clearKittyGraphics()
+			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
+			return cells
+		}
+		nextID, retireID := m.kittyRing.Next()
+		uploadBytes, err := EncodeKittyVirtualImage(hdFrame.Image, nextID, hdFrame.BoxCols, hdFrame.BoxRows, KittyFormatZlibRGBA, m.kittyCaps.InTmux)
+		if err == nil && len(uploadBytes) > 0 {
+			for br := 0; br < hdFrame.BoxRows; br++ {
+				screenRow := hdFrame.MinRow + br
+				if screenRow < 0 || screenRow >= rows {
+					continue
+				}
+				for bc := 0; bc < hdFrame.BoxCols; bc++ {
+					if !hdFrame.CellLit[br*hdFrame.BoxCols+bc] {
+						continue
+					}
+					screenCol := hdFrame.MinCol + bc
+					if screenCol < 0 || screenCol >= cols {
+						continue
+					}
+					cells[screenRow][screenCol] = KittyPlaceholderCell(nextID, br, bc)
+				}
+			}
+			// Retire only the ID from 2 frames ago (guaranteed already off-screen) before
+			// uploading nextID. Never delete the immediately previous frame's ID during the swap:
+			// tmux forwards passthrough before ?2026 ends, which would cause flicker.
+			pre := uploadBytes
+			if retireID != 0 {
+				del := EncodeKittyDelete(retireID, m.kittyCaps.InTmux)
+				pre = append(del, uploadBytes...)
+			}
+			m.kittyStager.StageKittyFrame(pre, nil)
+			m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, uploadBytes: len(pre)}
+			return cells
+		}
+		// Encoding failed unexpectedly: fall through safely to classic Braille.
+		m.clearKittyGraphics()
+	}
+	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, nil)
 	palette := colorPalette(hero)
 	if m.pixelMono {
 		palette = monoPalette(hero)
@@ -207,6 +280,7 @@ func (r warpRect) has(x, y int) bool { return x >= r.x0 && x <= r.x1 && y >= r.y
 func (m *Model) composeWarp(frame string) string {
 	snap, ok := m.chatMeta()
 	if !ok || !m.warpActive(snap) {
+		m.clearKittyGraphics()
 		return frame
 	}
 	lines := strings.Split(frame, "\n")
@@ -216,6 +290,7 @@ func (m *Model) composeWarp(frame string) string {
 	}
 	rows := bottom - top + 1
 	if rows < warpMinRows {
+		m.clearKittyGraphics()
 		return frame
 	}
 	var keepOut []warpRect
@@ -231,7 +306,7 @@ func (m *Model) composeWarp(frame string) string {
 	// The field spans the whole screen so its vanishing point stays put at the centre even as
 	// the composer grows or a dropdown opens mid-typing; only the chat rows are sampled. It's
 	// rendered before the HUD so the readout matches the frame.
-	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom))
+	cells := m.warpCells(snap, m.width, m.height, m.spaceAnchorFor(top, bottom), top, bottom)
 	// HUD: a one-line readout at the bottom-right of the chat pane, if that corner is blank.
 	hud := m.warpHUD()
 	hudW := lipgloss.Width(hud)
@@ -272,7 +347,7 @@ func (m *Model) composeWarp(frame string) string {
 		lines[y] = mergeSGRRuns(warpRow(lines[y], row, m.width, blocked))
 		rowBytes += len(lines[y])
 	}
-	m.warpCache.rowBytes = rowBytes
+	m.warpCache.rowBytes = rowBytes + m.warpCache.uploadBytes
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}

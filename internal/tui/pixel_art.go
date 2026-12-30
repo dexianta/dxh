@@ -19,8 +19,52 @@ const (
 	pixelArtSettingKey    = "pixel_art"
 	pixelSceneSettingKey  = "pixel_scene"
 	pixelColorSettingKey  = "pixel_color"  // "mono" = greys + harness accent; default full colour
+	pixelRenderSettingKey = "pixel_render" // "hd", "braille", or "" ("auto")
 	pixelTriviaSettingKey = "pixel_trivia" // "off" hides the notes on what the scene shows
 )
+
+func normalizePixelRenderMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "hd", "retina", "kitty", "pixels":
+		return "hd"
+	case "braille", "dots", "classic":
+		return "braille"
+	default:
+		return ""
+	}
+}
+
+// SetKittyStager connects the TUI to the terminal output wrapper for HD Kitty graphics frames.
+func (m *Model) SetKittyStager(stager KittyFrameStager, caps KittyCaps) {
+	m.kittyStager = stager
+	if caps.CellAspect <= 0 {
+		caps.CellAspect = 2.05
+	}
+	m.kittyCaps = caps
+}
+
+func (m *Model) pixelHDActive() bool {
+	if m.kittyStager == nil {
+		return false
+	}
+	switch m.pixelRenderMode {
+	case "braille":
+		return false
+	case "hd":
+		return true
+	default:
+		return m.kittyCaps.Supported
+	}
+}
+
+func (m *Model) clearKittyGraphics() {
+	if !m.kittyRing.HasLive() || m.kittyStager == nil {
+		return
+	}
+	if del := m.kittyRing.DeleteAll(m.kittyCaps.InTmux); len(del) > 0 {
+		m.kittyStager.StageKittyFrame(nil, del)
+	}
+}
 
 // noteTypingActivity feeds the throttle on each composer edit.
 func (m *Model) noteTypingActivity(delta float64) {
@@ -41,7 +85,7 @@ func (m *Model) triggerPixelSendEvent() {
 	if m.pixelArtOff {
 		return
 	}
-	scene, off, _, _ := m.pixelPreviewState()
+	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Send(scene, !off)
 }
 
@@ -105,7 +149,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	}
 	gap := min(max(now.Sub(m.pixelFrameAt), 0), pixelFrameMaxGap)
 	m.pixelFrameAt = now
-	scene, off, _, _ := m.pixelPreviewState()
+	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
 	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
 }
@@ -113,20 +157,20 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction
 // glides it to a calm stop, and ambient scenes keep a slow idle drift.
 func (m *Model) stepPixelMotion() {
-	scene, off, _, _ := m.pixelPreviewState()
+	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Step(scene, !off)
 }
 
-// pixelPreviewState returns the effective (scene, off, mono) while the user is picking an
+// pixelPreviewState returns the effective (scene, off, mono, renderMode) while the user is picking an
 // option in the `/pixel ` dropdown, without mutating saved settings.
-func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono, previewing bool) {
-	scene, off, mono = m.pixelScene, m.pixelArtOff, m.pixelMono
+func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono bool, renderMode string, previewing bool) {
+	scene, off, mono, renderMode = m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode
 	if !m.inSessionChat() || m.slashHidden {
-		return scene, off, mono, false
+		return scene, off, mono, renderMode, false
 	}
 	argActive, argCmd, _, argOpts := slashArgDropdownState(string(m.inputRunes))
 	if !argActive || argCmd.Name != "pixel" || len(argOpts) == 0 {
-		return scene, off, mono, false
+		return scene, off, mono, renderMode, false
 	}
 	cur := m.slashCursor
 	if cur < 0 {
@@ -138,19 +182,25 @@ func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono, previewing bo
 	val := strings.ToLower(strings.TrimSpace(argOpts[cur].Value))
 	switch val {
 	case "on":
-		return scene, false, mono, true
+		return scene, false, mono, renderMode, true
 	case "off":
-		return scene, true, mono, true
+		return scene, true, mono, renderMode, true
+	case "hd":
+		return scene, false, mono, "hd", true
+	case "braille":
+		return scene, false, mono, "braille", true
+	case "auto":
+		return scene, false, mono, "", true
 	case "color":
-		return scene, false, false, true
+		return scene, false, false, renderMode, true
 	case "mono":
-		return scene, false, true, true
+		return scene, false, true, renderMode, true
 	default:
 		if s, ok := pixel.Alias(val); ok {
-			return s, false, mono, true
+			return s, false, mono, renderMode, true
 		}
 	}
-	return scene, off, mono, false
+	return scene, off, mono, renderMode, false
 }
 
 // nudgePixelPreview gives a gentle burst of speed when stepping through /pixel options so
@@ -185,6 +235,16 @@ func (m *Model) setPixelCommand(args string) {
 		m.pixelArtOff = false
 	case "off", "hide":
 		m.pixelArtOff = true
+	case "hd", "retina", "kitty", "pixels", "braille", "dots", "classic", "auto":
+		m.pixelArtOff = false
+		m.pixelRenderMode = normalizePixelRenderMode(arg)
+		if !m.pixelHDActive() {
+			m.clearKittyGraphics()
+		}
+		if err := m.local().SaveSetting(pixelRenderSettingKey, m.pixelRenderMode); err != nil {
+			m.setErrorToast("Save pixel renderer failed: " + err.Error())
+			return
+		}
 	case "color", "colour", "colors", "mono", "monochrome", "minimal":
 		m.pixelArtOff = false
 		m.pixelMono = arg == "mono" || arg == "monochrome" || arg == "minimal"
@@ -213,7 +273,7 @@ func (m *Model) setPixelCommand(args string) {
 	default:
 		scene, ok := pixel.Alias(arg)
 		if !ok {
-			m.setErrorToast("Usage: /pixel [on|off|color|mono|trivia|" + pixel.Usage() + "]")
+			m.setErrorToast("Usage: /pixel [on|off|hd|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
 			return
 		}
 		m.pixelArtOff = false
@@ -234,7 +294,26 @@ func (m *Model) setPixelCommand(args string) {
 	}
 	switch {
 	case m.pixelArtOff:
+		m.clearKittyGraphics()
 		m.setToast("Pixel scene hidden · /pixel on to bring it back")
+	case arg == "hd" || arg == "retina" || arg == "kitty" || arg == "pixels":
+		if m.kittyStager != nil && (m.kittyCaps.Supported || m.pixelRenderMode == "hd") {
+			term := m.kittyCaps.Terminal
+			if term == "" {
+				term = "Kitty graphics"
+			}
+			m.setToast(fmt.Sprintf("✦ HD pixel art enabled (%s) · /pixel braille to switch back", term))
+		} else {
+			m.setToast("✦ HD pixel art requested (Braille active on this terminal)")
+		}
+	case arg == "braille" || arg == "dots" || arg == "classic":
+		m.setToast("✦ Classic Braille pixel art · /pixel hd for Retina pixels")
+	case arg == "auto":
+		if m.pixelHDActive() {
+			m.setToast("✦ Pixel renderer: auto (HD active)")
+		} else {
+			m.setToast("✦ Pixel renderer: auto (Braille active)")
+		}
 	case arg == "mono" || arg == "monochrome" || arg == "minimal":
 		m.setToast("✦ Pixel scene in mono · /pixel color for full colour")
 	default:

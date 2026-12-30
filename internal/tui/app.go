@@ -345,7 +345,11 @@ type Model struct {
 	tipsOff                        bool // /tips off (persisted setting "tips")
 	pixelArtOff                    bool // /pixel off (persisted setting "pixel_art")
 	pixelMono                      bool // /pixel mono (persisted setting "pixel_color"); default full colour
+	pixelRenderMode                string // /pixel hd|braille|auto (persisted setting "pixel_render")
 	pixelTriviaOff                 bool // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
+	kittyStager                    KittyFrameStager
+	kittyCaps                      KittyCaps
+	kittyRing                      KittyImageRing // per-process random 24-bit 3-slot ID ring (delayed delete -> zero tmux flicker)
 	pixelNoteX                     int  // where the scene's note was drawn last frame (column, first and last rows; -1 none)
 	pixelNoteTopY                  int
 	pixelNoteEndY                  int
@@ -801,6 +805,7 @@ func NewModel(mgr backend.Backend) *Model {
 	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
 	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
+	m.pixelRenderMode = normalizePixelRenderMode(mgr.Setting(pixelRenderSettingKey))
 	m.pixelTriviaOff = mgr.Setting(pixelTriviaSettingKey) == "off"
 	m.loadSpinners()
 	m.loadTopics()
@@ -1127,6 +1132,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focused = true
 		m.cursorBlinkTick = 0
 		m.local().SetFocused(true) // the window last focused is the one that alerts
+		if m.pixelHDActive() {
+			// With tmux allow-passthrough "on", passthrough emitted while this window was
+			// hidden is dropped. Force a clean re-upload on focus regain so still scenes appear.
+			m.warpCache.ok = false
+		}
 		return m, nil
 
 	case tea.BlurMsg:
@@ -6777,13 +6787,14 @@ func (m *Model) View() string {
 	case modeConnectionPicker:
 		out = m.viewConnectionPicker()
 	case modeChat:
-		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
-		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
-			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = pScene, pOff, pMono, true
+		origScene, origOff, origMono, origRender := m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode
+		if pScene, pOff, pMono, pRender, ok := m.pixelPreviewState(); ok {
+			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode, m.pixelPreviewing = pScene, pOff, pMono, pRender, true
 		}
 		out = m.composeWarp(m.viewChat())
-		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
+		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode, m.pixelPreviewing = origScene, origOff, origMono, origRender, false
 	default:
+		m.clearKittyGraphics()
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).
 		if m.prevMode == modeChat && m.activeTaskID != "" {
@@ -6791,6 +6802,9 @@ func (m *Model) View() string {
 		} else {
 			out = m.viewCatalog()
 		}
+	}
+	if m.mode != modeChat {
+		m.clearKittyGraphics()
 	}
 	if m.quickSwitch.open {
 		out = m.overlayQuickSwitch(out)

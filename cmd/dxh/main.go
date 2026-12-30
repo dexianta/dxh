@@ -41,7 +41,7 @@ func isKnownSubcommand(arg string) bool {
 	switch arg {
 	case "sessions", "ps", "read", "send", "spawn", "topics", "hq", "cron", "schedule", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
-		"server", "relay", "gateway", "work", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
+		"server", "relay", "gateway", "work", "_server", "peer", "doctor", "status", "tmux-status", "pixel-demo", "version", "help":
 		return true
 	}
 	return false
@@ -237,6 +237,11 @@ func main() {
 		}
 	case "tmux-status":
 		runTmuxStatus(os.Stdout)
+	case "pixel-demo":
+		if err := runPixelDemo(os.Args[2:], os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "pixel-demo error: %v\n", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("dxh v%s\n", strings.TrimPrefix(core.Version, "v"))
 	case "-h", "--help", "help":
@@ -448,6 +453,7 @@ func runTUI(args []string) error {
 	}
 
 	var model *tui.Model
+	var reloadOut *reloadOutput
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -457,6 +463,9 @@ func runTUI(args []string) error {
 		tui.ResetPointerShape()
 		if model != nil {
 			model.Close()
+		}
+		if reloadOut != nil {
+			reloadOut.FlushKittyCleanup()
 		}
 		wb.close()
 	}
@@ -481,7 +490,11 @@ func runTUI(args []string) error {
 		model.WatchExecutable(exePath)
 	}
 
-	reloadOut := newReloadOutput(os.Stdout, inheritedAltScreen)
+	reloadOut = newReloadOutput(os.Stdout, inheritedAltScreen)
+	kittyCaps := detectKittyCapsWithTmux(os.Getenv)
+	kittyCaps.CellPxW, kittyCaps.CellPxH = tui.QueryTerminalCellSize(os.Stdout)
+	kittyCaps.CellAspect = tui.QueryTerminalCellAspect(os.Stdout)
+	model.SetKittyStager(reloadOut, kittyCaps)
 	// A /reload restarts this window, and when the user confirms restarting a busy server
 	// (or arms wait-until-idle), execReload / this controller forwards the restart to the server.
 	model.SetReloadHooks(nil, reloadOut.KeepAltScreenOnExit)
