@@ -2,12 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/dexianta/dxh/internal/pixel"
 )
@@ -41,9 +43,12 @@ func (m *Model) pixelHalfBlockActive() bool {
 	case "halfblock":
 		return true
 	default:
-		// In auto mode, use solid truecolor half-blocks for scenes crafted natively on the
-		// RGBA canvas (blackhole, embers), and classic Braille for Braille-first scenes.
-		return m.pixelScene == pixel.SceneHole || m.pixelScene == pixel.SceneEmbers
+		// Half-blocks need 24-bit colour. A terminal without it gets the braille scenes, whose
+		// colours scale down; tmux scales any colour down itself, so it always has it.
+		// And they're solid, so they need room of their own beside the prose: in a narrow
+		// window, where the scene lies around the text, the lighter braille stays.
+		openL, openR := m.openColumn()
+		return openR-openL >= openColumnMin && (lipgloss.ColorProfile() == termenv.TrueColor || os.Getenv("TMUX") != "")
 	}
 }
 
@@ -115,7 +120,7 @@ func (m *Model) startPixelFrames(now time.Time) tea.Cmd {
 		return nil
 	}
 	m.pixelFrameOn, m.pixelFrameAt = true, now
-	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.sentBytes))
 }
 
 // pixelFrame moves the scene on by the time since the last frame and asks for the next one;
@@ -132,7 +137,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	m.pixelFrameAt = now
 	scene, off, _, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
-	return pixelFrameCmd(pixelFrameInterval(m.warpCache.rowBytes))
+	return pixelFrameCmd(pixelFrameInterval(m.warpCache.sentBytes))
 }
 
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction

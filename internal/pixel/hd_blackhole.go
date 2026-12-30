@@ -99,9 +99,14 @@ func (s *holeScene) drawHD(c *rgbaCanvas, an spaceAnchor, st ambientState, tick 
 	// 2. Tangentially sheared Einstein-ring background spiral galaxy.
 	v.drawLensedGalaxyHD(c, st, stretch)
 	// 3. Far-side companion red giant + tidal stream.
+	if c.flat { // (its star hides the jet behind it)
+		v.drawJetsHD(c, st, now, jetPower, stretch)
+	}
 	field.drawCompanionHD(c, v, st, now, false, stretch, scaleY)
 	// 4. Relativistic polar jets (pulsing on infall/hot spots).
-	v.drawJetsHD(c, st, now, jetPower, stretch)
+	if !c.flat {
+		v.drawJetsHD(c, st, now, jetPower, stretch)
+	}
 	// 5. Far-side orbiting crescent world + moon.
 	field.drawPlanetHD(c, v, st, now, false, stretch, scaleY)
 	// 6. Schwarzschild ray-traced accretion disk, crisp photon ring & pitch-black shadow.
@@ -261,7 +266,7 @@ func (s *holeScene) drawDiskHD(c *rgbaCanvas, v bhView, cx, cy int, st ambientSt
 			}
 			// Doppler-shaded incandescent photon ring (brighter on the approaching right limb).
 			ringT := clampF(0.62+0.34*(float64(g.col)/float64(len(bhRamp)-1))+0.25*surge, 0.55, 1.0)
-			col := rampPick(bhHDRamp, ringT, x, y)
+			col := c.shadePick(bhHDRamp, ringT, x, y)
 			c.setOpaque(x, y, col)
 			ringGlow = append(ringGlow, glowPt{x, y, rgb{0xFA, 0xB8, 0x4E}, 58})
 			continue
@@ -286,6 +291,14 @@ func (s *holeScene) drawDiskHD(c *rgbaCanvas, v bhView, cx, cy int, st ambientSt
 		// Subtle dark orbital grooves that carve crisp pixel lanes through the disk.
 		groove := 0.5 + 0.5*math.Sin(g.lr*34.0+laneLong*2.4)
 		streak *= 0.62 + 0.38*groove
+		if c.flat { // broad bands of gas, each one flat colour, not a fine grain
+			broad := bhNoiseP(g.lr*11.0, th*3.0, 3, streakSalt)
+			lane := bhNoiseP(g.lr*21.0, th*5.0, 5, alongSalt)
+			streak = 0.34 + 0.5*broad + 0.22*lane
+			if lane < 0.3 {
+				streak *= 0.72 // a dark lane between them
+			}
+		}
 
 		intensity := 0.96*(1.0-math.Exp(-1.95*g.tone*clumps*spiral*streak)) + hot + 0.65*surge
 
@@ -300,7 +313,7 @@ func (s *holeScene) drawDiskHD(c *rgbaCanvas, v bhView, cx, cy int, st ambientSt
 			case hot > 0.52:
 				col = rgb{0xFF, 0xFF, 0xFF}
 			case warm > 0.5*hot:
-				col = rampPick(bhHDRamp, clampF(0.86+hot*0.25, 0, 1), x, y)
+				col = c.shadePick(bhHDRamp, clampF(0.86+hot*0.25, 0, 1), x, y)
 			default:
 				col = lerpRGB(rgb{0xB8, 0xD8, 0xFF}, rgb{0xFF, 0xFF, 0xFF}, clampF((hot-0.14)/0.40, 0, 1))
 			}
@@ -326,9 +339,13 @@ func (s *holeScene) drawDiskHD(c *rgbaCanvas, v bhView, cx, cy int, st ambientSt
 		// the 11-stop hue-shifted pixel ramp with 4×4 Bayer dithering!
 		tempNorm := float64(g.col) / float64(len(bhRamp)-1)
 		rampT := clampF(0.42*tempNorm+0.64*intensity+0.18*surge-0.06, 0, 1)
-		col := rampPick(bhHDRamp, rampT, x, y)
-		if alphaF >= 0.92 {
+		col := c.shadePick(bhHDRamp, rampT, x, y)
+		if alphaF >= 0.92 || c.flat && alphaF > 0.5 {
 			c.setOpaque(x, y, col)
+		} else if c.flat {
+			if bayerPass(x, y, (alphaF-0.3)*5) {
+				c.setOpaque(x, y, col)
+			}
 		} else {
 			// Crisp quantized alpha at the outer rim so edges read as pixel art, not fog.
 			if bayerPass(x, y, alphaF) {
@@ -522,6 +539,9 @@ func (field bhView) drawCompanionHD(c *rgbaCanvas, v bhView, st ambientState, no
 	if !ok || isFront != front {
 		return
 	}
+	if c.flat {
+		rad *= 1.6 // (big enough for its light and shade to be seen)
+	}
 	toX, toY := v.cx-sx, v.cy-sy
 	dist := math.Hypot(toX, toY)
 	if dist < 1 {
@@ -569,7 +589,7 @@ func (field bhView) drawCompanionHD(c *rgbaCanvas, v bhView, st ambientState, no
 			continue
 		}
 		core := 1.0 - math.Min(1, math.Abs(jitter)/(spread+0.01))
-		col := rampPick(bhHDRamp, clampF(0.18+0.42*t+0.20*core, 0, 0.82), ix, iy)
+		col := c.shadePick(bhHDRamp, clampF(0.18+0.42*t+0.20*core, 0, 0.82), ix, iy)
 		a := clampU8(95 + 150*core)
 		c.blend(ix, iy, rgba{col.r, col.g, col.b, a})
 		if core > 0.65 {
@@ -604,7 +624,7 @@ func (field bhView) drawCompanionHD(c *rgbaCanvas, v bhView, st ambientState, no
 			// Slight tidal brightening near the inner L1 nose facing the black hole.
 			l1Heat := math.Max(0, along) * 0.14
 			temp := clampF(0.18+0.78*math.Pow(limb, 0.72)+0.18*(gran-0.5)+l1Heat, 0, 1)
-			col := rampPick(bhGiantRamp, temp, ix, iy)
+			col := c.shadePick(bhGiantRamp, temp, ix, iy)
 			c.setOpaque(ix, iy, col)
 		}
 	}
@@ -632,6 +652,9 @@ func (field bhView) drawPlanetHD(c *rgbaCanvas, v bhView, st ambientState, now f
 	px, py, rad, isFront, ok := field.planetOrbitHD(v, st, now, stretch, sc)
 	if !ok || isFront != front {
 		return
+	}
+	if c.flat {
+		rad *= 1.6 // (big enough for its light and shade to be seen)
 	}
 	lx, ly := v.cx-px, v.cy-py
 	ld := math.Hypot(lx, ly)
@@ -714,7 +737,7 @@ func (field bhView) drawPlanetHD(c *rgbaCanvas, v bhView, st ambientState, now f
 			// Cloud bands gently modulated over the ocean world.
 			cloud := chrNoise2(nx*3.2+now*0.008, ny*5.5, 9328)
 			t := clampF((lit-0.04)/0.85+0.10*(cloud-0.5), 0, 1)
-			col := rampPick(planetLitRamp, t, ix, iy)
+			col := c.shadePick(planetLitRamp, t, ix, iy)
 			// Thin bright cyan atmospheric scatter right along the lit outer limb.
 			if r2 > 0.80 && lit > 0.12 && lit < 0.48 {
 				col = rgb{0x7A, 0xCC, 0xFF}

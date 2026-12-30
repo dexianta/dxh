@@ -115,7 +115,18 @@ func TestHalfBlockWarpRowPreservesProse(t *testing.T) {
 
 func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 	var m Model
-	// Default ("auto"): halfblock for blackhole & embers, braille for classic scenes.
+	t.Setenv("TMUX", "")
+	// Default ("auto"): braille where the terminal has no 24-bit colour, halfblock elsewhere.
+	m.pixelScene, m.width = pixel.SceneRain, 200
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("auto mode should fall back to braille without truecolor")
+	}
+	useTrueColor(t)
+	m.width = 100
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("auto mode should keep braille in a window with no room beside the prose")
+	}
+	m.width = 200
 	m.pixelRenderMode = ""
 	m.pixelScene = pixel.SceneHole
 	if !m.pixelHalfBlockActive() {
@@ -126,8 +137,8 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 		t.Fatalf("auto mode should enable halfblock for embers")
 	}
 	m.pixelScene = pixel.SceneRain
-	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should keep braille for rain")
+	if !m.pixelHalfBlockActive() {
+		t.Fatalf("auto mode should enable halfblock for rain")
 	}
 
 	// Explicit halfblock forces every scene to halfblock; legacy "hd" normalizes to halfblock.

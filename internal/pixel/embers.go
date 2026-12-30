@@ -59,6 +59,7 @@ type emberView struct {
 	tipY           float64 // where embers leave the flames
 	spread         float64 // how far either side of the middle embers are born
 	mirror         bool    // the pile is laid the other way round
+	cat            float64 // the visiting cat's size (0: as the bed's width says)
 }
 
 func emberLayout(c *dotCanvas, an spaceAnchor, st ambientState) emberView {

@@ -47,12 +47,16 @@ type warpCacheKey struct {
 }
 
 type warpRenderCache struct {
-	key      warpCacheKey
-	cells    [][]string  // [row][col] styled braille or truecolor half-block glyph, "" when empty
-	labels   []warpLabel // text written into the sky, placed whole or not at all
-	ok       bool
-	glyphs   warpGlyphs // styled glyphs, kept from frame to frame
-	rowBytes int        // the styled bytes of the scene's rows as last drawn (paces frames)
+	key    warpCacheKey
+	cells  [][]string  // [row][col] styled braille or truecolor half-block glyph, "" when empty
+	labels []warpLabel // text written into the sky, placed whole or not at all
+	ok     bool
+	glyphs warpGlyphs // styled glyphs, kept from frame to frame
+	// The scene's rows as last drawn, and the bytes of those that changed with this frame: what
+	// the terminal is sent, which paces the frames. (Rows that stay the same aren't sent.)
+	rows      []string
+	sentBytes int
+	counted   bool // sentBytes is this frame's
 }
 
 // warpGlyphs remembers each styled braille glyph (its dots, ink and material) for one palette,
@@ -142,7 +146,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 			HeroHex:    heroHex,
 		})
 		cells := HalfBlockCellsThemed(hbFrame, lightTheme)
-		m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs}
+		m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, rows: m.warpCache.rows, sentBytes: m.warpCache.sentBytes}
 		return cells
 	}
 	frame, labels := m.pix.Frame(m.pixelScene, cols, rows, an, nil)
@@ -195,7 +199,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 		}
 		placed = append(placed, wl)
 	}
-	m.warpCache = warpRenderCache{key: key, cells: cells, labels: placed, ok: true, glyphs: glyphs}
+	m.warpCache = warpRenderCache{key: key, cells: cells, labels: placed, ok: true, glyphs: glyphs, rows: m.warpCache.rows, sentBytes: m.warpCache.sentBytes}
 	return cells
 }
 
@@ -280,7 +284,10 @@ func (m *Model) composeWarp(frame string) string {
 			m.pixelNoteX, m.pixelNoteTopY, m.pixelNoteEndY = noteX, noteY, noteY+len(note)-1
 		}
 	}
-	rowBytes := 0
+	if len(m.warpCache.rows) != len(cells) {
+		m.warpCache.rows = make([]string, len(cells))
+	}
+	sent := 0
 	for y := top; y <= bottom && y < len(cells); y++ {
 		blocked := func(x int) bool { return rectsHit(keepOut, x, y) }
 		row := cells[y]
@@ -296,9 +303,14 @@ func (m *Model) composeWarp(frame string) string {
 			}
 		}
 		lines[y] = mergeSGRRuns(warpRow(lines[y], row, m.width, blocked))
-		rowBytes += len(lines[y])
+		if m.warpCache.rows[y] != lines[y] {
+			m.warpCache.rows[y] = lines[y]
+			sent += len(lines[y])
+		}
 	}
-	m.warpCache.rowBytes = rowBytes
+	if !m.warpCache.counted { // (a redraw between frames sends little, and isn't one)
+		m.warpCache.sentBytes, m.warpCache.counted = sent, true
+	}
 	if hud != "" {
 		lines[hudY] = overlayRightBox(lines[hudY], hudX, hud, m.width)
 	}
@@ -354,18 +366,25 @@ func rectsHit(rs []warpRect, x, y int) bool {
 	return false
 }
 
+// openColumn is the open space to the right of the prose, and openColumnMin how wide it must be
+// for a scene to have it to itself.
+func (m *Model) openColumn() (left, right int) {
+	gutter := timelineLeftGutter(m.width)
+	return gutter + 2 + min(94, m.width-gutter-6) + 3, m.width - 2
+}
+
+const openColumnMin = 34
+
 // spaceAnchorFor places europa / black-hole scenes in the biggest open area: the column to
 // the right of the prose (whose width is capped, so the anchor stays steady as text scrolls),
 // full height: the floating box and tip card float over it. Narrow screens fall back to the
 // chat's centre.
 func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
-	gutter := timelineLeftGutter(m.width)
-	proseRight := gutter + 2 + min(94, m.width-gutter-6) + 3
-	openL, openR := proseRight, m.width-2
+	openL, openR := m.openColumn()
 	// The floating box and tip card float over the scene rather than pushing it down: the
 	// scene keeps the column's full height, and cells under a card are simply not drawn.
 	openTop := top
-	if openR-openL >= 34 && bottom-openTop >= 10 {
+	if openR-openL >= openColumnMin && bottom-openTop >= 10 {
 		cx := float64(openL+openR) / 2
 		cy := float64(openTop+bottom) / 2
 		return pixel.NewAnchor(cx*2+1, cy*4+2, float64(openR-openL)*0.95,

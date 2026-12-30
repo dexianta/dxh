@@ -66,7 +66,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/skills` | `[query\|agy\|codex\|claude\|project]` | Browse, filter, and insert discovered skills across project and `~/.agents`, `~/.claude`, `~/.codex`. |
 | `/spinner` | `[<name>\|reload]` | Open live-animated icon/spinner gallery (8 built-in packs + `~/.dxh/spinners/*.json`; alias `/icon`). Unifies working spinners and status icons everywhere. |
 | `/theme` | `[midnight\|tokyo\|synthwave\|catppuccin\|ember\|emerald]` | Open live-preview color theme picker (also `T` in Catalog) or apply a theme directly. |
-| `/pixel` | `[scene\|off]` | Pick ambient pixel-art scene or turn it off. |
+| `/pixel` | `[scene\|off\|halfblock\|braille]` | Pick ambient pixel-art scene or turn it off; solid half-block pixels by default, `braille` for classic dots. |
 | `/diff` | — | Inspect git working-tree changes & file diffs inline. |
 | `/voice` | `[send]` | Dictate into the composer using local Whisper (`Alt+M`; `Enter` stops, `Alt+S` sends immediately, `Esc` cancels). |
 | `/compact` | `[focus]` | Compact conversation context into a fresh thread on the same harness. |

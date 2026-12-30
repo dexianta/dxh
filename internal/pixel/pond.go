@@ -191,10 +191,30 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		plot.line(v.mx+off-hw, y, v.mx+off+hw, y, inkFar, matPondMoon)
 	}
 
-	// The drops, lane by lane.
+	// The drops.
+	dashS := st.mix(pondSalt + 18)
+	pondEach(v, st, func(d pondDrop, lvl float64) {
+		drawPondRing(plot, d, lvl, v, dashS)
+	}, func(d pondDrop) { // still falling: a few show, faintly
+		fall := 12 + float64(10*v.scale(d.y))
+		tip := d.y - float64(fall*-d.age)
+		c.use(matPondStreak)
+		y0 := math.Max(v.top, tip-4)
+		if tip > v.top {
+			c.lineF(d.x-float64(0.25*(tip-y0)), y0, d.x, tip, inkFar)
+		}
+	})
+
+	drawPondCarp(plot, an, st, v)
+}
+
+// pondEach goes through the drops, lane by lane: each ring on the water now (lvl: how fully its
+// lane is falling), and each drop about to land that shows as it falls (its age below 0).
+func pondEach(v pondView, st ambientState, ring func(d pondDrop, lvl float64), falling func(d pondDrop)) {
+	tau := wrapModF(float64(st.drift*pondTicks), pondWrap) // real time, in ticks
 	n := int(math.Min(pondMaxLanes, v.w*(v.bottom-v.bank)/pondLaneArea))
 	gate, lifeS, gapS, phaseS := st.mix(pondSalt+10), st.mix(pondSalt+11), st.mix(pondSalt+12), st.mix(pondSalt+13)
-	xs, ys, innerS, streakS, dashS := st.mix(pondSalt+14), st.mix(pondSalt+15), st.mix(pondSalt+16), st.mix(pondSalt+17), st.mix(pondSalt+18)
+	xs, ys, innerS, streakS := st.mix(pondSalt+14), st.mix(pondSalt+15), st.mix(pondSalt+16), st.mix(pondSalt+17)
 	drop := func(i int, k, thr, age, life float64) pondDrop {
 		id := i*104729 + int(wrapModF(k, pondWrap))*7919
 		d := pondDrop{id: id, age: age, life: life}
@@ -223,26 +243,18 @@ func drawPondField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		if age < life {
 			lvl := smoothstep(thr, thr+pondGate, pondIntensity(pondVelBack(st.typed, age)))
 			if lvl > 0 {
-				drawPondRing(plot, drop(i, k, thr, age, life), lvl, v, dashS)
+				ring(drop(i, k, thr, age, life), lvl)
 			}
 		}
 		// The next drop, falling (only a few show at all, faintly).
 		if ahead := period - age; ahead < 1.6 {
 			if lvl := smoothstep(thr, thr+pondGate, pondIntensity(st.typed)); lvl > 0.5 {
 				if d := drop(i, k+1, thr, -ahead, life); d.vis {
-					fall := 12 + float64(10*v.scale(d.y))
-					tip := d.y - float64(fall*ahead)
-					c.use(matPondStreak)
-					y0 := math.Max(v.top, tip-4)
-					if tip > v.top {
-						c.lineF(d.x-float64(0.25*(tip-y0)), y0, d.x, tip, inkFar)
-					}
+					falling(d)
 				}
 			}
 		}
 	}
-
-	drawPondCarp(plot, an, st, v)
 }
 
 // drawPondRing draws a drop's ring at its age: a bright point as it lands, then one thin ring

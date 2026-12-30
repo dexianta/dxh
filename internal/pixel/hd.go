@@ -77,6 +77,9 @@ type hdScratch struct {
 	logCov    []float32
 	dotInk    []uint8
 	dotMat    []pixelMat
+	lit       []litPx   // sprites waiting for light (flat.go)
+	dist      []float32 // a sprite's distance from its edge
+	glow      []float32 // light laid over the picture
 }
 
 func reuseMats(buf []pixelMat, n int) []pixelMat {
@@ -146,6 +149,16 @@ func lerpRGB(a, b rgb, t float64) rgb {
 	}
 }
 
+// shadePick is rampPick for the canvas's style: dithered between two steps, or, in flat art,
+// whichever step is nearer (with a hint of dither right at the border between them).
+func (c *RGBACanvas) shadePick(ramp []rgb, t float64, x, y int) rgb {
+	if !c.flat || len(ramp) < 2 {
+		return rampPick(ramp, t, x, y)
+	}
+	v := clampF(t, 0, 1)*float64(len(ramp)-1) + .16*(bayer(x, y)-.5)
+	return ramp[int(clampF(math.Round(v), 0, float64(len(ramp)-1)))]
+}
+
 // rampPick selects a colour from a curated pixel-art palette ramp using 4×4 ordered Bayer dithering,
 // giving crisp pixel-art shading transitions rather than blurry gradients.
 func rampPick(ramp []rgb, t float64, x, y int) rgb {
@@ -194,6 +207,7 @@ type RGBACanvas struct {
 	ox, oy int     // backing window origin in logical pixels
 	bw, bh int     // backing window dimensions
 	pix    []uint8 // 4 bytes/pixel over [0..bw)×[0..bh): R, G, B, A (non-premultiplied)
+	flat   bool    // half-block art: clean flat steps of colour, no dither
 }
 
 // rgbaCanvas is an internal alias kept for concise scene code.
@@ -845,7 +859,7 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		half := opt.MaxBoxCols / 2
 		winCol0 = max(0, min(cols-opt.MaxBoxCols, centerCol-half))
 		winCol1 = min(cols-1, winCol0+opt.MaxBoxCols-1)
-		effAn.cx = float64(winCol0+winCol1+1) // *2 / 2
+		effAn.cx = float64(winCol0 + winCol1 + 1) // *2 / 2
 		effAn.r = float64(winCol1-winCol0+1) * 0.95
 	}
 	if opt.MaxBoxRows > 0 && winRow1-winRow0+1 > opt.MaxBoxRows {
@@ -896,12 +910,14 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		&mo.hdBuf,
 	)
 
-	switch scene {
-	case SceneHole:
+	switch {
+	case opt.HalfBlock && mo.drawFlat(c, scene, effAn, st, opt):
+	case scene == SceneHole:
+		c.flat = opt.HalfBlock
 		mo.holeHD.flares = mo.hole.flares
 		mo.holeHD.cam = mo.hole.cam
 		mo.holeHD.drawHD(c, effAn, st, mo.Tick, opt, scaleX, scaleY)
-	case SceneEmbers:
+	case scene == SceneEmbers:
 		drawEmbersHD(c, effAn, st, opt, scaleX, scaleY, &mo.hdBuf)
 	default:
 		mo.drawGenericHD(c, scene, cols, rows, effAn, opt, cellW, cellH)
@@ -943,7 +959,11 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 	default:
 		mo.hole.draw(dc, an, mo.state(SceneHole), mo.Tick)
 	}
+	dotsOnto(dst, dc, cols, rows, opt, cellW, cellH)
+}
 
+// dotsOnto paints what's drawn on a braille canvas in the canvas's own pixels.
+func dotsOnto(dst *RGBACanvas, dc *dotCanvas, cols, rows int, opt HDOptions, cellW, cellH int) {
 	heroRGB, ok := hexToRGB(opt.HeroHex)
 	if !ok {
 		heroRGB = rgb{0x58, 0xA6, 0xFF}
