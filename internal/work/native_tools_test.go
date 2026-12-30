@@ -116,9 +116,6 @@ printf '"},{"tag":"tail-only"},{"id":9007199254740993}]'
 	}))
 	defer srv.Close()
 	a := nativeAgent(t, srv.URL, IntegrationConfig{Name: "inventory", Type: "cli", Command: "inventory", ReadOnlySubcommands: []string{"list"}, EnvPassthrough: []string{"INVENTORY_TOKEN"}})
-	if a.vsh != nil {
-		t.Fatal("native session allocated VSH state")
-	}
 	if err := a.runTurn(t.Context(), "Summarize inventory.", nil); err != "" {
 		t.Fatal(err)
 	}
@@ -387,5 +384,91 @@ func TestNativeToolSet(t *testing.T) {
 	}
 	if _, err := a.executeToolCall(t.Context(), new(turnResults), "x", "exec", `{"code":"print(1)"}`); err == nil {
 		t.Fatal("shell tool reached from classic")
+	}
+}
+
+func TestCatalogVersionMonotonicity(t *testing.T) {
+	cfg := Config{
+		Title:   "Catalog Order",
+		DataDir: filepath.Join(t.TempDir(), "data"),
+		LLM:     LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "m"},
+	}
+	cfg.ApplyDefaults()
+	reg := NewRegistry(cfg)
+	defer reg.Close()
+	v5 := IntegrationConfig{Name: "tool", Type: "cli", Command: "echo", ReadOnlySubcommands: []string{"v5"}}
+	v3 := IntegrationConfig{Name: "tool", Type: "cli", Command: "echo", ReadOnlySubcommands: []string{"v3"}}
+	NormalizeIntegration("", &v5)
+	NormalizeIntegration("", &v3)
+
+	reg.UpdateCatalogVersioned(5, []IntegrationConfig{v5}, nil)
+	genAfterV5 := reg.CatalogGeneration()
+	// Stale source generation (3 < 5) must be ignored without regressing catalog.
+	reg.UpdateCatalogVersioned(3, []IntegrationConfig{v3}, nil)
+	if reg.CatalogGeneration() != genAfterV5 {
+		t.Fatalf("stale catalog update changed generation: %d -> %d", genAfterV5, reg.CatalogGeneration())
+	}
+	if _, _, _, ro, sub, err := reg.CLIConfirmationCheckSnapshot("tool", []string{"v5"}); err != nil || !ro || sub != "v5" {
+		t.Fatalf("expected v5 catalog retained, got ro=%v sub=%q err=%v", ro, sub, err)
+	}
+}
+
+func TestReadOnlyEndpointRules(t *testing.T) {
+	for _, tc := range []struct {
+		ep      HTTPEndpointConfig
+		mutates bool
+		valid   bool
+	}{
+		{HTTPEndpointConfig{}, false, true},
+		{HTTPEndpointConfig{Method: "POST"}, true, true},
+		{HTTPEndpointConfig{Method: "POST", ReadOnly: true}, false, true},
+		{HTTPEndpointConfig{Method: "GET", Confirm: true}, true, true},
+		{HTTPEndpointConfig{Method: "POST", ReadOnly: true, Confirm: true}, true, false},
+		{HTTPEndpointConfig{Method: "DELETE", ReadOnly: true}, false, false},
+	} {
+		tc.ep.Name, tc.ep.Path = "e", "/e"
+		cfg := Config{
+			DataDir:      t.TempDir(),
+			LLM:          LLMConfig{BaseURL: "http://localhost:8000/v1", Model: "m"},
+			Integrations: []IntegrationConfig{{Name: "api", Type: "http", BaseURL: "https://api.example.com", Endpoints: []HTTPEndpointConfig{tc.ep}}},
+		}
+		cfg.ApplyDefaults()
+		if got := tc.ep.mutates(); got != tc.mutates {
+			t.Errorf("%+v mutates = %v", tc.ep, got)
+		}
+		if err := cfg.Validate(); (err == nil) != tc.valid {
+			t.Errorf("%+v Validate = %v", tc.ep, err)
+		}
+	}
+}
+
+func TestNativeResumeFiltersRemovedTools(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	history := []store.WorkMessage{
+		{Role: "user", Content: "Original question"},
+		{Role: "assistant", Reasoning: "old reasoning", ToolCalls: []store.WorkToolCall{{ID: "a", Name: "exec", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "a", ToolName: "exec", Content: "obsolete"},
+		{Role: "assistant", ToolCalls: []store.WorkToolCall{{ID: "b", Name: "commit_changes"}, {ID: "c", Name: "list_files"}}},
+		{Role: "tool", ToolCallID: "b", Content: "obsolete"},
+		{Role: "tool", ToolCallID: "c", ToolName: "list_files", Content: "one file"},
+		{Role: "assistant", Content: "Original answer"},
+	}
+	for _, message := range history {
+		if err := a.persistMessage(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.loadHistoryMessages(a.toolSchemas())
+	if err != nil || len(got) != 4 || got[0].Content != "Original question" || len(got[1].ToolCalls) != 1 || got[1].ToolCalls[0].ID != "c" || got[2].ToolCallID != "c" || got[3].Content != "Original answer" {
+		t.Fatalf("history %v: %#v", err, got)
+	}
+	saved, err := a.store.ListWorkMessages(a.sessionID)
+	if err != nil || len(saved) != len(history) {
+		t.Fatal("stored history changed")
+	}
+	for _, name := range []string{"exec", "commit_changes"} {
+		if _, err := a.executeToolCall(t.Context(), new(turnResults), "x", name, "{}"); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Fatalf("retired command %s: %v", name, err)
+		}
 	}
 }

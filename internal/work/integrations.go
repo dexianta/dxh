@@ -553,7 +553,6 @@ func (r *Registry) RunCLI(ctx context.Context, name string, args []string, proje
 
 // RunCLISnapshot executes an already-validated IntegrationConfig snapshot ONLY if the live
 // catalog generation still matches expectedGen, preventing TOCTOU catalog swaps after approval.
-// Errors occurring strictly before subprocess launch are wrapped as preDispatchError.
 func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, matchedSub string, args []string, projectDir string) (string, error) {
 	out, short, err := r.runCLILimited(ctx, expectedGen, ig, matchedSub, args, projectDir, maxCLIOutputBytes)
 	if short {
@@ -565,26 +564,26 @@ func (r *Registry) RunCLISnapshot(ctx context.Context, expectedGen uint64, ig In
 func (r *Registry) runCLILimited(ctx context.Context, expectedGen uint64, ig IntegrationConfig, matchedSub string, args []string, projectDir string, limit int) (string, bool, error) {
 	cur := r.cat.Load()
 	if cur == nil || cur.gen != expectedGen {
-		return "", false, wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
+		return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
 	}
 	if err := validateCLIArgs(matchedSub, args, r.cfg.ProjectsRoot(), projectDir); err != nil {
-		return "", false, wrapPreDispatch(err)
+		return "", false, err
 	}
 	if ig.DeviceAuth != nil {
 		if _, _, _, ok := r.readUserDeviceConfig(ig); !ok {
-			return "", false, wrapPreDispatch(fmt.Errorf("%s is not connected for your account yet — open Skills → %s → Connect to sign in", ig.Label, ig.Label))
+			return "", false, fmt.Errorf("%s is not connected for your account yet — open Skills → %s → Connect to sign in", ig.Label, ig.Label)
 		}
 	}
 	binPath, err := r.lookPath(ig.Command)
 	if err != nil {
-		return "", false, wrapPreDispatch(fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command))
+		return "", false, fmt.Errorf("integration %q command %q is not installed on this server", ig.Name, ig.Command)
 	}
 	// Recheck catalog generation and context cancellation right before spawning subprocess.
 	if err := ctx.Err(); err != nil {
-		return "", false, wrapPreDispatch(err)
+		return "", false, err
 	}
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", false, wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
+		return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
 	}
 	timeout := time.Duration(ig.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -1411,53 +1410,38 @@ func (r *Registry) prepareHTTPRequest(ig IntegrationConfig, ep HTTPEndpointConfi
 	return out, nil
 }
 
-// httpStatusError records an explicit HTTP >= 300 response status and request method so VSH
-// receipts can enforce mutation-aware retry classification without inspecting response text.
-type httpStatusError struct {
-	Integration string
-	Method      string
-	StatusCode  int
-	Body        string
-}
-
-func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("%s HTTP %d: %s", e.Integration, e.StatusCode, e.Body)
-}
-
 // CallHTTP invokes one configured REST endpoint on an HTTP integration with server-held auth.
 func (r *Registry) CallHTTP(ctx context.Context, name, endpoint string, params map[string]any) (string, error) {
 	snapGen, ig, ep, _, err := r.HTTPConfirmationCheckSnapshot(name, endpoint)
 	if err != nil {
 		return "", err
 	}
-	return r.CallHTTPSnapshot(ctx, snapGen, ig, ep, params, "")
+	return r.CallHTTPSnapshot(ctx, snapGen, ig, ep, params)
 }
 
 // CallHTTPSnapshot executes an already-validated HTTP endpoint snapshot ONLY if the live
-// catalog generation still matches expectedGen. When idempotencyKey is set on non-GET
-// requests, it propagates an Idempotency-Key header for downstream deduplication.
-// Errors occurring strictly before network dispatch are wrapped as preDispatchError.
-func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any, idempotencyKey string) (string, error) {
-	out, short, err := r.callHTTPLimited(ctx, expectedGen, ig, ep, params, idempotencyKey, maxHTTPRespBytes)
+// catalog generation still matches expectedGen.
+func (r *Registry) CallHTTPSnapshot(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any) (string, error) {
+	out, short, err := r.callHTTPLimited(ctx, expectedGen, ig, ep, params, maxHTTPRespBytes)
 	if short {
 		out += "\n…(truncated at 64 KB)"
 	}
 	return out, err
 }
 
-func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any, idempotencyKey string, limit int) (string, bool, error) {
+func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig IntegrationConfig, ep HTTPEndpointConfig, params map[string]any, limit int) (string, bool, error) {
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", false, wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
+		return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
 	}
 	prep, err := r.prepareHTTPRequest(ig, ep, params)
 	if err != nil {
-		return "", false, wrapPreDispatch(err)
+		return "", false, err
 	}
 	var bodyReader io.Reader
 	if len(prep.bodyMap) > 0 && prep.method != http.MethodGet {
 		b, err := json.Marshal(prep.bodyMap)
 		if err != nil {
-			return "", false, wrapPreDispatch(err)
+			return "", false, err
 		}
 		bodyReader = bytes.NewReader(b)
 	}
@@ -1469,27 +1453,22 @@ func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig I
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.fullURL, bodyReader)
 	if err != nil {
-		return "", false, wrapPreDispatch(err)
+		return "", false, err
 	}
 	if bodyReader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	if idempotencyKey != "" && prep.method != http.MethodGet {
-		req.Header.Set("Idempotency-Key", idempotencyKey)
-	}
 	if prep.authHeader != "" {
 		req.Header.Set(prep.authHeader, prep.authValue)
 	}
 	// Recheck catalog generation immediately before network dispatch.
 	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", false, wrapPreDispatch(errors.New("integration catalog changed since validation/approval; restage and reapprove"))
+		return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
 	}
 
-	// Never follow automatic redirects on non-GET mutations or idempotent commits: a redirect
-	// whose second target returns 4xx would otherwise mask a succeeded first mutation.
 	client := r.httpClient
-	if prep.method != http.MethodGet || idempotencyKey != "" {
+	if prep.method != http.MethodGet {
 		client = r.noRedirectHTTPClient
 	}
 	resp, err := client.Do(req)
@@ -1517,72 +1496,16 @@ func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig I
 	if resp.StatusCode >= 300 {
 		errBody := text
 		if resp.StatusCode < 400 {
-			// Omit raw Location header so signed URLs / query tokens never leak into receipts or history.
+			// Omit raw Location header so signed URLs / query tokens never leak into history.
 			errBody = "unexpected redirect response (redirects disabled)"
 		}
-		errBody = redactSecrets(errBody, prep.secrets)
-		return "", false, &httpStatusError{
-			Integration: ig.Name,
-			Method:      prep.method,
-			StatusCode:  resp.StatusCode,
-			Body:        errBody,
-		}
+		return "", false, fmt.Errorf("%s HTTP %d: %s", ig.Name, resp.StatusCode, errBody)
+
 	}
 	if text == "" {
 		return fmt.Sprintf("HTTP %d (empty body)", resp.StatusCode), truncated, nil
 	}
 	return text, truncated, nil
-}
-
-// SystemPromptVSHCatalog formats enabled integrations and skills for VSH mode using VFS paths.
-func (r *Registry) SystemPromptVSHCatalog() string {
-	var b strings.Builder
-	statuses := r.Statuses()
-	if len(statuses) > 0 {
-		b.WriteString("## Configured Integrations (inspect details via `vfs.read('/tools/<name>')`)\n")
-		for _, st := range statuses {
-			if !st.Ready {
-				continue
-			}
-			fmt.Fprintf(&b, "- **%s** (`/tools/%s`, type=%s)", st.Label, st.Name, st.Type)
-			if st.Description != "" {
-				fmt.Fprintf(&b, ": %s", st.Description)
-			}
-			if st.AuthSupported {
-				if st.Connected {
-					fmt.Fprintf(&b, " (signed in as %s)", st.Account)
-				} else {
-					fmt.Fprintf(&b, " — NOT CONNECTED for this user yet; ask them to tap Skills → %s → Connect to sign in", st.Label)
-				}
-			}
-			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " — subcommands/endpoints: `%s`", strings.Join(st.Subcommands, "`, `"))
-			}
-			if st.HasSkill && (!st.AuthSupported || st.Connected) {
-				fmt.Fprintf(&b, " (read `/skills/%s` before first use)", st.Name)
-			}
-			b.WriteByte('\n')
-		}
-		b.WriteByte('\n')
-	}
-	var standalone []SkillSummary
-	for _, sk := range r.Skills().Summaries() {
-		if sk.Integration == "" {
-			standalone = append(standalone, sk)
-		}
-	}
-	if len(standalone) > 0 {
-		b.WriteString("## Available Server Skills (read via `vfs.read('/skills/<name>')`)\n")
-		for _, sk := range standalone {
-			fmt.Fprintf(&b, "- **/skills/%s**", sk.Name)
-			if sk.Description != "" {
-				fmt.Fprintf(&b, ": %s", sk.Description)
-			}
-			b.WriteByte('\n')
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
 }
 
 // SystemPromptCatalog formats a compact summary of enabled integrations and skills for the LLM.

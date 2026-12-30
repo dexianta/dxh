@@ -55,24 +55,27 @@ func TestWorkCLIInitAndCheck(t *testing.T) {
 		t.Fatalf("work check failed: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"DXH Work", "configuration OK", "deepseek-chat", "Markfile", "classic (native tools and isolated Python calculations)"} {
+	for _, want := range []string{"DXH Work", "configuration OK", "deepseek-chat", "Markfile"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("work check output missing %q:\n%s", want, got)
 		}
 	}
 
-	// Verify opt-in --harness vsh flag and invalid harness rejection.
-	out.Reset()
-	if err := runWorkCLI([]string{"check", "--config", cfgPath, "--data-dir", filepath.Join(dir, "data"), "--harness", "vsh"}, &out); err != nil {
-		t.Fatalf("work check --harness vsh failed: %v", err)
+	if err := runWorkCLI([]string{"check", "--config", cfgPath, "--harness", "vsh"}, &out); err == nil {
+		t.Fatal("obsolete mode accepted")
 	}
-	if !strings.Contains(out.String(), "vsh (Monty Python WASM)") {
-		t.Errorf("expected VSH harness banner in work check output:\n%s", out.String())
+	t.Setenv("DXH_WORK_HARNESS", "vsh")
+	if err := runWorkCLI([]string{"check", "--config", cfgPath}, &out); err == nil || !strings.Contains(err.Error(), "DXH_WORK_HARNESS") {
+		t.Fatalf("obsolete environment setting: %v", err)
 	}
-	out.Reset()
-	if err := runWorkCLI([]string{"check", "--config", cfgPath, "--data-dir", filepath.Join(dir, "data"), "--harness", "bogus"}, &out); err == nil {
-		t.Fatal("expected invalid --harness bogus to fail validation")
+	t.Setenv("DXH_WORK_HARNESS", "")
+	if err := os.WriteFile(cfgPath, []byte(`{"harness":"vsh"}`), 0600); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := work.LoadConfigFile(cfgPath); err == nil || !strings.Contains(err.Error(), "harness") {
+		t.Fatalf("obsolete JSON setting: %v", err)
+	}
+
 }
 
 func TestWorkRuntimeBootsAndServesProjects(t *testing.T) {

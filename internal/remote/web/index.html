@@ -4637,7 +4637,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v142';
+const PWA_VERSION = 'v143';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -13593,8 +13593,8 @@ function startRemote(gateway, distributed) {
     '- label: display name',
     '- description: one-line summary for team members',
     '- type: "cli" | "http" | "skill"',
-    'For type="cli": command, read_only_subcommands (safe inside VSH exec), allow_subcommands, confirm_subcommands (always require human approval), optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
-    'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, read_only (a POST that changes nothing, e.g. search), rows_field (response key holding the result list), retryable_4xx, params:[{name, in:"query"|"path"|"body", required}]}]).',
+    'For type="cli": command, read_only_subcommands (commands that only read data), allow_subcommands, confirm_subcommands (always require human approval), optional skill (SKILL.md path), per_user_config (bool), device_auth ({server_url, start_path, token_path, verify_path, config_rel_path, logout_command}), env_passthrough (non-secret env vars).',
+    'For type="http": base_url, optional auth_header/auth_env, endpoints ([{name, method, path, description, confirm, read_only (a POST that changes nothing, e.g. search), rows_field (response key holding the result list), params:[{name, in:"query"|"path"|"body", required}]}]).',
     'For type="skill": skill (path to SKILL.md).',
     'If a one-time bash setup script is needed, install binaries to $DXH_WORK_BIN_DIR and skills to $DXH_WORK_SKILL_DIR without interactive login.',
   ].join('\n');
@@ -13689,12 +13689,12 @@ function startRemote(gateway, distributed) {
         `<dl class="work-admin-schema">` +
           `<dt>name / label / type</dt><dd>Lowercase ID, display name, and <code>"cli"</code>, <code>"http"</code>, or <code>"skill"</code>.</dd>` +
           `<dt>command / skill</dt><dd>Executable name on server PATH (or <code>$DXH_WORK_BIN_DIR</code>) and optional <code>SKILL.md</code> path.</dd>` +
-          `<dt>read_only_subcommands</dt><dd>CLI commands safe to run directly inside VSH <code>exec</code> without approval.</dd>` +
-          `<dt>allow_subcommands</dt><dd>CLI commands allowed in classic mode (staged for approval in VSH unless also read-only).</dd>` +
+          `<dt>read_only_subcommands</dt><dd>Commands that only read data. Their results can be used in Python.</dd>` +
+          `<dt>allow_subcommands</dt><dd>Other allowed commands. The session permission mode controls approval.</dd>` +
           `<dt>confirm_subcommands</dt><dd>Mutating CLI commands that always require explicit human approval.</dd>` +
           `<dt>per_user_config / device_auth</dt><dd>Isolates each user's HOME/XDG credentials and enables browser Connect sign-in.</dd>` +
           `<dt>base_url / auth_env / endpoints</dt><dd>For <code>"http"</code>: origin URL, server env var name for token, and typed endpoint list.</dd>` +
-          `<dt>read_only / rows_field</dt><dd>Per endpoint: a POST that changes nothing (e.g. a search) may run without approval, and the response key whose list becomes a table.</dd>` +
+          `<dt>read_only / rows_field</dt><dd>Mark a POST as read-only only if it never changes data. Use the response field containing a list to count returned items.</dd>` +
         `</dl>` +
       `</details>` +
       `<details class="work-admin-section" id="waScriptSection" ${!editing || hasSavedScript ? 'open' : ''}>` +

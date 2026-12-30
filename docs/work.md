@@ -1,11 +1,5 @@
 # DXH Work tools
 
-Classic is the default. Check the effective mode with `dxh work check --config work.json`.
-To try the native tools on a host configured for VSH, start Work with
-`dxh work serve --config work.json --harness classic`. The flag overrides
-`DXH_WORK_HARNESS` and the JSON setting. Use a fresh chat when changing modes
-so the model sees examples for the active tools.
-
 The model calls the workspace tools directly. It can list, search, read, write
 and edit files, update the plan, ask the user a question and run Python.
 Installed skills add `read_skill`. Configured integrations add `run_cli`,
@@ -51,10 +45,15 @@ Work sends only declared parameters through the normal HTTP integration.
 Queries go to the search provider. Keep confidential information out of them.
 The generic `call_http` tool appears when another endpoint is configured.
 
-## Approvals and switching modes
+## Upgrading Work
 
-Classic uses the integration's configured approval rules and the session
-permission mode. Declare sensitive commands under `confirm_subcommands` and
-set `confirm` on sensitive HTTP endpoints. Review these settings before switching
-from VSH, which uses staged commits. The explicit `--harness vsh` option still
-selects the virtual shell and its staged approvals.
+Work has one set of native tools. Remove the old `harness` field, `--harness`
+flag and `DXH_WORK_HARNESS` setting before restarting. Remove `retryable_4xx`
+from HTTP endpoint definitions in the config. Run `dxh work check --config work.json`
+to validate the settings.
+
+Review approval rules when moving from staged commits to direct tool calls.
+List sensitive commands under `confirm_subcommands` and set `confirm` on
+sensitive HTTP endpoints. These require explicit approval even in Auto mode.
+Existing chats remain on disk. The model skips unavailable tools and their
+results when resuming a chat.

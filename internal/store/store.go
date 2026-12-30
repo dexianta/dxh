@@ -143,36 +143,6 @@ func (s *Store) migrate() error {
 			created_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_work_messages_session ON work_messages(session_id, id);`,
-		`CREATE TABLE IF NOT EXISTS work_vsh_commit_keys (
-			session_id TEXT NOT NULL,
-			idempotency_key TEXT NOT NULL,
-			proposal_id TEXT NOT NULL,
-			proposal_digest TEXT NOT NULL,
-			status TEXT NOT NULL DEFAULT 'pending',
-			summary TEXT NOT NULL DEFAULT '',
-			outcomes_json TEXT NOT NULL DEFAULT '',
-			created_at INTEGER NOT NULL,
-			updated_at INTEGER NOT NULL,
-			PRIMARY KEY (session_id, idempotency_key)
-		);`,
-		`CREATE TABLE IF NOT EXISTS work_vsh_receipts (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			session_id TEXT NOT NULL,
-			idempotency_key TEXT NOT NULL,
-			proposal_id TEXT NOT NULL,
-			proposal_digest TEXT NOT NULL,
-			item_index INTEGER NOT NULL,
-			item_key TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			target TEXT NOT NULL,
-			content_digest TEXT NOT NULL,
-			status TEXT NOT NULL,
-			output TEXT NOT NULL DEFAULT '',
-			error TEXT NOT NULL DEFAULT '',
-			created_at INTEGER NOT NULL,
-			UNIQUE (session_id, idempotency_key, item_key)
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_work_vsh_receipts_key ON work_vsh_receipts(session_id, idempotency_key, item_index);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

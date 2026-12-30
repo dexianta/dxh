@@ -21,10 +21,6 @@ import (
 )
 
 const (
-	// Harness modes for Config.Harness.
-	HarnessClassic = "classic"
-	HarnessVSH     = "vsh"
-
 	DefaultTitle         = "DXH Work"
 	DefaultListen        = ":8788"
 	DefaultMaxSteps      = 24
@@ -42,17 +38,16 @@ var (
 
 // Config defines a `dxh work` server instance loaded from JSON (secrets stay in env vars only).
 type Config struct {
-	Title           string              `json:"title,omitempty"`
-	Harness         string              `json:"harness,omitempty"` // "classic" (default native tools) | "vsh" (virtual shell)
-	Listen          string              `json:"listen,omitempty"`
-	DataDir         string              `json:"data_dir,omitempty"`
-	PublicURL       string              `json:"public_url,omitempty"`
-	Auth            *AuthConfig         `json:"auth,omitempty"`
-	LLM             LLMConfig           `json:"llm"`
-	Models          []ModelSpec         `json:"models,omitempty"`
-	SystemPrompt    string              `json:"system_prompt,omitempty"`
-	SkillsDirs      []string            `json:"skills_dirs,omitempty"`
-	Integrations    []IntegrationConfig `json:"integrations,omitempty"`
+	Title                string              `json:"title,omitempty"`
+	Listen               string              `json:"listen,omitempty"`
+	DataDir              string              `json:"data_dir,omitempty"`
+	PublicURL            string              `json:"public_url,omitempty"`
+	Auth                 *AuthConfig         `json:"auth,omitempty"`
+	LLM                  LLMConfig           `json:"llm"`
+	Models               []ModelSpec         `json:"models,omitempty"`
+	SystemPrompt         string              `json:"system_prompt,omitempty"`
+	SkillsDirs           []string            `json:"skills_dirs,omitempty"`
+	Integrations         []IntegrationConfig `json:"integrations,omitempty"`
 	DefaultProjects      []string            `json:"default_projects,omitempty"`
 	ServerURL            string              `json:"server_url,omitempty"`
 	ServerTokenEnv       string              `json:"server_token_env,omitempty"`
@@ -136,15 +131,14 @@ type IntegrationConfig struct {
 
 // HTTPEndpointConfig declares one callable REST endpoint on an "http" integration.
 type HTTPEndpointConfig struct {
-	Name         string            `json:"name"`
-	Method       string            `json:"method,omitempty"` // GET | POST | PUT | PATCH | DELETE
-	Path         string            `json:"path"`
-	Description  string            `json:"description,omitempty"`
-	Confirm      bool              `json:"confirm,omitempty"`
-	ReadOnly     bool              `json:"read_only,omitempty"`     // POST that changes nothing (e.g. a search), so it may run inside exec like a GET
-	RowsField    string            `json:"rows_field,omitempty"`    // top-level response key holding a list of records, recorded as an evidence table
-	Retryable4xx bool              `json:"retryable_4xx,omitempty"` // opt-in: endpoint guarantees 400/401/403/404/405/422/429 did not apply any mutation
-	Params       []HTTPParamConfig `json:"params,omitempty"`
+	Name        string            `json:"name"`
+	Method      string            `json:"method,omitempty"` // GET | POST | PUT | PATCH | DELETE
+	Path        string            `json:"path"`
+	Description string            `json:"description,omitempty"`
+	Confirm     bool              `json:"confirm,omitempty"`
+	ReadOnly    bool              `json:"read_only,omitempty"`  // POST that changes nothing, e.g. a search
+	RowsField   string            `json:"rows_field,omitempty"` // top-level response key for the returned item count
+	Params      []HTTPParamConfig `json:"params,omitempty"`
 }
 
 // methodName returns the endpoint's HTTP method, defaulting to GET.
@@ -215,7 +209,6 @@ func (c *Config) ApplyDefaults() {
 	if c.Title == "" {
 		c.Title = DefaultTitle
 	}
-	c.Harness = strings.ToLower(strings.TrimSpace(c.Harness))
 	c.Listen = strings.TrimSpace(c.Listen)
 	if c.Listen == "" {
 		c.Listen = DefaultListen
@@ -431,9 +424,6 @@ func resolveConfigPath(baseDir, raw string) string {
 func (c Config) Validate() error {
 	if c.DataDir == "" {
 		return errors.New("data_dir is required")
-	}
-	if c.Harness != "" && c.Harness != HarnessClassic && c.Harness != HarnessVSH {
-		return fmt.Errorf("harness must be %q or %q, got %q", HarnessClassic, HarnessVSH, c.Harness)
 	}
 	if core.IsPrivateHostPath(c.DataDir) {
 		return fmt.Errorf("data_dir %q cannot be inside a private host directory (such as ~/.dxh); use e.g. ~/dxh-work", c.DataDir)
