@@ -75,6 +75,17 @@ type hdScratch struct {
 	litFull   []bool
 	logID     []uint8
 	logCov    []float32
+	dotInk    []uint8
+	dotMat    []pixelMat
+}
+
+func reuseMats(buf []pixelMat, n int) []pixelMat {
+	if cap(buf) < n {
+		return make([]pixelMat, n)
+	}
+	out := buf[:n]
+	clear(out)
+	return out
 }
 
 func reuseBytes(buf []uint8, n int) []uint8 {
@@ -461,9 +472,22 @@ func (c *RGBACanvas) applyPostTheme(opt HDOptions) {
 			}
 		}
 		if opt.LightTheme {
-			r *= 0.68
-			g *= 0.68
-			b *= 0.68
+			lum := 0.299*r + 0.587*g + 0.114*b
+			if lum > 0 {
+				maxC := math.Max(r, math.Max(g, b))
+				minC := math.Min(r, math.Min(g, b))
+				chroma := (maxC - minC) / 255.0
+				u := lum / 255.0
+				// Compress highlights so white/pale pixels remain crisp against light
+				// terminal backgrounds, while keeping dark details uncrushed and
+				// saturated hues (amber/gold/cyan) rich instead of turning muddy olive.
+				hiDrop := u * u * (0.32 - 0.14*chroma)
+				newLum := lum * (1.0 - hiDrop)
+				satBoost := 1.0 + 0.45*u*(1.0-0.4*chroma)
+				r = newLum + (r-lum)*satBoost
+				g = newLum + (g-lum)*satBoost
+				b = newLum + (b-lum)*satBoost
+			}
 		}
 		c.pix[i] = clampU8(r)
 		c.pix[i+1] = clampU8(g)
@@ -888,7 +912,10 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 }
 
 func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an Anchor, opt HDOptions, cellW, cellH int) {
-	dc := newDotCanvas(cols*2, rows*4)
+	dcW, dcH := cols*2, rows*4
+	mo.hdBuf.dotInk = reuseBytes(mo.hdBuf.dotInk, dcW*dcH)
+	mo.hdBuf.dotMat = reuseMats(mo.hdBuf.dotMat, dcW*dcH)
+	dc := &dotCanvas{w: dcW, h: dcH, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
 	st := mo.state(scene)
 	switch scene {
 	case SceneIcefish:
@@ -923,6 +950,20 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 	}
 	var matCache [matCount]rgb
 	var matHas [matCount]bool
+	var inkCache [inkLight + 1]rgb
+	for k := uint8(0); k <= inkLight; k++ {
+		if k == inkHero {
+			inkCache[k] = heroRGB
+		} else if hex, ok := InkHex(k); ok {
+			if c, ok2 := hexToRGB(hex); ok2 {
+				inkCache[k] = c
+			} else {
+				inkCache[k] = heroRGB
+			}
+		} else {
+			inkCache[k] = heroRGB
+		}
+	}
 	resolveColor := func(ink uint8, m pixelMat) rgb {
 		if m != matNone && m != matHero && int(m) < int(matCount) {
 			if matHas[m] {
@@ -936,13 +977,8 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 				}
 			}
 		}
-		if ink == inkHero {
-			return heroRGB
-		}
-		if hex, ok := InkHex(ink); ok {
-			if c, ok2 := hexToRGB(hex); ok2 {
-				return c
-			}
+		if int(ink) < len(inkCache) {
+			return inkCache[ink]
 		}
 		return heroRGB
 	}
@@ -953,31 +989,45 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 		// Half-block downsample: each 2×2 Braille dot block maps cleanly to one square
 		// half-block pixel. Pick the highest-priority ink in each 2×2 block so bright stars,
 		// highlights, and hero accents never get overwritten by adjacent dim background dots.
-		hbW := cols
-		hbH := rows * 2
-		for py := 0; py < hbH; py++ {
-			for px := 0; px < hbW; px++ {
+		py0 := max(0, dst.oy)
+		py1 := min(rows*2, dst.oy+dst.bh)
+		px0 := max(0, dst.ox)
+		px1 := min(cols, dst.ox+dst.bw)
+		for py := py0; py < py1; py++ {
+			y0 := py * 2
+			row0 := y0 * dc.w
+			hasY1 := y0+1 < dc.h
+			row1 := (y0 + 1) * dc.w
+			for px := px0; px < px1; px++ {
+				x0 := px * 2
 				bestInk := uint8(inkNone)
 				bestMat := matNone
-				for dy := 0; dy < 2; dy++ {
-					y := py*2 + dy
-					if y >= dc.h {
-						continue
+				if x0 < dc.w {
+					if k := dc.ink[row0+x0]; k != inkNone {
+						bestInk, bestMat = k, dc.mat[row0+x0]
 					}
-					rowOff := y * dc.w
-					for dx := 0; dx < 2; dx++ {
-						x := px*2 + dx
-						if x >= dc.w {
-							continue
+					if x0+1 < dc.w {
+						if k := dc.ink[row0+x0+1]; k != inkNone {
+							m := dc.mat[row0+x0+1]
+							if k > bestInk || (k == bestInk && bestMat == matNone && m != matNone) {
+								bestInk, bestMat = k, m
+							}
 						}
-						k := dc.ink[rowOff+x]
-						if k == inkNone {
-							continue
+					}
+					if hasY1 {
+						if k := dc.ink[row1+x0]; k != inkNone {
+							m := dc.mat[row1+x0]
+							if k > bestInk || (k == bestInk && bestMat == matNone && m != matNone) {
+								bestInk, bestMat = k, m
+							}
 						}
-						m := dc.mat[rowOff+x]
-						if k > bestInk || (k == bestInk && bestMat == matNone && m != matNone) {
-							bestInk = k
-							bestMat = m
+						if x0+1 < dc.w {
+							if k := dc.ink[row1+x0+1]; k != inkNone {
+								m := dc.mat[row1+x0+1]
+								if k > bestInk || (k == bestInk && bestMat == matNone && m != matNone) {
+									bestInk, bestMat = k, m
+								}
+							}
 						}
 					}
 				}

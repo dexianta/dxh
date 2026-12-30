@@ -151,3 +151,55 @@ func TestFrameHDAllScenesAndRGBACanvasAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameHDLightThemeAndGenericHalfBlockReuse(t *testing.T) {
+	// LightTheme should compress bright neutral white for legibility on pale backgrounds
+	// while keeping dark wood/shadows uncrushed and preserving warm saturation.
+	c := NewRGBACanvas(4, 2)
+	c.SetOpaque(0, 0, 255, 255, 255) // pure white highlight
+	c.SetOpaque(1, 0, 244, 137, 44)  // vivid amber-orange
+	c.SetOpaque(2, 0, 75, 36, 20)    // dark wood log
+	c.applyPostTheme(HDOptions{LightTheme: true, HeroHex: "#58A6FF"})
+
+	// White must darken enough to remain visible on #f6f8fa (< 200).
+	if r := c.pix[0]; r >= 200 || r < 140 {
+		t.Fatalf("light-theme white highlight out of crisp range: rgb=(%d,%d,%d)", c.pix[0], c.pix[1], c.pix[2])
+	}
+	// Amber must stay vibrant (R - B > 180) rather than turning muddy brown.
+	ar, ag, ab := c.pix[4], c.pix[5], c.pix[6]
+	if int(ar)-int(ab) < 180 || ar < 210 {
+		t.Fatalf("light-theme amber lost vibrancy: rgb=(%d,%d,%d)", ar, ag, ab)
+	}
+	// Dark wood must stay uncrushed (close to original R=75).
+	dr := c.pix[8]
+	if dr < 68 {
+		t.Fatalf("light-theme crushed dark detail: r=%d want >=68", dr)
+	}
+
+	// Verify generic half-block scene scratch-buffer reuse across steps and CropTop/CropBottom bounds.
+	var mo Motion
+	mo.Seed = 3
+	an := CenteredAnchor(80, 24)
+	opt := HDOptions{HalfBlock: true, CropTop: 4, CropBottom: 19, HeroHex: "#58A6FF"}
+	var prevPix []byte
+	changed := false
+	for i := 0; i < 6; i++ {
+		mo.Step(SceneTrain, true)
+		f := mo.FrameHD(SceneTrain, 80, 24, an, opt)
+		if f.Empty() {
+			t.Fatalf("step %d: expected non-empty halfblock train frame", i)
+		}
+		if f.MinRow < opt.CropTop || f.MinRow+f.BoxRows-1 > opt.CropBottom {
+			t.Fatalf("step %d: frame rows [%d..%d] escaped crop [%d..%d]",
+				i, f.MinRow, f.MinRow+f.BoxRows-1, opt.CropTop, opt.CropBottom)
+		}
+		snap := append([]byte(nil), f.Image.Pix...)
+		if prevPix != nil && string(snap) != string(prevPix) {
+			changed = true
+		}
+		prevPix = snap
+	}
+	if !changed {
+		t.Fatalf("expected halfblock generic scene pixels to advance across steps")
+	}
+}

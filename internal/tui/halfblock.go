@@ -30,15 +30,25 @@ func HalfBlockCellsThemed(f *pixel.HDFrame, lightTheme bool) [][]string {
 	if f == nil || f.FullCols <= 0 || f.FullRows <= 0 {
 		return nil
 	}
+	flat := make([]string, f.FullRows*f.FullCols)
 	cells := make([][]string, f.FullRows)
 	for r := 0; r < f.FullRows; r++ {
-		cells[r] = make([]string, f.FullCols)
+		cells[r] = flat[r*f.FullCols : (r+1)*f.FullCols]
 	}
 	if f.Empty() {
 		return cells
 	}
 	img := f.Image
 	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return cells
+	}
+	pix := img.Pix
+	stride := img.Stride
+	minAlpha := uint8(28)
+	if lightTheme {
+		minAlpha = 48
+	}
 	// Sample cell (bc, br) top and bottom sub-pixels cleanly (works for 1×2 native and scaled frames).
 	cellW := max(1, w/max(1, f.BoxCols))
 	cellH := max(2, h/max(1, f.BoxRows))
@@ -52,17 +62,35 @@ func HalfBlockCellsThemed(f *pixel.HDFrame, lightTheme bool) [][]string {
 		if sr < 0 || sr >= f.FullRows {
 			continue
 		}
-		pyTop := min(h-1, br*cellH+topYOff)
-		pyBot := min(h-1, br*cellH+botYOff)
+		rowTop := min(h-1, br*cellH+topYOff) * stride
+		rowBot := min(h-1, br*cellH+botYOff) * stride
+		rowCells := cells[sr]
+		topY := sr * 2
+		botY := topY + 1
 		for bc := 0; bc < f.BoxCols; bc++ {
 			sc := f.MinCol + bc
 			if sc < 0 || sc >= f.FullCols {
 				continue
 			}
-			px := min(w-1, bc*cellW+midX)
-			top := halfBlockResolve(img.NRGBAAt(px, pyTop), sc, sr*2, lightTheme)
-			bot := halfBlockResolve(img.NRGBAAt(px, pyBot), sc, sr*2+1, lightTheme)
-			cells[sr][sc] = formatHalfBlockCell(buf[:0], top, bot)
+			pxOff := min(w-1, bc*cellW+midX) * 4
+			it := rowTop + pxOff
+			ib := rowBot + pxOff
+			at := pix[it+3]
+			ab := pix[ib+3]
+			if at < minAlpha && ab < minAlpha {
+				continue
+			}
+			var top, bot hbPixel
+			if at >= minAlpha {
+				top = halfBlockResolve(color.NRGBA{R: pix[it], G: pix[it+1], B: pix[it+2], A: at}, sc, topY, lightTheme)
+			}
+			if ab >= minAlpha {
+				bot = halfBlockResolve(color.NRGBA{R: pix[ib], G: pix[ib+1], B: pix[ib+2], A: ab}, sc, botY, lightTheme)
+			}
+			if !top.on && !bot.on {
+				continue
+			}
+			rowCells[sc] = formatHalfBlockCell(buf[:0], top, bot)
 		}
 	}
 	return cells
@@ -94,6 +122,11 @@ func HalfBlockRenderImageThemed(f *pixel.HDFrame, bg color.RGBA, cellPxW, cellPx
 	}
 	img := f.Image
 	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return out
+	}
+	pix := img.Pix
+	stride := img.Stride
 	cellW := max(1, w/max(1, f.BoxCols))
 	cellH := max(2, h/max(1, f.BoxRows))
 	midX := cellW / 2
@@ -108,14 +141,18 @@ func HalfBlockRenderImageThemed(f *pixel.HDFrame, bg color.RGBA, cellPxW, cellPx
 		}
 	}
 	for br := 0; br < f.BoxRows; br++ {
-		pyTop := min(h-1, br*cellH+topYOff)
-		pyBot := min(h-1, br*cellH+botYOff)
+		rowTop := min(h-1, br*cellH+topYOff) * stride
+		rowBot := min(h-1, br*cellH+botYOff) * stride
+		topY := (f.MinRow + br) * 2
+		botY := topY + 1
 		for bc := 0; bc < f.BoxCols; bc++ {
-			px := min(w-1, bc*cellW+midX)
-			if top, ok := halfBlockColor(img.NRGBAAt(px, pyTop), f.MinCol+bc, (f.MinRow+br)*2, lightTheme); ok {
+			pxOff := min(w-1, bc*cellW+midX) * 4
+			it := rowTop + pxOff
+			ib := rowBot + pxOff
+			if top, ok := halfBlockColor(color.NRGBA{R: pix[it], G: pix[it+1], B: pix[it+2], A: pix[it+3]}, f.MinCol+bc, topY, lightTheme); ok {
 				fill(bc*cellPxW, br*cellPxH, cellPxW, halfH, top)
 			}
-			if bot, ok := halfBlockColor(img.NRGBAAt(px, pyBot), f.MinCol+bc, (f.MinRow+br)*2+1, lightTheme); ok {
+			if bot, ok := halfBlockColor(color.NRGBA{R: pix[ib], G: pix[ib+1], B: pix[ib+2], A: pix[ib+3]}, f.MinCol+bc, botY, lightTheme); ok {
 				fill(bc*cellPxW, br*cellPxH+halfH, cellPxW, cellPxH-halfH, bot)
 			}
 		}

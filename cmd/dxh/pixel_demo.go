@@ -33,7 +33,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	dumpRows := fs.Int("rows", 44, "terminal rows for --dump")
 	dumpTicks := fs.Int("ticks", 24, "ticks to advance before --dump")
 	dumpEvent := fs.Bool("event", false, "trigger Enter micro-event before --dump")
-	dumpBG := fs.String("bg", "#0d1117", "background hex composited under alpha for --dump")
+	dumpBG := fs.String("bg", "", "background hex composited under alpha for --dump (default #0d1117, or #f6f8fa with --light)")
 
 	// Allow positional scene name either before or after flags (e.g. `dxh pixel-demo embers --cat`).
 	var sceneArg string
@@ -166,12 +166,9 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		if paused {
 			status = "❚❚"
 		}
-		header := fmt.Sprintf(" ✦ dxh pixel-demo · %s · mode=%s (%dfps) · %.1fms %.1fKB (%d cells) %s",
-			pixel.Title(scene), mode, targetFPS, lastRenderMs, lastOutKB, lastCells, status)
-		if len(header) > cols {
-			header = header[:cols]
-		}
-		out.WriteString(fmt.Sprintf("\x1b[1;1H\x1b[0;38;5;252m%-*s\x1b[0m", cols, header))
+		header := truncateRunes(fmt.Sprintf(" ✦ dxh pixel-demo · %s · mode=%s (%dfps) · %.1fms %.1fKB (%d cells) %s",
+			pixel.Title(scene), mode, targetFPS, lastRenderMs, lastOutKB, lastCells, status), cols)
+		out.WriteString(fmt.Sprintf("\x1b[1;1H\x1b[0;38;5;252m%s\x1b[0m\x1b[K", header))
 
 		var grid [][]string
 		if mode == "halfblock" {
@@ -221,11 +218,8 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		lastCells = lit
 
 		// Footer help line.
-		footer := " [m] halfblock/braille · [s] next scene · [Space] feed · [Enter] flourish · [p] pause · [c] cat · [o] mono · [q] quit"
-		if len(footer) > cols {
-			footer = footer[:cols]
-		}
-		out.WriteString(fmt.Sprintf("\x1b[%d;1H\x1b[0;38;5;244m%-*s\x1b[0m", rows, cols, footer))
+		footer := truncateRunes(" [m] halfblock/braille · [s] next scene · [Space] feed · [Enter] flourish · [p] pause · [c] cat · [o] mono · [q] quit", cols)
+		out.WriteString(fmt.Sprintf("\x1b[%d;1H\x1b[0;38;5;244m%s\x1b[0m\x1b[K", rows, footer))
 		out.WriteString("\x1b[?2026l")
 
 		payload := out.Bytes()
@@ -359,7 +353,7 @@ func dumpPixelDemoPNG(scene pixel.Scene, outPath string, cols, rows, ticks int, 
 	if f.Empty() {
 		return fmt.Errorf("scene %q produced an empty frame", scene)
 	}
-	bg := parseHexRGBA(bgHex, color.RGBA{R: 0x0d, G: 0x11, B: 0x17, A: 0xff})
+	bg := parseHexRGBA(bgHex, defaultDumpBG(opt.LightTheme))
 	out := tui.HalfBlockRenderImageThemed(f, bg, 12, 24, opt.LightTheme)
 	fp, err := os.Create(outPath)
 	if err != nil {
@@ -372,6 +366,24 @@ func dumpPixelDemoPNG(scene pixel.Scene, outPath string, cols, rows, ticks int, 
 	fmt.Fprintf(os.Stderr, "wrote %s (%dx%d px, halfblock box=%dx%d cells)\n",
 		outPath, out.Rect.Dx(), out.Rect.Dy(), f.BoxCols, f.BoxRows)
 	return nil
+}
+
+func defaultDumpBG(lightTheme bool) color.RGBA {
+	if lightTheme {
+		return color.RGBA{R: 0xf6, G: 0xf8, B: 0xfa, A: 0xff}
+	}
+	return color.RGBA{R: 0x0d, G: 0x11, B: 0x17, A: 0xff}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 func parseHexRGBA(hex string, fallback color.RGBA) color.RGBA {
