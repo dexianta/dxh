@@ -185,6 +185,42 @@ func TestPythonPrintPreviewKeepsReturn(t *testing.T) {
 	}
 }
 
+func TestCompactCLIInfoAndApprovalDetail(t *testing.T) {
+	body := "# Spain's economy in 2026\n\n" + strings.Repeat("Paragraph text about GDP, CPI, and jobs.\n", 100)
+	args := []string{"create", "--folder", "Random", "--tags", "economics", "Spain's economy in 2026 – year-end summary", body}
+
+	info := compactCLIInfo(args)
+	if strings.ContainsAny(info, "\r\n") {
+		t.Fatalf("timeline info must be single-line: %q", info)
+	}
+	if len([]rune(info)) > 160 {
+		t.Fatalf("timeline info too long (%d runes): %q", len([]rune(info)), info)
+	}
+	if !strings.Contains(info, "create --folder Random --tags economics") || !strings.Contains(info, "KB)") {
+		t.Fatalf("unexpected timeline info: %q", info)
+	}
+	if strings.Contains(info, "Paragraph text") {
+		t.Fatalf("document body leaked into timeline info: %q", info)
+	}
+
+	detail := formatCLIApprovalDetail("markfile", args)
+	if len([]rune(detail)) > 480 {
+		t.Fatalf("approval detail too long (%d runes): %q", len([]rune(detail)), detail)
+	}
+	if !strings.Contains(detail, "markfile create --folder Random --tags economics") || !strings.Contains(detail, "KB)") {
+		t.Fatalf("unexpected approval detail: %q", detail)
+	}
+
+	// Short commands stay verbatim.
+	shortArgs := []string{"delete-block", "6c1a8c21ec0c69bbc7359ca3c53be439", "b_bd52009bd20c54f9_1"}
+	if got := compactCLIInfo(shortArgs); got != strings.Join(shortArgs, " ") {
+		t.Fatalf("short timeline info changed: got %q", got)
+	}
+	if got := formatCLIApprovalDetail("markfile", shortArgs); got != "markfile "+strings.Join(shortArgs, " ") {
+		t.Fatalf("short approval detail changed: got %q", got)
+	}
+}
+
 func TestNativeResultBounds(t *testing.T) {
 	reads := new(turnResults)
 	for _, err := range []error{validateRead("[]", true), validateRead(strings.Repeat("x", maxResultBytes+1), false), validateRead("bin\x00", false)} {

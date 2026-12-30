@@ -1277,11 +1277,11 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 		if script == nil && readOnly {
 			return "", errors.New("read with dxh.run_cli inside python")
 		}
-		info := strings.Join(args.Args, " ")
+		info := compactCLIInfo(args.Args)
 		if needConfirm || permMode == core.PermAsk {
 			ok, err := a.requestApproval(ctx, fmt.Sprintf("cli:%d:%s:%s", gen, ig.Name, matchedSub),
 				fmt.Sprintf("Allow %s action?", ig.Label),
-				fmt.Sprintf("%s %s", ig.Name, info),
+				formatCLIApprovalDetail(ig.Name, args.Args),
 				needConfirm)
 			if err != nil {
 				return "", err
@@ -1523,4 +1523,66 @@ func (a *Agent) toolSchemas() []map[string]any {
 		}, []string{"integration", "endpoint"}))
 	}
 	return tools
+}
+
+func formatByteSizeCompact(n int) string {
+	if n >= 1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func truncateRunesEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
+// compactCLIInfo builds a concise single-line timeline summary for run_cli so multi-kilobyte
+// document bodies (e.g. markfile create / replace) never flood the chat activity feed.
+func compactCLIInfo(args []string) string {
+	parts := make([]string, 0, len(args))
+	for _, raw := range args {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		hasNewline := strings.ContainsAny(trimmed, "\r\n")
+		if len(trimmed) > 120 || (hasNewline && len(trimmed) > 64) {
+			parts = append(parts, fmt.Sprintf("(%s)", formatByteSizeCompact(len(raw))))
+			continue
+		}
+		parts = append(parts, strings.Join(strings.Fields(trimmed), " "))
+	}
+	return truncateRunesEllipsis(strings.Join(parts, " "), 160)
+}
+
+// formatCLIApprovalDetail renders a readable confirmation summary for human approval, keeping
+// subcommands, flags, and short identifiers intact while summarizing large multi-line payloads.
+func formatCLIApprovalDetail(name string, args []string) string {
+	parts := make([]string, 0, len(args)+1)
+	if strings.TrimSpace(name) != "" {
+		parts = append(parts, strings.TrimSpace(name))
+	}
+	for _, raw := range args {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		flat := strings.Join(strings.Fields(trimmed), " ")
+		if len(trimmed) > 180 || (strings.ContainsAny(trimmed, "\r\n") && len(trimmed) > 80) {
+			parts = append(parts, fmt.Sprintf("%q (%s)", truncateRunesEllipsis(flat, 72), formatByteSizeCompact(len(raw))))
+			continue
+		}
+		parts = append(parts, flat)
+	}
+	return truncateRunesEllipsis(strings.Join(parts, " "), 480)
 }
