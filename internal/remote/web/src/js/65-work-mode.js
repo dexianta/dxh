@@ -375,8 +375,7 @@
       type: 'cli',
       command: 'my-cli',
       read_only_subcommands: ['list', 'read'],
-      allow_subcommands: ['create'],
-      confirm_subcommands: ['update', 'delete'],
+      allow_subcommands: ['create', 'update', 'delete'],
       per_user_config: false,
     },
     http: {
@@ -495,9 +494,32 @@
     if (!commands.length) return;
     section.hidden = false;
     const refresh = () => {
+      const checked = list.querySelectorAll('input:checked').length;
       const cnt = $('waAutoCount');
-      if (cnt) cnt.textContent = list.querySelectorAll('input:checked').length + ' of ' + commands.length;
+      if (cnt) cnt.textContent = checked + ' of ' + commands.length;
+      const allBtn = $('btnWorkAutoAll');
+      const noneBtn = $('btnWorkAutoNone');
+      if (allBtn) allBtn.disabled = checked === commands.length;
+      if (noneBtn) noneBtn.disabled = checked === 0;
     };
+    const setAll = selected => {
+      const cmdSet = new Set(commands);
+      const target = selected ? 'allow_subcommands' : 'confirm_subcommands';
+      for (const key of ['allow_subcommands', 'confirm_subcommands']) {
+        const items = (config[key] || []).filter(s => !cmdSet.has(normalize(s)));
+        if (key === target) items.push(...commands);
+        if (items.length) config[key] = items;
+        else delete config[key];
+      }
+      list.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = selected; });
+      editor.value = JSON.stringify(config, null, 2);
+      refresh();
+    };
+    const allBtn = $('btnWorkAutoAll');
+    const noneBtn = $('btnWorkAutoNone');
+    if (allBtn?.parentElement) allBtn.parentElement.hidden = commands.length < 2;
+    if (allBtn) allBtn.onclick = () => setAll(true);
+    if (noneBtn) noneBtn.onclick = () => setAll(false);
     for (const command of commands) {
       const label = document.createElement('label');
       label.className = 'work-action-pill';
@@ -610,7 +632,13 @@
           `</div>` +
           `<details class="work-admin-section" id="waAutoActions" open hidden>` +
             `<summary>Automatic actions <span class="work-admin-status" id="waAutoCount"></span></summary>` +
-            `<div class="work-admin-hint">Selected actions run automatically in Auto mode. Unselected actions always ask for confirmation.</div>` +
+            `<div class="work-auto-toolbar">` +
+              `<div class="work-admin-hint">Selected actions run automatically in Auto mode. Unselected actions always ask for confirmation.</div>` +
+              `<div class="work-auto-bulk">` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoAll">Select all</button>` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoNone">Deselect all</button>` +
+              `</div>` +
+            `</div>` +
             `<div id="waAutoList"></div>` +
           `</details>` +
           `<details class="work-admin-section" id="waScriptSection">` +

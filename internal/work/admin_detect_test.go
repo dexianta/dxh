@@ -156,19 +156,19 @@ echo "installed acme"
 	if ig.Command != "acme" {
 		t.Fatalf("command hijacked! got %q want acme", ig.Command)
 	}
-	// Fail-safe: LLM-suggested allow_subcommands MUST move to confirm_subcommands!
-	if len(ig.AllowSubcommands) != 0 {
-		t.Fatalf("expected empty allow_subcommands for LLM draft, got %v", ig.AllowSubcommands)
+	// Default to all non-read actions selected (allow_subcommands) on the review draft.
+	if len(ig.ConfirmSubcommands) != 0 {
+		t.Fatalf("expected empty confirm_subcommands for LLM draft, got %v", ig.ConfirmSubcommands)
 	}
-	for _, wantConf := range []string{"publish", "delete", "create"} {
+	for _, wantAllow := range []string{"publish", "delete", "create"} {
 		found := false
-		for _, c := range ig.ConfirmSubcommands {
-			if c == wantConf {
+		for _, c := range ig.AllowSubcommands {
+			if c == wantAllow {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("expected %q in confirm_subcommands, got %v", wantConf, ig.ConfirmSubcommands)
+			t.Fatalf("expected %q in allow_subcommands, got %v", wantAllow, ig.AllowSubcommands)
 		}
 	}
 	// Invalid subcommands and secret env vars MUST be stripped!

@@ -4297,7 +4297,11 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
   flex-shrink: 0;
   border-radius: 6px;
 }
-.work-tool-link-btn:hover { color: var(--bright); }
+.work-tool-link-btn:not(:disabled):hover { color: var(--bright); }
+.work-tool-link-btn:disabled {
+  opacity: .38;
+  cursor: default;
+}
 .work-tool-link-btn.confirming, #btnWorkAdminRemove { color: var(--red); }
 #btnWorkAdminRemove { margin-right: auto; }
 .work-tool-link-btn.confirming {
@@ -4569,6 +4573,31 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
   gap: 10px;
   flex-wrap: wrap;
 }
+.work-auto-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.work-auto-toolbar .work-admin-hint {
+  flex: 1 1 220px;
+}
+.work-auto-bulk {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.work-auto-bulk .work-tool-link-btn {
+  min-height: 24px;
+  color: var(--text);
+}
+.work-auto-bulk .work-tool-link-btn:not(:disabled):hover {
+  color: var(--bright);
+  text-decoration: underline;
+}
 #waAutoList {
   display: flex;
   flex-wrap: wrap;
@@ -4705,6 +4734,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
   .work-admin-field textarea { font-size: 16px; min-height: 44px; }
   .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add, .work-admin-add { min-height: 40px; }
   .work-action-pill { min-height: 36px; padding: 6px 12px; font-size: 12.5px; }
+  .work-auto-bulk .work-tool-link-btn { min-height: 36px; }
 }
 @media (max-width: 480px) {
   html[data-work-mode="1"] #sessModel { display: none; }
@@ -4715,7 +4745,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v145';
+const PWA_VERSION = 'v146';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -13654,8 +13684,7 @@ function startRemote(gateway, distributed) {
       type: 'cli',
       command: 'my-cli',
       read_only_subcommands: ['list', 'read'],
-      allow_subcommands: ['create'],
-      confirm_subcommands: ['update', 'delete'],
+      allow_subcommands: ['create', 'update', 'delete'],
       per_user_config: false,
     },
     http: {
@@ -13774,9 +13803,32 @@ function startRemote(gateway, distributed) {
     if (!commands.length) return;
     section.hidden = false;
     const refresh = () => {
+      const checked = list.querySelectorAll('input:checked').length;
       const cnt = $('waAutoCount');
-      if (cnt) cnt.textContent = list.querySelectorAll('input:checked').length + ' of ' + commands.length;
+      if (cnt) cnt.textContent = checked + ' of ' + commands.length;
+      const allBtn = $('btnWorkAutoAll');
+      const noneBtn = $('btnWorkAutoNone');
+      if (allBtn) allBtn.disabled = checked === commands.length;
+      if (noneBtn) noneBtn.disabled = checked === 0;
     };
+    const setAll = selected => {
+      const cmdSet = new Set(commands);
+      const target = selected ? 'allow_subcommands' : 'confirm_subcommands';
+      for (const key of ['allow_subcommands', 'confirm_subcommands']) {
+        const items = (config[key] || []).filter(s => !cmdSet.has(normalize(s)));
+        if (key === target) items.push(...commands);
+        if (items.length) config[key] = items;
+        else delete config[key];
+      }
+      list.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = selected; });
+      editor.value = JSON.stringify(config, null, 2);
+      refresh();
+    };
+    const allBtn = $('btnWorkAutoAll');
+    const noneBtn = $('btnWorkAutoNone');
+    if (allBtn?.parentElement) allBtn.parentElement.hidden = commands.length < 2;
+    if (allBtn) allBtn.onclick = () => setAll(true);
+    if (noneBtn) noneBtn.onclick = () => setAll(false);
     for (const command of commands) {
       const label = document.createElement('label');
       label.className = 'work-action-pill';
@@ -13889,7 +13941,13 @@ function startRemote(gateway, distributed) {
           `</div>` +
           `<details class="work-admin-section" id="waAutoActions" open hidden>` +
             `<summary>Automatic actions <span class="work-admin-status" id="waAutoCount"></span></summary>` +
-            `<div class="work-admin-hint">Selected actions run automatically in Auto mode. Unselected actions always ask for confirmation.</div>` +
+            `<div class="work-auto-toolbar">` +
+              `<div class="work-admin-hint">Selected actions run automatically in Auto mode. Unselected actions always ask for confirmation.</div>` +
+              `<div class="work-auto-bulk">` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoAll">Select all</button>` +
+                `<button type="button" class="work-tool-link-btn" id="btnWorkAutoNone">Deselect all</button>` +
+              `</div>` +
+            `</div>` +
             `<div id="waAutoList"></div>` +
           `</details>` +
           `<details class="work-admin-section" id="waScriptSection">` +

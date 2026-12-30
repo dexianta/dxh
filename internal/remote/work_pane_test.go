@@ -63,9 +63,9 @@ func TestWorkPaneBrowser(t *testing.T) {
 			Type:                "cli",
 			Command:             "vaca",
 			ReadOnlySubcommands: []string{"whoami", "requests list"},
-			ConfirmSubcommands:  []string{"requests create", "requests approve"},
+			AllowSubcommands:    []string{"requests create", "requests approve"},
 		})
-		return raw, "llm", `Detected CLI "vaca" + SKILL.md (2 read-only, 2 confirm-gated actions) — review and publish.`, "installed vaca via " + strings.TrimSpace(setupScript), nil
+		return raw, "llm", `Detected CLI "vaca" + SKILL.md (2 read-only, 2 automatic actions) — review and publish.`, "installed vaca via " + strings.TrimSpace(setupScript), nil
 	}
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 	general := filepath.Join(cfg.ProjectsRoot(), "General")

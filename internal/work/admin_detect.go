@@ -550,7 +550,7 @@ func (m *AdminManager) draftCLIConfig(
 				if sk != nil {
 					what += " + SKILL.md"
 				}
-				return ig, "llm", fmt.Sprintf("Detected %s (%d read-only, %d confirm-gated actions) — review and publish.", what, len(ig.ReadOnlySubcommands), len(ig.ConfirmSubcommands))
+				return ig, "llm", fmt.Sprintf("Detected %s (%d read-only, %d automatic actions) — review and publish.", what, len(ig.ReadOnlySubcommands), len(ig.AllowSubcommands)+len(ig.ConfirmSubcommands))
 			}
 		}
 	}
@@ -582,13 +582,13 @@ func buildSkillDetectPrompt(binName, skillText string, skillRefs []string, helpO
 	var b strings.Builder
 	b.WriteString("You are configuring a newly installed CLI skill for DXH Work.\n")
 	b.WriteString("Return ONLY a single valid JSON object (no markdown fences, no commentary) with these keys:\n")
-	b.WriteString(`{"name":"...","label":"...","description":"...","read_only_subcommands":["..."],"confirm_subcommands":["..."],"per_user_config":false,"env_passthrough":[]}` + "\n")
+	b.WriteString(`{"name":"...","label":"...","description":"...","read_only_subcommands":["..."],"allow_subcommands":["..."],"per_user_config":false,"env_passthrough":[]}` + "\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("- name: lowercase [a-z0-9_-]+ (1-48 chars).\n")
 	b.WriteString("- label: short display name.\n")
 	b.WriteString("- description: one concise sentence for team members.\n")
 	b.WriteString("- read_only_subcommands: ONLY strictly read-only subcommands (e.g. list, get, read, search, whoami, version, status, show). Never include create/update/delete/send/publish/export/login/logout.\n")
-	b.WriteString("- confirm_subcommands: all mutating, write, export, or side-effecting subcommands (e.g. create, update, delete, publish, share). Omit login/logout/update-self.\n")
+	b.WriteString("- allow_subcommands: all mutating, write, export, or side-effecting subcommands (e.g. create, update, delete, publish, share). Omit login/logout/update-self.\n")
 	b.WriteString("- Each subcommand entry must be 1-4 plain words without flags, slashes, or quotes (e.g. \"requests list\", \"sheet read\").\n")
 	b.WriteString("- Set per_user_config=true ONLY if users sign in with their own account for this CLI.\n")
 	b.WriteString("- env_passthrough: ONLY non-secret config env vars (never tokens, keys, passwords, or secrets).\n\n")
@@ -681,8 +681,9 @@ func sanitizeDraftedCLIConfig(
 		desc = fmt.Sprintf("Run %s commands", label)
 	}
 
-	// Clean and deduplicate subcommands. Fail-safe: any LLM-proposed allow_subcommands move
-	// to confirm_subcommands so the admin explicitly opts into automatic actions before publishing.
+	// Clean and deduplicate subcommands. Default all detected non-read actions to
+	// allow_subcommands (selected all by default on the review screen) so the admin
+	// only needs to uncheck any sensitive actions before publishing.
 	filterSubs := func(in []string, seen map[string]bool) []string {
 		var out []string
 		for _, raw := range in {
@@ -695,14 +696,14 @@ func sanitizeDraftedCLIConfig(
 		}
 		return out
 	}
-	seenConf := make(map[string]bool)
-	confSubs := filterSubs(append(append([]string(nil), parsed.ConfirmSubcommands...), parsed.AllowSubcommands...), seenConf)
+	seenAllow := make(map[string]bool)
+	allowSubs := filterSubs(append(append([]string(nil), parsed.AllowSubcommands...), parsed.ConfirmSubcommands...), seenAllow)
 	seenRO := make(map[string]bool)
-	for k := range seenConf {
+	for k := range seenAllow {
 		seenRO[k] = true
 	}
 	roSubs := filterSubs(parsed.ReadOnlySubcommands, seenRO)
-	if len(roSubs) == 0 && len(confSubs) == 0 {
+	if len(roSubs) == 0 && len(allowSubs) == 0 {
 		roSubs = []string{"version"}
 	}
 
@@ -729,7 +730,7 @@ func sanitizeDraftedCLIConfig(
 		Type:                "cli",
 		Command:             bin.name, // Always pin to verified installed executable name.
 		ReadOnlySubcommands: roSubs,
-		ConfirmSubcommands:  confSubs,
+		AllowSubcommands:    allowSubs,
 		PerUserConfig:       parsed.PerUserConfig,
 		DeviceAuth:          parsed.DeviceAuth,
 		EnvPassthrough:      cleanEnv,
