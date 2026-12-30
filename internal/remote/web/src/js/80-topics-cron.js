@@ -596,7 +596,7 @@
     renderHQ();
   }
 
-  function hqRow(s) {
+  function hqRow(s, multiTopics = null) {
     const isMain = s.task_id === hqRoot;
     const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
       : s.state === 'error' ? ['Error', 'error']
@@ -610,9 +610,12 @@
       : style === 'unread'
       ? `<span class="hq-unread"><span class="hq-unread-dot" aria-hidden="true"></span>${status}</span>`
       : `<span class="hq-${style}">${status}</span>`;
+    const extraTopics = Array.isArray(multiTopics) && multiTopics.length > 1
+      ? ` · <span class="hq-multi-topics" title="${esc(multiTopics.join(' · '))}">+${multiTopics.length - 1} ${multiTopics.length === 2 ? 'topic' : 'topics'}</span>`
+      : '';
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}${extraTopics}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -665,11 +668,12 @@
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
-  function hqTopicCard(topic, agents) {
+  function hqTopicCard(topic, agents, sharedAgents = [], agentTopicTitles = null) {
     const [glyph, status, style] = hqStatuses[topic.status] || hqStatuses.active;
-    const waiting = agents.filter(s => isYourTurnSession(s) || s.state === 'error');
-    const working = agents.filter(isWorkingSession);
-    const unread = agents.filter(s => s.unread).length;
+    const allAgents = sharedAgents.length ? [...agents, ...sharedAgents] : agents;
+    const waiting = allAgents.filter(s => isYourTurnSession(s) || s.state === 'error');
+    const working = allAgents.filter(isWorkingSession);
+    const unread = allAgents.filter(s => s.unread).length;
     const blocker = waiting[0];
     const blocked = topic.status === 'blocked' || !!blocker;
     const quickStatus = (blocked && (topic.open_questions?.[0] || blocker?.attention_note || blocker?.last_message)) ||
@@ -683,9 +687,15 @@
       blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
       working.length ? `<span class="hq-meta-pill hq-live hq-live-pill" title="${working.length} working">${statusIcon('running')}<span class="hq-shimmer">${working.length} working</span></span>` : '',
       unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
-      agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
+      allAgents.length ? hqPill(`${allAgents.length} ${allAgents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
+    const sharedHTML = sharedAgents.length ? `<div class="hq-shared-agents"><span class="hq-shared-mark" aria-hidden="true">↪</span>${sharedAgents.map(s => {
+      const st = isYourTurnSession(s) ? 'wait' : s.state === 'error' ? 'error' : isWorkingSession(s) ? 'live' : s.unread ? 'unread' : 'idle';
+      const dot = st === 'live' ? statusIcon('running') : `<span class="hq-chip-dot hq-${st}" aria-hidden="true"></span>`;
+      const cls = st === 'live' ? 'hq-shared-chip hq-live' : `hq-shared-chip hq-chip-${st}`;
+      return `<button type="button" class="${cls}" data-hq-ref="${esc(s.task_id)}" title="Open ${esc(s.name || 'sub-agent')} (shared across topics)">${dot}<span>${esc(s.name || 'Sub-agent')}</span></button>`;
+    }).join('')}</div>` : '';
     const topicCls = `hq-topic${working.length ? ' is-working' : ''}${unread ? ' has-unread' : ''}`;
     return `<section class="${topicCls}" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
@@ -693,7 +703,7 @@
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
-      </div>${agents.length ? `<div class="hq-topic-agents">${agents.map(hqRow).join('')}</div>` : ''}</section>`;
+      </div>${agents.length ? `<div class="hq-topic-agents">${agents.map(s => hqRow(s, agentTopicTitles?.get(s.task_id))).join('')}</div>` : ''}${sharedHTML}</section>`;
   }
 
   function renderHQHistory(msg) {
@@ -841,13 +851,25 @@
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
     $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    const agentTopicTitles = new Map();
+    for (const topic of topics) {
+      for (const s of agents) {
+        if (topic.task_ids.includes(s.task_id)) {
+          const list = agentTopicTitles.get(s.task_id) || [];
+          list.push(topic.title || topic.slug);
+          agentTopicTitles.set(s.task_id, list);
+        }
+      }
+    }
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
-      const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
-      for (const s of linked) unassigned.delete(s);
-      return hqTopicCard(topic, linked);
+      const allLinked = agents.filter(s => topic.task_ids.includes(s.task_id));
+      const primary = allLinked.filter(s => unassigned.has(s));
+      const shared = allLinked.filter(s => !unassigned.has(s));
+      for (const s of primary) unassigned.delete(s);
+      return hqTopicCard(topic, primary, shared, agentTopicTitles);
     }).join('');
-    const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
+    const general = native.map(hqNativeRow).join('') + [...unassigned].map(s => hqRow(s)).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const emptyMsg = workOn
       ? '<p>Topics will appear here as you work.</p>'
@@ -912,7 +934,7 @@
     showHQHistory(false);
   };
   $('hqPanel').onclick = ev => {
-    const row = ev.target.closest('[data-hq]');
-    if (row) selectHQ(row.dataset.hq);
+    const row = ev.target.closest('[data-hq], [data-hq-ref]');
+    if (row) selectHQ(row.dataset.hq || row.dataset.hqRef);
   };
 

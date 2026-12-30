@@ -1358,3 +1358,72 @@ func TestTopicsShowActiveAndRecentDoneByTimeDesc(t *testing.T) {
 		t.Fatalf("with 3+ active topics, only 1 recent done topic should appear inline:\n%s", plain3)
 	}
 }
+
+func TestHQMultiTopicSharedAgentsDisplayed(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+
+	// Link the same two workers (running + blocked) to two open topics, plus one unique worker on the older topic.
+	addHQTestTopic(t, m, f.cwd, "rssb-data", "RSSB Historical Data", core.HQTopicActive, f.runningID, f.blockedID, f.idleID)
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "vsh-slim", "VSH Retirement vs Slim", core.HQTopicActive, f.runningID, f.blockedID)
+
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	nodes := m.hqSideNodes(f.rootID)
+
+	var primaryAgent, sharedNode, olderTopic hqSideNode
+	for _, n := range nodes {
+		if n.kind == hqNodeAgent && n.session.snap.Task.ID == f.runningID {
+			primaryAgent = n
+		}
+		if n.kind == hqNodeSharedAgents && n.topic != nil && n.topic.Slug == "rssb-data" {
+			sharedNode = n
+		}
+		if n.kind == hqNodeTopic && n.topic != nil && n.topic.Slug == "rssb-data" {
+			olderTopic = n
+		}
+	}
+	if len(primaryAgent.topics) != 2 {
+		t.Fatalf("expected primary agent to track both linked topics, got %d", len(primaryAgent.topics))
+	}
+	if len(sharedNode.shared) != 2 {
+		t.Fatalf("expected older topic to expose 2 shared agent refs, got %d", len(sharedNode.shared))
+	}
+
+	plain := stripANSI(m.View())
+	if !strings.Contains(plain, "└ ↪ ") || !strings.Contains(plain, "[1]") || !strings.Contains(plain, "[2]") {
+		t.Fatalf("expected shared agent reference line under second topic:\n%s", plain)
+	}
+
+	// Hover detail for the multi-topic agent lists both topics; topic detail lists its sub-agents;
+	// shared node detail lists all shared agents cleanly.
+	agDetail := hqNodeDetail(primaryAgent, "")
+	var agFields []string
+	for _, fld := range agDetail.fields {
+		agFields = append(agFields, fld.text)
+	}
+	agJoined := strings.Join(agFields, "\n")
+	if !strings.Contains(agJoined, "Topics (2):") || !strings.Contains(agJoined, "RSSB Historical Data") || !strings.Contains(agJoined, "VSH Retirement vs Slim") {
+		t.Fatalf("expected agent detail to list both topics, got:\n%s", agJoined)
+	}
+
+	tpDetail := hqNodeDetail(olderTopic, "")
+	var tpFields []string
+	for _, fld := range tpDetail.fields {
+		tpFields = append(tpFields, fld.text)
+	}
+	if !strings.Contains(strings.Join(tpFields, "\n"), "Sub-agents (3):") {
+		t.Fatalf("expected topic detail to list linked sub-agents, got:\n%s", strings.Join(tpFields, "\n"))
+	}
+
+	shDetail := hqNodeDetail(sharedNode, "")
+	if !strings.Contains(shDetail.title, "SHARED SUB-AGENTS") || len(shDetail.fields) < 3 {
+		t.Fatalf("unexpected shared node detail: title=%q fields=%+v", shDetail.title, shDetail.fields)
+	}
+
+	// Opening the shared agents node jumps straight to the most urgent shared agent (blocked > running).
+	m.openHQSideNode(f.rootID, sharedNode)
+	if m.activeTaskID != f.blockedID {
+		t.Fatalf("opening shared node should jump to most urgent shared agent %s, got %s", f.blockedID, m.activeTaskID)
+	}
+}

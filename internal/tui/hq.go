@@ -34,16 +34,24 @@ const (
 	hqNodeMain hqNodeKind = iota
 	hqNodeTopic
 	hqNodeAgent
+	hqNodeSharedAgents
 	hqNodeNative
 	hqNodeOtherTopics
 	hqNodeHistory
 )
+
+type hqSharedAgentRef struct {
+	session *hqSessionItem
+	number  int
+}
 
 type hqSideNode struct {
 	kind       hqNodeKind
 	key        string
 	session    *hqSessionItem
 	topic      *hqTopicItem
+	topics     []*hqTopicItem     // all visible topics linked to this agent (primary first)
+	shared     []hqSharedAgentRef // linked agents already displayed under an earlier topic
 	number     int
 	lastChild  bool
 	doneTopics int
@@ -308,25 +316,54 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 		return nil
 	}
 	nodes := []hqSideNode{{kind: hqNodeMain, key: hqSessionKey(p.rootID, p.rootID), session: &p.items[0]}}
-	assigned := make(map[string]bool)
+	agentTopics := make(map[string][]*hqTopicItem)
+	for i := range p.topics {
+		topic := &p.topics[i]
+		for _, agent := range topic.agents {
+			id := agent.snap.Task.ID
+			agentTopics[id] = append(agentTopics[id], topic)
+		}
+	}
+	assignedNum := make(map[string]int)
 	number := 0
 	addAgent := func(agent *hqSessionItem, topic *hqTopicItem) {
 		id := agent.snap.Task.ID
-		if assigned[id] {
+		if assignedNum[id] > 0 {
 			return
 		}
-		assigned[id] = true
 		number++
-		nodes = append(nodes, hqSideNode{kind: hqNodeAgent, key: hqSessionKey(p.rootID, id), session: agent, topic: topic, number: number})
+		assignedNum[id] = number
+		nodes = append(nodes, hqSideNode{
+			kind:    hqNodeAgent,
+			key:     hqSessionKey(p.rootID, id),
+			session: agent,
+			topic:   topic,
+			topics:  agentTopics[id],
+			number:  number,
+		})
 	}
 	for i := range p.topics {
 		topic := &p.topics[i]
 		nodes = append(nodes, hqSideNode{kind: hqNodeTopic, key: "topic:" + topic.Slug, topic: topic})
 		parent := len(nodes) - 1
+		var shared []hqSharedAgentRef
 		for _, agent := range topic.agents {
+			id := agent.snap.Task.ID
+			if num := assignedNum[id]; num > 0 {
+				shared = append(shared, hqSharedAgentRef{session: agent, number: num})
+				continue
+			}
 			addAgent(agent, topic)
 		}
-		if len(nodes)-1 > parent {
+		if len(shared) > 0 {
+			nodes = append(nodes, hqSideNode{
+				kind:      hqNodeSharedAgents,
+				key:       "topic:" + topic.Slug + ":shared",
+				topic:     topic,
+				shared:    shared,
+				lastChild: true,
+			})
+		} else if len(nodes)-1 > parent {
 			nodes[len(nodes)-1].lastChild = true
 		}
 	}
@@ -843,6 +880,14 @@ func (m *Model) openHQSideNode(rootID string, node hqSideNode) tea.Cmd {
 			return m.jumpToThreadTask(agent.snap.Task.ID)
 		}
 		m.openHQHistory(rootID, node.topic.Slug)
+	case hqNodeSharedAgents:
+		agents := make([]*hqSessionItem, 0, len(node.shared))
+		for _, ref := range node.shared {
+			agents = append(agents, ref.session)
+		}
+		if agent := urgentHQAgent(agents); agent != nil {
+			return m.jumpToThreadTask(agent.snap.Task.ID)
+		}
 	case hqNodeNative:
 		snap, ok := m.mgr.SnapshotMeta(m.activeTaskID)
 		if ok {

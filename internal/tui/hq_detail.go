@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -73,7 +74,13 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 			}
 			d.add(summary, styleText)
 		}
-		if node.topic != nil {
+		if len(node.topics) > 1 {
+			titles := make([]string, 0, len(node.topics))
+			for _, tp := range node.topics {
+				titles = append(titles, tp.Title)
+			}
+			d.add(fmt.Sprintf("Topics (%d): %s", len(titles), strings.Join(titles, " · ")), styleMuted)
+		} else if node.topic != nil {
 			d.add("Topic: "+node.topic.Title, styleMuted)
 		}
 		if it.snap.LastUser != "" {
@@ -119,7 +126,47 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		for _, ref := range it.Refs {
 			d.add("Ref: "+ref, styleDim)
 		}
+		if len(it.agents) > 0 {
+			names := make([]string, 0, len(it.agents))
+			for _, ag := range it.agents {
+				st := ""
+				switch {
+				case ag.blocked():
+					st = " (needs you)"
+				case ag.working:
+					st = " (working)"
+				case ag.unread:
+					st = " (unread)"
+				}
+				names = append(names, ag.title+st)
+			}
+			d.add(fmt.Sprintf("Sub-agents (%d): %s", len(names), strings.Join(names, " · ")), styleMuted)
+		}
 		d.add(it.Slug, styleDim)
+	case hqNodeSharedAgents:
+		d.title = "◈ SHARED SUB-AGENTS"
+		d.hint = "Click or press ↵ to open · 1–9 jumps directly"
+		if node.topic != nil {
+			d.add(node.topic.Title, styleBold)
+		}
+		for _, ref := range node.shared {
+			ag := ref.session
+			status := "idle"
+			switch {
+			case ag.blocked():
+				status = "needs you"
+			case ag.working:
+				status = "working"
+			case ag.unread:
+				status = "unread"
+			}
+			prefix := ""
+			if ref.number >= 1 && ref.number <= 9 {
+				prefix = fmt.Sprintf("[%d] ", ref.number)
+			}
+			meta := strings.TrimSpace(strings.Join([]string{status, string(ag.provider), ag.elapsed}, " · "))
+			d.add(prefix+ag.title+" — "+meta, styleText)
+		}
 	case hqNodeNative:
 		sub := *node.native
 		status := sub.Status

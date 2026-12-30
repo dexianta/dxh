@@ -2935,6 +2935,32 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .hq-other > summary { cursor: pointer; padding: 9px 10px; font-size: 13px; color: var(--muted); }
 .hq-native .hq-meta-pill { margin-left: 5px; }
 .hq-topic-agents { margin: 0 4px 4px 10px; padding-left: 3px; border-left: 1px solid var(--border); }
+.hq-shared-agents {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  margin: 0 8px 8px; padding-top: 6px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+}
+.hq-shared-mark { font-size: 12px; color: var(--muted); flex: none; }
+#hq-work .hq-shared-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 28px; max-width: 100%; padding: 2px 9px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text);
+  font-size: 12px; font-weight: 500; line-height: 1.25;
+  transition: background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+#hq-work .hq-shared-chip:hover { background: color-mix(in srgb, var(--accent) 14%, var(--surface-2)); }
+#hq-work .hq-shared-chip:active { transform: scale(.97); }
+#hq-work .hq-shared-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hq-work .hq-shared-chip .px-status { width: 10px; height: 10px; flex: none; }
+.hq-chip-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--muted); }
+.hq-chip-dot.hq-wait { background: var(--amber); }
+.hq-chip-dot.hq-error { background: var(--red); }
+.hq-chip-dot.hq-unread { background: var(--accent); }
+.hq-multi-topics { color: var(--muted); font-weight: 500; }
+@media (max-width: 600px) {
+  #hq-work .hq-shared-chip { min-height: 34px; padding: 4px 10px; }
+}
 .hq-history-group { margin: 0 0 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
 .hq-history-group h3, .hq-history-group p { margin: 0 0 6px; }
 #hq-work .hq-history-group p { padding: 0; white-space: pre-wrap; }
@@ -4603,7 +4629,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v141';
+const PWA_VERSION = 'v142';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -15344,7 +15370,7 @@ function startRemote(gateway, distributed) {
     renderHQ();
   }
 
-  function hqRow(s) {
+  function hqRow(s, multiTopics = null) {
     const isMain = s.task_id === hqRoot;
     const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
       : s.state === 'error' ? ['Error', 'error']
@@ -15358,9 +15384,12 @@ function startRemote(gateway, distributed) {
       : style === 'unread'
       ? `<span class="hq-unread"><span class="hq-unread-dot" aria-hidden="true"></span>${status}</span>`
       : `<span class="hq-${style}">${status}</span>`;
+    const extraTopics = Array.isArray(multiTopics) && multiTopics.length > 1
+      ? ` · <span class="hq-multi-topics" title="${esc(multiTopics.join(' · '))}">+${multiTopics.length - 1} ${multiTopics.length === 2 ? 'topic' : 'topics'}</span>`
+      : '';
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}" data-hq="${esc(s.task_id)}">
       <span class="hq-title"><strong>${isMain ? '← ' : ''}${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}${extraTopics}</small>
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -15413,11 +15442,12 @@ function startRemote(gateway, distributed) {
       ${s.activity ? '<span class="hq-summary">' + esc(s.activity) + '</span>' : ''}</div>`;
   }
 
-  function hqTopicCard(topic, agents) {
+  function hqTopicCard(topic, agents, sharedAgents = [], agentTopicTitles = null) {
     const [glyph, status, style] = hqStatuses[topic.status] || hqStatuses.active;
-    const waiting = agents.filter(s => isYourTurnSession(s) || s.state === 'error');
-    const working = agents.filter(isWorkingSession);
-    const unread = agents.filter(s => s.unread).length;
+    const allAgents = sharedAgents.length ? [...agents, ...sharedAgents] : agents;
+    const waiting = allAgents.filter(s => isYourTurnSession(s) || s.state === 'error');
+    const working = allAgents.filter(isWorkingSession);
+    const unread = allAgents.filter(s => s.unread).length;
     const blocker = waiting[0];
     const blocked = topic.status === 'blocked' || !!blocker;
     const quickStatus = (blocked && (topic.open_questions?.[0] || blocker?.attention_note || blocker?.last_message)) ||
@@ -15431,9 +15461,15 @@ function startRemote(gateway, distributed) {
       blocked ? hqPill(`▲${waiting.length || 1} blocked`, 'hq-wait') : '',
       working.length ? `<span class="hq-meta-pill hq-live hq-live-pill" title="${working.length} working">${statusIcon('running')}<span class="hq-shimmer">${working.length} working</span></span>` : '',
       unread ? hqPill(`●${unread} unread`, 'hq-unread') : '',
-      agents.length ? hqPill(`${agents.length} ${agents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
+      allAgents.length ? hqPill(`${allAgents.length} ${allAgents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
+    const sharedHTML = sharedAgents.length ? `<div class="hq-shared-agents"><span class="hq-shared-mark" aria-hidden="true">↪</span>${sharedAgents.map(s => {
+      const st = isYourTurnSession(s) ? 'wait' : s.state === 'error' ? 'error' : isWorkingSession(s) ? 'live' : s.unread ? 'unread' : 'idle';
+      const dot = st === 'live' ? statusIcon('running') : `<span class="hq-chip-dot hq-${st}" aria-hidden="true"></span>`;
+      const cls = st === 'live' ? 'hq-shared-chip hq-live' : `hq-shared-chip hq-chip-${st}`;
+      return `<button type="button" class="${cls}" data-hq-ref="${esc(s.task_id)}" title="Open ${esc(s.name || 'sub-agent')} (shared across topics)">${dot}<span>${esc(s.name || 'Sub-agent')}</span></button>`;
+    }).join('')}</div>` : '';
     const topicCls = `hq-topic${working.length ? ' is-working' : ''}${unread ? ' has-unread' : ''}`;
     return `<section class="${topicCls}" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
       <div class="hq-topic-head"><strong>${esc(topic.title || topic.slug)}</strong>
@@ -15441,7 +15477,7 @@ function startRemote(gateway, distributed) {
       <div class="hq-meta-pills">${pills}</div>
       ${quickStatus ? `<span class="hq-summary">${esc(quickStatus)}</span>` : ''}
       ${metadata ? `<small class="hq-summary">${esc(metadata)}</small>` : ''}
-      </div>${agents.length ? `<div class="hq-topic-agents">${agents.map(hqRow).join('')}</div>` : ''}</section>`;
+      </div>${agents.length ? `<div class="hq-topic-agents">${agents.map(s => hqRow(s, agentTopicTitles?.get(s.task_id))).join('')}</div>` : ''}${sharedHTML}</section>`;
   }
 
   function renderHQHistory(msg) {
@@ -15589,13 +15625,25 @@ function startRemote(gateway, distributed) {
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
     $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    const agentTopicTitles = new Map();
+    for (const topic of topics) {
+      for (const s of agents) {
+        if (topic.task_ids.includes(s.task_id)) {
+          const list = agentTopicTitles.get(s.task_id) || [];
+          list.push(topic.title || topic.slug);
+          agentTopicTitles.set(s.task_id, list);
+        }
+      }
+    }
     const unassigned = new Set(agents);
     const cards = topics.map(topic => {
-      const linked = agents.filter(s => unassigned.has(s) && topic.task_ids.includes(s.task_id));
-      for (const s of linked) unassigned.delete(s);
-      return hqTopicCard(topic, linked);
+      const allLinked = agents.filter(s => topic.task_ids.includes(s.task_id));
+      const primary = allLinked.filter(s => unassigned.has(s));
+      const shared = allLinked.filter(s => !unassigned.has(s));
+      for (const s of primary) unassigned.delete(s);
+      return hqTopicCard(topic, primary, shared, agentTopicTitles);
     }).join('');
-    const general = native.map(hqNativeRow).join('') + [...unassigned].map(hqRow).join('');
+    const general = native.map(hqNativeRow).join('') + [...unassigned].map(s => hqRow(s)).join('');
     const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
     const emptyMsg = workOn
       ? '<p>Topics will appear here as you work.</p>'
@@ -15660,8 +15708,8 @@ function startRemote(gateway, distributed) {
     showHQHistory(false);
   };
   $('hqPanel').onclick = ev => {
-    const row = ev.target.closest('[data-hq]');
-    if (row) selectHQ(row.dataset.hq);
+    const row = ev.target.closest('[data-hq], [data-hq-ref]');
+    if (row) selectHQ(row.dataset.hq || row.dataset.hqRef);
   };
 
   function renderAll() {

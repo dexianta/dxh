@@ -540,6 +540,11 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 			badges = append(badges, styleDim.Render(age))
 		}
 		right = strings.Join(badges, " ")
+	case hqNodeSharedAgents:
+		lead += styleDim.Render("└ ↪") + " "
+		avail := max(1, width-lipgloss.Width(lead))
+		rendered := formatSharedAgentsInline(node.shared, avail, selected)
+		return []string{clipANSIWidth(lead+rendered, width)}
 	case hqNodeNative:
 		sub := node.native
 		glyph := stateIcon(spinIdle, nil)
@@ -602,6 +607,80 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		}
 	}
 	return lines
+}
+
+func formatSharedAgentsInline(refs []hqSharedAgentRef, avail int, selected bool) string {
+	if len(refs) == 0 || avail <= 0 {
+		return ""
+	}
+	nameStyle := styleMuted
+	if selected {
+		nameStyle = styleSelectName
+	}
+	// Format each ref as "[1] name" (or bare "name" if >9), packing as many as fit cleanly
+	// and appending a compact "+N" suffix when remaining refs don't fit on one line.
+	labelFor := func(ref hqSharedAgentRef, maxName int) (styled string, plainW int) {
+		prefix := ""
+		if ref.number >= 1 && ref.number <= 9 {
+			prefix = fmt.Sprintf("[%d] ", ref.number)
+		}
+		name := hqOneLine(ref.session.title)
+		if maxName > 0 {
+			name = truncateDisplay(name, maxName)
+		}
+		if prefix != "" {
+			styled = styleDim.Render(strings.TrimSpace(prefix)) + " " + nameStyle.Render(name)
+		} else {
+			styled = nameStyle.Render(name)
+		}
+		return styled, lipgloss.Width(prefix) + lipgloss.Width(name)
+	}
+	sep := styleDim.Render(" · ")
+	const sepW = 3
+	var parts []string
+	used := 0
+	overflow := ""
+	for i, ref := range refs {
+		rem := len(refs) - i - 1
+		tailReserve := 0
+		if rem > 0 {
+			tailReserve = len(fmt.Sprintf(" +%d", rem))
+		}
+		prefixW := 0
+		if ref.number >= 1 && ref.number <= 9 {
+			prefixW = 4
+		}
+		addSep := 0
+		if i > 0 {
+			addSep = sepW
+		}
+		spaceLeft := avail - used - addSep - tailReserve
+		if i > 0 && spaceLeft < prefixW+5 {
+			overflow = styleDim.Render(fmt.Sprintf("+%d", len(refs)-i))
+			break
+		}
+		maxName := max(4, spaceLeft-prefixW)
+		if len(refs) > 1 && i < len(refs)-1 {
+			// Cap very long titles so the second shared agent also has room to appear.
+			capPer := max(10, (avail-sepW)/min(len(refs), 2)-prefixW)
+			if maxName > capPer {
+				maxName = capPer
+			}
+		}
+		st, w := labelFor(ref, maxName)
+		if i > 0 {
+			parts = append(parts, sep+st)
+			used += sepW + w
+		} else {
+			parts = append(parts, st)
+			used += w
+		}
+	}
+	out := strings.Join(parts, "")
+	if overflow != "" {
+		out += " " + overflow
+	}
+	return out
 }
 
 func (m *Model) chatPaneWidth() int {
