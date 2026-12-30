@@ -103,6 +103,26 @@ const engine = process.argv[2] || 'chromium';
     await press('ArrowUp', 'queued one');
     await press('ArrowDown', 'just sent');
     await press('ArrowDown', '');
+
+    // Enter sends, Shift+Enter breaks the line, and Enter alone sends nothing when it's empty.
+    await box.fill('first line');
+    await press('Shift+Enter', 'first line\n');
+    await box.pressSequentially('second line');
+    await press('Enter', '', 'Enter sends');
+    await press('Enter', '', 'nothing to send');
+    await press('ArrowUp', 'first line\nsecond line', 'both lines went');
+    await press('ArrowDown', '');
+    // An Enter that only picks a word (Chinese, Japanese…) sends nothing.
+    await box.fill('nihao');
+    await box.evaluate(e => e.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', isComposing: true, bubbles: true, cancelable: true})));
+    assert.equal(await box.inputValue(), 'nihao');
+    await box.fill('');
+
+    // A phone has no Shift+Enter: its Enter breaks the line, and the button sends.
+    const phone = await browser.newPage({viewport: {width: 390, height: 780}, hasTouch: true, isMobile: true, serviceWorkers: 'block'});
+    await phone.setContent('<textarea></textarea>');
+    assert.equal(await phone.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches), false);
+    await phone.close();
     assert.deepEqual(errors, []);
     console.log('prompt history ok', engine);
   } finally {

@@ -252,7 +252,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	view := stripANSI(m.View())
 	assertLayoutFits(t, "slash arg dropdown", m.View(), 120, 30)
 	for _, want := range []string{
-		"[on|off|color|mono|trivia|<scene>]",
+		"[on|off|halfblock|braille|auto|color|mono|trivia|<scene>]",
 		"blackhole",
 		"embers",
 		"Your typing powers the scene",
@@ -357,6 +357,10 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 
 func isBrailleRune(r rune) bool { return r >= 0x2800 && r <= 0x28FF }
 
+func isHalfBlockRune(r rune) bool { return r == '▀' || r == '▄' || r == '█' }
+
+func isPixelRune(r rune) bool { return isBrailleRune(r) || isHalfBlockRune(r) }
+
 // cutCols splits a plain line at column x (every rune here is one column wide).
 func cutCols(line string, x int) (string, string) {
 	r := []rune(line)
@@ -368,10 +372,10 @@ func cutCols(line string, x int) (string, string) {
 
 func cutLeft(line string, x int) string { left, _ := cutCols(line, x); return left }
 
-// unwarp blanks every braille star so a warp frame can be compared with the plain frame.
+// unwarp blanks every ambient pixel glyph (braille or half-block) so a warp frame can be compared with the plain frame.
 func unwarp(s string) string {
 	return strings.Map(func(r rune) rune {
-		if isBrailleRune(r) {
+		if isPixelRune(r) {
 			return ' '
 		}
 		return r
@@ -427,7 +431,7 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 			}
 			runes := []rune(warp[y])
 			for x, r := range runes {
-				if !isBrailleRune(r) {
+				if !isPixelRune(r) {
 					continue
 				}
 				stars++
@@ -441,7 +445,7 @@ func checkSpaceSceneFrame(t *testing.T, scene pixel.Scene, w, h int) {
 					t.Fatalf("%dx%d: star inside the tip card at %d,%d", sz.w, sz.h, x, y)
 				}
 				for _, nx := range []int{x - 1, x + 1} {
-					if nx >= 0 && nx < len(runes) && runes[nx] != ' ' && !isBrailleRune(runes[nx]) {
+					if nx >= 0 && nx < len(runes) && runes[nx] != ' ' && !isPixelRune(runes[nx]) {
 						t.Fatalf("%dx%d row %d: star touching text at col %d: %q", sz.w, sz.h, y, x, warp[y])
 					}
 				}
@@ -506,7 +510,7 @@ func TestPixelWarpSpeedFollowsTypingAndFreezesAtRest(t *testing.T) {
 	}
 	// Gating: a focused sidebar hides the field.
 	m.hqSideFocused = true
-	if strings.ContainsFunc(stripANSI(m.View()), isBrailleRune) {
+	if strings.ContainsFunc(stripANSI(m.View()), isPixelRune) {
 		t.Fatalf("expected no starfield while the sidebar is focused")
 	}
 }
@@ -595,7 +599,7 @@ func TestPixelWarpHUDClickCyclesAndDockKeepsSky(t *testing.T) {
 	}
 	// The dock (below the composer) must not blank the sky.
 	m.dockTopY, m.dockEndY = 36, 37
-	if !strings.ContainsFunc(stripANSI(m.composeWarp(m.viewChat())), isBrailleRune) {
+	if !strings.ContainsFunc(stripANSI(m.composeWarp(m.viewChat())), isPixelRune) {
 		t.Fatalf("expected the scene to stay while the dock is visible")
 	}
 	m.dockTopY, m.dockEndY = 0, -1
@@ -681,8 +685,8 @@ func TestPixelDropdownLivePreview(t *testing.T) {
 	vEmbers := m.View()
 	assertLayoutFits(t, "pixel-preview-embers-160x42", vEmbers, 160, 42)
 	plainEmbers := stripANSI(vEmbers)
-	if !strings.ContainsFunc(plainEmbers, isBrailleRune) {
-		t.Fatalf("expected live braille preview of embers above composer")
+	if !strings.ContainsFunc(plainEmbers, isPixelRune) {
+		t.Fatalf("expected live pixel preview of embers above composer")
 	}
 	if !strings.Contains(plainEmbers, "preview · Enter to keep") {
 		t.Fatalf("expected preview HUD indicator while picking /pixel embers")

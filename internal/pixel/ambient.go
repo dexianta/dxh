@@ -214,9 +214,9 @@ func (fw fireflyWave) flash(x, y, sync, phase float64) float64 {
 	return glow
 }
 
-func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
-	w := float64(c.w)
-	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
+// firefliesEach places the swarm between top and bottom on a sky w dots wide: where each
+// firefly is, how brightly it glows now and how near it is (0 far, 1 close).
+func firefliesEach(an spaceAnchor, st ambientState, w, top, bottom float64, each func(x, y, glow, depthZ float64)) {
 	if w <= 0 || bottom <= top {
 		return
 	}
@@ -233,15 +233,7 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	// Each showing has its own swarm: where each firefly hovers, its curved flight path, and blink cadence.
 	rates, xs, ys, xWander, yWander, blinks := st.mix(961), st.mix(962), st.mix(964), st.mix(963), st.mix(965), st.mix(966)
 	roam := 1 + float64(0.25*st.vary(971, 0))
-	topDot, botDot := int(math.Ceil(top)), int(math.Floor(bottom))
 	n := int(math.Min(200, math.Max(36, w*(bottom-top)/460)))
-
-	setHalo := func(px, py int, ink uint8) {
-		if py < topDot || py >= botDot || px < 0 || px >= c.w {
-			return
-		}
-		c.set(px, py, ink)
-	}
 
 	for i := 0; i < n; i++ {
 		rate := 0.6 + 0.8*hash01(i, rates)
@@ -292,11 +284,26 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		}
 		glow = math.Max(glow, wave.flash(x, y, sync, st.eventPhase()))
 
+		each(x, y, glow, depthZ)
+	}
+}
+
+func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	top, bottom := an.chatTop, math.Min(an.chatBottom, float64(c.h))
+	topDot, botDot := int(math.Ceil(top)), int(math.Floor(bottom))
+	setHalo := func(px, py int, ink uint8) {
+		if py < topDot || py >= botDot || px < 0 || px >= c.w {
+			return
+		}
+		c.set(px, py, ink)
+	}
+
+	firefliesEach(an, st, float64(c.w), top, bottom, func(x, y, glow, depthZ float64) {
 		gx, gy := roundInt(x), roundInt(y)
 		if glow < 0.15 {
 			c.use(matFireflyHalo)
 			setHalo(gx, gy, inkFar)
-			continue
+			return
 		}
 
 		// Clean, monotonic concentric halo (no screen-space dither strobing as fireflies glide).
@@ -345,7 +352,7 @@ func drawFirefliesField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		if glow > 0.72 {
 			setHalo(gx+1, gy, inkLight)
 		}
-	}
+	})
 }
 
 // ---------------------------------------------------------------------------------------

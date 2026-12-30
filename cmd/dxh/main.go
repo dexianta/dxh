@@ -41,7 +41,7 @@ func isKnownSubcommand(arg string) bool {
 	switch arg {
 	case "sessions", "ps", "read", "send", "spawn", "topics", "hq", "cron", "schedule", "mcp", "discover", "attach",
 		"probe", "ls", "parked", "usage", "limits", "skill", "update", "self-update",
-		"server", "relay", "gateway", "_server", "peer", "doctor", "status", "tmux-status", "version", "help":
+		"server", "relay", "gateway", "_server", "peer", "doctor", "status", "tmux-status", "pixel-demo", "version", "help":
 		return true
 	}
 	return false
@@ -223,6 +223,11 @@ func main() {
 		}
 	case "tmux-status":
 		runTmuxStatus(os.Stdout)
+	case "pixel-demo":
+		if err := runPixelDemo(os.Args[2:], os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "pixel-demo error: %v\n", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("dxh v%s\n", strings.TrimPrefix(core.Version, "v"))
 	case "-h", "--help", "help":

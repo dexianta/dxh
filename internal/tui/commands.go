@@ -290,9 +290,9 @@ var slashCommands = []slashCommand{
 	},
 	{
 		Name:    "pixel",
-		Args:    "[on|off|color|mono|trivia|<scene>]",
+		Args:    "[on|off|halfblock|braille|auto|color|mono|trivia|<scene>]",
 		Desc:    "Toggle the ambient pixel scene behind the chat (remembered)",
-		Details: "Your typing powers the scene; Enter fires a little flourish. Click the corner HUD to cycle.",
+		Details: "Your typing powers the scene; Enter fires a little flourish. Click the corner HUD to cycle. Drawn in solid half-block pixels (▀/▄); /pixel braille brings back the classic dots.",
 		Options: []slashArgOption{
 			{Value: "on", Desc: "Show the ambient pixel scene behind the chat"},
 			{Value: "off", Desc: "Hide the pixel scene (remembered across restarts)"},
@@ -311,6 +311,9 @@ var slashCommands = []slashCommand{
 			{Value: "train", Desc: "A green local train running through the snow past far-off mountains — typing drives it faster; Enter: a burst of speed"},
 			{Value: "steam", Desc: "An old coal-fired steam locomotive on the same snowy line — typing drives it faster; Enter: the whistle"},
 			{Value: "abyss", Desc: "The deep sea: jellyfish, glowing wakes; Enter trips a burglar alarm"},
+			{Value: "halfblock", Desc: "Solid 1×2 truecolor square pixels (▀/▄) — crisp, fast, zero GPU overhead"},
+			{Value: "braille", Desc: "Classic 2×4 Braille dot-matrix pixel art"},
+			{Value: "auto", Desc: "Half-blocks, or Braille in narrow windows and without 24-bit colour (default)"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
 		},
 	},

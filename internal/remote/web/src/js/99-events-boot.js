@@ -270,9 +270,13 @@
     const type = state.notesTab === 'note' ? 'save_note' : 'quick_park';
     saveNoteText($('noteQuickInput'), type, txt);
   };
-  // With a real keyboard Enter saves and Shift+Enter breaks the line; phones keep Enter for lines.
+  // With a real keyboard Enter sends (or saves) and Shift+Enter breaks the line; phones, whose
+  // keyboards have no such pair, keep Enter for lines and send with the button.
+  // (keyCode 229: Safari's Enter that only picks a word in a Chinese or Japanese keyboard)
+  const enterSends = ev => ev.key === 'Enter' && !ev.shiftKey && !ev.altKey && !ev.isComposing && ev.keyCode !== 229
+    && (ev.metaKey || ev.ctrlKey || matchMedia('(hover: hover) and (pointer: fine)').matches);
   $('noteQuickInput').addEventListener('keydown', ev => {
-    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (!enterSends(ev)) return;
     ev.preventDefault();
     $('btnSaveNoteQuick').click();
   });
@@ -456,7 +460,7 @@
         updateSlashUI();
         return;
       }
-      if ((ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey)) && matches.length > 0) {
+      if ((ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !ev.metaKey && !ev.ctrlKey)) && matches.length > 0) {
         ev.preventDefault();
         pickSlashCommand(matches[state.slashCursor]?.name || matches[0].name);
         return;
@@ -471,7 +475,7 @@
       }
     }
     if (recallPromptKey(ev)) return;
-    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+    if (enterSends(ev)) {
       ev.preventDefault();
       sendPrompt();
     }

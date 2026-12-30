@@ -511,7 +511,12 @@ func (sp *catSpot) lightAt(g hp2) float64 {
 }
 
 // catUnit is the cat's full size at a layout, dots a unit.
-func catUnit(v emberView) float64 { return clampF(v.Wb/33, 1.0, 1.35) }
+func catUnit(v emberView) float64 {
+	if v.cat > 0 {
+		return v.cat
+	}
+	return clampF(v.Wb/33, 1.0, 1.35)
+}
 
 // catRoom is the open ground beside the fire on one side: what the cat and its paths must
 // stay inside.
@@ -617,7 +622,7 @@ func catYaw(h hp2) float64 { return fireAtan2(h.z, h.x) }
 // stops; with no room on either side it doesn't come (a whole cat or none).
 func (v emberView) catSpot(c *dotCanvas, m *fireMask, an spaceAnchor, cv catVisit) catSpot {
 	// (Laid out once a visit and size, not every frame: it's the same every frame.)
-	key := catSpotKey{c.w, c.h, an, cv.slot, cv.salt}
+	key := catSpotKey{c.w, c.h, an, cv.slot, cv.salt, v.cat}
 	catSpots.Lock()
 	defer catSpots.Unlock()
 	for _, e := range catSpots.memo {
@@ -636,6 +641,7 @@ type catSpotKey struct {
 	an   spaceAnchor
 	slot int
 	salt uint32
+	size float64
 }
 
 type catSpotMemo struct {
