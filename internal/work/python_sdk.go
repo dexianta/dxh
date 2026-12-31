@@ -13,8 +13,8 @@ type readMethod struct {
 }
 
 type workTools struct {
-	reads                   []readMethod
-	cliActions, httpActions bool
+	reads                              []readMethod
+	cliActions, httpActions, mcpActions bool
 }
 
 func (r *Registry) workTools() workTools {
@@ -32,7 +32,7 @@ func (r *Registry) workTools() workTools {
 	if len(cat.skills.order) != 0 {
 		t.reads = append(t.reads, readMethod{"read_skill", `name, file=""`, `{"name":name,"file":file}`, "the guide or a relative reference file as text"})
 	}
-	var cli, http, web bool
+	var cli, http, web, mcpRead bool
 	for _, name := range cat.order {
 		ig := cat.byName[name]
 		switch ig.Type {
@@ -40,7 +40,11 @@ func (r *Registry) workTools() workTools {
 			cli = true // Every configured CLI supports --help.
 			t.cliActions = t.cliActions || len(ig.AllowSubcommands)+len(ig.ConfirmSubcommands) > 0
 		case "http":
-			if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
+			if ig.OAuth != nil {
+				if ok, _ := r.oauthConfigReady(ig); !ok {
+					continue
+				}
+			} else if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
 				continue
 			}
 			for _, ep := range ig.Endpoints {
@@ -53,6 +57,22 @@ func (r *Registry) workTools() workTools {
 					http = true
 				}
 			}
+		case "mcp":
+			if r.integrationUsesOAuth(ig) {
+				if ok, _ := r.oauthConfigReady(ig); !ok {
+					continue
+				}
+			} else if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
+				continue
+			}
+			for _, toolSpec := range r.effectiveMCPTools(ig) {
+				ro, _ := classifyMCPTool(ig, toolSpec)
+				if ro {
+					mcpRead = true
+				} else {
+					t.mcpActions = true
+				}
+			}
 		}
 	}
 	if cli {
@@ -60,6 +80,9 @@ func (r *Registry) workTools() workTools {
 	}
 	if http {
 		t.reads = append(t.reads, readMethod{"call_http", "integration, endpoint, params=None", `{"integration":integration,"endpoint":endpoint,"params":params}`, "JSON value or text from a configured read endpoint. Pass a dict of declared parameters"})
+	}
+	if mcpRead {
+		t.reads = append(t.reads, readMethod{"call_mcp", "integration, tool, arguments=None", `{"integration":integration,"tool":tool,"arguments":arguments}`, "JSON value or text from a read-only MCP tool. Pass a dict of tool arguments"})
 	}
 	if web {
 		t.reads = append(t.reads, readMethod{"web_search", "query, **options", `dict(options, query=query)`, "public web search response. Keep confidential and personal data out of searches and cite the pages used"})
@@ -180,6 +203,58 @@ Apply short corrections to the current task. If the user clarifies the destinati
 Use the separate action tools for requested changes. Work handles permission prompts. For project files use write_file or edit_file and link the relative path in your reply. Use update_steps for multi-step tasks. Be direct and support claims with observed data.
 
 `
+
+func writeWorkMCPOperations(b *strings.Builder, ig IntegrationConfig, tools []MCPToolSpec) {
+	for _, spec := range tools {
+		ro, needConf := classifyMCPTool(ig, spec)
+		switch {
+		case ro:
+			fmt.Fprintf(b, "\n  dxh.call_mcp(%q, %q, arguments)", ig.Name, spec.Name)
+		case needConf:
+			fmt.Fprintf(b, "\n  call_mcp action requiring approval %s", spec.Name)
+		default:
+			fmt.Fprintf(b, "\n  call_mcp action %s", spec.Name)
+		}
+		if props, ok := spec.InputSchema["properties"].(map[string]any); ok && len(props) > 0 {
+			reqSet := make(map[string]bool)
+			if reqRaw, ok := spec.InputSchema["required"].([]any); ok {
+				for _, r := range reqRaw {
+					if s, ok := r.(string); ok {
+						reqSet[s] = true
+					}
+				}
+			}
+			keys := make([]string, 0, len(props))
+			for k := range props {
+				keys = append(keys, k)
+			}
+			// Deterministic compact arg list.
+			for i := 0; i < len(keys); i++ {
+				for j := i + 1; j < len(keys); j++ {
+					if keys[j] < keys[i] {
+						keys[i], keys[j] = keys[j], keys[i]
+					}
+				}
+			}
+			var args []string
+			for _, k := range keys {
+				if reqSet[k] {
+					args = append(args, k)
+				} else {
+					args = append(args, k+"?")
+				}
+			}
+			fmt.Fprintf(b, " [%s]", strings.Join(args, ", "))
+		}
+		if spec.Description != "" {
+			desc := strings.Join(strings.Fields(spec.Description), " ")
+			if len(desc) > 120 {
+				desc = desc[:119] + "…"
+			}
+			b.WriteString(" " + desc)
+		}
+	}
+}
 
 func writeWorkOperations(b *strings.Builder, ig IntegrationConfig) {
 	switch ig.Type {

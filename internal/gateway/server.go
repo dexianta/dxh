@@ -101,6 +101,7 @@ func NewServer(cfg Config) (*Server, error) {
 	for _, p := range []string{"manifest.webmanifest", "sw.js", "jsqr.min.js", "icons/{icon}", "apple-touch-icon.png"} {
 		mux.HandleFunc("GET /"+p, asset)
 	}
+	mux.HandleFunc("GET /oauth/callback", remote.HandleWorkOAuthCallback)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]string{"status": "ok", "version": core.Version})
 	})

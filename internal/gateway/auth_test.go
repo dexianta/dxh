@@ -234,10 +234,16 @@ func TestPolicyOriginAndAssets(t *testing.T) {
 		p.check(startPath, fmt.Sprintf(`{"email":"test%d@example.org"}`, i), nil, 200)
 	}
 	p.check(startPath, `{"email":"different@example.org"}`, nil, 429)
-	for _, path := range []string{"/", "/sw.js", "/manifest.webmanifest", "/jsqr.min.js", "/icons/icon.svg", "/apple-touch-icon.png", "/healthz", "/api/gateway/config"} {
+	for _, path := range []string{"/", "/oauth/callback", "/sw.js", "/manifest.webmanifest", "/jsqr.min.js", "/icons/icon.svg", "/apple-touch-icon.png", "/healthz", "/api/gateway/config"} {
 		w := p.check(path, "", nil, 200)
 		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatal(path)
+		}
+		if path == "/oauth/callback" {
+			csp := w.Header().Get("Content-Security-Policy")
+			if !strings.Contains(csp, "'sha256-") || !strings.Contains(csp, "frame-ancestors 'none'") || w.Header().Get("Referrer-Policy") != "no-referrer" {
+				t.Fatal("invalid oauth callback headers")
+			}
 		}
 		if path == "/" {
 			csp := w.Header().Get("Content-Security-Policy")

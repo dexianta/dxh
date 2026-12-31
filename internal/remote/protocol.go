@@ -134,12 +134,13 @@ type WorkIntegrationView struct {
 	Name            string   `json:"name"`
 	Label           string   `json:"label"`
 	Description     string   `json:"description,omitempty"`
-	Type            string   `json:"type"` // "cli" | "http" | "skill"
+	Type            string   `json:"type"` // "cli" | "http" | "mcp" | "skill"
 	Ready           bool     `json:"ready"`
 	StatusNote      string   `json:"status_note,omitempty"`
 	Subcommands     []string `json:"subcommands,omitempty"`
 	HasSkill        bool     `json:"has_skill,omitempty"`
 	AuthSupported   bool     `json:"auth_supported,omitempty"`
+	AuthType        string   `json:"auth_type,omitempty"` // "device" | "oauth"
 	Connected       bool     `json:"connected,omitempty"`
 	Account         string   `json:"account,omitempty"`
 	AuthPendingURL  string   `json:"auth_pending_url,omitempty"`
@@ -217,6 +218,13 @@ type ClientEnvelope struct {
 	RunSetup         *bool           `json:"run_setup,omitempty"`
 	WorkDetectSource string          `json:"detect_source,omitempty"`
 	WorkDetectNote   string          `json:"detect_note,omitempty"`
+	RedirectURI      string          `json:"redirect_uri,omitempty"`
+	OAuthCode        string          `json:"oauth_code,omitempty"`
+	OAuthState       string          `json:"oauth_state,omitempty"`
+	AuthType         string          `json:"auth_type,omitempty"`
+	MCPURL           string          `json:"mcp_url,omitempty"`
+	AuthHeader       string          `json:"auth_header,omitempty"`
+	AuthEnv          string          `json:"auth_env,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

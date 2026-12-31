@@ -58,11 +58,12 @@ type Config struct {
 	BootstrapAdminEmail  string              `json:"bootstrap_admin_email,omitempty"`
 
 	// Runtime-resolved secrets and server-root paths (never serialized into config JSON).
-	APIKey        string `json:"-"`
-	ServerToken   string `json:"-"`
-	GatewayToken  string `json:"-"`
-	ConfigDir     string `json:"-"`
-	ServerDataDir string `json:"-"`
+	APIKey               string   `json:"-"`
+	ServerToken          string   `json:"-"`
+	GatewayToken         string   `json:"-"`
+	ConfigDir            string   `json:"-"`
+	ServerDataDir        string   `json:"-"`
+	OAuthCallbackOrigins []string `json:"-"`
 }
 
 // AuthConfig enables built-in multi-user sign-in (Google OAuth and/or email OTP) directly
@@ -109,26 +110,61 @@ type ModelSpec struct {
 	Efforts         []string `json:"efforts,omitempty"`
 }
 
-// IntegrationConfig registers one server-wide CLI, HTTP, or pure-skill integration.
+// IntegrationConfig registers one server-wide CLI, HTTP, MCP, or pure-skill integration.
 type IntegrationConfig struct {
-	Name               string               `json:"name"`
-	Label              string               `json:"label,omitempty"`
-	Description        string               `json:"description,omitempty"`
-	Type                string               `json:"type"` // "cli" | "http" | "skill"
+	Name                string               `json:"name"`
+	Label               string               `json:"label,omitempty"`
+	Description         string               `json:"description,omitempty"`
+	Type                string               `json:"type"` // "cli" | "http" | "mcp" | "skill"
 	Command             string               `json:"command,omitempty"`
 	Skill               string               `json:"skill,omitempty"`
 	ReadOnlySubcommands []string             `json:"read_only_subcommands,omitempty"`
 	AllowSubcommands    []string             `json:"allow_subcommands,omitempty"`
 	ConfirmSubcommands  []string             `json:"confirm_subcommands,omitempty"`
-	EnvPassthrough     []string             `json:"env_passthrough,omitempty"`
-	PerUserConfig      bool                 `json:"per_user_config,omitempty"`
-	DeviceAuth         *DeviceAuthConfig    `json:"device_auth,omitempty"`
-	TimeoutSeconds     int                  `json:"timeout_seconds,omitempty"`
-	BaseURL            string               `json:"base_url,omitempty"`
-	AuthHeader         string               `json:"auth_header,omitempty"`
-	AuthPrefix         string               `json:"auth_prefix,omitempty"` // default "Bearer " when AuthHeader is "Authorization"
-	AuthEnv            string               `json:"auth_env,omitempty"`
-	Endpoints          []HTTPEndpointConfig `json:"endpoints,omitempty"`
+	EnvPassthrough      []string             `json:"env_passthrough,omitempty"`
+	PerUserConfig       bool                 `json:"per_user_config,omitempty"`
+	DeviceAuth          *DeviceAuthConfig    `json:"device_auth,omitempty"`
+	OAuth               *OAuthConfig         `json:"oauth,omitempty"`
+	TimeoutSeconds      int                  `json:"timeout_seconds,omitempty"`
+	BaseURL             string               `json:"base_url,omitempty"`
+	MCPURL              string               `json:"mcp_url,omitempty"`
+	MCPAuth             string               `json:"mcp_auth,omitempty"` // "" (auto) | "oauth" | "header" | "none"
+	ReadOnlyTools       []string             `json:"read_only_tools,omitempty"`
+	AllowTools          []string             `json:"allow_tools,omitempty"`
+	ConfirmTools        []string             `json:"confirm_tools,omitempty"`
+	MCPTools            []MCPToolSpec        `json:"mcp_tools,omitempty"`
+	AuthHeader          string               `json:"auth_header,omitempty"`
+	AuthPrefix          string               `json:"auth_prefix,omitempty"` // default "Bearer " when AuthHeader is "Authorization"
+	AuthEnv             string               `json:"auth_env,omitempty"`
+	Endpoints           []HTTPEndpointConfig `json:"endpoints,omitempty"`
+}
+
+// OAuthConfig enables per-user OAuth 2.0 / OAuth 2.1 Authorization Code (+ PKCE) login
+// for an "http" or "mcp" integration. Tokens are stored strictly per user under
+// <UserConfigDir>/oauth/<integration>.json (0600) and never exposed to the browser or LLM.
+type OAuthConfig struct {
+	AuthorizeURL      string            `json:"authorize_url,omitempty"`
+	TokenURL          string            `json:"token_url,omitempty"`
+	RevokeURL         string            `json:"revoke_url,omitempty"`
+	UserInfoURL       string            `json:"userinfo_url,omitempty"`
+	UserInfoField     string            `json:"userinfo_field,omitempty"`
+	ClientID          string            `json:"client_id,omitempty"`
+	ClientIDEnv       string            `json:"client_id_env,omitempty"`
+	ClientSecretEnv   string            `json:"client_secret_env,omitempty"`
+	Scopes            []string          `json:"scopes,omitempty"`
+	PKCE              *bool             `json:"pkce,omitempty"`
+	ExtraAuthParams   map[string]string `json:"extra_auth_params,omitempty"`
+	TokenAuthMethod   string            `json:"token_auth_method,omitempty"` // "" | "client_secret_post" | "client_secret_basic" | "none"
+	TokenField        string            `json:"token_field,omitempty"`       // dot-path in token JSON (default "access_token")
+	RefreshTokenField string            `json:"refresh_token_field,omitempty"`
+}
+
+// MCPToolSpec stores metadata for one tool exposed by a remote MCP server.
+type MCPToolSpec struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+	ReadOnly    bool           `json:"read_only,omitempty"`
 }
 
 // HTTPEndpointConfig declares one callable REST endpoint on an "http" integration.
@@ -323,6 +359,37 @@ func (c *Config) ApplyDefaults() {
 	if len(c.DefaultProjects) == 0 {
 		c.DefaultProjects = []string{"General"}
 	}
+	c.OAuthCallbackOrigins = collectOAuthOrigins(*c)
+}
+
+func collectOAuthOrigins(c Config) []string {
+	var raw []string
+	if c.ServerURL != "" {
+		raw = append(raw, c.ServerURL)
+	}
+	if c.PublicURL != "" {
+		raw = append(raw, c.PublicURL)
+	}
+	if c.Auth != nil {
+		if c.Auth.PublicURL != "" {
+			raw = append(raw, c.Auth.PublicURL)
+		}
+		raw = append(raw, c.Auth.AllowedOrigins...)
+	}
+	seen := make(map[string]bool, len(raw))
+	var out []string
+	for _, s := range raw {
+		u, err := url.Parse(strings.TrimSpace(s))
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		if !seen[origin] {
+			seen[origin] = true
+			out = append(out, origin)
+		}
+	}
+	return out
 }
 
 // NormalizeIntegration canonicalizes one IntegrationConfig (shared by startup config loading
@@ -339,6 +406,8 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 	if ig.Type == "" {
 		if ig.Command != "" {
 			ig.Type = "cli"
+		} else if ig.MCPURL != "" {
+			ig.Type = "mcp"
 		} else if ig.BaseURL != "" {
 			ig.Type = "http"
 		} else {
@@ -355,6 +424,8 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 		ig.TimeoutSeconds = DefaultCLITimeoutSec
 	}
 	ig.BaseURL = strings.TrimRight(strings.TrimSpace(ig.BaseURL), "/")
+	ig.MCPURL = strings.TrimSpace(ig.MCPURL)
+	ig.MCPAuth = strings.ToLower(strings.TrimSpace(ig.MCPAuth))
 	ig.AuthHeader = strings.TrimSpace(ig.AuthHeader)
 	ig.AuthEnv = strings.TrimSpace(ig.AuthEnv)
 	cleanSubs := func(in []string) []string {
@@ -373,6 +444,49 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 	ig.ReadOnlySubcommands = cleanSubs(ig.ReadOnlySubcommands)
 	ig.AllowSubcommands = cleanSubs(ig.AllowSubcommands)
 	ig.ConfirmSubcommands = cleanSubs(ig.ConfirmSubcommands)
+	cleanTools := func(in []string) []string {
+		if len(in) == 0 {
+			return nil
+		}
+		seen := make(map[string]bool, len(in))
+		out := make([]string, 0, len(in))
+		for _, raw := range in {
+			t := strings.TrimSpace(raw)
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			out = append(out, t)
+		}
+		return out
+	}
+	ig.ReadOnlyTools = cleanTools(ig.ReadOnlyTools)
+	ig.AllowTools = cleanTools(ig.AllowTools)
+	ig.ConfirmTools = cleanTools(ig.ConfirmTools)
+	if ig.OAuth != nil {
+		oa := ig.OAuth
+		oa.AuthorizeURL = strings.TrimSpace(oa.AuthorizeURL)
+		oa.TokenURL = strings.TrimSpace(oa.TokenURL)
+		oa.RevokeURL = strings.TrimSpace(oa.RevokeURL)
+		oa.UserInfoURL = strings.TrimSpace(oa.UserInfoURL)
+		oa.UserInfoField = strings.TrimSpace(oa.UserInfoField)
+		oa.ClientID = strings.TrimSpace(oa.ClientID)
+		oa.ClientIDEnv = strings.TrimSpace(oa.ClientIDEnv)
+		oa.ClientSecretEnv = strings.TrimSpace(oa.ClientSecretEnv)
+		oa.TokenAuthMethod = strings.ToLower(strings.TrimSpace(oa.TokenAuthMethod))
+		oa.TokenField = strings.TrimSpace(oa.TokenField)
+		oa.RefreshTokenField = strings.TrimSpace(oa.RefreshTokenField)
+		if len(oa.Scopes) > 0 {
+			out := make([]string, 0, len(oa.Scopes))
+			for _, sc := range oa.Scopes {
+				sc = strings.TrimSpace(sc)
+				if sc != "" {
+					out = append(out, sc)
+				}
+			}
+			oa.Scopes = out
+		}
+	}
 	if len(ig.EnvPassthrough) > 0 {
 		out := make([]string, 0, len(ig.EnvPassthrough))
 		for _, envName := range ig.EnvPassthrough {
@@ -635,6 +749,11 @@ func ValidateIntegration(ig IntegrationConfig) error {
 		if ig.AuthEnv != "" && !envVarNameRe.MatchString(ig.AuthEnv) {
 			return fmt.Errorf("integration %q: invalid auth_env %q", ig.Name, ig.AuthEnv)
 		}
+		if ig.OAuth != nil {
+			if err := validateOAuthConfig(ig.Name, ig.OAuth, true); err != nil {
+				return err
+			}
+		}
 		if len(ig.Endpoints) == 0 {
 			return fmt.Errorf("integration %q: at least one endpoint is required for type=http", ig.Name)
 		}
@@ -657,12 +776,89 @@ func ValidateIntegration(ig IntegrationConfig) error {
 				return fmt.Errorf("integration %q endpoint %q: read_only is only supported for GET and POST, not %s", ig.Name, ep.Name, m)
 			}
 		}
+	case "mcp":
+		if ig.DeviceAuth != nil {
+			return fmt.Errorf("integration %q: device_auth is only supported for type=cli", ig.Name)
+		}
+		if !isHTTPSOrLoopbackURL(ig.MCPURL) {
+			return fmt.Errorf("integration %q: mcp_url must be https:// (or loopback http://), got %q", ig.Name, ig.MCPURL)
+		}
+		switch ig.MCPAuth {
+		case "", "oauth", "header", "none":
+		default:
+			return fmt.Errorf("integration %q: mcp_auth must be oauth, header, or none (got %q)", ig.Name, ig.MCPAuth)
+		}
+		if ig.AuthEnv != "" && !envVarNameRe.MatchString(ig.AuthEnv) {
+			return fmt.Errorf("integration %q: invalid auth_env %q", ig.Name, ig.AuthEnv)
+		}
+		if ig.OAuth != nil {
+			if err := validateOAuthConfig(ig.Name, ig.OAuth, false); err != nil {
+				return err
+			}
+		}
 	case "skill":
 		if strings.TrimSpace(ig.Skill) == "" {
 			return fmt.Errorf("integration %q: skill path is required for type=skill", ig.Name)
 		}
 	default:
-		return fmt.Errorf("integration %q: unsupported type %q (want cli, http, or skill)", ig.Name, ig.Type)
+		return fmt.Errorf("integration %q: unsupported type %q (want cli, http, mcp, or skill)", ig.Name, ig.Type)
+	}
+	return nil
+}
+
+func isHTTPSOrLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return true
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		h := strings.ToLower(u.Hostname())
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	}
+	return false
+}
+
+func validateOAuthConfig(igName string, oa *OAuthConfig, requireEndpoints bool) error {
+	if oa == nil {
+		return nil
+	}
+	if requireEndpoints {
+		if !isHTTPSOrLoopbackURL(oa.AuthorizeURL) {
+			return fmt.Errorf("integration %q: oauth.authorize_url must be https:// (or loopback http://)", igName)
+		}
+		if !isHTTPSOrLoopbackURL(oa.TokenURL) {
+			return fmt.Errorf("integration %q: oauth.token_url must be https:// (or loopback http://)", igName)
+		}
+		if oa.ClientID == "" && oa.ClientIDEnv == "" {
+			return fmt.Errorf("integration %q: oauth.client_id or oauth.client_id_env is required", igName)
+		}
+	} else {
+		if oa.AuthorizeURL != "" && !isHTTPSOrLoopbackURL(oa.AuthorizeURL) {
+			return fmt.Errorf("integration %q: oauth.authorize_url must be https:// (or loopback http://)", igName)
+		}
+		if oa.TokenURL != "" && !isHTTPSOrLoopbackURL(oa.TokenURL) {
+			return fmt.Errorf("integration %q: oauth.token_url must be https:// (or loopback http://)", igName)
+		}
+	}
+	if oa.RevokeURL != "" && !isHTTPSOrLoopbackURL(oa.RevokeURL) {
+		return fmt.Errorf("integration %q: oauth.revoke_url must be https:// (or loopback http://)", igName)
+	}
+	if oa.UserInfoURL != "" && !isHTTPSOrLoopbackURL(oa.UserInfoURL) {
+		return fmt.Errorf("integration %q: oauth.userinfo_url must be https:// (or loopback http://)", igName)
+	}
+	if oa.ClientIDEnv != "" && !envVarNameRe.MatchString(oa.ClientIDEnv) {
+		return fmt.Errorf("integration %q: invalid oauth.client_id_env %q", igName, oa.ClientIDEnv)
+	}
+	if oa.ClientSecretEnv != "" && !envVarNameRe.MatchString(oa.ClientSecretEnv) {
+		return fmt.Errorf("integration %q: invalid oauth.client_secret_env %q", igName, oa.ClientSecretEnv)
+	}
+	switch oa.TokenAuthMethod {
+	case "", "client_secret_post", "client_secret_basic", "none":
+	default:
+		return fmt.Errorf("integration %q: unsupported oauth.token_auth_method %q", igName, oa.TokenAuthMethod)
 	}
 	return nil
 }
@@ -697,6 +893,21 @@ func (c Config) DBPath() string {
 // UserConfigDir returns <DataDir>/config (outside projects/) for per-user CLI XDG_CONFIG_HOME.
 func (c Config) UserConfigDir() string {
 	return filepath.Join(c.DataDir, "config")
+}
+
+// UserOAuthDir returns <UserConfigDir>/oauth for per-user OAuth tokens (0700 dir, 0600 files).
+func (c Config) UserOAuthDir() string {
+	return filepath.Join(c.UserConfigDir(), "oauth")
+}
+
+// UserMemoryPath returns <DataDir>/MEMORY.md for each user's private personal memory file.
+func (c Config) UserMemoryPath() string {
+	return filepath.Join(c.DataDir, "MEMORY.md")
+}
+
+// ManagedMCPClientsDir returns <ServerDataDir>/mcp_clients for cached OAuth 2.1 DCR client IDs.
+func (c Config) ManagedMCPClientsDir() string {
+	return filepath.Join(c.serverRootDataDir(), "mcp_clients")
 }
 
 // UserHomeDir returns <DataDir>/home (outside projects/) for per-user CLI HOME isolation.
@@ -814,6 +1025,10 @@ func (c Config) ForUser(userID string) (Config, error) {
 	uc.Integrations = cloneIntegrations(c.Integrations)
 	uc.DefaultProjects = append([]string(nil), c.DefaultProjects...)
 	uc.Models = append([]ModelSpec(nil), c.Models...)
+	uc.OAuthCallbackOrigins = append([]string(nil), c.OAuthCallbackOrigins...)
+	if len(uc.OAuthCallbackOrigins) == 0 {
+		uc.OAuthCallbackOrigins = collectOAuthOrigins(c)
+	}
 	uc.Auth = nil
 	uc.ServerURL = ""
 	uc.ServerToken = ""
@@ -839,6 +1054,36 @@ func cloneIntegration(ig IntegrationConfig) IntegrationConfig {
 	if ig.DeviceAuth != nil {
 		da := *ig.DeviceAuth
 		out.DeviceAuth = &da
+	}
+	if ig.OAuth != nil {
+		oa := *ig.OAuth
+		if ig.OAuth.Scopes != nil {
+			oa.Scopes = append([]string(nil), ig.OAuth.Scopes...)
+		}
+		if ig.OAuth.PKCE != nil {
+			v := *ig.OAuth.PKCE
+			oa.PKCE = &v
+		}
+		if ig.OAuth.ExtraAuthParams != nil {
+			oa.ExtraAuthParams = make(map[string]string, len(ig.OAuth.ExtraAuthParams))
+			for k, v := range ig.OAuth.ExtraAuthParams {
+				oa.ExtraAuthParams[k] = v
+			}
+		}
+		out.OAuth = &oa
+	}
+	if ig.ReadOnlyTools != nil {
+		out.ReadOnlyTools = append([]string(nil), ig.ReadOnlyTools...)
+	}
+	if ig.AllowTools != nil {
+		out.AllowTools = append([]string(nil), ig.AllowTools...)
+	}
+	if ig.ConfirmTools != nil {
+		out.ConfirmTools = append([]string(nil), ig.ConfirmTools...)
+	}
+	if ig.MCPTools != nil {
+		out.MCPTools = make([]MCPToolSpec, len(ig.MCPTools))
+		copy(out.MCPTools, ig.MCPTools)
 	}
 	if ig.Endpoints != nil {
 		out.Endpoints = make([]HTTPEndpointConfig, len(ig.Endpoints))

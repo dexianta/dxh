@@ -54,8 +54,8 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin || !url.pathname.startsWith(BASE)) return;
   const path = url.pathname.slice(BASE.length - 1);
 
-  // Never intercept WebSockets, health checks, or host API calls.
-  if (path.startsWith('/ws/') || path.startsWith('/api/') || path === '/healthz') {
+  // Never intercept WebSockets, health checks, OAuth callbacks, or host API calls.
+  if (path.startsWith('/ws/') || path.startsWith('/api/') || path === '/healthz' || path === '/oauth/callback') {
     return;
   }
 

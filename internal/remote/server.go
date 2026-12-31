@@ -310,6 +310,7 @@ func NewServer(cfg ServerConfig) *Server {
 			s.mux.HandleFunc("GET /icons/"+name, serveIcon(name, "image/png"))
 		}
 		s.mux.HandleFunc("GET /", s.handleRoot)
+		s.mux.HandleFunc("GET /oauth/callback", HandleWorkOAuthCallback)
 		s.mux.HandleFunc("GET /r/{tunnelID}", s.handleRemotePage)
 	} else {
 		s.mux.HandleFunc("GET /", s.handleRelayRoot)

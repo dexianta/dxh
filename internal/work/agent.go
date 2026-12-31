@@ -1438,6 +1438,62 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 		emitTool(ig.Label, ep.Name, core.ToolCompleted)
 		return out, nil
 
+	case "call_mcp":
+		var args struct {
+			Integration string         `json:"integration"`
+			Tool        string         `json:"tool"`
+			Arguments   map[string]any `json:"arguments"`
+		}
+		if !json.Valid([]byte(argsText)) {
+			return "", errors.New("invalid arguments for call_mcp")
+		}
+		dec := json.NewDecoder(strings.NewReader(argsText))
+		dec.UseNumber()
+		if err := dec.Decode(&args); err != nil {
+			return "", fmt.Errorf("invalid arguments for call_mcp: %v", err)
+		}
+		gen, ig, _, needConfirm, readOnly, err := a.reg.MCPConfirmationCheckSnapshot(args.Integration, args.Tool)
+		if err != nil {
+			emitTool(args.Integration, args.Tool, core.ToolFailed)
+			return "", err
+		}
+		if script != nil && (!readOnly || needConfirm) {
+			return "", errors.New("Python can only run read-only MCP tools. Use the native call_mcp tool for permitted actions")
+		}
+		if script == nil && readOnly {
+			return "", errors.New("read with dxh.call_mcp inside python")
+		}
+		if needConfirm || permMode == core.PermAsk {
+			ok, err := a.requestApproval(ctx, fmt.Sprintf("mcp:%d:%s:%s", gen, ig.Name, args.Tool),
+				fmt.Sprintf("Allow %s action?", ig.Label),
+				a.reg.FormatMCPConfirmation(ig, args.Tool, args.Arguments),
+				needConfirm)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				emitTool(ig.Label, args.Tool, core.ToolFailed)
+				return "", fmt.Errorf("%w this integration action", errUserDenied)
+			}
+		}
+		emitTool(ig.Label, args.Tool, core.ToolRunning)
+		var out string
+		if readOnly {
+			var short bool
+			out, short, err = a.reg.callMCPLimited(ctx, gen, ig, args.Tool, args.Arguments, maxResultBytes)
+			if err == nil {
+				err = validateRead(out, short)
+			}
+		} else {
+			out, err = a.reg.CallMCPSnapshot(ctx, gen, ig, args.Tool, args.Arguments)
+		}
+		if err != nil {
+			emitTool(ig.Label, args.Tool, core.ToolFailed)
+			return "", err
+		}
+		emitTool(ig.Label, args.Tool, core.ToolCompleted)
+		return out, nil
+
 	case "update_steps":
 		var args struct {
 			Steps []core.StepItem `json:"steps"`
@@ -1578,6 +1634,13 @@ func (a *Agent) toolSchemas() []map[string]any {
 			"endpoint":    map[string]any{"type": "string", "description": "Action endpoint name."},
 			"params":      map[string]any{"type": "object", "description": "Declared endpoint parameters."},
 		}, []string{"integration", "endpoint"}))
+	}
+	if surface.mcpActions {
+		tools = append(tools, fnTool("call_mcp", "Perform a configured MCP action tool outside Python. For read-only MCP tools use dxh.call_mcp inside python.", map[string]any{
+			"integration": map[string]any{"type": "string", "description": "Configured MCP integration name."},
+			"tool":        map[string]any{"type": "string", "description": "MCP tool name."},
+			"arguments":   map[string]any{"type": "object", "description": "Tool arguments object."},
+		}, []string{"integration", "tool"}))
 	}
 	return tools
 }

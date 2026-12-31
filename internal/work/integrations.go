@@ -33,12 +33,13 @@ type IntegrationStatus struct {
 	Name            string   `json:"name"`
 	Label           string   `json:"label"`
 	Description     string   `json:"description,omitempty"`
-	Type            string   `json:"type"` // "cli" | "http" | "skill"
+	Type            string   `json:"type"` // "cli" | "http" | "mcp" | "skill"
 	Ready           bool     `json:"ready"`
 	StatusNote      string   `json:"status_note,omitempty"`
 	Subcommands     []string `json:"subcommands,omitempty"`
 	HasSkill        bool     `json:"has_skill,omitempty"`
 	AuthSupported   bool     `json:"auth_supported,omitempty"`
+	AuthType        string   `json:"auth_type,omitempty"` // "device" | "oauth"
 	Connected       bool     `json:"connected,omitempty"`
 	Account         string   `json:"account,omitempty"`
 	AuthPendingURL  string   `json:"auth_pending_url,omitempty"`
@@ -81,6 +82,10 @@ type Registry struct {
 	mu                   sync.Mutex
 	gen                  map[string]uint64
 	pending              map[string]*pendingDeviceAuth
+	oauthPending         map[string]*pendingOAuthState
+	oauthRefreshMu       sync.Mutex
+	mcpSessions          map[string]*mcpSessionState
+	mcpReqSeq            atomic.Int64
 	closeCtx             context.Context
 	closeCancel          context.CancelFunc
 	wg                   sync.WaitGroup
@@ -113,6 +118,21 @@ func buildCatalogSnapshot(gen uint64, cfg Config) *catalogSnapshot {
 			cp.ConfirmSubcommands = unique(cp.ConfirmSubcommands)
 			cp.ReadOnlySubcommands = unique(cp.ReadOnlySubcommands)
 			cp.AllowSubcommands = unique(cp.AllowSubcommands)
+		} else if cp.Type == "mcp" {
+			seen := make(map[string]bool)
+			unique := func(group []string) []string {
+				out := group[:0]
+				for _, t := range group {
+					if !seen[t] {
+						seen[t] = true
+						out = append(out, t)
+					}
+				}
+				return out
+			}
+			cp.ConfirmTools = unique(cp.ConfirmTools)
+			cp.ReadOnlyTools = unique(cp.ReadOnlyTools)
+			cp.AllowTools = unique(cp.AllowTools)
 		}
 		snap.byName[cp.Name] = cp
 		snap.order = append(snap.order, cp.Name)
@@ -134,11 +154,13 @@ func deviceAuthEqual(a, b *DeviceAuthConfig) bool {
 func NewRegistry(cfg Config) *Registry {
 	cctx, ccancel := context.WithCancel(context.Background())
 	r := &Registry{
-		cfg:         cfg,
-		gen:         make(map[string]uint64),
-		pending:     make(map[string]*pendingDeviceAuth),
-		closeCtx:    cctx,
-		closeCancel: ccancel,
+		cfg:          cfg,
+		gen:          make(map[string]uint64),
+		pending:      make(map[string]*pendingDeviceAuth),
+		oauthPending: make(map[string]*pendingOAuthState),
+		mcpSessions:  make(map[string]*mcpSessionState),
+		closeCtx:     cctx,
+		closeCancel:  ccancel,
 		httpClient: &http.Client{
 			Timeout: defaultHTTPTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -199,7 +221,7 @@ func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []Integ
 	next := buildCatalogSnapshot(r.catGen.Add(1), snapCfg)
 	prev := r.cat.Swap(next)
 
-	// Cancel in-flight device-auth flows only for integrations removed or whose device_auth changed.
+	// Cancel in-flight auth flows and stale MCP sessions for removed/changed integrations.
 	r.mu.Lock()
 	for name, p := range r.pending {
 		nextIg, ok := next.byName[name]
@@ -211,6 +233,27 @@ func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []Integ
 			r.gen[name]++
 			p.cancel()
 			delete(r.pending, name)
+		}
+	}
+	for name := range r.oauthPending {
+		nextIg, ok := next.byName[name]
+		var prevIg IntegrationConfig
+		if prev != nil {
+			prevIg = prev.byName[name]
+		}
+		if !ok || !r.integrationUsesOAuth(nextIg) || !oauthEqual(prevIg.OAuth, nextIg.OAuth) || prevIg.MCPURL != nextIg.MCPURL {
+			r.gen[name]++
+			delete(r.oauthPending, name)
+		}
+	}
+	for name := range r.mcpSessions {
+		nextIg, ok := next.byName[name]
+		var prevIg IntegrationConfig
+		if prev != nil {
+			prevIg = prev.byName[name]
+		}
+		if !ok || nextIg.Type != "mcp" || prevIg.MCPURL != nextIg.MCPURL || prevIg.MCPAuth != nextIg.MCPAuth || !oauthEqual(prevIg.OAuth, nextIg.OAuth) {
+			delete(r.mcpSessions, name)
 		}
 	}
 	r.mu.Unlock()
@@ -286,6 +329,7 @@ func (r *Registry) statuses(snap *catalogSnapshot) []IntegrationStatus {
 			}
 			if ig.DeviceAuth != nil {
 				st.AuthSupported = true
+				st.AuthType = "device"
 				if _, _, email, ok := r.readUserDeviceConfig(ig); ok {
 					st.Connected = true
 					st.Account = email
@@ -301,12 +345,65 @@ func (r *Registry) statuses(snap *catalogSnapshot) []IntegrationStatus {
 			}
 		case "http":
 			st.Ready = true
-			if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
+			if ig.OAuth != nil {
+				ready, note := r.oauthConfigReady(ig)
+				st.Ready = ready
+				if !ready {
+					st.StatusNote = note
+				}
+				st.AuthSupported = true
+				st.AuthType = "oauth"
+				if tok, ok := r.readUserOAuthToken(ig.Name); ok {
+					st.Connected = true
+					st.Account = tok.Account
+					if st.Account == "" {
+						st.Account = "Signed in"
+					}
+				} else if st.Ready {
+					st.StatusNote = "Not connected"
+				}
+				r.mu.Lock()
+				if p := r.oauthPending[ig.Name]; p != nil && time.Now().Before(p.expiresAt) {
+					st.AuthPendingURL = p.authorizeURL
+				}
+				r.mu.Unlock()
+			} else if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
 				st.Ready = false
 				st.StatusNote = fmt.Sprintf("missing env %s", ig.AuthEnv)
 			}
 			for _, ep := range ig.Endpoints {
 				st.Subcommands = append(st.Subcommands, ep.Name)
+			}
+		case "mcp":
+			st.Ready = true
+			if r.integrationUsesOAuth(ig) {
+				ready, note := r.oauthConfigReady(ig)
+				st.Ready = ready
+				if !ready {
+					st.StatusNote = note
+				}
+				st.AuthSupported = true
+				st.AuthType = "oauth"
+				if tok, ok := r.readUserOAuthToken(ig.Name); ok {
+					st.Connected = true
+					st.Account = tok.Account
+					if st.Account == "" {
+						st.Account = "Signed in"
+					}
+				} else if st.Ready {
+					st.StatusNote = "Not connected"
+				}
+				r.mu.Lock()
+				if p := r.oauthPending[ig.Name]; p != nil && time.Now().Before(p.expiresAt) {
+					st.AuthPendingURL = p.authorizeURL
+				}
+				r.mu.Unlock()
+			} else if ig.AuthEnv != "" && strings.TrimSpace(os.Getenv(ig.AuthEnv)) == "" {
+				st.Ready = false
+				st.StatusNote = fmt.Sprintf("missing env %s", ig.AuthEnv)
+			}
+			for _, t := range r.effectiveMCPTools(ig) {
+				st.Subcommands = append(st.Subcommands, t.Name)
 			}
 		case "skill":
 			st.Ready = st.HasSkill
@@ -1188,7 +1285,19 @@ func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error
 	if snap != nil {
 		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
 	}
-	if !ok || ig.Type != "cli" || ig.DeviceAuth == nil {
+	if !ok {
+		return fmt.Errorf("unknown integration %q", name)
+	}
+	if r.integrationUsesOAuth(ig) {
+		r.mu.Lock()
+		r.gen[ig.Name]++
+		delete(r.oauthPending, ig.Name)
+		delete(r.mcpSessions, ig.Name)
+		r.mu.Unlock()
+		r.disconnectOAuth(ctx, ig)
+		return nil
+	}
+	if ig.Type != "cli" || ig.DeviceAuth == nil {
 		return fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
 	r.mu.Lock()
@@ -1464,75 +1573,110 @@ func (r *Registry) callHTTPLimited(ctx context.Context, expectedGen uint64, ig I
 	if err != nil {
 		return "", false, err
 	}
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if len(prep.bodyMap) > 0 && prep.method != http.MethodGet {
 		b, err := json.Marshal(prep.bodyMap)
 		if err != nil {
 			return "", false, err
 		}
-		bodyReader = bytes.NewReader(b)
+		bodyBytes = b
 	}
 	timeout := time.Duration(ig.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = defaultHTTPTimeout
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.fullURL, bodyReader)
-	if err != nil {
-		return "", false, err
+	attempts := 1
+	if ig.OAuth != nil {
+		attempts = 2
 	}
-	if bodyReader != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	if prep.authHeader != "" {
-		req.Header.Set(prep.authHeader, prep.authValue)
-	}
-	// Recheck catalog generation immediately before network dispatch.
-	if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-		return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
-	}
-
-	client := r.httpClient
-	if prep.method != http.MethodGet {
-		client = r.noRedirectHTTPClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		// Sanitize *url.Error URLs so malformed redirect targets or signed query strings never leak.
-		var uerr *url.Error
-		if errors.As(err, &uerr) && uerr.Err != nil {
-			return "", false, fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(uerr.Err.Error(), prep.secrets))
+	for attempt := 0; attempt < attempts; attempt++ {
+		secrets := append([]string(nil), prep.secrets...)
+		authHeader, authVal := prep.authHeader, prep.authValue
+		if ig.OAuth != nil {
+			tok, osecs, oerr := r.oauthAccessToken(ctx, ig, attempt == 1)
+			if oerr != nil {
+				return "", false, oerr
+			}
+			secrets = append(secrets, osecs...)
+			authHeader = ig.AuthHeader
+			if authHeader == "" {
+				authHeader = "Authorization"
+			}
+			prefix := ig.AuthPrefix
+			if prefix == "" && strings.EqualFold(authHeader, "Authorization") {
+				prefix = "Bearer "
+			}
+			authVal = prefix + tok
 		}
-		return "", false, fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), prep.secrets))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		limit = maxHTTPRespBytes
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-	if err != nil {
-		return "", false, err
-	}
-	truncated := len(raw) > limit
-	if truncated {
-		raw = raw[:limit]
-	}
-	text := redactSecrets(strings.TrimSpace(string(raw)), prep.secrets)
-	if resp.StatusCode >= 300 {
-		errBody := text
-		if resp.StatusCode < 400 {
-			// Omit raw Location header so signed URLs / query tokens never leak into history.
-			errBody = "unexpected redirect response (redirects disabled)"
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		return "", false, fmt.Errorf("%s HTTP %d: %s", ig.Name, resp.StatusCode, errBody)
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.fullURL, bodyReader)
+		if err != nil {
+			cancel()
+			return "", false, err
+		}
+		if len(bodyBytes) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		if authHeader != "" {
+			req.Header.Set(authHeader, authVal)
+		}
+		// Recheck catalog generation immediately before network dispatch.
+		if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
+			cancel()
+			return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
+		}
 
+		client := r.httpClient
+		if prep.method != http.MethodGet || ig.OAuth != nil {
+			client = r.noRedirectHTTPClient
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			// Sanitize *url.Error URLs so malformed redirect targets or signed query strings never leak.
+			var uerr *url.Error
+			if errors.As(err, &uerr) && uerr.Err != nil {
+				return "", false, fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(uerr.Err.Error(), secrets))
+			}
+			return "", false, fmt.Errorf("%s request failed: %s", ig.Name, redactSecrets(err.Error(), secrets))
+		}
+		readLimit := limit
+		if resp.StatusCode >= 300 {
+			readLimit = maxHTTPRespBytes
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, int64(readLimit)+1))
+		resp.Body.Close()
+		cancel()
+		if rerr != nil {
+			return "", false, rerr
+		}
+		if attempt == 0 && resp.StatusCode == http.StatusUnauthorized && ig.OAuth != nil {
+			continue
+		}
+		truncated := len(raw) > readLimit
+		if truncated {
+			raw = raw[:readLimit]
+		}
+		text := redactSecrets(strings.TrimSpace(string(raw)), secrets)
+		if resp.StatusCode >= 300 {
+			errBody := text
+			if resp.StatusCode < 400 {
+				// Omit raw Location header so signed URLs / query tokens never leak into history.
+				errBody = "unexpected redirect response (redirects disabled)"
+			}
+			return "", false, fmt.Errorf("%s HTTP %d: %s", ig.Name, resp.StatusCode, errBody)
+		}
+		if text == "" {
+			return fmt.Sprintf("HTTP %d (empty body)", resp.StatusCode), truncated, nil
+		}
+		return text, truncated, nil
 	}
-	if text == "" {
-		return fmt.Sprintf("HTTP %d (empty body)", resp.StatusCode), truncated, nil
-	}
-	return text, truncated, nil
+	return "", false, fmt.Errorf("%s request failed", ig.Name)
 }
 
 // SystemPromptCatalog formats a compact summary of enabled integrations and skills for the LLM.
@@ -1568,7 +1712,12 @@ func (r *Registry) SystemPromptCatalog() string {
 				}
 			}
 			if len(st.Subcommands) > 0 && (!st.AuthSupported || st.Connected) {
-				writeWorkOperations(&b, catalog.byName[st.Name])
+				ig := catalog.byName[st.Name]
+				if ig.Type == "mcp" {
+					writeWorkMCPOperations(&b, ig, r.effectiveMCPTools(ig))
+				} else {
+					writeWorkOperations(&b, ig)
+				}
 			}
 			b.WriteByte('\n')
 		}

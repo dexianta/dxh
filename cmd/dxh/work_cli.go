@@ -689,6 +689,20 @@ func (p *workUserPool) runtimeAdminHooks(userID string) *workRuntimeAdminHooks {
 			}
 			return rawIg, res.Source, res.Summary, res.ScriptOutput, nil
 		},
+		discoverMCP: func(ctx context.Context, rawURL, authHeader, authEnv string) (json.RawMessage, string, error) {
+			if !isAdmin() {
+				return nil, "", errors.New("admin access required")
+			}
+			res, err := p.adminMgr.DiscoverMCP(ctx, uid, p.userEmail(uid), rawURL, authHeader, authEnv)
+			if err != nil {
+				return nil, "", err
+			}
+			rawIg, merr := json.Marshal(res.Integration)
+			if merr != nil {
+				return nil, "", merr
+			}
+			return rawIg, res.Note, nil
+		},
 		deleteIntegration: func(_ context.Context, name string) error {
 			if !isAdmin() {
 				return errors.New("admin access required")
@@ -1243,6 +1257,7 @@ type workRuntimeAdminHooks struct {
 	isAdmin           func() bool
 	saveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (string, error)
 	detectSkill       func(ctx context.Context, setupScript string) (json.RawMessage, string, string, string, error)
+	discoverMCP       func(ctx context.Context, rawURL, authHeader, authEnv string) (json.RawMessage, string, error)
 	deleteIntegration func(ctx context.Context, name string) error
 }
 
@@ -1306,16 +1321,26 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 		WorkCreateProject: func(name string) (string, error) {
 			return work.EnsureProjectPath(cfg.ProjectsRoot(), name)
 		},
-		WorkConnectIntegration: func(ctx context.Context, name string) (string, string, error) {
+		WorkConnectIntegration: func(ctx context.Context, name, redirectURI string) (string, string, string, error) {
+			if reg.IntegrationAuthType(name) == "oauth" {
+				res, err := reg.StartOAuth(ctx, name, redirectURI)
+				if err != nil {
+					return "", "", "", err
+				}
+				return res.AuthorizeURL, "", "oauth", nil
+			}
 			sess, err := reg.StartDeviceAuth(ctx, name, func() {
 				if a := agPtr.Load(); a != nil {
 					a.BroadcastFullState()
 				}
 			})
 			if err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
-			return sess.VerifyURL, sess.UserCode, nil
+			return sess.VerifyURL, sess.UserCode, "device", nil
+		},
+		WorkCompleteOAuth: func(ctx context.Context, name, code, state string) (string, string, error) {
+			return reg.CompleteOAuth(ctx, name, code, state)
 		},
 		WorkDisconnectIntegration: func(ctx context.Context, name string) error {
 			return reg.DisconnectIntegration(ctx, name)
@@ -1334,6 +1359,7 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 	if adminHooks != nil {
 		agentCfg.WorkAdminSaveIntegration = adminHooks.saveIntegration
 		agentCfg.WorkAdminDetectSkill = adminHooks.detectSkill
+		agentCfg.WorkAdminDiscoverMCP = adminHooks.discoverMCP
 		agentCfg.WorkAdminDeleteIntegration = adminHooks.deleteIntegration
 	}
 
@@ -1406,6 +1432,7 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 			Subcommands:     append([]string(nil), st.Subcommands...),
 			HasSkill:        st.HasSkill,
 			AuthSupported:   st.AuthSupported,
+			AuthType:        st.AuthType,
 			Connected:       st.Connected,
 			Account:         st.Account,
 			AuthPendingURL:  st.AuthPendingURL,

@@ -96,10 +96,12 @@ type AgentConfig struct {
 	WorkProjectsRoot          string
 	WorkListProjects          func() []string
 	WorkCreateProject         func(name string) (string, error)
-	WorkConnectIntegration     func(ctx context.Context, name string) (verifyURL, userCode string, err error)
+	WorkConnectIntegration     func(ctx context.Context, name, redirectURI string) (authURL, userCode, authType string, err error)
+	WorkCompleteOAuth          func(ctx context.Context, name, code, state string) (integration, account string, err error)
 	WorkDisconnectIntegration  func(ctx context.Context, name string) error
 	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (output string, err error)
 	WorkAdminDetectSkill       func(ctx context.Context, setupScript string) (integrationJSON json.RawMessage, source, summary, output string, err error)
+	WorkAdminDiscoverMCP       func(ctx context.Context, rawURL, authHeader, authEnv string) (integrationJSON json.RawMessage, note string, err error)
 	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
 	WorkModels                 []discover.ModelOption
 }
@@ -1900,14 +1902,53 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			return
 		}
 		name := strings.TrimSpace(msg.Name)
+		redirectURI := strings.TrimSpace(msg.RedirectURI)
 		reqID := msg.ReqID
 		a.spawn(func() {
-			verifyURL, _, err := a.cfg.WorkConnectIntegration(a.ctx, name)
+			authURL, _, authType, err := a.cfg.WorkConnectIntegration(a.ctx, name, redirectURI)
 			if err != nil {
 				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
 				return
 			}
-			a.sendActionResult(clientID, reqID, true, "", "", verifyURL)
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:     "action_result",
+				ReqID:    reqID,
+				OK:       true,
+				Name:     name,
+				AuthType: authType,
+				Message:  authURL,
+			})
+			a.BroadcastFullState()
+		})
+
+	case "work_oauth_complete":
+		if a.cfg.WorkCompleteOAuth == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "OAuth sign-in is not available on this server", "", "")
+			return
+		}
+		name := strings.TrimSpace(msg.Name)
+		code := strings.TrimSpace(msg.OAuthCode)
+		oauthState := strings.TrimSpace(msg.OAuthState)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			igName, account, err := a.cfg.WorkCompleteOAuth(a.ctx, name, code, oauthState)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			summary := "Connected"
+			if igName != "" && account != "" {
+				summary = "Connected " + igName + " (" + account + ")"
+			} else if account != "" {
+				summary = "Connected (" + account + ")"
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   reqID,
+				OK:      true,
+				Name:    igName,
+				Message: summary,
+			})
 			a.BroadcastFullState()
 		})
 
@@ -1970,6 +2011,32 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 				WorkIntegration:  rawIg,
 				WorkDetectSource: source,
 				WorkDetectNote:   summary,
+			})
+		})
+
+	case "work_admin_discover_mcp":
+		if a.cfg.WorkAdminDiscoverMCP == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "admin access required", "", "")
+			return
+		}
+		mcpURL := strings.TrimSpace(msg.MCPURL)
+		authHeader := strings.TrimSpace(msg.AuthHeader)
+		authEnv := strings.TrimSpace(msg.AuthEnv)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			rawIg, note, err := a.cfg.WorkAdminDiscoverMCP(a.ctx, mcpURL, authHeader, authEnv)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:             "action_result",
+				ReqID:            reqID,
+				OK:               true,
+				WorkIntegration:  rawIg,
+				WorkDetectSource: "mcp",
+				WorkDetectNote:   note,
+				Message:          note,
 			})
 		})
 
@@ -3513,8 +3580,8 @@ func isAllowedWorkWSAction(action string) bool {
 		"cron_list", "cron_runs", "cron_create", "cron_update", "cron_set_enabled", "cron_run_now", "cron_delete", "cron_draft",
 		"hq", "select_task", "send_prompt", "respond_input", "cancel_turn", "send_queued_now", "cancel_queued",
 		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
-		"create_project", "work_connect_integration", "work_disconnect_integration",
-		"work_admin_save_integration", "work_admin_detect_skill", "work_admin_delete_integration",
+		"create_project", "work_connect_integration", "work_oauth_complete", "work_disconnect_integration",
+		"work_admin_save_integration", "work_admin_detect_skill", "work_admin_discover_mcp", "work_admin_delete_integration",
 		"create_task", "set_permission", "set_model", "rename_task", "kill_task",
 		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",
 		"get_models", "upload_file", "read_file", "download_file", "list_files", "refresh":
