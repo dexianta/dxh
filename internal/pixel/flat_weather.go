@@ -61,11 +61,6 @@ func lineTo(x0, y0, x1, y1 float64, put func(x, y, i int)) {
 	}
 }
 
-// ---------------------------------------------------------------------------------------
-// snow: a stone lantern with a candle in it, slowly being snowed in.
-
-var snowFlat = hexc(0xc9d6f2)
-
 func drawFlatFireflies(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
 	type fly struct{ x, y, glow, z float64 }
 	var flies [220]fly
