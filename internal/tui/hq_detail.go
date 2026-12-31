@@ -82,6 +82,8 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 			d.add(fmt.Sprintf("Topics (%d): %s", len(titles), strings.Join(titles, " · ")), styleMuted)
 		} else if node.topic != nil {
 			d.add("Topic: "+node.topic.Title, styleMuted)
+		} else if !it.isMain {
+			d.add("Topic: none (unlinked)", styleDim)
 		}
 		if it.snap.LastUser != "" {
 			d.add("Ask: "+it.snap.LastUser, styleMuted)

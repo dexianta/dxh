@@ -17,6 +17,7 @@ import (
 )
 
 type hqFixture struct {
+	st        *store.Store
 	mgr       *manager.Manager
 	m         *Model
 	cwd       string
@@ -158,6 +159,7 @@ func newHQTestFixture(t *testing.T) *hqFixture {
 	})
 
 	f := &hqFixture{
+		st:        st,
 		mgr:       mgr,
 		cwd:       cwd,
 		rootID:    root.ID,
@@ -649,7 +651,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 			view := m.View()
 			assertLayoutFits(t, "HQ topic pane", view, sz[0], sz[1])
 			plain := stripANSI(view)
-			for _, want := range []string{"Release rollout", "├ [1]", "└ [2]", "⣠⣄ 1", "test-runner", "deploy-rele"} {
+			for _, want := range []string{"TOPICS", "Release rollout", "SUB-AGENTS (4)", "[1]", "[2]", "⣠⣄ 1", "test-runner", "deploy-rele"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q:\n%s", want, plain)
 				}
@@ -668,7 +670,7 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	pressKey(m, "g")
 	plain := stripANSI(m.View())
-	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "Verified docs", "SUB-AGENTS (1)", "db-migrate", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · / history"} {
+	for _, want := range []string{"Who can approve?", "Next: Read agreed scope", "Verified docs", "SUB-AGENTS (4)", "db-migrate", "no topic", "◈ Release rollout", "Canary is ready", "Next: Run canary", "Use staging", "Limit to 5%", "branch: release", "1 entry · / history"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in topic pane or inspect card:\n%s", want, plain)
 		}
@@ -676,9 +678,25 @@ func TestHQTopicsPaneLayoutAndInspect(t *testing.T) {
 	if strings.Contains(plain, "Shipped release") || strings.Contains(plain, "Keep old config") {
 		t.Fatal("expected done topic in footer and two most recent decisions in inspect")
 	}
+	// Topics come first, then all sub-agents in their own dedicated section with primary topic attribution.
 	nodes := m.hqSideNodes(f.rootID)
-	if len(nodes) < 4 || nodes[0].kind != hqNodeMain || nodes[1].key != "topic:release" || nodes[2].topic != nodes[1].topic || nodes[3].topic != nodes[1].topic {
-		t.Fatalf("nested nodes must follow their topic: %+v", nodes)
+	if len(nodes) < 8 || nodes[0].kind != hqNodeMain || nodes[1].key != "topic:release" || nodes[2].key != "topic:plan" || nodes[3].key != "topic:verified" {
+		t.Fatalf("topics must come first as a pure topic section: %+v", nodes)
+	}
+	var sawLinked, sawOrphan bool
+	for _, n := range nodes[4 : len(nodes)-1] {
+		if n.kind != hqNodeAgent {
+			t.Fatalf("expected dedicated sub-agent section after topics, got %+v", n)
+		}
+		if n.session.snap.Task.ID == f.blockedID && n.topic != nil && n.topic.Slug == "release" {
+			sawLinked = true
+		}
+		if n.session.snap.Task.ID == f.errorID && n.topic == nil {
+			sawOrphan = true
+		}
+	}
+	if !sawLinked || !sawOrphan {
+		t.Fatalf("expected both topic-linked and orphan sub-agents in SUB-AGENTS section (linked=%v orphan=%v)", sawLinked, sawOrphan)
 	}
 }
 
@@ -709,8 +727,8 @@ func TestHQTopicNavigationAndMouse(t *testing.T) {
 	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicActive, f.blockedID, f.runningID)
 	m.hqSelectionKey = "topic:release"
 	pressKey(m, "b")
-	if m.hqSelectionKey != "agent:"+f.blockedID {
-		t.Fatalf("b expected blocked agent, selected %q", m.hqSelectionKey)
+	if m.hqSelectionKey != "agent:"+f.blockedID && m.hqSelectionKey != "agent:"+f.errorID {
+		t.Fatalf("b expected a blocked agent, selected %q", m.hqSelectionKey)
 	}
 	pressKey(m, "g")
 	pressKey(m, "/")
@@ -1015,6 +1033,7 @@ func TestHQTabScrollAndHoverState(t *testing.T) {
 		}
 		addHQTestTopic(t, m, f.cwd, fmt.Sprintf("topic-%02d", i), fmt.Sprintf("Topic %02d", i), core.HQTopicActive, f.rootID)
 	}
+	m.hqOtherTopicsExpanded = true // expand overflow topics so the list exercises scrolling
 	for _, size := range [][2]int{{76, 24}, {100, 32}, {140, 36}, {180, 42}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m.selectHQTab(hqTabTopics)
@@ -1331,31 +1350,51 @@ func TestTopicsShowActiveAndRecentDoneByTimeDesc(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	plain := stripANSI(m.View())
 
-	// Active topics come first ordered by time desc, followed by at most 2 recent done topics ordered by time desc.
-	idxActNew := strings.Index(plain, "Newest Active Topic")
-	idxActOld := strings.Index(plain, "Older Active Topic")
-	idxDoneNew := strings.Index(plain, "Newest Recent Done")
-	idxDoneSec := strings.Index(plain, "Second Recent Done")
-	if idxActNew < 0 || idxActOld < 0 || idxDoneNew < 0 || idxDoneSec < 0 {
-		t.Fatalf("expected active and 2 recent done topics in view:\n%s", plain)
+	// With 2 active topics + sub-agents, active topics come first ordered by time desc,
+	// followed by 1 newest recent done topic (staying within the focused 3-topic cap).
+	topicsSection := plain
+	if idx := strings.Index(plain, "SUB-AGENTS"); idx > 0 {
+		topicsSection = plain[:idx]
 	}
-	if !(idxActNew < idxActOld && idxActOld < idxDoneNew && idxDoneNew < idxDoneSec) {
-		t.Fatalf("topics must be ordered active (newest first) then 1-2 recent done (newest first): actNew=%d actOld=%d doneNew=%d doneSec=%d\n%s",
-			idxActNew, idxActOld, idxDoneNew, idxDoneSec, plain)
+	idxActNew := strings.Index(topicsSection, "Newest Active Topic")
+	idxActOld := strings.Index(topicsSection, "Older Active Topic")
+	idxDoneNew := strings.Index(topicsSection, "Newest Recent Done")
+	if idxActNew < 0 || idxActOld < 0 || idxDoneNew < 0 {
+		t.Fatalf("expected 2 active and 1 newest recent done topic in TOPICS section:\n%s", plain)
 	}
-	if strings.Contains(plain, "Oldest Done Topic") {
-		t.Fatalf("3rd older done topic should stay in / history, not inline:\n%s", plain)
+	if !(idxActNew < idxActOld && idxActOld < idxDoneNew) {
+		t.Fatalf("topics must be ordered active (newest first) then recent done: actNew=%d actOld=%d doneNew=%d\n%s",
+			idxActNew, idxActOld, idxDoneNew, plain)
+	}
+	if strings.Contains(topicsSection, "Oldest Done Topic") || strings.Contains(topicsSection, "Second Recent Done") {
+		t.Fatalf("older done topics should stay in / history, not inline in TOPICS:\n%s", plain)
 	}
 	if !strings.Contains(plain, "✓ 3 done · / history") {
 		t.Fatalf("footer should report total done count (3):\n%s", plain)
 	}
 
-	// Adding a 3rd active topic trims inline recent done topics to 1.
+	// Adding a 3rd active topic fills the 3-topic cap so done topics stay cleanly in / history.
 	time.Sleep(2 * time.Millisecond)
 	addHQTestTopic(t, m, f.cwd, "active-third", "Third Active Topic", core.HQTopicActive, f.runningID)
 	plain3 := stripANSI(m.View())
-	if !strings.Contains(plain3, "Newest Recent Done") || strings.Contains(plain3, "Second Recent Done") {
-		t.Fatalf("with 3+ active topics, only 1 recent done topic should appear inline:\n%s", plain3)
+	topicsSection3 := plain3
+	if idx := strings.Index(plain3, "SUB-AGENTS"); idx > 0 {
+		topicsSection3 = plain3[:idx]
+	}
+	if !strings.Contains(topicsSection3, "Third Active Topic") || strings.Contains(topicsSection3, "Newest Recent Done") {
+		t.Fatalf("with 3 active topics + sub-agents, done topics should stay in / history:\n%s", plain3)
+	}
+
+	// Adding a 4th idle active topic overflows the oldest non-urgent topic cleanly into Other topics (1).
+	time.Sleep(2 * time.Millisecond)
+	addHQTestTopic(t, m, f.cwd, "active-fourth", "Fourth Active Topic", core.HQTopicActive, f.rootID)
+	plain4 := stripANSI(m.View())
+	topicsSection4 := plain4
+	if idx := strings.Index(plain4, "SUB-AGENTS"); idx > 0 {
+		topicsSection4 = plain4[:idx]
+	}
+	if !strings.Contains(topicsSection4, "Fourth Active Topic") || !strings.Contains(topicsSection4, "▸ Other topics (1)") || strings.Contains(topicsSection4, "Older Active Topic") {
+		t.Fatalf("4th idle active topic should overflow oldest idle topic into Other topics:\n%s", plain4)
 	}
 }
 
@@ -1371,32 +1410,25 @@ func TestHQMultiTopicSharedAgentsDisplayed(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	nodes := m.hqSideNodes(f.rootID)
 
-	var primaryAgent, sharedNode, olderTopic hqSideNode
+	var primaryAgent, olderTopic hqSideNode
 	for _, n := range nodes {
 		if n.kind == hqNodeAgent && n.session.snap.Task.ID == f.runningID {
 			primaryAgent = n
-		}
-		if n.kind == hqNodeSharedAgents && n.topic != nil && n.topic.Slug == "rssb-data" {
-			sharedNode = n
 		}
 		if n.kind == hqNodeTopic && n.topic != nil && n.topic.Slug == "rssb-data" {
 			olderTopic = n
 		}
 	}
 	if len(primaryAgent.topics) != 2 {
-		t.Fatalf("expected primary agent to track both linked topics, got %d", len(primaryAgent.topics))
-	}
-	if len(sharedNode.shared) != 2 {
-		t.Fatalf("expected older topic to expose 2 shared agent refs, got %d", len(sharedNode.shared))
+		t.Fatalf("expected agent in SUB-AGENTS section to track both linked topics, got %d", len(primaryAgent.topics))
 	}
 
 	plain := stripANSI(m.View())
-	if !strings.Contains(plain, "└ ↪ ") || !strings.Contains(plain, "[1]") || !strings.Contains(plain, "[2]") {
-		t.Fatalf("expected shared agent reference line under second topic:\n%s", plain)
+	if !strings.Contains(plain, "SUB-AGENTS (4)") || !strings.Contains(plain, "+1") {
+		t.Fatalf("expected dedicated SUB-AGENTS (4) section with multi-topic +1 attribution:\n%s", plain)
 	}
 
-	// Hover detail for the multi-topic agent lists both topics; topic detail lists its sub-agents;
-	// shared node detail lists all shared agents cleanly.
+	// Hover detail for the multi-topic agent lists both topics; topic detail lists all its sub-agents.
 	agDetail := hqNodeDetail(primaryAgent, "")
 	var agFields []string
 	for _, fld := range agDetail.fields {
@@ -1416,14 +1448,50 @@ func TestHQMultiTopicSharedAgentsDisplayed(t *testing.T) {
 		t.Fatalf("expected topic detail to list linked sub-agents, got:\n%s", strings.Join(tpFields, "\n"))
 	}
 
-	shDetail := hqNodeDetail(sharedNode, "")
-	if !strings.Contains(shDetail.title, "SHARED SUB-AGENTS") || len(shDetail.fields) < 3 {
-		t.Fatalf("unexpected shared node detail: title=%q fields=%+v", shDetail.title, shDetail.fields)
+	// Opening the topic node jumps straight to its most urgent linked sub-agent (blocked > running).
+	m.openHQSideNode(f.rootID, olderTopic)
+	if m.activeTaskID != f.blockedID {
+		t.Fatalf("opening topic node should jump to most urgent linked agent %s, got %s", f.blockedID, m.activeTaskID)
+	}
+}
+
+func TestStaleIdleOpenTopicsMoveToOtherTopics(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+
+	// Seed 2 recent active topics + 2 stale (>24h old) idle topics on root.
+	addHQTestTopic(t, m, f.cwd, "stale-old-1", "Stale Two Day Topic", core.HQTopicActive, f.rootID)
+	addHQTestTopic(t, m, f.cwd, "stale-old-2", "Stale Three Day Topic", core.HQTopicActive, f.rootID)
+	addHQTestTopic(t, m, f.cwd, "recent-live", "Recent Active Topic", core.HQTopicActive, f.rootID)
+	// Backdate the two stale topics by >24h directly via the store.
+	oldAt := time.Now().Add(-48 * time.Hour)
+	for _, slug := range []string{"stale-old-1", "stale-old-2"} {
+		tp, _, ok := m.mgr.GetHQTopic(f.cwd, slug)
+		if !ok {
+			t.Fatalf("missing %s", slug)
+		}
+		tp.UpdatedAt = oldAt
+		if err := f.st.UpsertHQTopic(tp); err != nil {
+			t.Fatalf("backdate %s: %v", slug, err)
+		}
 	}
 
-	// Opening the shared agents node jumps straight to the most urgent shared agent (blocked > running).
-	m.openHQSideNode(f.rootID, sharedNode)
-	if m.activeTaskID != f.blockedID {
-		t.Fatalf("opening shared node should jump to most urgent shared agent %s, got %s", f.blockedID, m.activeTaskID)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	plain := stripANSI(m.View())
+	if !strings.Contains(plain, "Recent Active Topic") {
+		t.Fatalf("expected recent active topic inline:\n%s", plain)
+	}
+	if strings.Contains(plain, "Stale Two Day Topic") || strings.Contains(plain, "Stale Three Day Topic") {
+		t.Fatalf("stale >24h idle topics should tuck into Other topics when recent topics exist:\n%s", plain)
+	}
+	if !strings.Contains(plain, "▸ Other topics (2)") {
+		t.Fatalf("expected stale topics counted in Other topics (2):\n%s", plain)
+	}
+
+	// Expanding Other topics reveals them on demand.
+	m.hqOtherTopicsExpanded = true
+	expanded := stripANSI(m.View())
+	if !strings.Contains(expanded, "Stale Two Day Topic") || !strings.Contains(expanded, "Stale Three Day Topic") {
+		t.Fatalf("expanding Other topics should reveal tucked stale topics:\n%s", expanded)
 	}
 }

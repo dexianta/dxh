@@ -500,7 +500,18 @@ func (m *Manager) buildProjectTopicDigest(projectRoot string) (projectTopicDiges
 				UpdatedAt:     chAt,
 			})
 		}
-		sort.Slice(subs, func(i, j int) bool { return subs[i].TaskID < subs[j].TaskID })
+		// Sort sub-agents with unlinked ones first, then newest activity first, so newly
+		// spawned orphan sub-agents always stay at the top of the prompt budget.
+		sort.Slice(subs, func(i, j int) bool {
+			ui, uj := subs[i].LinkedTopic == "", subs[j].LinkedTopic == ""
+			if ui != uj {
+				return ui
+			}
+			if !subs[i].UpdatedAt.Equal(subs[j].UpdatedAt) {
+				return subs[i].UpdatedAt.After(subs[j].UpdatedAt)
+			}
+			return subs[i].TaskID < subs[j].TaskID
+		})
 
 		var steps []core.StepItem
 		if len(mt.steps) > 0 {
@@ -771,8 +782,7 @@ func buildTopicMonitorPrompt(d projectTopicDigest) string {
 	b.WriteString("- Reuse existing topic slugs whenever work clearly belongs to an existing topic.\n")
 	b.WriteString("- Skip trivial Q&A or unrelated small chatter; return {\"topics\": []} if nothing is substantial.\n")
 	b.WriteString("- Use only real task_ids listed below; keep summary <= 140 chars and next_step <= 110 chars.\n")
-	b.WriteString("- Organize sub-agents under topics: whenever a sub-agent belongs to a topic, include BOTH the sub-agent's task_id and its parent session's task_id in task_ids so sub-agents nest under their topic.\n")
-	b.WriteString("- When visible sub-agents form their own workstream, create or reuse a topic for them and link their task_ids (plus the parent task_id) instead of leaving them ungrouped.\n")
+	b.WriteString("- Organize sub-agents under topics: every Sub-agent marked linked_topic=NONE should be linked to its matching existing topic (include BOTH the sub-agent's task_id and its parent session's task_id in task_ids) or given a concise new topic of its own — avoid leaving active/recent sub-agents orphaned.\n")
 	b.WriteString("- Status is owned automatically by you from the user/agent conversation (users do not toggle it manually) and must be one of: active, blocked, done.\n")
 	b.WriteString("  * \"done\": the requested feature, fix, investigation, or release is finished/shipped/resolved, or the conversation wrapped it up and moved on. Do NOT keep shipped/completed work \"active\" by inventing optional follow-up next_steps; set next_step to \"\" when done.\n")
 	b.WriteString("  * \"blocked\": explicitly waiting on user approval, an unanswered question to the user, or a blocking failure.\n")
@@ -838,6 +848,8 @@ func buildTopicMonitorPrompt(d projectTopicDigest) string {
 			fmt.Fprintf(&b, "  Sub-agent %s (%s, %s, state=%s", sub.TaskID, core.OneLine(sub.Name, 50), sub.Harness, sub.State)
 			if sub.LinkedTopic != "" {
 				fmt.Fprintf(&b, ", linked_topic=%s", sub.LinkedTopic)
+			} else {
+				b.WriteString(", linked_topic=NONE")
 			}
 			b.WriteByte(')')
 			switch {

@@ -66,7 +66,9 @@ const { [engine]: playwright } = require('playwright');
     assert.equal(await agent(p, 'Build').locator('.px-status').count(), 0, 'an agent that waits for you is not working');
     assert.equal(await p.locator('#hqList .hq-native').count(), 1);
     assert.equal(await p.locator('#hqList [data-hq]').count(), 3);
-    await release(p).locator('[data-hq]', {hasText: 'Build'}).waitFor();
+    await release(p).locator('[data-hq-ref]', {hasText: 'Build'}).waitFor();
+    await agent(p, 'Build').locator('.hq-agent-topic', {hasText: 'Release readiness'}).waitFor();
+    await agent(p, 'Watch staging').locator('.hq-agent-topic.is-orphan', {hasText: 'no topic'}).waitFor();
   };
 
   for (const p of [phone, desktop]) {

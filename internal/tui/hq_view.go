@@ -367,13 +367,13 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 		spare--
 	}
 
-	ungrouped := 0
+	totalAgents := 0
 	for _, node := range entries {
-		if (node.kind == hqNodeAgent && node.topic == nil) || node.kind == hqNodeNative {
-			ungrouped++
+		if node.kind == hqNodeAgent || node.kind == hqNodeNative {
+			totalAgents++
 		}
 	}
-	agentHeading := fmt.Sprintf("SUB-AGENTS (%d)", ungrouped)
+	agentHeading := fmt.Sprintf("SUB-AGENTS (%d)", totalAgents)
 	sections := make(map[int]string)
 	var hasTopics, hasAgents bool
 	for i, node := range window {
@@ -384,7 +384,7 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 		case node.kind == hqNodeOtherTopics && !hasTopics:
 			// "▸/▾ Other topics (N)" already heads the topics group; don't insert a duplicate TOPICS heading below it.
 			hasTopics = true
-		case (node.kind == hqNodeAgent && node.topic == nil || node.kind == hqNodeNative) && !hasAgents && spare > 0:
+		case (node.kind == hqNodeAgent || node.kind == hqNodeNative) && !hasAgents && spare > 0:
 			sections[i], hasAgents = agentHeading, true
 			spare--
 		}
@@ -436,12 +436,19 @@ func hqTopicSpinState(state hqTopicState) spinState {
 	return spinIdle
 }
 
-func hqSideRowSubWidth(node hqSideNode, width int) int {
-	subLen := 5 // under the title: "     "
-	if node.topic != nil {
-		subLen = 7 // "  │    "
+func hqSideRowSubWidth(_ hqSideNode, width int) int {
+	return max(8, width-5) // under the title: "     "
+}
+
+func hqAgentTopicLabel(node hqSideNode) string {
+	if node.topic == nil {
+		return ""
 	}
-	return max(8, width-subLen)
+	lbl := "◈ " + hqOneLine(node.topic.Title)
+	if len(node.topics) > 1 {
+		lbl += fmt.Sprintf(" +%d", len(node.topics)-1)
+	}
+	return lbl
 }
 
 func hqSideRowNeedsSecondLine(node hqSideNode, width int) bool {
@@ -450,6 +457,9 @@ func hqSideRowNeedsSecondLine(node hqSideNode, width int) bool {
 	case hqNodeTopic:
 		summary = node.topic.summary
 	case hqNodeAgent:
+		if node.topic != nil && strings.TrimSpace(node.session.summary) != "" && node.session.summary != "idle" {
+			return true // 1st line for topic tag, 2nd line for live/recent summary
+		}
 		summary = node.session.summary
 	case hqNodeNative:
 		summary = node.native.Activity
@@ -483,14 +493,6 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 			glyph = renderSpinner(spin, it.snap.Task.ID)
 		}
 		title, summary = it.title, it.summary
-		if node.topic != nil {
-			connector, thread := "├", "│"
-			if node.lastChild {
-				connector, thread = "└", " "
-			}
-			lead += styleDim.Render(connector) + " "
-			subLead = bar + " " + styleDim.Render(thread) + "    "
-		}
 		if node.number >= 1 && node.number <= 9 {
 			lead += styleDim.Render(fmt.Sprintf("[%d]", node.number)) + " "
 		}
@@ -586,6 +588,42 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		first = padStyledWidth(first, width-lipgloss.Width(right)) + right
 	}
 	lines := []string{clipANSIWidth(first, width)}
+	if detailLines > 0 && node.kind == hqNodeAgent {
+		subW := max(1, width-lipgloss.Width(subLead))
+		subStyle := styleDim
+		topicStyle := styleMuted
+		if hovered {
+			subStyle = styleMuted
+			topicStyle = styleText
+		}
+		cleanSum := hqOneLine(summary)
+		topicLbl := hqAgentTopicLabel(node)
+		if topicLbl != "" {
+			if detailLines >= 2 && cleanSum != "" && cleanSum != "idle" {
+				lines = append(lines, subLead+topicStyle.Render(truncateDisplay(topicLbl, subW)))
+				lines = append(lines, subLead+subStyle.Render(truncateDisplay(cleanSum, subW)))
+			} else if cleanSum != "" && cleanSum != "idle" && subW >= 22 {
+				maxTopic := min(lipgloss.Width(topicLbl), max(10, subW/2))
+				tPart := topicStyle.Render(truncateDisplay(topicLbl, maxTopic))
+				sep := styleDim.Render(" · ")
+				rem := subW - lipgloss.Width(tPart) - 3
+				if rem >= 6 {
+					lines = append(lines, subLead+tPart+sep+subStyle.Render(truncateDisplay(cleanSum, rem)))
+				} else {
+					lines = append(lines, subLead+topicStyle.Render(truncateDisplay(topicLbl, subW)))
+				}
+			} else {
+				lines = append(lines, subLead+topicStyle.Render(truncateDisplay(topicLbl, subW)))
+			}
+		} else {
+			orphanTxt := "no topic"
+			if cleanSum != "" && cleanSum != "idle" {
+				orphanTxt = "no topic · " + cleanSum
+			}
+			lines = append(lines, subLead+subStyle.Render(truncateDisplay(orphanTxt, subW)))
+		}
+		return lines
+	}
 	if detailLines > 0 && summary != "" {
 		subW := max(1, width-lipgloss.Width(subLead))
 		wrapped := wrapHQDetail(hqOneLine(summary), subW)

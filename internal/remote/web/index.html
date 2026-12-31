@@ -3177,6 +3177,12 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .hq-chip-dot.hq-error { background: var(--red); }
 .hq-chip-dot.hq-unread { background: var(--accent); }
 .hq-multi-topics { color: var(--muted); font-weight: 500; }
+.hq-agent-topic {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  font-size: 11px; color: var(--muted); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hq-agent-topic.is-orphan { opacity: 0.72; font-style: italic; }
 @media (max-width: 600px) {
   #hq-work .hq-shared-chip { min-height: 34px; padding: 4px 10px; }
 }
@@ -18156,7 +18162,7 @@ function startRemote(gateway, distributed) {
     renderHQ();
   }
 
-  function hqRow(s, multiTopics = null) {
+  function hqRow(s, agentTopics = null) {
     const isMain = s.task_id === hqRoot;
     const [status, style] = isYourTurnSession(s) ? ['Needs you', 'wait']
       : s.state === 'error' ? ['Error', 'error']
@@ -18170,12 +18176,21 @@ function startRemote(gateway, distributed) {
       : style === 'unread'
       ? `<span class="hq-unread"><span class="hq-unread-dot" aria-hidden="true"></span>${status}</span>`
       : `<span class="hq-${style}">${status}</span>`;
-    const extraTopics = Array.isArray(multiTopics) && multiTopics.length > 1
-      ? ` · <span class="hq-multi-topics" title="${esc(multiTopics.join(' · '))}">+${multiTopics.length - 1} ${multiTopics.length === 2 ? 'topic' : 'topics'}</span>`
-      : '';
+    let topicBadge = '';
+    if (!isMain && Array.isArray(agentTopics)) {
+      if (agentTopics.length > 0) {
+        const extra = agentTopics.length > 1
+          ? ` <span class="hq-multi-topics" title="${esc(agentTopics.join(' · '))}">+${agentTopics.length - 1} ${agentTopics.length === 2 ? 'topic' : 'topics'}</span>`
+          : '';
+        topicBadge = `<span class="hq-agent-topic" title="${esc(agentTopics.join(' · '))}">◈ ${esc(agentTopics[0])}${extra}</span>`;
+      } else {
+        topicBadge = `<span class="hq-agent-topic is-orphan">no topic</span>`;
+      }
+    }
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}"${isMain ? ` aria-label="Back to ${esc(s.name || 'main')}"` : ''} data-hq="${esc(s.task_id)}">
       <span class="hq-title">${isMain ? '<span class="back-mark" aria-hidden="true"></span>' : ''}<strong>${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}${extraTopics}</small>
+      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
+      ${topicBadge}
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -18336,31 +18351,58 @@ function startRemote(gateway, distributed) {
     const agents = owned.filter(s => s.task_id === task?.id || hqAgentNeedsAttention(s) ||
       !s.hq_clearable || !hidden?.has(s.task_id) || tsMs(s.hq_message_at) > tsMs(hidden.get(s.task_id)))
       .sort((a,b) => tsMs(b.hq_message_at) - tsMs(a.hq_message_at) || compareSessionRecency(a,b));
-    const visibleAgentIDs = new Set(agents.map(s => s.task_id));
-    const topicAgentCount = t => (t.task_ids || []).filter(tid => visibleAgentIDs.has(tid)).length;
-    const topicRank = t => t.status === 'parked' ? 1 : 0;
+    const agentsByID = new Map(agents.map(s => [s.task_id, s]));
+    const topicLinkedAgents = t => (t.task_ids || []).map(tid => agentsByID.get(tid)).filter(Boolean);
+    const isUrgentTopic = t => {
+      if (t.status === 'blocked') return true;
+      return topicLinkedAgents(t).some(s => isYourTurnSession(s) || s.state === 'error' || isWorkingSession(s) || s.unread);
+    };
+    const topicRank = t => isUrgentTopic(t) ? 0 : t.status === 'parked' ? 2 : 1;
     const compareTopics = (a, b) => topicRank(a) - topicRank(b) ||
       tsMs(b.updated_at) - tsMs(a.updated_at) ||
-      topicAgentCount(b) - topicAgentCount(a) ||
+      topicLinkedAgents(b).length - topicLinkedAgents(a).length ||
       String(a.slug || '').localeCompare(String(b.slug || ''));
-    const allThreadTopics = [], openTopics = [], doneTopics = [], other = [];
+    const allThreadTopics = [], openTopics = [], doneTopics = [], otherProject = [];
     for (const topic of hqTopicsRoot === id ? state.hqTopics : []) {
       if (topic.task_ids?.some(taskID => members.has(taskID))) {
         allThreadTopics.push(topic);
         if (topic.status === 'done') doneTopics.push(topic);
         else openTopics.push(topic);
       } else if (topic.status !== 'done') {
-        other.push(topic);
+        otherProject.push(topic);
       }
     }
     openTopics.sort(compareTopics);
-    doneTopics.sort(compareTopics);
-    other.sort(compareTopics);
-    const doneLimit = openTopics.length >= 3 ? 1 : 2;
-    const topics = [...openTopics, ...doneTopics.slice(0, doneLimit)];
+    doneTopics.sort((a, b) => tsMs(b.updated_at) - tsMs(a.updated_at) || String(a.slug || '').localeCompare(String(b.slug || '')));
+    otherProject.sort(compareTopics);
+
     const cutoff = hidden?.get(task?.id);
     const native = (task?.subagents || []).filter(s => s.origin === 'native' &&
       (!cutoff || isSubagentActive(s) || tsMs(s.updated_at) > tsMs(cutoff)));
+    const totalAgents = agents.length + native.length;
+    const maxInlineOpen = totalAgents > 0 ? 3 : 4;
+    const staleMs = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const hasRecentOpen = openTopics.some(t => isUrgentTopic(t) || (tsMs(t.updated_at) > 0 && nowMs - tsMs(t.updated_at) <= staleMs));
+    const visibleOpen = [], overflowOpen = [];
+    for (const t of openTopics) {
+      if (isUrgentTopic(t)) {
+        visibleOpen.push(t);
+        continue;
+      }
+      const stale = hasRecentOpen && tsMs(t.updated_at) > 0 && nowMs - tsMs(t.updated_at) > staleMs;
+      if (!stale && visibleOpen.length < maxInlineOpen) visibleOpen.push(t);
+      else overflowOpen.push(t);
+    }
+    const other = [...overflowOpen, ...otherProject];
+    const doneLimit = visibleOpen.length === 0 ? 2 : (visibleOpen.length < maxInlineOpen ? 1 : 0);
+    const visibleDone = [];
+    for (const t of doneTopics) {
+      if (visibleDone.length >= doneLimit) break;
+      if (visibleOpen.length > 0 && tsMs(t.updated_at) > 0 && nowMs - tsMs(t.updated_at) > staleMs) continue;
+      visibleDone.push(t);
+    }
+    const topics = [...visibleOpen, ...visibleDone];
     const notes = notesForCurrentView().length;
     const work = main || topics.length || agents.length || native.length || notes;
     const workOn = isWorkMode();
@@ -18421,33 +18463,40 @@ function startRemote(gateway, distributed) {
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
     $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Cron' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
+    // Attribute each sub-agent to its linked topic(s) across visible topics, overflow open
+    // topics, and recent done topics (fallback if no open topic is linked).
     const agentTopicTitles = new Map();
-    for (const topic of topics) {
-      for (const s of agents) {
-        if (topic.task_ids.includes(s.task_id)) {
-          const list = agentTopicTitles.get(s.task_id) || [];
-          list.push(topic.title || topic.slug);
-          agentTopicTitles.set(s.task_id, list);
+    const recordLinks = (list, onlyIfEmpty = false) => {
+      for (const topic of list) {
+        const title = topic.title || topic.slug;
+        for (const s of agents) {
+          if (!topic.task_ids?.includes(s.task_id)) continue;
+          const prev = agentTopicTitles.get(s.task_id) || [];
+          if (onlyIfEmpty && prev.length > 0) continue;
+          if (!prev.includes(title)) {
+            prev.push(title);
+            agentTopicTitles.set(s.task_id, prev);
+          }
         }
       }
-    }
-    const unassigned = new Set(agents);
+    };
+    recordLinks(topics);
+    recordLinks(other);
+    recordLinks(doneTopics, true);
+
     const cards = topics.map(topic => {
-      const allLinked = agents.filter(s => topic.task_ids.includes(s.task_id));
-      const primary = allLinked.filter(s => unassigned.has(s));
-      const shared = allLinked.filter(s => !unassigned.has(s));
-      for (const s of primary) unassigned.delete(s);
-      return hqTopicCard(topic, primary, shared, agentTopicTitles);
+      const linked = topicLinkedAgents(topic);
+      return hqTopicCard(topic, [], linked, agentTopicTitles);
     }).join('');
-    const general = native.map(hqNativeRow).join('') + [...unassigned].map(s => hqRow(s)).join('');
-    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [])).join('')}</details>` : '';
+    const otherTopics = other.length ? `<details class="hq-other"><summary>Other topics (${other.length})</summary>${other.map(t => hqTopicCard(t, [], topicLinkedAgents(t), agentTopicTitles)).join('')}</details>` : '';
+    const subagentRows = agents.map(s => hqRow(s, agentTopicTitles.get(s.task_id) || [])).join('') + native.map(hqNativeRow).join('');
     const emptyMsg = workOn
       ? '<p>Topics will appear here as you work.</p>'
       : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
-    const html = cards +
+    const html = (cards ? `<h2 class="hq-kicker">Topics</h2>${cards}` : '') +
       otherTopics +
-      (general ? `<h2 class="hq-kicker">Sub-agents</h2>${general}` : '') +
-      (!cards && !general && !otherTopics ? emptyMsg : '');
+      (subagentRows ? `<h2 class="hq-kicker">Sub-agents (${totalAgents})</h2>${subagentRows}` : '') +
+      (!cards && !subagentRows && !otherTopics ? emptyMsg : '');
     if (html !== hqSignature) {
       const focus = document.activeElement?.dataset;
       const otherOpen = !!$('hqList').querySelector('.hq-other[open]');

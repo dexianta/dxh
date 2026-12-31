@@ -185,6 +185,7 @@ type chatSidePanel struct {
 	notes               []core.ParkedItem
 	cron                []core.CronJob // this project's scheduled jobs
 	topics, otherTopics []hqTopicItem
+	recentDoneAll       []hqTopicItem // recent done topics kept for sub-agent topic attribution
 	doneTopics          int
 }
 
@@ -237,8 +238,11 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 	project := snapshotProject(p.items[0].snap)
 	p.cron = m.projectCronJobs(project)
 	now := m.currentNow()
-	const maxRecentDoneTopics = 2
-	var openTopics, recentDone []hqTopicItem
+	const (
+		maxRecentDoneTopics = 2
+		topicStaleAge       = 24 * time.Hour
+	)
+	var openTopics, recentDone, otherProjectTopics []hqTopicItem
 	for _, topic := range m.mgr.ListHQTopics(project) {
 		if topic.Status == core.HQTopicDone {
 			p.doneTopics++
@@ -265,14 +269,20 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 		case relevant:
 			openTopics = append(openTopics, item)
 		default:
-			p.otherTopics = append(p.otherTopics, item)
+			otherProjectTopics = append(otherProjectTopics, item)
 		}
 	}
+	isUrgentTopic := func(t hqTopicItem) bool {
+		return t.blocked > 0 || t.working > 0 || t.unread > 0 || t.Status == core.HQTopicBlocked
+	}
 	topicRank := func(t hqTopicItem) int {
-		if t.Status == core.HQTopicParked {
-			return 1
+		if isUrgentTopic(t) {
+			return 0
 		}
-		return 0
+		if t.Status == core.HQTopicParked {
+			return 2
+		}
+		return 1
 	}
 	topicNewer := func(a, b hqTopicItem) bool {
 		if ra, rb := topicRank(a), topicRank(b); ra != rb {
@@ -287,16 +297,63 @@ func (m *Model) chatSidePanel(snap manager.TaskSnapshot) chatSidePanel {
 		return a.Slug < b.Slug
 	}
 	sort.SliceStable(openTopics, func(i, j int) bool { return topicNewer(openTopics[i], openTopics[j]) })
-	sort.SliceStable(recentDone, func(i, j int) bool { return topicNewer(recentDone[i], recentDone[j]) })
-	sort.SliceStable(p.otherTopics, func(i, j int) bool { return topicNewer(p.otherTopics[i], p.otherTopics[j]) })
-	doneLimit := maxRecentDoneTopics
-	if len(openTopics) >= 3 {
+	sort.SliceStable(recentDone, func(i, j int) bool {
+		if !recentDone[i].UpdatedAt.Equal(recentDone[j].UpdatedAt) {
+			return recentDone[i].UpdatedAt.After(recentDone[j].UpdatedAt)
+		}
+		return recentDone[i].Slug < recentDone[j].Slug
+	})
+	sort.SliceStable(otherProjectTopics, func(i, j int) bool { return topicNewer(otherProjectTopics[i], otherProjectTopics[j]) })
+
+	// Show only the most recent relevant topics inline: urgent (working/blocked/unread) topics
+	// are never hidden; idle open topics beyond the cap or older than 24h (when newer topics
+	// exist) tuck cleanly into "Other topics" so the pane stays focused and leaves room for
+	// the dedicated Sub-agents section.
+	maxInlineOpen := 4
+	if p.agentCount() > 0 {
+		maxInlineOpen = 3
+	}
+	hasRecentOpen := false
+	for _, t := range openTopics {
+		if isUrgentTopic(t) || (!t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) <= topicStaleAge) {
+			hasRecentOpen = true
+			break
+		}
+	}
+	var visibleOpen, overflowOpen []hqTopicItem
+	for _, t := range openTopics {
+		if isUrgentTopic(t) {
+			visibleOpen = append(visibleOpen, t)
+			continue
+		}
+		stale := hasRecentOpen && !t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) > topicStaleAge
+		if !stale && len(visibleOpen) < maxInlineOpen {
+			visibleOpen = append(visibleOpen, t)
+		} else {
+			overflowOpen = append(overflowOpen, t)
+		}
+	}
+	p.otherTopics = append(overflowOpen, otherProjectTopics...)
+	p.recentDoneAll = recentDone
+
+	doneLimit := 0
+	if len(visibleOpen) == 0 {
+		doneLimit = maxRecentDoneTopics
+	} else if len(visibleOpen) < maxInlineOpen {
 		doneLimit = 1
 	}
-	if len(recentDone) > doneLimit {
-		recentDone = recentDone[:doneLimit]
+	var visibleDone []hqTopicItem
+	for _, t := range recentDone {
+		if len(visibleDone) >= doneLimit {
+			break
+		}
+		// Keep older done topics in / history when active topics are already shown.
+		if len(visibleOpen) > 0 && !t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) > topicStaleAge {
+			continue
+		}
+		visibleDone = append(visibleDone, t)
 	}
-	p.topics = append(openTopics, recentDone...)
+	p.topics = append(visibleOpen, visibleDone...)
 	return p
 }
 
@@ -316,56 +373,51 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 		return nil
 	}
 	nodes := []hqSideNode{{kind: hqNodeMain, key: hqSessionKey(p.rootID, p.rootID), session: &p.items[0]}}
+
+	// Collect linked topics per sub-agent across visible topics, overflow/other open topics,
+	// and (as fallback) recent done topics so sub-agents in the dedicated SUB-AGENTS category
+	// always display their primary topic even if that topic rolled into Other topics.
 	agentTopics := make(map[string][]*hqTopicItem)
-	for i := range p.topics {
-		topic := &p.topics[i]
+	seenTopicForAgent := make(map[string]map[string]bool)
+	recordTopicLinks := func(list []hqTopicItem) {
+		for i := range list {
+			topic := &list[i]
+			for _, agent := range topic.agents {
+				id := agent.snap.Task.ID
+				if seenTopicForAgent[id] == nil {
+					seenTopicForAgent[id] = make(map[string]bool)
+				}
+				if seenTopicForAgent[id][topic.Slug] {
+					continue
+				}
+				seenTopicForAgent[id][topic.Slug] = true
+				agentTopics[id] = append(agentTopics[id], topic)
+			}
+		}
+	}
+	recordTopicLinks(p.topics)
+	recordTopicLinks(p.otherTopics)
+	for i := range p.recentDoneAll {
+		topic := &p.recentDoneAll[i]
 		for _, agent := range topic.agents {
 			id := agent.snap.Task.ID
-			agentTopics[id] = append(agentTopics[id], topic)
+			// Only attach a done topic if the sub-agent has no open topic linked.
+			if len(agentTopics[id]) == 0 {
+				if seenTopicForAgent[id] == nil {
+					seenTopicForAgent[id] = make(map[string]bool)
+				}
+				if !seenTopicForAgent[id][topic.Slug] {
+					seenTopicForAgent[id][topic.Slug] = true
+					agentTopics[id] = append(agentTopics[id], topic)
+				}
+			}
 		}
 	}
-	assignedNum := make(map[string]int)
-	number := 0
-	addAgent := func(agent *hqSessionItem, topic *hqTopicItem) {
-		id := agent.snap.Task.ID
-		if assignedNum[id] > 0 {
-			return
-		}
-		number++
-		assignedNum[id] = number
-		nodes = append(nodes, hqSideNode{
-			kind:    hqNodeAgent,
-			key:     hqSessionKey(p.rootID, id),
-			session: agent,
-			topic:   topic,
-			topics:  agentTopics[id],
-			number:  number,
-		})
-	}
+
+	// 1. TOPICS section (pure topic rows; no nested agent trees).
 	for i := range p.topics {
 		topic := &p.topics[i]
 		nodes = append(nodes, hqSideNode{kind: hqNodeTopic, key: "topic:" + topic.Slug, topic: topic})
-		parent := len(nodes) - 1
-		var shared []hqSharedAgentRef
-		for _, agent := range topic.agents {
-			id := agent.snap.Task.ID
-			if num := assignedNum[id]; num > 0 {
-				shared = append(shared, hqSharedAgentRef{session: agent, number: num})
-				continue
-			}
-			addAgent(agent, topic)
-		}
-		if len(shared) > 0 {
-			nodes = append(nodes, hqSideNode{
-				kind:      hqNodeSharedAgents,
-				key:       "topic:" + topic.Slug + ":shared",
-				topic:     topic,
-				shared:    shared,
-				lastChild: true,
-			})
-		} else if len(nodes)-1 > parent {
-			nodes[len(nodes)-1].lastChild = true
-		}
 	}
 	if len(p.otherTopics) > 0 {
 		nodes = append(nodes, hqSideNode{kind: hqNodeOtherTopics, key: "other-topics", otherCount: len(p.otherTopics)})
@@ -376,8 +428,25 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 			}
 		}
 	}
+
+	// 2. SUB-AGENTS section (dedicated category for all thread sub-agents, linked or orphan).
+	// Preserve p.items[1:] newest-activity order so [1]..[9] matches Alt+1..9 and hqItems.
 	for i := 1; i < len(p.items); i++ {
-		addAgent(&p.items[i], nil)
+		agent := &p.items[i]
+		id := agent.snap.Task.ID
+		linked := agentTopics[id]
+		var primary *hqTopicItem
+		if len(linked) > 0 {
+			primary = linked[0]
+		}
+		nodes = append(nodes, hqSideNode{
+			kind:    hqNodeAgent,
+			key:     hqSessionKey(p.rootID, id),
+			session: agent,
+			topic:   primary,
+			topics:  linked,
+			number:  i,
+		})
 	}
 	for i := range p.native {
 		sub := &p.native[i]
