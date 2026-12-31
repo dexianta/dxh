@@ -380,6 +380,10 @@ func (c *CodexAdapter) callThreadResume(ctx context.Context, sessionID string, o
 		"threadId":       sessionID,
 		"approvalPolicy": approvalPolicy,
 		"sandbox":        sandbox,
+		// Codex still loads the full thread internally; omitting serialized turn history
+		// keeps thread/resume and thread/fork replies tiny on long sessions instead of
+		// shipping tens of megabytes in a single JSON-RPC line.
+		"excludeTurns": true,
 	}
 	if opts.Cwd != "" {
 		params["cwd"] = opts.Cwd
@@ -396,9 +400,61 @@ func (c *CodexAdapter) callThreadResume(ctx context.Context, sessionID string, o
 		return res, errors.New("codex rpc connection closed")
 	}
 	if err := peer.Call(ctx, method, params, &res); err != nil {
+		if isCodexExcludeTurnsUnsupportedErr(err) {
+			delete(params, "excludeTurns")
+			res = codexResumeResult{}
+			if retryErr := peer.Call(ctx, method, params, &res); retryErr != nil {
+				return res, retryErr
+			}
+			return res, nil
+		}
 		return res, err
 	}
 	return res, nil
+}
+
+// lookupCodexActiveTurn fetches the latest turn header (without item payloads) when
+// thread/resume used excludeTurns:true on an active thread so we can adopt an inProgress turn.
+func (c *CodexAdapter) lookupCodexActiveTurn(ctx context.Context, threadID string) string {
+	c.mu.Lock()
+	peer := c.peer
+	alreadyActive := c.activeTurnID != ""
+	c.mu.Unlock()
+	if alreadyActive || peer == nil || peer.IsClosed() {
+		return ""
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	params := map[string]any{
+		"threadId":      threadID,
+		"limit":         1,
+		"sortDirection": "desc",
+		"itemsView":     "notLoaded",
+	}
+	var res struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := peer.Call(lookupCtx, "thread/turns/list", params, &res); err != nil {
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "itemsview") || strings.Contains(low, "items_view") || strings.Contains(low, "unknown field") {
+			delete(params, "itemsView")
+			res.Data = nil
+			if retryErr := peer.Call(lookupCtx, "thread/turns/list", params, &res); retryErr != nil {
+				return ""
+			}
+		} else {
+			return ""
+		}
+	}
+	for _, turn := range res.Data {
+		if turn.Status == "inProgress" && turn.ID != "" {
+			return turn.ID
+		}
+	}
+	return ""
 }
 
 func sleepWithCtx(ctx context.Context, d time.Duration) error {
@@ -525,6 +581,9 @@ func (c *CodexAdapter) Resume(ctx context.Context, sessionID string, opts StartO
 				liveTurn = res.Thread.Turns[i].ID
 				break
 			}
+		}
+		if liveTurn == "" && len(res.Thread.Turns) == 0 {
+			liveTurn = c.lookupCodexActiveTurn(ctx, tid)
 		}
 	}
 
@@ -1326,6 +1385,23 @@ func (c *CodexAdapter) Close() error {
 	stopProcess(cmd, stdin)
 	c.closeEvents()
 	return nil
+}
+
+// isCodexExcludeTurnsUnsupportedErr matches older Codex app-server builds that reject the
+// excludeTurns parameter on thread/resume or thread/fork.
+func isCodexExcludeTurnsUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "excludeturns") || strings.Contains(low, "exclude_turns") {
+		return true
+	}
+	var rErr *rpcError
+	if errors.As(err, &rErr) && rErr.Code == -32602 && strings.Contains(low, "unknown field") {
+		return true
+	}
+	return false
 }
 
 // isCodexActiveWriterErr matches Codex's SQLite thread-store single-writer conflict,

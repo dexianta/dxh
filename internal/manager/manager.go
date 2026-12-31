@@ -182,6 +182,8 @@ type managedTask struct {
 	pendingBgConflict    *claudeBgConflict
 	forkNextResume       bool
 	launching            bool
+	launchGen            uint64
+	launchCancel         context.CancelFunc
 	interruptingForQueue bool
 	interruptRequestedAt time.Time
 	cancelRequestedAt    time.Time
@@ -233,6 +235,57 @@ const (
 	trimKeepTurns        = 60   // keep this many recent user turns after trimming
 	trimKeepMaxItems     = 2000 // hard cap on kept items after trimming
 )
+
+// beginLaunchLocked marks a fresh adapter launch in progress and returns a cancelable
+// context and monotonic generation so CancelTurn / DetachForNative / KillTask / Close can
+// immediately abort a blocked Start/Resume subprocess and release harness locks.
+func (mt *managedTask) beginLaunchLocked() (context.Context, uint64) {
+	if mt.launchCancel != nil {
+		mt.launchCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mt.launching = true
+	mt.launchGen++
+	mt.launchCancel = cancel
+	return ctx, mt.launchGen
+}
+
+// clearLaunchLocked invalidates any in-flight adapter launch and cancels its context.
+func (mt *managedTask) clearLaunchLocked() {
+	mt.launching = false
+	mt.launchGen++
+	if mt.launchCancel != nil {
+		mt.launchCancel()
+		mt.launchCancel = nil
+	}
+}
+
+// finishLaunchLocked completes the active launch for gen and releases its context cancel func.
+func (mt *managedTask) finishLaunchLocked(gen uint64) {
+	if gen != 0 && mt.launchGen != gen {
+		return
+	}
+	mt.launching = false
+	if mt.launchCancel != nil {
+		mt.launchCancel()
+		mt.launchCancel = nil
+	}
+}
+
+// isLaunchSuperseded reports whether the launch attempt identified by (runID, launchGen)
+// has been cancelled, replaced, or abandoned.
+func (m *Manager) isLaunchSuperseded(taskID, runID string, launchGen uint64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tasks[taskID]
+	if !ok || mt.task.ActiveRunID != runID || !mt.launching {
+		return true
+	}
+	if launchGen != 0 && mt.launchGen != launchGen {
+		return true
+	}
+	return false
+}
 
 // bumpTimelineLocked advances the task's monotonic timeline revision (never 0).
 // Caller must hold m.mu.Lock() (or own mt exclusively during construction).
@@ -2677,7 +2730,7 @@ func (m *Manager) killTaskReplacing(taskID string, allow func(*managedTask) bool
 	}
 	ad := mt.liveAdapter
 	mt.liveAdapter = nil
-	mt.launching = false
+	mt.clearLaunchLocked()
 	mt.externalActive = false
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
@@ -2746,7 +2799,7 @@ func (m *Manager) CompactTask(taskID, focus string) error {
 	harness := mt.task.ActiveHarness
 	oldAdapter := mt.liveAdapter
 	mt.liveAdapter = nil
-	mt.launching = false
+	mt.clearLaunchLocked()
 	mt.externalActive = false
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
@@ -3556,8 +3609,10 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 	if mt.pendingInput != nil && mt.liveAdapter == nil {
 		mt.clearPending()
 	}
+	var launchCtx context.Context
+	var launchGen uint64
 	if ad == nil {
-		mt.launching = true
+		launchCtx, launchGen = mt.beginLaunchLocked()
 	}
 	mt.task.State = core.StateRunning
 	mt.task.AttentionNote = ""
@@ -3618,7 +3673,7 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 	}
 	m.mu.Unlock()
 
-	go m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy)
+	go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy, launchCtx, launchGen)
 	return nil
 }
 
@@ -3693,7 +3748,7 @@ func isDeadAdapterError(err error) bool {
 	return false
 }
 
-func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string) (adapter.Adapter, string, error) {
+func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string, launchGen uint64, harness core.Harness, cwd, model, effort, nativeID string) (adapter.Adapter, string, error) {
 	m.mu.Lock()
 	factory := m.factory
 	bridgeSock := m.bridgeSockPath
@@ -3840,6 +3895,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 				break // definitive: retrying immediately can't restore or unlock the session
 			}
 		}
+		if !resumed && m.isLaunchSuperseded(taskID, runID, launchGen) {
+			return nil, "", errRunSuperseded
+		}
 		if !resumed && errors.Is(lastResumeErr, adapter.ErrHarnessNotInstalled) {
 			return nil, "", lastResumeErr
 		}
@@ -3849,6 +3907,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			// rich multi-line handoff + source transcript path.
 			ad, nativeID, err = startFresh()
 			if err != nil {
+				if m.isLaunchSuperseded(taskID, runID, launchGen) {
+					return nil, "", errRunSuperseded
+				}
 				return nil, "", err
 			}
 			nativeForkDone = true
@@ -3872,6 +3933,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 			oldID := nativeID
 			ad, nativeID, err = startFresh()
 			if err != nil {
+				if m.isLaunchSuperseded(taskID, runID, launchGen) {
+					return nil, "", errRunSuperseded
+				}
 				return nil, "", err
 			}
 			fallbackNote = fmt.Sprintf("Previous %s session (%s) was not found — started a fresh thread with recent context attached.", harness, core.OneLine(oldID, 16))
@@ -3882,6 +3946,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	} else {
 		ad, nativeID, err = startFresh()
 		if err != nil {
+			if m.isLaunchSuperseded(taskID, runID, launchGen) {
+				return nil, "", errRunSuperseded
+			}
 			return nil, "", err
 		}
 	}
@@ -3892,17 +3959,17 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	)
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
-	// Superseded: the task is gone, switched runs, or the launch was called off while the
-	// subprocess was starting (Ctrl+C / Ctrl+O clear mt.launching) — don't attach or send.
-	if !ok || mt.task.ActiveRunID != runID || !mt.launching {
-		if ok {
-			mt.launching = false
+	// Superseded: the task is gone, switched runs, or this launch was called off/replaced
+	// while the subprocess was starting (Ctrl+C / Ctrl+O / Kill / Compact) — don't attach or send.
+	if !ok || mt.task.ActiveRunID != runID || !mt.launching || (launchGen != 0 && mt.launchGen != launchGen) {
+		if ok && mt.launching && (launchGen == 0 || mt.launchGen == launchGen) {
+			mt.clearLaunchLocked()
 		}
 		m.mu.Unlock()
 		_ = ad.Close()
 		return nil, "", errRunSuperseded
 	}
-	mt.launching = false
+	mt.finishLaunchLocked(launchGen)
 	mt.liveAdapter = ad
 	// Start and Resume can report Idle before the first prompt is accepted.
 	mt.dispatchingQueued = true
@@ -3984,13 +4051,21 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 }
 
 func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
+	m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, ad, prompt, attachments, nil, 0)
+}
+
+func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment, launchCtx context.Context, launchGen uint64) {
 	defer core.CrashOnPanic("manager.dispatchPrompt")
 
 	var err error
 	if ad == nil {
-		startCtx, startCancel := context.WithTimeout(context.Background(), 45*time.Second)
+		baseCtx := launchCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		startCtx, startCancel := context.WithTimeout(baseCtx, 45*time.Second)
 		var handoffPrefix string
-		ad, handoffPrefix, err = m.startOrResumeAdapter(startCtx, taskID, runID, harness, cwd, model, effort, nativeID)
+		ad, handoffPrefix, err = m.startOrResumeAdapter(startCtx, taskID, runID, launchGen, harness, cwd, model, effort, nativeID)
 		startCancel()
 		if err != nil {
 			if !errors.Is(err, errRunSuperseded) {
@@ -4065,7 +4140,7 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 		return
 	}
 	mt.liveAdapter = nil
-	mt.launching = true
+	reconnBaseCtx, reconnGen := mt.beginLaunchLocked()
 	mt.lastActivity = "Reconnecting..."
 	curNativeID := mt.nativeID
 	curCwd := mt.task.Cwd
@@ -4076,14 +4151,17 @@ func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd
 	go func(old adapter.Adapter) { _ = old.Close() }(ad)
 	m.notify(taskID, "event")
 
-	reconnStartCtx, reconnStartCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	reconnStartCtx, reconnStartCancel := context.WithTimeout(reconnBaseCtx, 45*time.Second)
 	defer reconnStartCancel()
 	if sErr := sleepWithContext(reconnStartCtx, getRetryBackoff()); sErr != nil {
+		if m.isLaunchSuperseded(taskID, runID, reconnGen) {
+			return
+		}
 		m.recordAdapterError(taskID, runID, harness, err.Error())
 		return
 	}
 
-	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(reconnStartCtx, taskID, runID, harness, curCwd, curModel, curEffort, curNativeID)
+	freshAd, handoffPrefix, startErr := m.startOrResumeAdapter(reconnStartCtx, taskID, runID, reconnGen, harness, curCwd, curModel, curEffort, curNativeID)
 	if startErr != nil {
 		if !errors.Is(startErr, errRunSuperseded) {
 			if errors.Is(startErr, adapter.ErrHarnessNotInstalled) {
@@ -4759,13 +4837,15 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				}
 				qAd := ad
 				var staleAd adapter.Adapter
+				var qLaunchCtx context.Context
+				var qLaunchGen uint64
 				if mt.relaunchWhenQuiet && !hasBackgroundWorkLocked(mt) {
 					// A model/permission change is waiting for a quiet moment: this is it.
 					// Send the queued prompt on a fresh process with the new flags.
 					staleAd = ad
 					qAd = nil
 					mt.liveAdapter = nil
-					mt.launching = true
+					qLaunchCtx, qLaunchGen = mt.beginLaunchLocked()
 					mt.relaunchWhenQuiet = false
 				}
 				qShown := nextQueued.shown
@@ -4783,7 +4863,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					if staleAd != nil {
 						go func(a adapter.Adapter) { _ = a.Close() }(staleAd)
 					}
-					go m.dispatchPrompt(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, qAd, qWire, qp.attachments)
+					go m.dispatchPromptWithLaunch(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, qAd, qWire, qp.attachments, qLaunchCtx, qLaunchGen)
 				}
 			}
 
@@ -4926,7 +5006,7 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	held = true
 	if mt, ok := m.tasks[taskID]; ok && mt.liveAdapter == ad {
 		mt.liveAdapter = nil
-		mt.launching = false
+		mt.clearLaunchLocked()
 		mt.clearPending()
 		wasInterruptedForQueue := mt.interruptingForQueue
 		end := stoppedExited
@@ -5040,7 +5120,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
 	if ok {
-		mt.launching = false
+		mt.clearLaunchLocked()
 		mt.dispatchingQueued = false
 		mt.dispatchingQueuedAt = time.Time{}
 		mt.interruptingForQueue = false
@@ -5222,7 +5302,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 			mt.task.UpdatedAt = now
 			mt.lastLocalTurnAt = now
 			mt.runningSince = now
-			mt.launching = true
+			stopLaunchCtx, stopLaunchGen := mt.beginLaunchLocked()
 			mt.lastActivity = "Stopping background session " + conflict.bgID + "…"
 			m.writeStatusFileLocked()
 			tCopy := mt.task
@@ -5234,9 +5314,12 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 			m.notify(taskID, "state")
 
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(stopLaunchCtx, 15*time.Second)
 				err := stopFn(ctx, conflict.bgID, launchEnv)
 				cancel()
+				if m.isLaunchSuperseded(taskID, runID, stopLaunchGen) {
+					return
+				}
 				if err != nil {
 					m.recordAdapterError(taskID, runID, harness, err.Error())
 					return
@@ -5268,7 +5351,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 					_, _ = m.store.AppendEvent(noteEv)
 				})
 				m.notify(taskID, "event")
-				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments)
+				m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments, stopLaunchCtx, stopLaunchGen)
 			}()
 			return nil
 
@@ -5288,7 +5371,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 			mt.task.UpdatedAt = now
 			mt.lastLocalTurnAt = now
 			mt.runningSince = now
-			mt.launching = true
+			forkLaunchCtx, forkLaunchGen := mt.beginLaunchLocked()
 			mt.lastActivity = "Forking Claude session…"
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
@@ -5307,7 +5390,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 				_, _ = m.store.AppendEvent(noteEv)
 			})
 			m.notify(taskID, "event")
-			go m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments)
+			go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments, forkLaunchCtx, forkLaunchGen)
 			return nil
 
 		default: // cancel
@@ -5556,9 +5639,10 @@ func (m *Manager) CancelTurn(taskID string) error {
 			return nil
 		}
 		if mt.launching {
-			// Ctrl+C while the subprocess is still starting: call the launch off. The
-			// launcher sees launching=false and closes the fresh process without sending.
-			mt.launching = false
+			// Ctrl+C while the subprocess is still starting: cancel the in-flight launch
+			// context immediately so Start/Resume aborts and kills any starting subprocess
+			// right away (releasing harness locks instead of waiting out the 45s timeout).
+			mt.clearLaunchLocked()
 			mt.dispatchingQueued = false
 			mt.dispatchingQueuedAt = time.Time{}
 			mt.cancelRequestedAt = time.Time{}
@@ -5658,7 +5742,7 @@ func (m *Manager) DetachForNative(taskID string) (core.Harness, string, string, 
 	ad := mt.liveAdapter
 	wasRunning := mt.task.State == core.StateRunning
 	mt.liveAdapter = nil
-	mt.launching = false
+	mt.clearLaunchLocked()
 	mt.externalActive = false
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
@@ -6363,6 +6447,9 @@ func (m *Manager) Close() {
 		if mt.liveAdapter != nil {
 			adapters = append(adapters, mt.liveAdapter)
 			mt.liveAdapter = nil
+		}
+		if mt.launching || mt.launchCancel != nil {
+			mt.clearLaunchLocked()
 		}
 	}
 	m.closeSupervisionLocked()

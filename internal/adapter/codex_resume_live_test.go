@@ -95,3 +95,140 @@ func TestCodexResumeIgnoresStaleInProgressTurn(t *testing.T) {
 		t.Fatalf("an idle thread must start a fresh turn, calls: %q", calls)
 	}
 }
+
+func TestCodexResumeSendsExcludeTurnsAndAdoptsViaTurnsList(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("CALLS", calls)
+	mock := writeMockScript(t, "mock-codex-exclude-turns", `
+import sys, json, os
+calls = open(os.environ["CALLS"], "a")
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method"); mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif m == "thread/resume":
+        p = msg["params"]
+        calls.write("resume:excludeTurns=%s\n" % p.get("excludeTurns")); calls.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "thread": {"id": p["threadId"], "status": {"type": "active"}, "turns": []},
+        }})
+    elif m == "thread/turns/list":
+        p = msg["params"]
+        calls.write("turns_list:limit=%s:dir=%s:view=%s\n" % (p.get("limit"), p.get("sortDirection"), p.get("itemsView"))); calls.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "data": [{"id": "turn-live-99", "status": "inProgress"}],
+        }})
+    elif m == "thread/backgroundTerminals/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"data": []}})
+    elif m in ("turn/start", "turn/steer"):
+        calls.write("%s:%s\n" % (m, msg["params"].get("expectedTurnId", ""))); calls.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": "turn-next"}}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewCodexAdapter()
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Resume(ctx, "thr-huge", StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if !c.HasActiveTurn() {
+		t.Fatal("expected active turn adopted via thread/turns/list")
+	}
+	if err := c.Prompt(ctx, "follow up"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	b, _ := os.ReadFile(calls)
+	got := strings.TrimSpace(string(b))
+	want := strings.Join([]string{
+		"resume:excludeTurns=True",
+		"turns_list:limit=1:dir=desc:view=notLoaded",
+		"turn/steer:turn-live-99",
+	}, "\n")
+	if got != want {
+		t.Fatalf("unexpected RPC sequence:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestCodexForkSendsExcludeTurnsWithoutTurnsList(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("CALLS", calls)
+	mock := writeMockScript(t, "mock-codex-fork-exclude-turns", `
+import sys, json, os
+calls = open(os.environ["CALLS"], "a")
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method"); mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif m == "thread/fork":
+        p = msg["params"]
+        calls.write("fork:excludeTurns=%s\n" % p.get("excludeTurns")); calls.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "thread": {"id": "thr-forked", "status": {"type": "active"}, "turns": []},
+        }})
+    elif m == "thread/turns/list":
+        calls.write("UNEXPECTED_TURNS_LIST\n"); calls.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {"data": []}})
+    elif m == "thread/backgroundTerminals/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"data": []}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewCodexAdapter()
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Resume(ctx, "thr-src", StartOptions{Cwd: t.TempDir(), BinaryPath: mock, ForkSession: true}); err != nil {
+		t.Fatalf("Fork Resume: %v", err)
+	}
+	if c.SessionID() != "thr-forked" {
+		t.Fatalf("SessionID = %q, want thr-forked", c.SessionID())
+	}
+	if c.HasActiveTurn() {
+		t.Fatal("fork must not adopt an active turn")
+	}
+	b, _ := os.ReadFile(calls)
+	if got := strings.TrimSpace(string(b)); got != "fork:excludeTurns=True" {
+		t.Fatalf("unexpected calls: %q", got)
+	}
+}
+
+func TestCodexResumeExcludeTurnsUnsupportedFallback(t *testing.T) {
+	mock := writeMockScript(t, "mock-codex-old-server", `
+import sys, json
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method"); mid = msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif m == "thread/resume":
+        p = msg["params"]
+        if "excludeTurns" in p:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown field 'excludeTurns'"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "thread": {"id": p["threadId"], "status": {"type": "active"},
+                           "turns": [{"id": "turn-legacy", "status": "inProgress"}]},
+            }})
+    elif m == "thread/backgroundTerminals/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"data": []}})
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewCodexAdapter()
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Resume(ctx, "thr-old", StartOptions{Cwd: t.TempDir(), BinaryPath: mock}); err != nil {
+		t.Fatalf("Resume fallback failed: %v", err)
+	}
+	if !c.HasActiveTurn() {
+		t.Fatal("expected legacy fallback to adopt turn-legacy")
+	}
+}

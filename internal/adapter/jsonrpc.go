@@ -10,11 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/dexianta/dxh/internal/core"
 )
 
 // resolveBinary finds a harness binary in PATH or standard local install dirs.
@@ -63,13 +66,14 @@ func (e *rpcError) Error() string {
 // rpcPeer manages bidirectional JSON-RPC 2.0 over either newline-delimited stdin/stdout pipes
 // or WebSocket text frames (used to talk to Codex's shared app-server daemon socket).
 type rpcPeer struct {
-	w        io.Writer
-	ws       *websocket.Conn
-	wsCtx    context.Context
-	wsCancel context.CancelFunc
-	writeMu  sync.Mutex
-	rawLog   io.Writer
-	rawMu    sync.Mutex
+	w            io.Writer
+	ws           *websocket.Conn
+	wsCtx        context.Context
+	wsCancel     context.CancelFunc
+	writeMu      sync.Mutex
+	rawLog       io.Writer
+	rawMu        sync.Mutex
+	maxLineBytes int
 
 	nextID atomic.Int64
 
@@ -89,14 +93,26 @@ func newRPCPeer(r io.Reader, w io.Writer, rawLog io.Writer,
 	onRequest func(id json.RawMessage, method string, params json.RawMessage),
 	onExit func(err error),
 ) *rpcPeer {
+	return newRPCPeerWithLimit(r, w, rawLog, maxAdapterLineBytes, onNotify, onRequest, onExit)
+}
+
+func newRPCPeerWithLimit(r io.Reader, w io.Writer, rawLog io.Writer, maxLineBytes int,
+	onNotify func(method string, params json.RawMessage),
+	onRequest func(id json.RawMessage, method string, params json.RawMessage),
+	onExit func(err error),
+) *rpcPeer {
+	if maxLineBytes <= 0 {
+		maxLineBytes = maxAdapterLineBytes
+	}
 	p := &rpcPeer{
-		w:         w,
-		rawLog:    rawLog,
-		pending:   make(map[string]chan rpcMessage),
-		onNotify:  onNotify,
-		onRequest: onRequest,
-		onExit:    onExit,
-		done:      make(chan struct{}),
+		w:            w,
+		rawLog:       rawLog,
+		maxLineBytes: maxLineBytes,
+		pending:      make(map[string]chan rpcMessage),
+		onNotify:     onNotify,
+		onRequest:    onRequest,
+		onExit:       onExit,
+		done:         make(chan struct{}),
 	}
 	go p.readLoop(r)
 	return p
@@ -162,12 +178,16 @@ func bytesTrimSpace(b []byte) []byte {
 func (p *rpcPeer) readLoop(r io.Reader) {
 	defer close(p.done)
 
+	limit := p.maxLineBytes
+	if limit <= 0 {
+		limit = maxAdapterLineBytes
+	}
 	br := bufio.NewReaderSize(r, 1024*1024)
 	var readErr error
 	for {
-		line, truncated, err := readLineLimited(br, maxAdapterLineBytes)
+		line, suffix, truncated, err := readLineLimitedWithEdges(br, limit, truncatedLineEdgeBytes)
 		if truncated {
-			// Skip oversized line instead of OOMing.
+			p.handleTruncatedLine(line, suffix, limit)
 		} else if len(line) > 0 {
 			p.logRaw("<<", line)
 			var msg rpcMessage
@@ -184,6 +204,240 @@ func (p *rpcPeer) readLoop(r io.Reader) {
 	}
 
 	p.finishReadLoop(readErr)
+}
+
+func formatLineLimit(limit int) string {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", limit>>20)
+	}
+	return fmt.Sprintf("%d bytes", limit)
+}
+
+func (p *rpcPeer) handleTruncatedLine(prefix, suffix []byte, limit int) {
+	idKey, ok := extractTruncatedRPCResponseID(prefix, suffix)
+	p.logRaw("<<", []byte(fmt.Sprintf("[truncated jsonrpc line > %s id=%s]", formatLineLimit(limit), idKey)))
+	core.LogWarn("jsonrpc line exceeded size cap; dropped", "max_bytes", limit, "rpc_id", idKey)
+	if !ok || idKey == "" {
+		return
+	}
+	p.pendingMu.Lock()
+	ch, exists := p.pending[idKey]
+	if exists {
+		delete(p.pending, idKey)
+	}
+	p.pendingMu.Unlock()
+	if exists {
+		ch <- rpcMessage{
+			ID: json.RawMessage(idKey),
+			Error: &rpcError{
+				Code:    -32000,
+				Message: fmt.Sprintf("jsonrpc response exceeded %s line limit", formatLineLimit(limit)),
+			},
+		}
+		close(ch)
+	}
+}
+
+var (
+	trailingRPCIDRe     = regexp.MustCompile(`,\s*"id"\s*:\s*([0-9]+|"(?:[^"\\]|\\.)*")\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}$`)
+	trailingRPCMethodRe = regexp.MustCompile(`,\s*"method"\s*:\s*"(?:[^"\\]|\\.)*"\s*(?:,\s*"id"\s*:\s*(?:[0-9]+|"(?:[^"\\]|\\.)*")\s*)?(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}$`)
+)
+
+// extractTruncatedRPCResponseID extracts the raw JSON "id" token of a truncated JSON-RPC
+// response from its leading prefix and trailing suffix. Returns ("", false) for notifications,
+// server-initiated requests (which have a top-level "method"), or non-JSON lines.
+func extractTruncatedRPCResponseID(prefix, suffix []byte) (string, bool) {
+	i := skipJSONWS(prefix, 0)
+	if i >= len(prefix) || prefix[i] != '{' {
+		return "", false
+	}
+	i++
+
+	var foundID string
+	for {
+		i = skipJSONWS(prefix, i)
+		if i >= len(prefix) || prefix[i] == '}' {
+			break
+		}
+		if prefix[i] == ',' {
+			i++
+			continue
+		}
+		if prefix[i] != '"' {
+			break
+		}
+		key, next, ok := scanJSONString(prefix, i)
+		if !ok {
+			break
+		}
+		i = skipJSONWS(prefix, next)
+		if i >= len(prefix) || prefix[i] != ':' {
+			break
+		}
+		i = skipJSONWS(prefix, i+1)
+		if i >= len(prefix) {
+			break
+		}
+		switch key {
+		case "method":
+			return "", false
+		case "id":
+			raw, after, ok := scanJSONScalar(prefix, i)
+			if !ok {
+				return "", false
+			}
+			if raw != "null" {
+				foundID = raw
+			}
+			i = after
+		case "result", "error":
+			if foundID != "" {
+				return foundID, true
+			}
+			after, ok := skipJSONValue(prefix, i)
+			if !ok {
+				i = len(prefix)
+				break
+			}
+			i = after
+		default:
+			after, ok := skipJSONValue(prefix, i)
+			if !ok {
+				i = len(prefix)
+				break
+			}
+			i = after
+		}
+	}
+	trimmed := bytesTrimSpace(suffix)
+	if len(trimmed) > 0 && trailingRPCMethodRe.Match(trimmed) {
+		return "", false
+	}
+	if foundID != "" {
+		return foundID, true
+	}
+	if len(trimmed) == 0 || trimmed[len(trimmed)-1] != '}' {
+		return "", false
+	}
+	m := trailingRPCIDRe.FindSubmatch(trimmed)
+	if len(m) < 2 {
+		return "", false
+	}
+	return strings.TrimSpace(string(m[1])), true
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func scanJSONString(b []byte, i int) (string, int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return "", i, false
+	}
+	start := i
+	i++
+	for i < len(b) {
+		if b[i] == '\\' {
+			i += 2
+			continue
+		}
+		if b[i] == '"' {
+			var s string
+			if err := json.Unmarshal(b[start:i+1], &s); err != nil {
+				return "", i, false
+			}
+			return s, i + 1, true
+		}
+		i++
+	}
+	return "", i, false
+}
+
+func scanJSONScalar(b []byte, i int) (string, int, bool) {
+	if i >= len(b) {
+		return "", i, false
+	}
+	if b[i] == '"' {
+		start := i
+		i++
+		for i < len(b) {
+			if b[i] == '\\' {
+				i += 2
+				continue
+			}
+			if b[i] == '"' {
+				return string(b[start : i+1]), i + 1, true
+			}
+			i++
+		}
+		return "", i, false
+	}
+	start := i
+	for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n' {
+		i++
+	}
+	if i == start || i >= len(b) {
+		// If we hit end of prefix without a delimiter, the token may be cut mid-number.
+		return "", i, false
+	}
+	return string(b[start:i]), i, true
+}
+
+func skipJSONValue(b []byte, i int) (int, bool) {
+	if i >= len(b) {
+		return i, false
+	}
+	switch b[i] {
+	case '"':
+		i++
+		for i < len(b) {
+			if b[i] == '\\' {
+				i += 2
+				continue
+			}
+			if b[i] == '"' {
+				return i + 1, true
+			}
+			i++
+		}
+		return i, false
+	case '{', '[':
+		depth := 0
+		inStr := false
+		for i < len(b) {
+			c := b[i]
+			if inStr {
+				if c == '\\' {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					inStr = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return i, false
+	default:
+		_, after, ok := scanJSONScalar(b, i)
+		return after, ok
+	}
 }
 
 func (p *rpcPeer) readLoopWS() {
