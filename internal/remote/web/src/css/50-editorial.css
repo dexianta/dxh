@@ -5,6 +5,7 @@
   --ic-topics: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M8 2l6 3-6 3-6-3zM2 8.2l6 3 6-3M2 11.2l6 3 6-3'/%3E%3C/svg%3E");
   --ic-note: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M2.5 13.5l.8-3.3 7.9-7.9 2.5 2.5-7.9 7.9z'/%3E%3C/svg%3E");
   --ic-cron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M8 4.5V8l2.5 1.7'/%3E%3C/svg%3E");
+  --ic-todos: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.2' y='2.2' width='11.6' height='11.6' rx='2.5'/%3E%3Cpath d='M5 8.2l2.1 2.1 4-4.3'/%3E%3C/svg%3E");
   --ic-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M1.5 3.5h4.6l1.5 2h6.9v7.5h-13z'/%3E%3C/svg%3E");
   --ic-host: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M3 3.5h10v7H3zM1 13h14'/%3E%3C/svg%3E");
   --ic-ok: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.8'%3E%3Cpath d='M2.5 8.5l3.5 3.5 7.5-8'/%3E%3C/svg%3E");
@@ -314,6 +315,10 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 .hq-tabs button, #hq-work .hq-actions button { text-transform: lowercase; }
 .hq-head { border-bottom: 1px solid var(--border); margin-bottom: 4px; min-height: 40px; }
 .hq-tabs { gap: 16px; }
+html[data-work-mode="1"] .hq-tabs { gap: 10px; }
+html[data-work-mode="1"] .hq-tabs button { font-size: 12px; }
+html[data-work-mode="1"] .hq-tabs button::before { width: 1.02em; height: 1.02em; margin-right: .32em; }
+.hq-tabs button[hidden] { display: none; }
 .hq-tabs button, #hqClose { flex: none; padding: 0; min-height: 40px; font-size: 12.5px; font-weight: 500; border: 0; }
 .hq-tabs button[aria-selected="true"] { font-weight: 700; }
 .hq-tabs button::before, .hq-actions button::before {
@@ -324,6 +329,7 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 #hqAgents.cron { --ic: var(--ic-cron); }
 #hqNotesTab { --ic: var(--ic-note); }
 #hqCronTab { --ic: var(--ic-cron); }
+#hqTodosTab { --ic: var(--ic-todos); }
 #hqHistory { --ic: var(--ic-history); }
 :is(#hqClear, #hqRestore) { --ic: var(--ic-clear); }
 #hqFresh { --ic: var(--ic-new); }

@@ -165,6 +165,9 @@ type WorkModeView struct {
 	Skills            []WorkSkillView               `json:"skills,omitempty"`
 	IsAdmin           bool                          `json:"is_admin,omitempty"`
 	AdminIntegrations []work.AdminIntegrationRecord `json:"admin_integrations,omitempty"`
+	Todos             []core.WorkTodo               `json:"todos,omitempty"`
+	TodoScanTaskID    string                        `json:"todo_scan_task_id,omitempty"`
+	TodoScanPrompt    string                        `json:"todo_scan_prompt,omitempty"`
 }
 
 // ClientEnvelope is the wire frame exchanged between a phone browser client and the host (via relay).
@@ -226,6 +229,13 @@ type ClientEnvelope struct {
 	AuthHeader       string          `json:"auth_header,omitempty"`
 	AuthEnv          string          `json:"auth_env,omitempty"`
 	Memory           string          `json:"memory,omitempty"`
+	TodoID           string          `json:"todo_id,omitempty"`
+	TodoStatus       string          `json:"todo_status,omitempty"`
+	TodoDetail       string          `json:"todo_detail,omitempty"`
+	TodoPriority     string          `json:"todo_priority,omitempty"`
+	TodoDueAt        string          `json:"todo_due_at,omitempty"`
+	Todo             *core.WorkTodo  `json:"todo,omitempty"`
+	Todos            []core.WorkTodo `json:"todos,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

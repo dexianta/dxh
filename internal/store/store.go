@@ -150,6 +150,23 @@ func (s *Store) migrate() error {
 			label TEXT NOT NULL,
 			value BLOB NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS work_todos (
+			id TEXT PRIMARY KEY,
+			source_key TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			source_url TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			suggested_prompt TEXT NOT NULL DEFAULT '',
+			priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('high', 'normal', 'low')),
+			status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'open', 'done', 'dismissed')),
+			due_at TEXT NOT NULL DEFAULT '',
+			task_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_work_todos_source_key ON work_todos(source_key) WHERE source_key != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_work_todos_status ON work_todos(status, updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS session_meta (
 			session_key TEXT PRIMARY KEY,

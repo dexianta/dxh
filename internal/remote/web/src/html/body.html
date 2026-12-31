@@ -228,10 +228,11 @@
   <aside id="hqRail" aria-label="Topics, agents, notes and cron" hidden>
     <div id="hqPanel">
       <div class="hq-head">
-        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes and cron">
+        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes, cron and todos">
           <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents">Topics</button>
           <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
           <button id="hqCronTab" type="button" role="tab" aria-controls="hq-cron" aria-selected="false" tabindex="-1">Cron</button>
+          <button id="hqTodosTab" type="button" role="tab" aria-controls="hq-todos" aria-selected="false" tabindex="-1" hidden>Todos</button>
         </div>
         <button type="button" id="hqClose">Done</button>
       </div>
@@ -257,6 +258,25 @@
         </div>
         <div id="cronNotice" role="status" hidden></div>
         <div id="cronList"></div>
+      </div>
+      <div id="hq-todos" role="tabpanel" aria-labelledby="hqTodosTab" tabindex="0" hidden>
+        <div class="todo-toolbar">
+          <div class="todo-toolbar-left">
+            <button class="opt-btn primary" id="todoScanBtn" type="button">↻ Scan</button>
+            <button class="opt-btn" id="todoAddToggle" type="button">+ Add</button>
+          </div>
+          <button class="work-tool-link-btn" id="todoScheduleBtn" type="button" title="Schedule a recurring morning scan in Cron">Schedule daily</button>
+        </div>
+        <div class="todo-scan-bar" id="todoScanBar" hidden>
+          <span class="todo-scan-dot" aria-hidden="true"></span>
+          <span id="todoScanStatus">Scanning connected tools…</span>
+          <button class="work-tool-link-btn" id="todoScanViewBtn" type="button" hidden>View</button>
+        </div>
+        <form class="todo-add-form" id="todoAddForm" hidden>
+          <input id="todoAddInput" type="text" placeholder="Add a personal todo…" aria-label="Todo title" maxlength="160" autocomplete="off" required>
+          <button class="opt-btn primary" id="todoAddSave" type="submit">Add</button>
+        </form>
+        <div id="todoList"></div>
       </div>
     </div>
   </aside>

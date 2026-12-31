@@ -85,6 +85,7 @@ type Registry struct {
 	oauthPending         map[string]*pendingOAuthState
 	oauthRefreshMu       sync.Mutex
 	memoryMu             sync.Mutex
+	onTodosChanged       func()
 	mcpSessions          map[string]*mcpSessionState
 	mcpReqSeq            atomic.Int64
 	closeCtx             context.Context
@@ -192,6 +193,28 @@ func (r *Registry) CatalogGeneration() uint64 {
 		return snap.gen
 	}
 	return 0
+}
+
+// SetOnTodosChanged registers a listener invoked whenever an agent tool adds or updates a todo.
+func (r *Registry) SetOnTodosChanged(fn func()) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onTodosChanged = fn
+	r.mu.Unlock()
+}
+
+func (r *Registry) notifyTodosChanged() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	fn := r.onTodosChanged
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // UpdateCatalog atomically swaps the active integrations and skills while preserving this

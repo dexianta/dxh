@@ -105,6 +105,11 @@ type AgentConfig struct {
 	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
 	WorkGetMemory              func(ctx context.Context) (string, error)
 	WorkSaveMemory             func(ctx context.Context, content string) error
+	WorkListTodos              func(ctx context.Context) ([]core.WorkTodo, error)
+	WorkCreateTodo             func(ctx context.Context, title, detail, priority, dueAt string) (core.WorkTodo, error)
+	WorkUpdateTodo             func(ctx context.Context, id, status, taskID string) (core.WorkTodo, error)
+	WorkScanTodos              func(ctx context.Context) (taskID string, err error)
+	WorkDoTodo                 func(ctx context.Context, id, cwd string) (taskID string, todo core.WorkTodo, err error)
 	WorkModels                 []discover.ModelOption
 }
 
@@ -2083,6 +2088,131 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			})
 		})
 
+	case "work_list_todos":
+		if a.cfg.WorkListTodos == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "todos are not available on this server", "", "")
+			return
+		}
+		reqID := msg.ReqID
+		a.spawn(func() {
+			todos, err := a.cfg.WorkListTodos(a.ctx)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:  "action_result",
+				ReqID: reqID,
+				OK:    true,
+				Todos: todos,
+			})
+		})
+
+	case "work_create_todo":
+		if a.cfg.WorkCreateTodo == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "todos are not available on this server", "", "")
+			return
+		}
+		title := strings.TrimSpace(msg.Title)
+		detail := strings.TrimSpace(msg.TodoDetail)
+		priority := strings.TrimSpace(msg.TodoPriority)
+		dueAt := strings.TrimSpace(msg.TodoDueAt)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			td, err := a.cfg.WorkCreateTodo(a.ctx, title, detail, priority, dueAt)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   reqID,
+				OK:      true,
+				Todo:    &td,
+				Message: "Added todo",
+			})
+			a.BroadcastFullState()
+		})
+
+	case "work_update_todo":
+		if a.cfg.WorkUpdateTodo == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "todos are not available on this server", "", "")
+			return
+		}
+		id := strings.TrimSpace(msg.TodoID)
+		status := strings.TrimSpace(msg.TodoStatus)
+		taskID := strings.TrimSpace(msg.TaskID)
+		reqID := msg.ReqID
+		a.spawn(func() {
+			td, err := a.cfg.WorkUpdateTodo(a.ctx, id, status, taskID)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:  "action_result",
+				ReqID: reqID,
+				OK:    true,
+				Todo:  &td,
+			})
+			a.BroadcastFullState()
+		})
+
+	case "work_scan_todos":
+		if a.cfg.WorkScanTodos == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "todo scanning is not available on this server", "", "")
+			return
+		}
+		reqID := msg.ReqID
+		a.spawn(func() {
+			taskID, err := a.cfg.WorkScanTodos(a.ctx)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   reqID,
+				OK:      true,
+				TaskID:  taskID,
+				Message: "Scanning your connected tools…",
+			})
+			a.BroadcastFullState()
+		})
+
+	case "work_do_todo":
+		if a.cfg.WorkDoTodo == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "todos are not available on this server", "", "")
+			return
+		}
+		id := strings.TrimSpace(msg.TodoID)
+		cwd := strings.TrimSpace(msg.Cwd)
+		if a.isWorkMode() {
+			if resolved, _, err := a.resolveWorkProjectCwd(cwd, false); err == nil {
+				cwd = resolved
+			} else {
+				cwd = a.cfg.DefaultCwd
+			}
+		}
+		reqID := msg.ReqID
+		a.spawn(func() {
+			taskID, td, err := a.cfg.WorkDoTodo(a.ctx, id, cwd)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.setClientTaskIfConnected(clientID, taskID)
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   reqID,
+				OK:      true,
+				TaskID:  taskID,
+				Todo:    &td,
+				Message: "Started " + td.Title,
+			})
+			a.BroadcastFullState()
+		})
+
 	case "work_admin_delete_integration":
 		if a.cfg.WorkAdminDeleteIntegration == nil {
 			a.sendActionResult(clientID, msg.ReqID, false, "admin access required", "", "")
@@ -3625,6 +3755,7 @@ func isAllowedWorkWSAction(action string) bool {
 		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
 		"create_project", "work_connect_integration", "work_oauth_complete", "work_disconnect_integration",
 		"work_get_memory", "work_save_memory",
+		"work_list_todos", "work_create_todo", "work_update_todo", "work_scan_todos", "work_do_todo",
 		"work_admin_save_integration", "work_admin_detect_skill", "work_admin_discover_mcp", "work_admin_delete_integration",
 		"create_task", "set_permission", "set_model", "rename_task", "kill_task",
 		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",

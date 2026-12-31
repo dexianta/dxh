@@ -1138,7 +1138,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 	a.mu.Unlock()
 	if script == nil {
 		switch name {
-		case "list_files", "search_files", "read_file", "read_memory", "read_skill", "web_search", "result", "results":
+		case "list_files", "search_files", "read_file", "read_memory", "list_todos", "read_skill", "web_search", "result", "results":
 			return "", fmt.Errorf("read with dxh.%s inside python", name)
 		}
 	} else if !script.tools.allows(name) {
@@ -1243,6 +1243,96 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 		}
 		emitTool("update_memory", "MEMORY.md", core.ToolCompleted)
 		return out, nil
+
+	case "list_todos":
+		var args struct {
+			IncludeClosed bool `json:"include_closed"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for list_todos: %v", err)
+		}
+		emitTool("list_todos", "Todos", core.ToolRunning)
+		if a.store == nil {
+			emitTool("list_todos", "Todos", core.ToolCompleted)
+			return "[]", nil
+		}
+		todos, err := a.store.ListWorkTodos(args.IncludeClosed, 150)
+		if err != nil {
+			emitTool("list_todos", "Todos", core.ToolFailed)
+			return "", err
+		}
+		if todos == nil {
+			todos = []core.WorkTodo{}
+		}
+		raw, _ := json.Marshal(todos)
+		emitTool("list_todos", fmt.Sprintf("%d todos", len(todos)), core.ToolCompleted)
+		return string(raw), nil
+
+	case "propose_todo":
+		var args struct {
+			Title           string `json:"title"`
+			Source          string `json:"source"`
+			SourceKey       string `json:"source_key"`
+			SourceURL       string `json:"source_url"`
+			Detail          string `json:"detail"`
+			SuggestedPrompt string `json:"suggested_prompt"`
+			Priority        string `json:"priority"`
+			DueAt           string `json:"due_at"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for propose_todo: %v", err)
+		}
+		if a.store == nil {
+			return "", errors.New("todo store unavailable")
+		}
+		info := truncateRunesEllipsis(strings.TrimSpace(args.Title), 90)
+		emitTool("propose_todo", info, core.ToolRunning)
+		td, created, err := a.store.UpsertWorkTodo(core.WorkTodo{
+			Title:           args.Title,
+			Source:          args.Source,
+			SourceKey:       args.SourceKey,
+			SourceURL:       args.SourceURL,
+			Detail:          args.Detail,
+			SuggestedPrompt: args.SuggestedPrompt,
+			Priority:        args.Priority,
+			DueAt:           args.DueAt,
+			Status:          core.TodoStatusProposed,
+		})
+		if err != nil {
+			emitTool("propose_todo", info, core.ToolFailed)
+			return "", err
+		}
+		a.reg.notifyTodosChanged()
+		emitTool("propose_todo", info, core.ToolCompleted)
+		switch {
+		case !created && (td.Status == core.TodoStatusDone || td.Status == core.TodoStatusDismissed):
+			return fmt.Sprintf("Skipped: todo %q was already marked %s (id=%s).", td.Title, td.Status, td.ID), nil
+		case !created:
+			return fmt.Sprintf("Updated existing todo %q (id=%s, status=%s).", td.Title, td.ID, td.Status), nil
+		default:
+			return fmt.Sprintf("Proposed todo %q (id=%s).", td.Title, td.ID), nil
+		}
+
+	case "update_todo":
+		var args struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for update_todo: %v", err)
+		}
+		if a.store == nil {
+			return "", errors.New("todo store unavailable")
+		}
+		emitTool("update_todo", args.ID+" -> "+args.Status, core.ToolRunning)
+		td, err := a.store.UpdateWorkTodoStatus(args.ID, args.Status, "")
+		if err != nil {
+			emitTool("update_todo", args.ID, core.ToolFailed)
+			return "", err
+		}
+		a.reg.notifyTodosChanged()
+		emitTool("update_todo", td.Title, core.ToolCompleted)
+		return fmt.Sprintf("Todo %q marked %s.", td.Title, td.Status), nil
 
 	case "read_file":
 		var args struct {
@@ -1650,6 +1740,20 @@ func (a *Agent) toolSchemas() []map[string]any {
 			"mode":    map[string]any{"type": "string", "enum": []string{"append", "replace"}, "description": "Whether to append a concise entry or replace the full MEMORY.md file."},
 			"content": map[string]any{"type": "string", "description": "Markdown text to append or write to MEMORY.md."},
 		}, []string{"mode", "content"}),
+		fnTool("propose_todo", "Propose or update a personal action item in the user's Todos list. Always supply a stable source_key when scanning an external tool so done/dismissed items are not duplicated.", map[string]any{
+			"title":            map[string]any{"type": "string", "description": "Short, clear imperative action title."},
+			"source":           map[string]any{"type": "string", "description": "Source integration or area (e.g. vaca, markfile, slack, gmail, linear, chat)."},
+			"source_key":       map[string]any{"type": "string", "description": "Stable deduplication key like 'vaca:req:42' or 'slack:C123:170000.1'."},
+			"source_url":       map[string]any{"type": "string", "description": "Optional https:// deep link back to the source item."},
+			"detail":           map[string]any{"type": "string", "description": "Concise 1-sentence context."},
+			"suggested_prompt": map[string]any{"type": "string", "description": "Self-contained prompt to run if the user clicks 'Do it'."},
+			"priority":         map[string]any{"type": "string", "enum": []string{"high", "normal", "low"}},
+			"due_at":           map[string]any{"type": "string", "description": "Optional short due date/time label (e.g. 'Today 17:00', '2026-01-05')."},
+		}, []string{"title"}),
+		fnTool("update_todo", "Update the status of an existing personal todo (e.g. mark it 'done' after completing it).", map[string]any{
+			"id":     map[string]any{"type": "string", "description": "Todo ID (td_...)."},
+			"status": map[string]any{"type": "string", "enum": []string{"open", "done", "dismissed"}},
+		}, []string{"id", "status"}),
 		fnTool("update_steps", "Update the visible checklist of steps for a multi-step task.", map[string]any{
 			"steps": map[string]any{
 				"type": "array",

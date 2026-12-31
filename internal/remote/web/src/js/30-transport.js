@@ -1388,6 +1388,26 @@
             handleWorkSaveMemoryResult(msg);
             break;
           }
+          if (bgAct.kind === 'work_scan_todos') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkScanTodosResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_create_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkCreateTodoResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_update_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkUpdateTodoResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_do_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkDoTodoResult(msg);
+            break;
+          }
           if (bgAct.kind === 'work_admin_delete_integration') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDeleteResult(msg, bgAct);

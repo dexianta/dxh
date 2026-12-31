@@ -248,6 +248,32 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.click('#btnDrawerSchedules');
     assert.ok(await el('#hq-cron').isVisible(), 'schedules bring the panel back');
 
+    // Todos tab: on-demand Scan button proposes todos, manual Add works, Schedule daily pre-fills Cron.
+    await page.click('#hqTodosTab');
+    assert.ok(await el('#hq-todos').isVisible(), 'todos tab opens');
+    await page.click('#todoScanBtn');
+    await page.locator('.todo-title', {hasText: 'Approve Babs leave request'}).waitFor();
+    await page.click('#todoAddToggle');
+    await page.fill('#todoAddInput', 'Send Q2 summary');
+    await page.click('#todoAddSave');
+    await page.locator('.todo-title', {hasText: 'Send Q2 summary'}).waitFor();
+    const tabFit = await page.evaluate(() => {
+      const bar = document.querySelector('.hq-tabs').getBoundingClientRect();
+      const todo = document.getElementById('hqTodosTab').getBoundingClientRect();
+      const cron = document.getElementById('hqCronTab').getBoundingClientRect();
+      return { rightOverflow: todo.right - bar.right, topDiff: Math.abs(todo.top - cron.top) };
+    });
+    assert.ok(tabFit.rightOverflow <= 1, 'todos tab fits inside tab bar: ' + JSON.stringify(tabFit));
+    assert.ok(tabFit.topDiff <= 1, 'todos tab aligns with other tabs: ' + JSON.stringify(tabFit));
+    await shot('todos');
+    await page.locator('.todo-card', {hasText: 'Send Q2 summary'}).locator('[data-todo-status="done"]').click();
+    await page.locator('.todo-done-group summary', {hasText: 'Done (1)'}).waitFor();
+    await page.click('#todoScheduleBtn');
+    assert.ok(await el('#cronDialog').isVisible(), 'schedule daily opens cron modal');
+    assert.equal(await page.inputValue('#cronName'), 'Morning todo scan');
+    assert.equal(await page.inputValue('#cronSchedule'), '0 9 * * 1-5');
+    await page.click('#cronCancel');
+
     // Personal MEMORY.md editor opens beside chat, saves, and persists across close/reopen.
     await page.click('#btnDrawerMemory');
     await page.waitForFunction(() => { const el = document.getElementById('workMemoryText'); return el && !el.disabled; });

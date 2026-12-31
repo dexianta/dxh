@@ -11,7 +11,7 @@
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
   let hqTopicsRoot = '', hqExplicit = false;
   let hqTab = 'hq';
-  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab')};
+  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab'), todos: $('hqTodosTab')};
   const hqRequests = new Map();
 
   function hqSession(id) {
@@ -618,13 +618,17 @@
   };
 
   function setHQTab(tab) {
+    if (tab === 'todos' && !isWorkMode()) tab = 'hq';
     hqTab = tab;
     for (const [key, button] of Object.entries(hqTabs)) {
+      if (!button) continue;
       button.setAttribute('aria-selected', String(key === tab));
       button.tabIndex = key === tab ? 0 : -1;
-      $(button.getAttribute('aria-controls')).hidden = key !== tab;
+      const panel = $(button.getAttribute('aria-controls'));
+      if (panel) panel.hidden = key !== tab;
     }
     if (tab === 'cron') renderCron();
+    if (tab === 'todos' && typeof renderWorkTodos === 'function') renderWorkTodos();
     if (tab === 'notes') {
       const content = $('notesContent');
       if (content.parentNode !== $('hq-notes')) $('hq-notes').append(content);
@@ -892,8 +896,18 @@
     }
     $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen || workOn;
     $('hqRestore').hidden = !!main || hqHistoryOpen || workOn || !hidden?.size;
-    $('hqNotesTab').textContent = `Notes (${notes})`;
+    $('hqNotesTab').textContent = (workOn && !notes) ? 'Notes' : `Notes (${notes})`;
+    if ($('hqTodosTab')) {
+      $('hqTodosTab').hidden = !workOn;
+      if (workOn) {
+        const activeTodos = (Array.isArray(state.workMode?.todos) ? state.workMode.todos : []).filter(t => t.status === 'proposed' || t.status === 'open').length;
+        $('hqTodosTab').textContent = activeTodos ? `Todos (${activeTodos})` : 'Todos';
+      } else if (hqTab === 'todos') {
+        setHQTab('hq');
+      }
+    }
     if (hqTab === 'cron') renderCron();
+    if (hqTab === 'todos' && typeof renderWorkTodos === 'function') renderWorkTodos();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
     const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
@@ -966,7 +980,7 @@
   $('hqTab').parentElement.addEventListener('keydown', ev => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
     ev.preventDefault();
-    const keys = Object.keys(hqTabs);
+    const keys = Object.keys(hqTabs).filter(k => hqTabs[k] && !hqTabs[k].hidden);
     const step = ev.key === 'ArrowLeft' ? -1 : 1;
     const tab = ev.key === 'Home' ? keys[0] : ev.key === 'End' ? keys.at(-1)
       : keys[(keys.indexOf(hqTab) + step + keys.length) % keys.length];

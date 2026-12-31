@@ -3292,6 +3292,7 @@ html[data-gateway="portal"] #gwDynamic::backdrop { background: var(--bg); }
   --ic-topics: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M8 2l6 3-6 3-6-3zM2 8.2l6 3 6-3M2 11.2l6 3 6-3'/%3E%3C/svg%3E");
   --ic-note: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M2.5 13.5l.8-3.3 7.9-7.9 2.5 2.5-7.9 7.9z'/%3E%3C/svg%3E");
   --ic-cron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M8 4.5V8l2.5 1.7'/%3E%3C/svg%3E");
+  --ic-todos: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.2' y='2.2' width='11.6' height='11.6' rx='2.5'/%3E%3Cpath d='M5 8.2l2.1 2.1 4-4.3'/%3E%3C/svg%3E");
   --ic-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M1.5 3.5h4.6l1.5 2h6.9v7.5h-13z'/%3E%3C/svg%3E");
   --ic-host: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cpath d='M3 3.5h10v7H3zM1 13h14'/%3E%3C/svg%3E");
   --ic-ok: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.8'%3E%3Cpath d='M2.5 8.5l3.5 3.5 7.5-8'/%3E%3C/svg%3E");
@@ -3601,6 +3602,10 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 .hq-tabs button, #hq-work .hq-actions button { text-transform: lowercase; }
 .hq-head { border-bottom: 1px solid var(--border); margin-bottom: 4px; min-height: 40px; }
 .hq-tabs { gap: 16px; }
+html[data-work-mode="1"] .hq-tabs { gap: 10px; }
+html[data-work-mode="1"] .hq-tabs button { font-size: 12px; }
+html[data-work-mode="1"] .hq-tabs button::before { width: 1.02em; height: 1.02em; margin-right: .32em; }
+.hq-tabs button[hidden] { display: none; }
 .hq-tabs button, #hqClose { flex: none; padding: 0; min-height: 40px; font-size: 12.5px; font-weight: 500; border: 0; }
 .hq-tabs button[aria-selected="true"] { font-weight: 700; }
 .hq-tabs button::before, .hq-actions button::before {
@@ -3611,6 +3616,7 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 #hqAgents.cron { --ic: var(--ic-cron); }
 #hqNotesTab { --ic: var(--ic-note); }
 #hqCronTab { --ic: var(--ic-cron); }
+#hqTodosTab { --ic: var(--ic-todos); }
 #hqHistory { --ic: var(--ic-history); }
 :is(#hqClear, #hqRestore) { --ic: var(--ic-clear); }
 #hqFresh { --ic: var(--ic-new); }
@@ -4648,6 +4654,169 @@ html.kb-compact .composer:has(> #subAgentLine:not([hidden]))::before { top: 28px
 .work-memory-status.ok { color: var(--green); }
 .work-memory-size { font-variant-numeric: tabular-nums; }
 #btnWorkMemorySave:disabled { opacity: .42; cursor: default; }
+
+/* Todos tab inside the right-hand HQ rail / dialog (Work mode only). */
+#hq-todos[hidden], .todo-scan-bar[hidden], .todo-add-form[hidden] { display: none !important; }
+#hq-todos {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
+}
+.todo-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.todo-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-toolbar .opt-btn {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+}
+.todo-scan-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  font-size: 12px;
+  color: var(--bright);
+}
+.todo-scan-bar .work-tool-link-btn { margin-left: auto; color: var(--accent); min-height: 24px; }
+.todo-scan-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+  animation: workPulse 1.3s ease-in-out infinite;
+}
+.todo-add-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-add-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--bright);
+  font: 400 13px/1.3 var(--sans);
+  outline: none;
+}
+.todo-add-form input:focus { border-color: var(--accent); }
+.todo-add-form .opt-btn { min-height: 34px; padding: 5px 12px; font-size: 12.5px; }
+.todo-active-list, .todo-done-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.todo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.todo-card.is-high {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+}
+.todo-card.is-done {
+  opacity: .68;
+}
+.todo-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-priority-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex: none;
+}
+.todo-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--bright);
+  line-height: 1.35;
+}
+.todo-card.is-done .todo-title { text-decoration: line-through; color: var(--muted); }
+.todo-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.todo-source-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.todo-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.todo-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-top: 3px;
+}
+.todo-do-btn, .todo-act-btn {
+  min-height: 28px !important;
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+}
+.todo-ext-link { margin-left: auto; text-decoration: none; color: var(--accent); }
+.todo-empty {
+  padding: 12px 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.todo-empty p { margin: 0 0 6px; }
+.todo-empty-hint strong { color: var(--text); font-weight: 600; }
+.todo-done-group {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.todo-done-group summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  margin-bottom: 8px;
+  user-select: none;
+}
 .work-detect-banner {
   border-radius: 10px;
   padding: 10px 12px;
@@ -5159,10 +5328,11 @@ const readingFont = (() => {
   <aside id="hqRail" aria-label="Topics, agents, notes and cron" hidden>
     <div id="hqPanel">
       <div class="hq-head">
-        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes and cron">
+        <div class="hq-tabs" role="tablist" aria-label="Topics, agents, notes, cron and todos">
           <button id="hqTab" type="button" role="tab" aria-controls="hq-work" aria-selected="true" aria-label="Topics and agents">Topics</button>
           <button id="hqNotesTab" type="button" role="tab" aria-controls="hq-notes" aria-selected="false" tabindex="-1">Notes (0)</button>
           <button id="hqCronTab" type="button" role="tab" aria-controls="hq-cron" aria-selected="false" tabindex="-1">Cron</button>
+          <button id="hqTodosTab" type="button" role="tab" aria-controls="hq-todos" aria-selected="false" tabindex="-1" hidden>Todos</button>
         </div>
         <button type="button" id="hqClose">Done</button>
       </div>
@@ -5188,6 +5358,25 @@ const readingFont = (() => {
         </div>
         <div id="cronNotice" role="status" hidden></div>
         <div id="cronList"></div>
+      </div>
+      <div id="hq-todos" role="tabpanel" aria-labelledby="hqTodosTab" tabindex="0" hidden>
+        <div class="todo-toolbar">
+          <div class="todo-toolbar-left">
+            <button class="opt-btn primary" id="todoScanBtn" type="button">↻ Scan</button>
+            <button class="opt-btn" id="todoAddToggle" type="button">+ Add</button>
+          </div>
+          <button class="work-tool-link-btn" id="todoScheduleBtn" type="button" title="Schedule a recurring morning scan in Cron">Schedule daily</button>
+        </div>
+        <div class="todo-scan-bar" id="todoScanBar" hidden>
+          <span class="todo-scan-dot" aria-hidden="true"></span>
+          <span id="todoScanStatus">Scanning connected tools…</span>
+          <button class="work-tool-link-btn" id="todoScanViewBtn" type="button" hidden>View</button>
+        </div>
+        <form class="todo-add-form" id="todoAddForm" hidden>
+          <input id="todoAddInput" type="text" placeholder="Add a personal todo…" aria-label="Todo title" maxlength="160" autocomplete="off" required>
+          <button class="opt-btn primary" id="todoAddSave" type="submit">Add</button>
+        </form>
+        <div id="todoList"></div>
       </div>
     </div>
   </aside>
@@ -9445,6 +9634,26 @@ function startRemote(gateway, distributed) {
           if (bgAct.kind === 'work_save_memory') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkSaveMemoryResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_scan_todos') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkScanTodosResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_create_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkCreateTodoResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_update_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkUpdateTodoResult(msg);
+            break;
+          }
+          if (bgAct.kind === 'work_do_todo') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkDoTodoResult(msg);
             break;
           }
           if (bgAct.kind === 'work_admin_delete_integration') {
@@ -13768,6 +13977,9 @@ function startRemote(gateway, distributed) {
     if (workPaneView() === 'skills' && workAdminState.mode !== 'edit') {
       renderWorkToolsDialog();
     }
+    if (on) {
+      renderWorkTodos();
+    }
     if (on && pendingWorkOAuthCallback && state.connected && state.hostOnline) {
       flushPendingWorkOAuthCallback();
     }
@@ -15588,6 +15800,299 @@ function startRemote(gateway, distributed) {
     showToast('Saved MEMORY.md');
   }
 
+  const workTodoState = {
+    scanning: false,
+    scanTaskId: '',
+    creating: false,
+    busyIds: new Set(),
+  };
+
+  function workTodosList() {
+    return Array.isArray(state.workMode?.todos) ? state.workMode.todos : [];
+  }
+
+  function renderWorkTodos() {
+    const listEl = $('todoList');
+    const scanBtn = $('todoScanBtn');
+    const scanBar = $('todoScanBar');
+    const scanViewBtn = $('todoScanViewBtn');
+    const tabBtn = $('hqTodosTab');
+    if (!listEl) return;
+    const all = workTodosList();
+    const active = all.filter(t => t.status === 'proposed' || t.status === 'open');
+    const done = all.filter(t => t.status === 'done');
+    const liveScanId = String(state.workMode?.todo_scan_task_id || '');
+    const scanning = workTodoState.scanning || !!liveScanId;
+    if (liveScanId) workTodoState.scanTaskId = liveScanId;
+
+    if (tabBtn && isWorkMode()) {
+      tabBtn.hidden = false;
+      tabBtn.textContent = active.length ? `Todos (${active.length})` : 'Todos';
+    }
+    if (scanBtn) {
+      scanBtn.disabled = scanning || !state.connected || !state.hostOnline;
+      scanBtn.textContent = scanning ? 'Scanning…' : '↻ Scan';
+    }
+    if (scanBar) {
+      scanBar.hidden = !scanning;
+      if (scanViewBtn) {
+        const targetId = liveScanId || workTodoState.scanTaskId;
+        scanViewBtn.hidden = !targetId;
+        scanViewBtn.dataset.taskId = targetId;
+      }
+    }
+
+    const renderCard = td => {
+      const isHigh = td.priority === 'high';
+      const isDone = td.status === 'done';
+      const busy = workTodoState.busyIds.has(td.id);
+      const src = td.source && td.source !== 'manual' ? `<span class="todo-source-badge">${esc(td.source)}</span>` : '';
+      const due = td.due_at ? `<span class="todo-meta-item">${esc(td.due_at)}</span>` : '';
+      const age = td.updated_at ? `<span class="todo-meta-item">${esc(relTime(td.updated_at))}</span>` : '';
+      const meta = [src, due, age].filter(Boolean).join('');
+      const openLink = td.source_url
+        ? `<a class="work-tool-link-btn todo-ext-link" href="${esc(td.source_url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>`
+        : '';
+      const actions = isDone
+        ? `<div class="todo-actions">` +
+            `<button type="button" class="work-tool-link-btn" data-todo-status="open" data-todo-id="${esc(td.id)}" ${busy ? 'disabled' : ''}>Reopen</button>` +
+            `<button type="button" class="work-tool-link-btn" data-todo-status="dismissed" data-todo-id="${esc(td.id)}" ${busy ? 'disabled' : ''}>Remove</button>` +
+          `</div>`
+        : `<div class="todo-actions">` +
+            `<button type="button" class="opt-btn primary todo-do-btn" data-todo-do="${esc(td.id)}" ${busy ? 'disabled' : ''}>${td.task_id ? 'Open chat' : 'Do it'}</button>` +
+            `<button type="button" class="opt-btn todo-act-btn" data-todo-status="done" data-todo-id="${esc(td.id)}" ${busy ? 'disabled' : ''} title="Mark done">Done</button>` +
+            `<button type="button" class="work-tool-link-btn" data-todo-status="dismissed" data-todo-id="${esc(td.id)}" ${busy ? 'disabled' : ''} title="Dismiss (won't re-appear on scan)">Dismiss</button>` +
+            openLink +
+          `</div>`;
+      return `<article class="todo-card${isDone ? ' is-done' : ''}${isHigh ? ' is-high' : ''}">` +
+        `<div class="todo-card-head">` +
+          (isHigh && !isDone ? `<span class="todo-priority-dot" title="High priority" aria-label="High priority"></span>` : '') +
+          `<strong class="todo-title">${esc(td.title)}</strong>` +
+        `</div>` +
+        (meta ? `<div class="todo-meta">${meta}</div>` : '') +
+        (td.detail ? `<p class="todo-detail">${esc(td.detail)}</p>` : '') +
+        actions +
+      `</article>`;
+    };
+
+    let html = '';
+    if (!active.length && !done.length) {
+      html = `<div class="todo-empty">` +
+        `<p>No todos yet.</p>` +
+        `<p class="todo-empty-hint">Click <strong>↻ Scan</strong> to check your connected skills for pending approvals, mentions, and follow-ups, or click <strong>+ Add</strong> to add one manually.</p>` +
+      `</div>`;
+    } else {
+      if (active.length) {
+        html += `<div class="todo-active-list">${active.map(renderCard).join('')}</div>`;
+      } else {
+        html += `<div class="todo-empty"><p>All caught up. Click <strong>↻ Scan</strong> to check for new items.</p></div>`;
+      }
+      if (done.length) {
+        html += `<details class="todo-done-group"><summary>Done (${done.length})</summary><div class="todo-done-list">${done.map(renderCard).join('')}</div></details>`;
+      }
+    }
+    listEl.innerHTML = html;
+
+    listEl.querySelectorAll('[data-todo-status]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.todoId || '';
+        const status = btn.dataset.todoStatus || '';
+        if (!id || !status) return;
+        updateWorkTodoStatus(id, status);
+      };
+    });
+    listEl.querySelectorAll('[data-todo-do]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.todoDo || '';
+        const td = workTodosList().find(t => t.id === id);
+        if (td?.task_id) {
+          const existing = state.sessions.find(s => s.task_id === td.task_id);
+          if (existing) {
+            if (hqDialog.open) hqDialog.close();
+            openSessionEntry(existing);
+            renderAll();
+            return;
+          }
+        }
+        startWorkTodoAction(id);
+      };
+    });
+  }
+
+  function triggerWorkTodoScan() {
+    if (workTodoState.scanning || !state.connected || !state.hostOnline) {
+      if (!state.connected || !state.hostOnline) showToast('Server offline — cannot scan');
+      return;
+    }
+    workTodoState.scanning = true;
+    renderWorkTodos();
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workTodoState.scanning = false;
+        renderWorkTodos();
+        showToast('Timed out starting scan — try again');
+      }
+    }, 15000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_scan_todos', timer });
+    if (!sendWS({ type: 'work_scan_todos', req_id: reqId })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workTodoState.scanning = false;
+      renderWorkTodos();
+      showToast('Not connected to server');
+    }
+  }
+
+  function handleWorkScanTodosResult(msg) {
+    workTodoState.scanning = false;
+    if (msg.ok) {
+      if (msg.task_id) workTodoState.scanTaskId = msg.task_id;
+      showToast(msg.message || 'Scanning your connected tools…');
+    } else {
+      showToast('Error: ' + (msg.error || 'Could not start scan'));
+    }
+    renderWorkTodos();
+  }
+
+  function createWorkTodo(title) {
+    title = String(title || '').trim();
+    if (!title || workTodoState.creating) return;
+    if (!state.connected || !state.hostOnline) { showToast('Server offline'); return; }
+    workTodoState.creating = true;
+    const btn = $('todoAddSave');
+    if (btn) btn.disabled = true;
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workTodoState.creating = false;
+        if (btn) btn.disabled = false;
+        showToast('Timed out adding todo');
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_create_todo', timer });
+    if (!sendWS({ type: 'work_create_todo', req_id: reqId, title })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workTodoState.creating = false;
+      if (btn) btn.disabled = false;
+      showToast('Not connected');
+    }
+  }
+
+  function handleWorkCreateTodoResult(msg) {
+    workTodoState.creating = false;
+    const btn = $('todoAddSave');
+    if (btn) btn.disabled = false;
+    if (msg.ok) {
+      const inp = $('todoAddInput');
+      if (inp) inp.value = '';
+      if ($('todoAddForm')) $('todoAddForm').hidden = true;
+      showToast('Added todo');
+    } else {
+      showToast('Error: ' + (msg.error || 'Could not add todo'));
+    }
+    renderWorkTodos();
+  }
+
+  function updateWorkTodoStatus(id, status) {
+    if (!id || !status || workTodoState.busyIds.has(id)) return;
+    if (!state.connected || !state.hostOnline) { showToast('Server offline'); return; }
+    workTodoState.busyIds.add(id);
+    renderWorkTodos();
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workTodoState.busyIds.delete(id);
+        renderWorkTodos();
+        showToast('Timed out updating todo');
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_update_todo', id, timer });
+    if (!sendWS({ type: 'work_update_todo', req_id: reqId, todo_id: id, todo_status: status })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workTodoState.busyIds.delete(id);
+      renderWorkTodos();
+      showToast('Not connected');
+    }
+  }
+
+  function handleWorkUpdateTodoResult(msg) {
+    if (msg.todo?.id) workTodoState.busyIds.delete(msg.todo.id);
+    else workTodoState.busyIds.clear();
+    if (!msg.ok) showToast('Error: ' + (msg.error || 'Could not update todo'));
+    renderWorkTodos();
+  }
+
+  function startWorkTodoAction(id) {
+    if (!id || workTodoState.busyIds.has(id)) return;
+    if (!state.connected || !state.hostOnline) { showToast('Server offline'); return; }
+    workTodoState.busyIds.add(id);
+    renderWorkTodos();
+    const cwd = state.task?.cwd || workDefaultProject() || '';
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workTodoState.busyIds.delete(id);
+        renderWorkTodos();
+        showToast('Timed out starting todo');
+      }
+    }, 15000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_do_todo', id, timer });
+    if (!sendWS({ type: 'work_do_todo', req_id: reqId, todo_id: id, cwd })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workTodoState.busyIds.delete(id);
+      renderWorkTodos();
+      showToast('Not connected');
+    }
+  }
+
+  function handleWorkDoTodoResult(msg) {
+    if (msg.todo?.id) workTodoState.busyIds.delete(msg.todo.id);
+    else workTodoState.busyIds.clear();
+    if (msg.ok) {
+      if (hqDialog.open) hqDialog.close();
+      showToast(msg.message || 'Started task');
+    } else {
+      showToast('Error: ' + (msg.error || 'Could not start todo'));
+    }
+    renderWorkTodos();
+  }
+
+  $('todoScanBtn')?.addEventListener('click', triggerWorkTodoScan);
+  $('todoAddToggle')?.addEventListener('click', () => {
+    const form = $('todoAddForm');
+    if (!form) return;
+    form.hidden = !form.hidden;
+    if (!form.hidden) $('todoAddInput')?.focus();
+  });
+  $('todoAddForm')?.addEventListener('submit', ev => {
+    ev.preventDefault();
+    createWorkTodo($('todoAddInput')?.value || '');
+  });
+  $('todoScanViewBtn')?.addEventListener('click', ev => {
+    const tid = ev.currentTarget.dataset.taskId || '';
+    if (!tid) return;
+    const sess = state.sessions.find(s => s.task_id === tid);
+    if (sess) {
+      if (hqDialog.open) hqDialog.close();
+      openSessionEntry(sess);
+      renderAll();
+    }
+  });
+  $('todoScheduleBtn')?.addEventListener('click', () => {
+    const prompt = state.workMode?.todo_scan_prompt || 'Scan my connected work tools for actionable items and propose concise todos using propose_todo.';
+    showHQPanel('cron');
+    openCronEditor({
+      name: 'Morning todo scan',
+      schedule: '0 9 * * 1-5',
+      prompt,
+      matched: true,
+    });
+  });
+
   $('btnDrawerMemory')?.addEventListener('click', openWorkMemory);
   $('btnMemoryTop')?.addEventListener('click', openWorkMemory);
   $('btnCloseWorkMemory')?.addEventListener('click', closeWorkPane);
@@ -16120,7 +16625,7 @@ function startRemote(gateway, distributed) {
   let hqRoot = '', hqHistoryOpen = false, hqTimer, hqSignature = '', hqMetaSig = '';
   let hqTopicsRoot = '', hqExplicit = false;
   let hqTab = 'hq';
-  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab')};
+  const hqTabs = {hq: $('hqTab'), notes: $('hqNotesTab'), cron: $('hqCronTab'), todos: $('hqTodosTab')};
   const hqRequests = new Map();
 
   function hqSession(id) {
@@ -16727,13 +17232,17 @@ function startRemote(gateway, distributed) {
   };
 
   function setHQTab(tab) {
+    if (tab === 'todos' && !isWorkMode()) tab = 'hq';
     hqTab = tab;
     for (const [key, button] of Object.entries(hqTabs)) {
+      if (!button) continue;
       button.setAttribute('aria-selected', String(key === tab));
       button.tabIndex = key === tab ? 0 : -1;
-      $(button.getAttribute('aria-controls')).hidden = key !== tab;
+      const panel = $(button.getAttribute('aria-controls'));
+      if (panel) panel.hidden = key !== tab;
     }
     if (tab === 'cron') renderCron();
+    if (tab === 'todos' && typeof renderWorkTodos === 'function') renderWorkTodos();
     if (tab === 'notes') {
       const content = $('notesContent');
       if (content.parentNode !== $('hq-notes')) $('hq-notes').append(content);
@@ -17001,8 +17510,18 @@ function startRemote(gateway, distributed) {
     }
     $('hqClear').hidden = $('hqFresh').hidden = !!main || hqHistoryOpen || workOn;
     $('hqRestore').hidden = !!main || hqHistoryOpen || workOn || !hidden?.size;
-    $('hqNotesTab').textContent = `Notes (${notes})`;
+    $('hqNotesTab').textContent = (workOn && !notes) ? 'Notes' : `Notes (${notes})`;
+    if ($('hqTodosTab')) {
+      $('hqTodosTab').hidden = !workOn;
+      if (workOn) {
+        const activeTodos = (Array.isArray(state.workMode?.todos) ? state.workMode.todos : []).filter(t => t.status === 'proposed' || t.status === 'open').length;
+        $('hqTodosTab').textContent = activeTodos ? `Todos (${activeTodos})` : 'Todos';
+      } else if (hqTab === 'todos') {
+        setHQTab('hq');
+      }
+    }
     if (hqTab === 'cron') renderCron();
+    if (hqTab === 'todos' && typeof renderWorkTodos === 'function') renderWorkTodos();
     renderHQMeta(allThreadTopics, agents, native);
     const waiting = agents.filter(isYourTurnSession).length;
     const live = cronOnly ? state.cronJobs.filter(job => job.last_run_status === 'running').length : hqLiveCount(agents, native);
@@ -17075,7 +17594,7 @@ function startRemote(gateway, distributed) {
   $('hqTab').parentElement.addEventListener('keydown', ev => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
     ev.preventDefault();
-    const keys = Object.keys(hqTabs);
+    const keys = Object.keys(hqTabs).filter(k => hqTabs[k] && !hqTabs[k].hidden);
     const step = ev.key === 'ArrowLeft' ? -1 : 1;
     const tab = ev.key === 'Home' ? keys[0] : ev.key === 'End' ? keys.at(-1)
       : keys[(keys.indexOf(hqTab) + step + keys.length) % keys.length];

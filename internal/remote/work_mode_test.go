@@ -155,6 +155,51 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(
 		WorkSaveMemory: func(_ context.Context, content string) error {
 			return reg.SaveMemory(content)
 		},
+		WorkListTodos: func(_ context.Context) ([]core.WorkTodo, error) {
+			return st.ListWorkTodos(true, 100)
+		},
+		WorkCreateTodo: func(_ context.Context, title, detail, priority, dueAt string) (core.WorkTodo, error) {
+			td, _, err := st.UpsertWorkTodo(core.WorkTodo{
+				Title:    title,
+				Detail:   detail,
+				Priority: priority,
+				DueAt:    dueAt,
+				Source:   "manual",
+				Status:   core.TodoStatusOpen,
+			})
+			return td, err
+		},
+		WorkUpdateTodo: func(_ context.Context, id, status, taskID string) (core.WorkTodo, error) {
+			return st.UpdateWorkTodoStatus(id, status, taskID)
+		},
+		WorkScanTodos: func(_ context.Context) (string, error) {
+			_, _, _ = st.UpsertWorkTodo(core.WorkTodo{
+				Title:           "Approve Babs leave request",
+				Source:          "vaca",
+				SourceKey:       "vaca:req:42",
+				Detail:          "Dec 28 - Jan 3 (5 days)",
+				SuggestedPrompt: "Review and approve Babs leave request #42 in Vaca",
+				Priority:        core.TodoPriorityHigh,
+				Status:          core.TodoStatusProposed,
+			})
+			return "", nil
+		},
+		WorkDoTodo: func(_ context.Context, id, cwd string) (string, core.WorkTodo, error) {
+			td, ok, err := st.GetWorkTodo(id)
+			if err != nil || !ok {
+				return "", core.WorkTodo{}, fmt.Errorf("todo %q not found", id)
+			}
+			if cwd == "" {
+				cwd = projects[0]
+			}
+			task, err := mgr.CreateTask(td.Title, core.HarnessWork, cwd)
+			if err != nil {
+				return "", core.WorkTodo{}, err
+			}
+			_ = mgr.SendPrompt(task.ID, td.Title)
+			updated, _ := st.UpdateWorkTodoStatus(td.ID, core.TodoStatusOpen, task.ID)
+			return task.ID, updated, nil
+		},
 		WorkModels: models,
 		WorkMode: func() *WorkModeView {
 			statuses := reg.Statuses()
@@ -180,6 +225,13 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(
 					Integration: sk.Integration,
 				})
 			}
+			todos, _ := st.ListWorkTodos(true, 100)
+			var visTodos []core.WorkTodo
+			for _, td := range todos {
+				if td.Status != core.TodoStatusDismissed {
+					visTodos = append(visTodos, td)
+				}
+			}
 			view := &WorkModeView{
 				Enabled:        true,
 				Title:          cfg.Title,
@@ -188,6 +240,8 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(
 				DefaultModel:   cfg.LLM.Model,
 				Integrations:   igs,
 				Skills:         skills,
+				Todos:          visTodos,
+				TodoScanPrompt: work.BuildTodoScanPrompt(reg),
 			}
 			for _, f := range edit {
 				f(view)

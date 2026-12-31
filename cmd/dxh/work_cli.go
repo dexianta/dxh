@@ -1312,6 +1312,11 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 
 	models := workModelOptions(cfg)
 	var agPtr atomic.Pointer[remote.Agent]
+	reg.SetOnTodosChanged(func() {
+		if a := agPtr.Load(); a != nil {
+			a.BroadcastFullState()
+		}
+	})
 	agentCfg := remote.AgentConfig{
 		DirectOnly:       directOnly,
 		HostName:         cfg.Title,
@@ -1351,15 +1356,38 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 		WorkSaveMemory: func(_ context.Context, content string) error {
 			return reg.SaveMemory(content)
 		},
+		WorkListTodos: func(_ context.Context) ([]core.WorkTodo, error) {
+			return visibleWorkTodos(st)
+		},
+		WorkCreateTodo: func(_ context.Context, title, detail, priority, dueAt string) (core.WorkTodo, error) {
+			td, _, err := st.UpsertWorkTodo(core.WorkTodo{
+				Title:    title,
+				Detail:   detail,
+				Priority: priority,
+				DueAt:    dueAt,
+				Source:   "manual",
+				Status:   core.TodoStatusOpen,
+			})
+			return td, err
+		},
+		WorkUpdateTodo: func(_ context.Context, id, status, taskID string) (core.WorkTodo, error) {
+			return st.UpdateWorkTodoStatus(id, status, taskID)
+		},
+		WorkScanTodos: func(_ context.Context) (string, error) {
+			return triggerWorkTodoScan(mgr, reg, defaultCwd)
+		},
+		WorkDoTodo: func(_ context.Context, id, cwd string) (string, core.WorkTodo, error) {
+			return startWorkTodoSession(mgr, st, id, cwd, defaultCwd)
+		},
 		WorkModels: models,
 		WorkMode: func() *remote.WorkModeView {
-			var mgr *work.AdminManager
+			var admin *work.AdminManager
 			isAdm := false
 			if adminHooks != nil && adminHooks.isAdmin != nil {
-				mgr = adminHooks.adminMgr
+				admin = adminHooks.adminMgr
 				isAdm = adminHooks.isAdmin()
 			}
-			return buildWorkModeView(cfg, reg, defaultCwd, mgr, isAdm)
+			return buildWorkModeView(cfg, reg, st, mgr, defaultCwd, admin, isAdm)
 		},
 	}
 	if adminHooks != nil {
@@ -1424,25 +1452,128 @@ func workModelOptions(cfg work.Config) []discover.ModelOption {
 	return out
 }
 
-func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject string, adminMgr *work.AdminManager, isAdmin bool) *remote.WorkModeView {
+func visibleWorkTodos(st *store.Store) ([]core.WorkTodo, error) {
+	if st == nil {
+		return nil, nil
+	}
+	all, err := st.ListWorkTodos(true, 120)
+	if err != nil {
+		return nil, err
+	}
+	var out []core.WorkTodo
+	doneCount := 0
+	for _, td := range all {
+		if td.Status == core.TodoStatusDismissed {
+			continue
+		}
+		if td.Status == core.TodoStatusDone {
+			if doneCount >= 20 {
+				continue
+			}
+			doneCount++
+		}
+		out = append(out, td)
+	}
+	return out, nil
+}
+
+const todoScanTaskTitle = "Todo scan"
+
+func runningTodoScanTaskID(mgr *manager.Manager) string {
+	if mgr == nil {
+		return ""
+	}
+	for _, t := range mgr.AllTaskMeta() {
+		if !t.Archived && t.Name == todoScanTaskTitle && t.State == core.StateRunning {
+			return t.ID
+		}
+	}
+	return ""
+}
+
+func triggerWorkTodoScan(mgr *manager.Manager, reg *work.Registry, defaultCwd string) (string, error) {
+	if mgr == nil {
+		return "", errors.New("manager unavailable")
+	}
+	if runningID := runningTodoScanTaskID(mgr); runningID != "" {
+		return runningID, nil
+	}
+	var reuseID string
+	for _, t := range mgr.AllTaskMeta() {
+		if !t.Archived && t.Name == todoScanTaskTitle {
+			reuseID = t.ID
+			break
+		}
+	}
+	if reuseID == "" {
+		created, err := mgr.CreateTask(todoScanTaskTitle, core.HarnessWork, defaultCwd)
+		if err != nil {
+			return "", err
+		}
+		reuseID = created.ID
+	}
+	prompt := work.BuildTodoScanPrompt(reg)
+	if err := mgr.SendPrompt(reuseID, prompt); err != nil {
+		return "", err
+	}
+	return reuseID, nil
+}
+
+func startWorkTodoSession(mgr *manager.Manager, st *store.Store, id, cwd, defaultCwd string) (string, core.WorkTodo, error) {
+	if mgr == nil || st == nil {
+		return "", core.WorkTodo{}, errors.New("todo runtime unavailable")
+	}
+	td, ok, err := st.GetWorkTodo(id)
+	if err != nil {
+		return "", core.WorkTodo{}, err
+	}
+	if !ok {
+		return "", core.WorkTodo{}, fmt.Errorf("todo %q not found", id)
+	}
+	if strings.TrimSpace(cwd) == "" {
+		cwd = defaultCwd
+	}
+	prompt := strings.TrimSpace(td.SuggestedPrompt)
+	if prompt == "" {
+		prompt = td.Title
+		if td.Detail != "" {
+			prompt += "\n\nContext: " + td.Detail
+		}
+	}
+	prompt += fmt.Sprintf("\n\n(Tracking todo %s — call update_todo with id=%q and status=\"done\" once finished.)", td.ID, td.ID)
+	task, err := mgr.CreateTask(td.Title, core.HarnessWork, cwd)
+	if err != nil {
+		return "", core.WorkTodo{}, err
+	}
+	if err := mgr.SendPrompt(task.ID, prompt); err != nil {
+		return "", core.WorkTodo{}, err
+	}
+	updated, err := st.UpdateWorkTodoStatus(td.ID, core.TodoStatusOpen, task.ID)
+	if err != nil {
+		return task.ID, td, nil
+	}
+	return task.ID, updated, nil
+}
+
+func buildWorkModeView(cfg work.Config, reg *work.Registry, st *store.Store, mgr *manager.Manager, defaultProject string, adminMgr *work.AdminManager, isAdmin bool) *remote.WorkModeView {
 	statuses := reg.Statuses()
 	igs := make([]remote.WorkIntegrationView, 0, len(statuses))
-	for _, st := range statuses {
+	for _, s := range statuses {
 		igs = append(igs, remote.WorkIntegrationView{
-			Name:            st.Name,
-			Label:           st.Label,
-			Description:     st.Description,
-			Type:            st.Type,
-			Ready:           st.Ready,
-			StatusNote:      st.StatusNote,
-			Subcommands:     append([]string(nil), st.Subcommands...),
-			HasSkill:        st.HasSkill,
-			AuthSupported:   st.AuthSupported,
-			AuthType:        st.AuthType,
-			Connected:       st.Connected,
-			Account:         st.Account,
-			AuthPendingURL:  st.AuthPendingURL,
-			AuthPendingCode: st.AuthPendingCode,
+			Name:            s.Name,
+			Label:           s.Label,
+			Description:     s.Description,
+			Type:            s.Type,
+			Ready:           s.Ready,
+			StatusNote:      s.StatusNote,
+			Subcommands:     append([]string(nil), s.Subcommands...),
+			HasSkill:        s.HasSkill,
+			AuthSupported:   s.AuthSupported,
+			AuthType:        s.AuthType,
+			Connected:       s.Connected,
+			Account:         s.Account,
+			AuthPendingURL:  s.AuthPendingURL,
+			AuthPendingCode: s.AuthPendingCode,
 		})
 	}
 	skillSums := reg.Skills().Summaries()
@@ -1454,6 +1585,7 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 			Integration: sk.Integration,
 		})
 	}
+	todos, _ := visibleWorkTodos(st)
 	wm := &remote.WorkModeView{
 		Enabled:        true,
 		Title:          cfg.Title,
@@ -1462,6 +1594,9 @@ func buildWorkModeView(cfg work.Config, reg *work.Registry, defaultProject strin
 		DefaultModel:   cfg.LLM.Model,
 		Integrations:   igs,
 		Skills:         skills,
+		Todos:          todos,
+		TodoScanTaskID: runningTodoScanTaskID(mgr),
+		TodoScanPrompt: work.BuildTodoScanPrompt(reg),
 	}
 	if isAdmin && adminMgr != nil {
 		wm.IsAdmin = true
