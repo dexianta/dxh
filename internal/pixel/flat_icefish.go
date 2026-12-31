@@ -340,16 +340,18 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	salt := st.mix(flatIceSalt)
 	k := clampF(f.w()/150, .5, 1) // the camp closes up in a narrow space
 	by := math.Round(f.bot - clampF(f.h()*.42, 20, 104))
-	at := func(d float64) float64 { return math.Round(f.cx() + dir*d*k) }
+	shove := clampF(57*k+24-f.w()/2, 0, 10) // room past the hole for a fish to land
+	at := func(d float64) float64 { return math.Round(f.cx() + dir*(d*k-shove)) }
 	r := 31 * k
 	gx, doorX, lx, spot, fx, hx := at(-36), at(-20), at(9), at(21), at(38), at(57)
 	warm := .92 + .16*flatNoise(T*3.1, salt+8)
 	deep := f.bot - by // of water
 	lureX, lureY := hx, by+10+math.Min(46, deep*.45)-3*iceJig(T, st)
-	fight, phase := -1.0, 0.0
-	if st.event > 0 {
-		fight, phase = st.eventClock(), st.eventPhase()
+	bite := st.bite // Enter's catch, in ticks (0: none)
+	if bite > biteEnd {
+		bite = 0
 	}
+	st.eventPos = st.bitePos // (it picks which fish, and how it flies)
 
 	// The sky: stars, now and then one falling, the crescent, and on some nights the aurora.
 	sky := by - f.top - 26
@@ -444,8 +446,8 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	// A school of small fry, dots that turn together and scatter at a bite.
 	sx, sy := f.cx()-dir*f.w()*.12+f.w()*.24*math.Sin(T*.11+1), by+deep*(.42+.16*math.Sin(T*.17))
 	burst := 0.0
-	if fight >= 0 {
-		burst = math.Sin(phase*math.Pi) * 14
+	if u := (bite - biteDart*.7) / 16; u > 0 && u < 1 {
+		burst = math.Sin(u*math.Pi) * 14
 	}
 	face := math.Copysign(1, math.Cos(T*.11+1))
 	for i := 0; i < 22; i++ {
@@ -464,59 +466,72 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		f.mote(x-2*face, y+.7*math.Sin(T*7+float64(i)), c.mul(.7))
 	}
 
-	// The line and its lure, which comes up with the fish and sinks back after.
-	biteY := lureY
-	if fight >= 0 {
-		if u := fight / iceLaunch; u < 1 {
-			lureY = biteY + (by+4-biteY)*u*u
-		} else {
-			lureY = by + 6 + (biteY-by-6)*clampF((fight-iceLaunch-iceFlight*.6)/7, 0, 1)
-		}
+	// The lure, on its line.
+	c := f.biteAt(st, bite, hx, by, lureX, lureY, dir)
+	if c.endY > by+2 {
+		f.streak(hx, by+4, c.endX, c.endY-3, hexc(0x66809c))
 	}
-	f.streak(hx, by+4, lureX, lureY-3, hexc(0x66809c))
-	f.dot(iround(lureX), iround(lureY)-2, hexc(0xe4eef4))
-	f.dot(iround(lureX), iround(lureY)-1, hexc(0xe4eef4))
-	f.dot(iround(lureX), iround(lureY), hexc(0xe8553f))
-	f.dot(iround(lureX), iround(lureY)+1, hexc(0xe8553f))
-	if g := math.Mod(T, 2.3); g < .16 {
+	f.dot(iround(c.endX), iround(c.endY)-2, hexc(0xe4eef4))
+	f.dot(iround(c.endX), iround(c.endY)-1, hexc(0xe4eef4))
+	f.dot(iround(c.endX), iround(c.endY), hexc(0xe8553f))
+	f.dot(iround(c.endX), iround(c.endY)+1, hexc(0xe8553f))
+	if g := math.Mod(T, 2.3); g < .16 && bite == 0 {
 		for _, d := range [4][2]float64{{-2, 0}, {2, 0}, {0, -4}, {0, 3}} {
 			f.mote(lureX+d[0], lureY+d[1]-.5, hexc(0xffffff))
 		}
 	}
 
-	lureY = biteY
-
-	// Char circling it: wide and slow in the dark at rest, in close while you type. The one
-	// that bites is gone while it's out of the water.
+	// Char circling it: wide and slow in the dark at rest, in close while you type.
 	const fishes = 4
-	bites := int(st.eventPos) % fishes
+	orbit := func(i int, T, e float64) (x, y, wide, a float64) {
+		h := float64(i) / fishes
+		a = T*(.23+.17*hash01(i, salt+62)) + 2*math.Pi*hash01(i, salt+69)
+		if i%2 == 1 {
+			a = -a
+		}
+		reach := math.Min((34+40*math.Mod(h*2+.3*hash01(i, salt+63), 1))*(1-.6*e), f.w()/2-12)
+		mid := clampF(lureX, f.lo+reach+11, f.hi-reach-11) // all of the ring in sight
+		x = mid + reach*math.Cos(a)
+		y = clampF(lureY+(h-.35)*30*(1-.55*e)+3*math.Sin(T*.7+float64(i)*2), by+15, f.bot-6)
+		wide = clampF(-12*math.Sin(a), -1, 1) // side on, but for the turn at each end
+		if i%2 == 1 {
+			wide = -wide
+		}
+		return
+	}
 	for pass := -1.0; pass <= 1; pass += 2 { // those behind the line, then those in front
 		for i := 0; i < fishes; i++ {
-			h := float64(i) / fishes
-			a := T*(.23+.17*hash01(i, salt+62)) + 2*math.Pi*hash01(i, salt+69)
-			if i%2 == 1 {
-				a = -a
-			}
+			x, y, wide, a := orbit(i, T, e)
 			if math.Copysign(1, math.Sin(a)) != pass {
 				continue
 			}
-			reach := (34 + 40*math.Mod(h*2+.3*hash01(i, salt+63), 1)) * (1 - .6*e) * math.Min(1, f.w()/190)
-			x := lureX + reach*math.Cos(a)
-			y := clampF(lureY+(h-.35)*30*(1-.55*e)+3*math.Sin(T*.7+float64(i)*2), by+15, f.bot-6)
-			wide := clampF(-5*math.Sin(a), -1, 1) // side on, but for the turn at each end
-			if i%2 == 1 {
-				wide = -wide
-			}
+			beat := math.Sin(T*(4+4*e) + float64(i))
 			l := math.Max(1-math.Abs(x-lureX)/46, hearth(x, y)*1.3) * (1 - .3*clampF((y-lureY)/40, 0, 1))
-			gone := 0.0
-			if fight >= 0 && i == bites {
-				if gone = 1 - clampF((phase-.75)/.25, 0, 1); fight < iceLaunch {
-					continue
+			if bite > 0 && i == int(st.bitePos)%fishes { // this one takes it
+				switch back := (bite - biteLand) / biteBack; {
+				case bite < biteDart: // off to the lure
+					x0, _, _, _ := orbit(i, T-bite*.12, .5)
+					c.side = math.Copysign(1, lureX-x0)
+					u := bite / biteDart
+					x, y = x+(lureX-c.side*9-x)*u*u, y+(lureY-y)*u*u
+					wide += (c.side - wide) * math.Min(1, u*3)
+					beat, l = math.Sin(bite*3), l+(.95-l)*u
+				case back < 0:
+					x0, _, _, _ := orbit(i, T-bite*.12, .5)
+					c.side = math.Copysign(1, lureX-x0)
+					continue // (on the line, below)
+				default: // another swims in from the dark
+					from := f.hi + 14
+					if dir < 0 {
+						from = f.lo - 14
+					}
+					u := math.Min(1, back)
+					s := 1 - (1-u)*(1-u)
+					wide += (math.Copysign(1, x-from) - wide) * clampF((1-u)*4, 0, 1)
+					x = from + (x-from)*s
 				}
 			}
-			if gone < 1 {
-				f.fishAt(x, y, 0, wide, math.Sin(T*(4+4*e)+float64(i)), gone, l)
-			}
+			f.fishAt(x, y, 0, wide, beat, 0, l)
 		}
 	}
 
@@ -567,7 +582,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		s, flip := &campDogStands, dir < 0
 		switch {
 		case hv.t >= b.sitFrom+huskyDown*.5 && hv.t < b.upFrom+huskyDown*.5:
-			if s = &campDogSits; fight > iceLaunch { // a fish! up on its feet
+			if s = &campDogSits; bite > biteDart+biteLift && bite < biteLand+biteLie { // a fish! up on its feet
 				s = &campDogStands
 			}
 		case hv.t < b.outEnd || hv.t >= b.back:
@@ -589,14 +604,14 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	seat.rows, seat.h = campFisher.rows[neck:], campFisher.h-neck
 	nx, ny := 0.0, 0.0
 	switch {
-	case fight >= 0 && fight < iceLaunch+iceFlight:
+	case bite > biteDart && bite < biteLand:
 		nx = -dir
 	case e < .08 && math.Mod(T, 17) > 13.5:
 		nx, ny = dir, 1
 	}
 	f.stamp(&seat, campFisherPal, fx, by, dir < 0)
 	f.stamp(&hood, campFisherPal, fx+nx, by-float64(seat.h)+ny, dir < 0)
-	f.catch(st, T, fx+dir*7, by-9, hx, by, lureX, lureY, dir)
+	f.catch(st, bite, c, T, fx+dir*7, by-9, hx, by, lureX, dir)
 
 	// His breath.
 	n := math.Floor(T / iceBreathGap)
@@ -643,79 +658,129 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	}
 }
 
-// catch is his stick and line, jigging; and Enter's catch: the stick bends, a fish runs up the
-// line and out through the hole in an arc, to flop on the snow.
-func (f *flatArt) catch(st ambientState, T, handX, handY, hx, by, lureX, lureY, dir float64) {
-	fight := -1.0
-	if st.event > 0 {
-		fight = st.eventClock()
+// Enter's catch, in ticks: the char darts to the lure, comes up the line, flies out through the
+// hole and lies on the snow till it fades; by then another has swum in to take its place.
+const (
+	biteDart = 5.0
+	biteLift = 4.5
+	biteAir  = 7.5
+	biteLie  = 10.0
+	biteFade = 4.0
+	biteBack = 18.0
+
+	biteLand = biteDart + biteLift + biteAir
+	biteEnd  = biteLand + biteBack
+)
+
+// iceBite is where the catch has got to.
+type iceBite struct {
+	endX, endY       float64 // the lure, at the end of the line
+	x, y, a, wide    float64 // the fish on it (as fishAt)
+	side, land, lift float64 // the way it faced at the bite; where it comes down; how far up the line
+}
+
+// biteAt is the catch at tick bite.
+func (f *flatArt) biteAt(st ambientState, bite, hx, by, lureX, lureY, dir float64) iceBite {
+	c := iceBite{endX: lureX, endY: lureY, side: 1, wide: dir}
+	k := iceCatchOf(st)
+	c.land = clampF(hx+dir*(12+k.far), f.lo+11, f.hi-11)
+	head := func(up float64) (x, y float64) { return dir * 9 * math.Cos(up), -7 * math.Sin(up) }
+	switch lie := bite - biteLand; {
+	case bite <= biteDart:
+	case bite < biteDart+biteLift:
+		c.lift = (bite - biteDart) / biteLift
+		c.endY += (by + 4 - lureY) * c.lift * c.lift
+	case lie < 0:
+		s := 1 + lie/biteAir
+		h := 24 + k.h*.4
+		c.x, c.y = hx+(c.land-hx)*s, by+11-14*s-4*h*s*(1-s)
+		up := math.Atan2((14+4*h*(1-2*s))*4/3, math.Abs(c.land-hx))
+		c.a = -dir * up
+		if s > .5 { // it lands on the snow, not in it
+			c.y = math.Min(c.y, by-3-6*math.Abs(math.Sin(up)))
+		}
+		mx, my := head(up)
+		c.endX, c.endY = c.x+mx, c.y+my
+	default:
+		c.x, c.y = c.land, by-3
+		if lie < 5 { // it flops
+			c.y -= 4 * math.Abs(math.Sin(lie*1.5)) * (1 - lie/5)
+			c.a = .4 * math.Sin(lie*3) * (1 - lie/5)
+		}
+		if lie < 1 {
+			c.a += dir * 1.1 * (1 - lie)
+		}
+		c.y = math.Min(c.y, by-3-6*math.Abs(math.Sin(c.a)))
+		mx, my := head(-dir * c.a)
+		mx, my = c.x+mx, c.y+my
+		switch { // the line comes free, swings back and sinks
+		case lie < 1.5:
+			c.endX, c.endY = mx, my
+		case lie < 4.5:
+			u := (lie - 1.5) / 3
+			c.endX, c.endY = mx+(hx-mx)*u, my+(by-my)*u-7*math.Sin(u*math.Pi)
+		default:
+			c.endY = by + (lureY-by)*clampF((lie-4.5)/8, 0, 1)
+		}
 	}
+	return c
+}
+
+// catch is his stick and line, jigging, and the fish while it's on the line or the snow.
+func (f *flatArt) catch(st ambientState, bite float64, c iceBite, T, handX, handY, hx, by, lureX, dir float64) {
 	tipX, tipY := hx, by-20-3*iceJig(T, st)
 	line := hexc(0x8fa2bd)
-	if fight >= 0 {
-		bend := clampF(fight/iceBendIn, 0, 1)
-		if r := fight - iceLaunch; r > 0 {
-			bend = math.Exp(-r/.9) * math.Cos(r*2.2)
+	if r := bite - biteDart; r > 0 {
+		bend := math.Min(1, r)
+		if r -= biteLift; r > 0 {
+			bend = math.Exp(-r/1.4) * math.Cos(r*1.6)
 		}
 		tipY += 6 * bend
-		if bend > .3 {
+		if bend > .5 {
 			line = hexc(0xffffff)
 		}
 	}
-	lineTo(tipX, tipY, hx, by+1, func(X, Y, _ int) { f.dot(X, Y, line) })
+	toX, toY := hx, by+1
+	if c.endY < by { // out of the water
+		toX, toY = c.endX, c.endY
+	}
+	lineTo(tipX, tipY, toX, toY, func(X, Y, _ int) { f.dot(X, Y, line) })
 	midX, midY := (handX+tipX)/2, (handY+tipY)/2-1.5 // it has a bow to it
 	lineTo(handX, handY, midX, midY, func(X, Y, _ int) { f.dot(X, Y, hexc(0xc08a52)) })
 	lineTo(midX, midY, tipX, tipY, func(X, Y, _ int) { f.dot(X, Y, hexc(0xe0b070)) })
-	if fight < 0 {
-		return
-	}
-	k := iceCatchOf(st)
-	air := fight - iceLaunch
-	if air < 0 { // on the hook, and up the line
-		u := clampF(fight/iceLaunch, 0, 1)
-		x, y := lureX, lureY+(by+4-lureY)*u*u+7 // its mouth on the lure
-		f.fishAt(x, y, -math.Pi/2, 1, math.Sin(fight*9), 0, .9)
-		for i := 0; i < 14; i++ { // bubbles
+
+	switch air, lie := bite-biteDart-biteLift, bite-biteLand; {
+	case bite <= biteDart || lie > biteLie+biteFade:
+	case air < 0: // up the line, turning over to the side it will fly
+		up := math.Pi / 2 * smoothstep(0, .35, c.lift)
+		wide := c.side + (dir-c.side)*clampF((c.lift-.5)/.4, 0, 1)
+		x, y := c.endX-c.side*9*math.Cos(up), c.endY+7*math.Sin(up)
+		f.fishAt(x, y, -math.Copysign(up, wide), wide, math.Sin(bite*4), 0, .95)
+		for i := 0; i < 16; i++ { // bubbles
 			b := hash01(i, 0x1CE8)
-			f.mote(lureX+(hash01(i, 0x1CE9)*2-1)*5, y+3+b*(lureY-y+6), hexc(0xa9cce0))
+			f.mote(lureX+(hash01(i, 0x1CE9)*2-1)*5, y+8+b*14*(1+c.lift), hexc(0xa9cce0))
 		}
-		return
-	}
-	if air < iceSplashIn { // the splash
-		s := air / iceSplashIn
-		for i := 0; i < 26; i++ {
-			dx := (hash01(i, 0x1CE4)*2 - 1) * 9
-			up := (34*s - 40*s*s) * (.4 + .6*hash01(i, 0x1CE5)) * (1 - math.Abs(dx)/16)
-			if up > 0 {
-				f.mote(hx+dx*(.5+1.1*s), by-up, hexc(0xd4ecff))
-			}
-		}
-	}
-	land := clampF(hx+dir*(10+k.far), f.lo+9, f.hi-9)
-	switch lie := air - iceFlight; {
-	case lie < 0:
-		s := air / iceFlight
-		h := 17 + k.h*.4
-		x, y := hx+(land-hx)*s, by-3-4*h*s*(1-s)
-		f.fishAt(x, y, math.Atan2(-4*h*(1-2*s)*4/3, land-hx)*1, 1, math.Sin(fight*8), 0, 1)
-		if g := 1 - math.Abs(s-k.glint)/.16; g > 0 {
-			for d := 1.0; d <= 1+4*g; d++ {
-				for _, w := range [4][2]float64{{d, 0}, {-d, 0}, {0, d}, {0, -d}} {
-					f.mote(x+w[0]*1.5, y-2+w[1], hexc(0xffffff))
+	default:
+		f.fishAt(c.x, c.y, c.a, dir, math.Sin(bite*3.5), clampF((lie-biteLie)/biteFade, 0, 1), 1)
+		if s := air / 5; s < 1 { // the splash
+			for i := 0; i < 30; i++ {
+				dx := (hash01(i, 0x1CE4)*2 - 1) * 9
+				up := (40*s - 46*s*s) * (.4 + .6*hash01(i, 0x1CE5)) * (1 - math.Abs(dx)/16)
+				if up > 0 {
+					f.mote(hx+dx*(.5+1.1*s), by-up, hexc(0xd4ecff))
 				}
 			}
 		}
-	case lie < iceLie+iceFadeOut:
-		a, y := 0.0, by-3
-		if lie < 2.4 { // it flops
-			hop := math.Abs(math.Sin(lie * 2.6))
-			a, y = .5*math.Sin(lie*5.2)*(1-lie/2.4), y-4*hop*(1-lie/2.4)
+		if g := 1 - math.Abs(lie/biteAir+.5)/.12; g > 0 { // it glints at the top
+			for d := 1.0; d <= 1+4*g; d++ {
+				for _, w := range [4][2]float64{{d, 0}, {-d, 0}, {0, d}, {0, -d}} {
+					f.mote(c.x+w[0]*1.5, c.y-2+w[1], hexc(0xffffff))
+				}
+			}
 		}
-		f.fishAt(land, y, a, dir, math.Sin(lie*7), math.Max(0, (lie-iceLie)/iceFadeOut), 1)
-		if lie < 1.2 {
+		if lie > 0 && lie < 2.5 { // snow thrown up as it lands
 			for i := 0.0; i < 9; i++ {
-				o := (i - 4) * (1.4 + 2.2*lie)
-				f.mote(land+o, by-1-5*math.Sin(i/8*math.Pi)*(1-lie/1.2), hexc(0xf4f9ff))
+				f.mote(c.land+(i-4)*(1.4+1.2*lie), by-1-5*math.Sin(i/8*math.Pi)*(1-lie/2.5), hexc(0xf4f9ff))
 			}
 		}
 	}
