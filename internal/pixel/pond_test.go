@@ -377,7 +377,7 @@ func TestPondEnterLightsAndLeavesNoTrace(t *testing.T) {
 				still, _ := calm.Frame(ScenePond, cols, rows, an, nil)
 				n := 0
 				for i, c := range cells {
-					if c.Mat == matPondCarp || c.Mat == matPondFlash {
+					if c.Mat == matPondCarp && still[i].Mat != matPondCarp {
 						n++
 					}
 					if still[i].Bits&^c.Bits != 0 {

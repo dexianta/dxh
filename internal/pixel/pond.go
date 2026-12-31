@@ -434,7 +434,7 @@ func pondCarpFor(st ambientState, an spaceAnchor, v pondView) pondCarp {
 	seed := int(st.eventPos)
 	ek := st.eventKey()
 	lo, hi := math.Max(v.w*0.06, an.cx-an.r), math.Min(v.w*0.94, an.cx+an.r)
-	x := v.mx + float64((hash01(seed, st.mix(pondSalt+30))-0.5)*float64(an.r*0.9)) // near the moon, which its rings rock
+	x := v.mx + float64((hash01(seed, st.mix(pondSalt+30))-0.5)*float64(an.r*0.9)) // near the moon, whose light its rings scatter
 	y := v.bank + float64((v.bottom-v.bank)*(0.4+float64(0.32*hash01(seed, st.mix(pondSalt+31)))))
 	cp := pondCarp{x: clampF(x, lo, hi), y: y, dir: 1, tilt: 0.25 * st.vary(pondSalt+32, ek)}
 	if hash01(seed, st.mix(pondSalt+33)) < 0.5 {
