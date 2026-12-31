@@ -8,7 +8,7 @@ import "math"
 // A cell holds one or the other, and things win.
 
 // fineScenes are the scenes drawn this way.
-var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true, SceneTrain: true}
+var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true, SceneTrain: true, SceneSteam: true}
 
 // Look is how a scene looks best on a terminal with 24-bit colour and room beside the prose.
 type Look uint8

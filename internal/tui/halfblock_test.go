@@ -147,9 +147,9 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 		t.Fatalf("auto mode should keep rain in braille where the terminal lacks 2×3 blocks")
 	}
 	HasSextants = true
-	m.pixelScene = pixel.SceneSteam
+	m.pixelScene = pixel.SceneVending
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should keep the steam train in braille")
+		t.Fatalf("auto mode should keep the vending machines in braille")
 	}
 	m.pixelScene = pixel.SceneRain
 
