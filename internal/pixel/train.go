@@ -433,7 +433,11 @@ func (v trainView) drawBody(st ambientState) {
 		rest.line(railPt{b[0], 1.2, 0.66}, railPt{b[1], 1.2, 0.66}, inkNear, toneSteel.at(0.55))
 	}
 	v.line(railPt{5.4, 1.2, 0.62}, railPt{8.6, 1.2, 0.62}, inkNear, toneSteel.at(0.25))
-	// The pantograph, up against the wire.
+	v.drawPantograph()
+}
+
+// drawPantograph draws the arm on the roof, up against the wire.
+func (v trainView) drawPantograph() {
 	v.line(railPt{7, 0, 3.85}, railPt{8.2, 0, 4.7}, inkNear, toneSteel.at(0.8))
 	v.line(railPt{8.2, 0, 4.7}, railPt{7.2, 0, 5.3}, inkNear, toneSteel.at(0.8))
 	v.line(railPt{7.2, 0.8, 5.3}, railPt{7.2, -0.8, 5.3}, inkNear, toneSteel.at(1))
