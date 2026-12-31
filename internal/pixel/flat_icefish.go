@@ -12,9 +12,6 @@ import "math"
 
 const iceDotH = 4.0 / fineH
 
-// iceSill is how strong the doorway's light must be to cover the snow: just outside it.
-const iceSill = 1.1
-
 type iceVec struct{ x, y, z float64 } // right, up, towards us
 
 func (a iceVec) dot(b iceVec) float64 { return a.x*b.x + a.y*b.y + a.z*b.z }
@@ -174,12 +171,19 @@ func (h *iceHouse) draw(f *flatArt, warm float64) {
 	y0, y1 := iround((h.y-h.h-2)/iceDotH), iround((h.y+.6*h.r)/iceDotH)
 	w := x1 - x0 + 1
 	ids := make([]int, w*(y1-y0+2))
+	foot := make([]int, w) // the row of cells the doorway's opening reaches down to
 	lamp := iceVec{h.ax * .5 * h.r, .12 * h.h, h.az * .5 * h.r}
 	for Y := y0; Y <= y1; Y++ {
 		for X := x0; X <= x1; X++ {
 			part, p, n := h.look((float64(X)+.5-h.x)*h.dir, h.y-(float64(Y)+.5)*iceDotH)
 			if part == iceNone {
+				if foot[X-x0] == Y/fineH+1 { // (its threshold: the light's dots can't share these cells)
+					f.dot(X, Y, iceLampRamp[2])
+				}
 				continue
+			}
+			if part == iceInside {
+				foot[X-x0] = Y/fineH + 1
 			}
 			id, bn := h.block(part, p)
 			i := (Y-y0+1)*w + X - x0
@@ -242,7 +246,8 @@ type iceSnowLight struct {
 	warm         float64
 }
 
-func (l *iceSnowLight) at(g iceVec) (all, door float64) {
+func (l *iceSnowLight) at(g iceVec) float64 {
+	door := 0.0
 	from := func(s iceVec) (dx, dz, d, lit float64) {
 		dx, dz = g.x-s.x, g.z-s.z
 		d = math.Hypot(dx, dz)
@@ -258,7 +263,7 @@ func (l *iceSnowLight) at(g iceVec) (all, door float64) {
 		door = l.warm * 1.25 * lit * math.Pow(out, .8) / (1 + math.Pow(d/(15*l.scale), 2))
 	}
 	_, _, d, lit = from(l.lamp)
-	return door + l.warm*.8*lit/(1+math.Pow(d/(7*l.scale), 2)), door
+	return door + l.warm*.8*lit/(1+math.Pow(d/(7*l.scale), 2))
 }
 
 // iceFisher draws him, kneeling with his back to us: the doorway's light down his near side, a
@@ -386,8 +391,10 @@ func (f *flatArt) fishAt(x, y, a, dir, gone float64) {
 	}
 }
 
-func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
-	dc := newDotCanvas(f.c.dotCols*2, f.c.h/fineH*4)
+func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
+	w, rows := f.c.dotCols*2, f.c.h/fineH*4
+	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
+	dc := &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
 	const up = iceDotH / 2 // (the anchor comes in half pixels)
 	v := iceLayout(dc, spaceAnchor{cx: an.cx / 2, r: an.r / 2, cy: an.cy * up, top: an.top * up, bottom: an.bottom * up,
 		chatTop: an.chatTop * up, chatBottom: an.chatBottom * up}, st)
@@ -396,8 +403,7 @@ func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 	}
 	T, e := iceTime(st), iceWindE(st)
 	h := newIceHouse(v)
-	mx, _ := h.mouth()
-	v.lx = math.Round(mx + v.dir*(.9*h.rt+4)) // the lantern stands clear of the doorway
+	v.ly += math.Round(8 * v.k) // the lantern stands nearer us, clear of the doorway and the dog
 	warm := .93 + .14*chrNoise(T*2.6, iceSalt+200)
 
 	// The night, as it was: stars, moon, aurora, the far ice, his breath and the snow.
@@ -437,8 +443,8 @@ func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 				if float64(X) < f.lo || float64(X) >= f.hi {
 					continue
 				}
-				l, door := light.at(h.ground(float64(X)+.5, float64(y)+.5))
-				if l < .05 || door <= iceSill && .15*bayer(X, y)+.85*iceHash(X, y, iceSalt+201) > l*.78 {
+				l := light.at(h.ground(float64(X)+.5, float64(y)+.5))
+				if l < .05 || .15*bayer(X, y)+.85*iceHash(X, y, iceSalt+201) > l*.78 {
 					continue
 				}
 				c := hexc(0x8a5c36)
@@ -448,11 +454,7 @@ func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 				if l > .5 {
 					c = hexc(0xffc470)
 				}
-				if door > iceSill {
-					f.dot(X, int(float64(y)/iceDotH), hexc(0xffcb78))
-				} else {
-					f.c.putDot(X, y, c.rgb())
-				}
+				f.c.putDot(X, y, c.rgb())
 			}
 		}
 	}
@@ -462,7 +464,7 @@ func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 		for x := int(h.x - 1.6*h.r); x < int(h.x+1.6*h.r); x++ {
 			g := h.ground(float64(x)+.5, float64(y)+.5)
 			d := math.Hypot(g.x, g.z)/h.r - 1
-			if d < .5 && iceHash(x, y, iceSalt+202) < .75*math.Pow(1-math.Max(0, d)/.5, 3) {
+			if float64(x) >= f.lo && float64(x) < f.hi && d < .5 && iceHash(x, y, iceSalt+202) < .75*math.Pow(1-math.Max(0, d)/.5, 3) {
 				c := hexc(0x3a4a7c)
 				if g.x+g.z*.3 > 0 {
 					c = hexc(0x566aa4)
@@ -473,7 +475,7 @@ func drawFlatIcefish(_ *Motion, f *flatArt, an spaceAnchor, st ambientState, opt
 	}
 
 	h.draw(f, warm)
-	f.iceDog(v, h, st)
+	f.iceDog(dc, v, h, st)
 	g, _, _ := v.gust(st, T, e)
 	f.iceHoleAndLine(v, st, T)
 	f.iceFisher(v, 1.2*g*math.Sin(wrapModF(T, 1000)*5), .06*g+.04*e, warm)
@@ -507,7 +509,7 @@ func (f *flatArt) dots(dc *dotCanvas) {
 }
 
 // iceDog draws the husky while it's out, from the braille scene's own model of it.
-func (f *flatArt) iceDog(v iceView, h *iceHouse, st ambientState) {
+func (f *flatArt) iceDog(dc *dotCanvas, v iceView, h *iceHouse, st ambientState) {
 	hv := iceHuskyVisit(st)
 	if !hv.on {
 		return
@@ -515,11 +517,10 @@ func (f *flatArt) iceDog(v iceView, h *iceHouse, st ambientState) {
 	x, y := h.mouth()
 	v.ox, v.ob = math.Round(x), math.Round(y)
 	m := v.huskyMoment(hv)
-	if m.presence < .5 {
-		return
-	}
-	m.fur = 2 // (solid)
-	dc := newDotCanvas(int(v.w), int(v.bottom)+4)
+	// Solid; in the passage a dark shape against the glow, as there.
+	fur := clampF(m.fur, 0, 1)
+	m.fur = 2
+	clear(dc.ink)
 	v.drawHuskyAt(dc, m)
 	for Y := 0; Y < f.c.h; Y++ {
 		j := int((float64(Y) + .5) * iceDotH)
@@ -529,12 +530,16 @@ func (f *flatArt) iceDog(v iceView, h *iceHouse, st ambientState) {
 		for X := 0; X < dc.w; X++ {
 			if k := j*dc.w + X; dc.ink[k] != inkNone {
 				if hex, ok := MatHex(dc.mat[k]); ok {
-					c, _ := hexToRGB(hex)
-					f.dot(X, Y, frgb{float64(c.r), float64(c.g), float64(c.b)})
+					f.dot(X, Y, hexc(0x4a3228).mix(hexOf(hex), fur))
 				}
 			}
 		}
 	}
+}
+
+func hexOf(s string) frgb {
+	c, _ := hexToRGB(s)
+	return frgb{float64(c.r), float64(c.g), float64(c.b)}
 }
 
 // iceHoleAndLine is the hole, and his stick and line, jigging.
