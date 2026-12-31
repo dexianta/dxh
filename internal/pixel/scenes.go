@@ -33,8 +33,8 @@ const DefaultScene = SceneHole
 
 // sceneOrder is the click-to-cycle order (and the /pixel option order).
 var sceneOrder = []Scene{
-	SceneHole,
 	SceneEmbers,
+	SceneHole,
 	SceneIcefish,
 	ScenePond,
 	SceneShore,

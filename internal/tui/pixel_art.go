@@ -21,20 +21,8 @@ const (
 	pixelArtSettingKey    = "pixel_art"
 	pixelSceneSettingKey  = "pixel_scene"
 	pixelColorSettingKey  = "pixel_color"  // "mono" = greys + harness accent; default full colour
-	pixelRenderSettingKey = "pixel_render" // "halfblock", "braille", or "" ("auto")
 	pixelTriviaSettingKey = "pixel_trivia" // "off" hides the notes on what the scene shows
 )
-
-func normalizePixelRenderMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "halfblock", "half", "blocks", "block", "hd", "pixels":
-		return "halfblock"
-	case "braille", "dots", "classic":
-		return "braille"
-	default:
-		return ""
-	}
-}
 
 // mixedRowsMin is the least window height for a mixed scene.
 const mixedRowsMin = 30
@@ -42,30 +30,20 @@ const mixedRowsMin = 30
 // FineBlocks is whether mixed scenes can be drawn in 2×3 blocks here, in a window rows high.
 func FineBlocks(rows int) bool { return HasSextants && rows >= mixedRowsMin }
 
+// pixelHalfBlockActive is whether the scene is drawn in solid blocks here, rather than in braille
+// dots: always the better picture of the two.
 func (m *Model) pixelHalfBlockActive() bool {
 	// The mixed scenes are drawn in finer blocks, which not every terminal has, and need some
-	// height; without them the braille scene is the better picture, asked for blocks or not
-	// (but the black hole has half-blocks to fall back on).
-	if pixel.BestLook(m.pixelScene) == pixel.LookMixed && pixel.BestLookOn(m.pixelScene, FineBlocks(m.height)) == pixel.LookBraille {
+	// height (but the black hole has half-blocks to fall back on).
+	if pixel.BestLookOn(m.pixelScene, FineBlocks(m.height)) == pixel.LookBraille {
 		return false
 	}
-	switch m.pixelRenderMode {
-	case "braille":
-		return false
-	case "halfblock":
-		return true
-	default:
-		// Half-blocks need 24-bit colour. A terminal without it gets the braille scenes, whose
-		// colours scale down; tmux scales any colour down itself, so it always has it.
-		// And they're solid, so they need room of their own beside the prose: in a narrow
-		// window, where the scene lies around the text, the lighter braille stays.
-		// And only the scenes that look better in blocks get them.
-		if pixel.BestLook(m.pixelScene) == pixel.LookBraille {
-			return false
-		}
-		openL, openR := m.openColumn()
-		return openR-openL >= openColumnMin && (lipgloss.ColorProfile() == termenv.TrueColor || os.Getenv("TMUX") != "")
-	}
+	// Blocks need 24-bit colour. A terminal without it gets the braille scenes, whose colours
+	// scale down; tmux scales any colour down itself, so it always has it. And they're solid, so
+	// they need room of their own beside the prose: in a narrow window, where the scene lies
+	// around the text, the lighter braille stays.
+	openL, openR := m.openColumn()
+	return openR-openL >= openColumnMin && (lipgloss.ColorProfile() == termenv.TrueColor || os.Getenv("TMUX") != "")
 }
 
 // noteTypingActivity feeds the throttle on each composer edit.
@@ -87,7 +65,7 @@ func (m *Model) triggerPixelSendEvent() {
 	if m.pixelArtOff {
 		return
 	}
-	scene, off, _, _, _ := m.pixelPreviewState()
+	scene, off, _, _ := m.pixelPreviewState()
 	m.pix.Send(scene, !off)
 }
 
@@ -151,7 +129,7 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 	}
 	gap := min(max(now.Sub(m.pixelFrameAt), 0), pixelFrameMaxGap)
 	m.pixelFrameAt = now
-	scene, off, _, _, _ := m.pixelPreviewState()
+	scene, off, _, _ := m.pixelPreviewState()
 	m.pix.Advance(scene, !off, float64(gap)/float64(pixelTickLength))
 	return pixelFrameCmd(pixelFrameInterval(m.warpCache.sentBytes))
 }
@@ -159,20 +137,20 @@ func (m *Model) pixelFrame(now time.Time) tea.Cmd {
 // stepPixelMotion advances the scene one tick: position integrates velocity, friction
 // glides it to a calm stop, and ambient scenes keep a slow idle drift.
 func (m *Model) stepPixelMotion() {
-	scene, off, _, _, _ := m.pixelPreviewState()
+	scene, off, _, _ := m.pixelPreviewState()
 	m.pix.Step(scene, !off)
 }
 
-// pixelPreviewState returns the effective (scene, off, mono, renderMode) while the user is picking an
+// pixelPreviewState returns the effective (scene, off, mono) while the user is picking an
 // option in the `/pixel ` dropdown, without mutating saved settings.
-func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono bool, renderMode string, previewing bool) {
-	scene, off, mono, renderMode = m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode
+func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono, previewing bool) {
+	scene, off, mono = m.pixelScene, m.pixelArtOff, m.pixelMono
 	if !m.inSessionChat() || m.slashHidden {
-		return scene, off, mono, renderMode, false
+		return scene, off, mono, false
 	}
 	argActive, argCmd, _, argOpts := slashArgDropdownState(string(m.inputRunes))
 	if !argActive || argCmd.Name != "pixel" || len(argOpts) == 0 {
-		return scene, off, mono, renderMode, false
+		return scene, off, mono, false
 	}
 	cur := m.slashCursor
 	if cur < 0 {
@@ -184,25 +162,19 @@ func (m *Model) pixelPreviewState() (scene pixel.Scene, off, mono bool, renderMo
 	val := strings.ToLower(strings.TrimSpace(argOpts[cur].Value))
 	switch val {
 	case "on":
-		return scene, false, mono, renderMode, true
+		return scene, false, mono, true
 	case "off":
-		return scene, true, mono, renderMode, true
-	case "halfblock":
-		return scene, false, mono, "halfblock", true
-	case "braille":
-		return scene, false, mono, "braille", true
-	case "auto":
-		return scene, false, mono, "", true
+		return scene, true, mono, true
 	case "color":
-		return scene, false, false, renderMode, true
+		return scene, false, false, true
 	case "mono":
-		return scene, false, true, renderMode, true
+		return scene, false, true, true
 	default:
 		if s, ok := pixel.Alias(val); ok {
-			return s, false, mono, renderMode, true
+			return s, false, mono, true
 		}
 	}
-	return scene, off, mono, renderMode, false
+	return scene, off, mono, false
 }
 
 // nudgePixelPreview gives a gentle burst of speed when stepping through /pixel options so
@@ -237,13 +209,6 @@ func (m *Model) setPixelCommand(args string) {
 		m.pixelArtOff = false
 	case "off", "hide":
 		m.pixelArtOff = true
-	case "halfblock", "half", "blocks", "block", "hd", "pixels", "braille", "dots", "classic", "auto":
-		m.pixelArtOff = false
-		m.pixelRenderMode = normalizePixelRenderMode(arg)
-		if err := m.local().SaveSetting(pixelRenderSettingKey, m.pixelRenderMode); err != nil {
-			m.setErrorToast("Save pixel renderer failed: " + err.Error())
-			return
-		}
 	case "color", "colour", "colors", "mono", "monochrome", "minimal":
 		m.pixelArtOff = false
 		m.pixelMono = arg == "mono" || arg == "monochrome" || arg == "minimal"
@@ -272,7 +237,7 @@ func (m *Model) setPixelCommand(args string) {
 	default:
 		scene, ok := pixel.Alias(arg)
 		if !ok {
-			m.setErrorToast("Usage: /pixel [on|off|halfblock|braille|auto|color|mono|trivia|" + pixel.Usage() + "]")
+			m.setErrorToast("Usage: /pixel [" + pixel.Usage() + "|color|mono|trivia|on|off]")
 			return
 		}
 		m.pixelArtOff = false
@@ -294,16 +259,6 @@ func (m *Model) setPixelCommand(args string) {
 	switch {
 	case m.pixelArtOff:
 		m.setToast("Pixel scene hidden · /pixel on to bring it back")
-	case arg == "halfblock" || arg == "half" || arg == "blocks" || arg == "block" || arg == "hd" || arg == "pixels":
-		m.setToast("✦ Solid truecolor half-block pixels (▀/▄) · /pixel braille or /pixel auto to switch")
-	case arg == "braille" || arg == "dots" || arg == "classic":
-		m.setToast("✦ Classic Braille pixel art · /pixel halfblock for solid square pixels")
-	case arg == "auto":
-		if m.pixelHalfBlockActive() {
-			m.setToast("✦ Pixel renderer: auto (half-block active)")
-		} else {
-			m.setToast("✦ Pixel renderer: auto (Braille active)")
-		}
 	case arg == "mono" || arg == "monochrome" || arg == "minimal":
 		m.setToast("✦ Pixel scene in mono · /pixel color for full colour")
 	default:

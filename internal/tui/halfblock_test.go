@@ -113,59 +113,45 @@ func TestHalfBlockWarpRowPreservesProse(t *testing.T) {
 	}
 }
 
-func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
+func TestPixelDrawsEachSceneItsBestWay(t *testing.T) {
 	var m Model
 	t.Setenv("TMUX", "")
-	// Default ("auto"): braille where the terminal has no 24-bit colour, halfblock elsewhere.
+	// Braille where the terminal has no 24-bit colour, blocks elsewhere.
 	m.pixelScene, m.width, m.height = pixel.SceneRain, 200, 50
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should fall back to braille without truecolor")
+		t.Fatalf("it should fall back to braille without truecolor")
 	}
 	useTrueColor(t)
 	defer func(v bool) { HasSextants = v }(HasSextants)
 	HasSextants = true
 	m.width = 100
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should keep braille in a window with no room beside the prose")
+		t.Fatalf("it should keep braille in a window with no room beside the prose")
 	}
 	m.width = 200
-	m.pixelRenderMode = ""
 	m.pixelScene = pixel.SceneHole
 	if !m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should enable halfblock for blackhole")
+		t.Fatalf("it should enable halfblock for blackhole")
 	}
 	m.pixelScene = pixel.SceneEmbers
 	if !m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should enable halfblock for embers")
+		t.Fatalf("it should enable halfblock for embers")
 	}
 	m.pixelScene = pixel.SceneRain
 	if !m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should draw rain in blocks and dots")
+		t.Fatalf("it should draw rain in blocks and dots")
 	}
 	HasSextants = false
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should keep rain in braille where the terminal lacks 2×3 blocks")
+		t.Fatalf("it should keep rain in braille where the terminal lacks 2×3 blocks")
 	}
 	HasSextants = true
 	m.pixelScene = pixel.SceneVending
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should keep the vending machines in braille")
+		t.Fatalf("it should keep the vending machines in braille")
 	}
 	m.pixelScene = pixel.SceneRain
 
-	// Explicit halfblock forces every scene to halfblock; legacy "hd" normalizes to halfblock.
-	m.pixelRenderMode = normalizePixelRenderMode("hd")
-	if m.pixelRenderMode != "halfblock" {
-		t.Fatalf("legacy hd mode should normalize to halfblock, got %q", m.pixelRenderMode)
-	}
-	if !m.pixelHalfBlockActive() {
-		t.Fatalf("halfblock mode should enable halfblock for rain")
-	}
-	// But not without the finer blocks it's drawn in, or the height.
-	HasSextants = false
-	if m.pixelHalfBlockActive() {
-		t.Fatalf("rain should stay in braille where the terminal lacks 2×3 blocks, even asked for blocks")
-	}
 	HasSextants, m.height = true, mixedRowsMin-1
 	if m.pixelHalfBlockActive() {
 		t.Fatalf("rain should stay in braille in a short window")
@@ -184,13 +170,33 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 			t.Errorf("fine blocks with sextants %v, %d rows: %v", c.sextants, c.height, got)
 		}
 	}
-	HasSextants, m.height = true, 50
+}
 
-	// Explicit braille disables halfblock everywhere.
-	m.pixelRenderMode = normalizePixelRenderMode("braille")
-	m.pixelScene = pixel.SceneHole
-	if m.pixelHalfBlockActive() {
-		t.Fatalf("braille mode should disable halfblock for blackhole")
+// The list opens with the two scenes most asked for, and there's no choosing how a scene is drawn.
+func TestPixelOptions(t *testing.T) {
+	var opts []slashArgOption
+	for _, c := range slashCommands {
+		if c.Name == "pixel" {
+			opts = c.Options
+		}
+	}
+	scenes := pixel.Scenes()
+	if len(opts) < len(scenes)+2 {
+		t.Fatalf("only %d options for %d scenes", len(opts), len(scenes))
+	}
+	if opts[0].Value != "embers" || opts[1].Value != "blackhole" {
+		t.Errorf("the list opens with %s and %s", opts[0].Value, opts[1].Value)
+	}
+	for i, s := range scenes {
+		if opts[i].Value != string(s) {
+			t.Errorf("option %d is %s, but clicking through the scenes gives %s", i, opts[i].Value, s)
+		}
+	}
+	for _, o := range opts {
+		switch o.Value {
+		case "auto", "braille", "halfblock":
+			t.Errorf("%q is still on offer", o.Value)
+		}
 	}
 }
 
