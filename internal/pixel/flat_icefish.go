@@ -111,7 +111,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		return
 	}
 	T, e, dir := iceTime(st), iceWindE(st), v.dir
-	q := clampF(math.Min(f.h()/160, f.w()/195), .36, 1.1)
+	q := clampF(math.Min(f.h()/160, f.w()/195), .36, .8) // small, in a big night
 	salt := st.mix(flatIceSalt)
 	by := math.Round(f.bot - 24*q)
 	hz := math.Round(by - 36*q)
@@ -122,12 +122,12 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 
 	// The sky: stars, the crescent, and on some nights a green curtain over the ridges.
 	mx, my, mr := f.cx()+dir*f.w()*.33, f.top+(hz-f.top)*.24, 7.5*q
-	for i := 0; i < int(f.w()*(hz-f.top)/300); i++ {
+	for i := 0; i < int(f.w()*(hz-f.top)/900); i++ {
 		c := hexc(0x59627c)
 		if hash01(i, salt+1) > .8 {
 			c = hexc(0xc8d2e8)
 		}
-		f.dot(int(f.lo+hash01(i, salt+2)*f.w()), int(f.top+hash01(i, salt+3)*(hz-f.top)*.9), c)
+		f.mote(f.lo+hash01(i, salt+2)*f.w(), f.top+hash01(i, salt+3)*(hz-f.top)*.9, c)
 	}
 	if env := iceAuroraEnv(st, T); env > .02 {
 		f.iceCurtain(env, T, hz, q, salt)
@@ -145,29 +145,6 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		}
 	}
 
-	// Far ridges of ice, each a bright face and a dark one.
-	for k := 0; k < 2; k++ {
-		for x := int(f.lo); x < int(f.hi); x++ {
-			top := func(x float64) float64 {
-				u := (x-f.lo)*.028/q + float64(k)*17
-				p := 1 - math.Abs(2*flatNoise(u, salt+4+uint32(k))-1)
-				return (3 + 15*p*p + 5*flatNoise(u*3.1, salt+6)) * q * (1 - .35*float64(k))
-			}
-			h := top(float64(x))
-			lean := (top(float64(x)+2) - top(float64(x)-2)) * dir
-			for y := int(hz - h); y < int(hz); y++ {
-				switch {
-				case y == int(hz-h): // its outline
-					f.dot(x, y, hexc(0x66748e))
-				case lean < -.2 && y < int(hz-h*.45) && bayer(x, y) < .5: // the side towards the moon
-					f.dot(x, y, hexc(0x3d4a60))
-				default:
-					f.dark(x, y)
-				}
-			}
-		}
-	}
-
 	// The snow: low cushions, blue under the moon, amber where the door and the lantern reach.
 	flick := .92 + .16*flatNoise(T*3.1, salt+8)
 	moon := flatLamp{x: dir * .55, y: -.75, z: .5, power: .62, tone: &toneMoon, far: true}
@@ -178,15 +155,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		for y := int(hz); y < int(f.bot); y++ {
 			d := (float64(y) - hz) / (f.bot - hz)
 			w := flatNoise(fx*.022/q+float64(y)*.03, salt+9) - flatNoise(fx*.022/q+float64(y)*.03+.12, salt+9)
-			r := flatNoise(fx*.02/q, salt+10+uint32(d*5)) // the wind's long low ripples
 			ny := -.55 - .5*d
-			if t := math.Mod(d*5, 1); r > .5 && t < (r-.5)*.5 {
-				ny = -.1
-			}
-			if r > .62 && math.Mod(d*5, 1) < .03 && float64(y) > hz+3 && (float64(y) < by-10*q || math.Abs(fx-(doorX+lx)/2) > 34*q) { // a drift's edge, here and there
-				f.set(x, y, litPx{c: hexc(0x525f78), emit: true})
-				continue
-			}
 			if opt.LightTheme { // (on paper, light on the snow is just paper)
 				continue
 			}
@@ -277,14 +246,14 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		cx, cy := fx+dir*(9+3*a)*q+v.wind*a*(1+4*e)*q, by-(20+4*a)*q
 		for i := 0; i < 7-int(5*u); i++ {
 			ox, oy := (2*hash01(i+int(n)*7, salt+12)-1)*(1.5+3*u)*q, (2*hash01(i+int(n)*7, salt+13)-1)*(1+1.6*u)*q
-			f.dot(iround(cx+ox), iround(cy+oy), hexc(0x9fb0c8).mix(hexc(0x55617a), u))
+			f.mote(cx+ox, cy+oy, hexc(0x9fb0c8).mix(hexc(0x55617a), u))
 		}
 	}
 
 	// The snow in the air: flurries, driven flat as typing raises the wind.
 	w, band := float64(f.c.w), f.h()+4
-	wind, fall := (st.drift*iceWindIdle+st.typedPos*iceWindType)*.5, (st.drift*iceFallIdle+st.typedPos*iceFallType)*.5
-	intensity := .1 + .9*e
+	wind, fall := (st.drift*iceWindIdle+st.typedPos*iceWindType)*.5*f.speed(), (st.drift*iceFallIdle+st.typedPos*iceFallType)*.5*f.speed()
+	intensity := .06 + .5*e
 	for i := 0; i < int(math.Min(700, w*band/75)); i++ {
 		if hash01(i, salt+14) > intensity {
 			continue
@@ -304,11 +273,11 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			c = hexc(0xffd890)
 		}
 		if l := e*4*sp - .6; l >= 1 {
-			lineTo(x-v.wind*l, y-l*(.22-.12*e), x, y, func(X, Y, _ int) { f.sky(X, Y, c.mul(.72)) })
+			f.streak(x-v.wind*l, y-l*(.22-.12*e), x, y, c.mul(.72))
 		}
-		f.sky(iround(x), iround(y), c)
+		f.mote(x, y, c)
 		if z > .93 {
-			f.sky(iround(x)+1, iround(y), c)
+			f.mote(x+1, y, c)
 		}
 	}
 	// A gust lifts loose snow off the ice, in low ribbons.
@@ -319,7 +288,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			x0 := f.lo + wrapModF(hash01(id, salt+19)*f.w()+v.wind*age*(13+8*hash01(id, salt+20)), f.w())
 			for d := 0.0; d < env*q*(16+18*hash01(id, salt+21)); d++ {
 				if x := x0 - v.wind*d; x >= f.lo && x < f.hi && (math.Abs(x-fx) > 14*q || y0 > by+2*q) {
-					f.dot(iround(x), iround(y0-1.2*math.Sin(x*.12+age*2)), hexc(0xdce8f8))
+					f.mote(x, y0-1.2*math.Sin(x*.12+age*2), hexc(0x8fa0bc))
 				}
 			}
 		}
@@ -331,6 +300,11 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLamp) {
 	courses := 5.0
 	block, seam := hexc(0xdfe8f6), hexc(0x9fb0cc)
+	rim := f.rim
+	if f.c.dots != nil { // in fine pixels it's a solid little house, its blocks lit by the moon
+		f.rim, courses = 0, 4
+		block, seam = block.mul(.82), seam.mul(.82)
+	}
 	for Y := int(y - h); Y <= int(y+3*q); Y++ {
 		for X := int(x - r); X <= int(x+r); X++ {
 			nx := (float64(X) + .5 - x) / r
@@ -360,7 +334,7 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 			c = c.mul(tint)
 			if lat-row < px*1.1/math.Max(.35, math.Cos((row)/courses*math.Pi/2)) && row > 0 || at-math.Floor(at) < pw {
 				c = seam
-				if g := dir * nx; g < .5 && fireHash(X/4, Y/3, 0x1D0) < .72 { // its joints, faintly
+				if g := dir * nx; f.c.dots == nil && g < .5 && fireHash(X/4, Y/3, 0x1D0) < .72 { // its joints, faintly
 					c = hexc(0x475268)
 					if g > .1 {
 						c = hexc(0x5d6a84)
@@ -373,7 +347,7 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 					c = hexc(0xffb765)
 				}
 			}
-			if d > 1-3/r { // its round outline, brighter towards the moon
+			if d > 1-3/r && f.c.dots == nil { // its round outline, brighter towards the moon
 				c = hexc(0x5b6880)
 				if dir*nx+.4*ny > .3 {
 					c = hexc(0xb4c4e0)
@@ -385,6 +359,7 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 		}
 	}
 	f.light(lamps...)
+	f.rim = rim
 	// The tunnel: an arch of blocks round the doorway.
 	aw, ah := 14.5*q, 17*q
 	iw, ih := 8.5*q, 11.5*q
@@ -446,7 +421,13 @@ func (f *flatArt) iceCurtain(env, T, hz, q float64, salt uint32) {
 			case v > .1:
 				lv = 0
 			}
-			if lv >= 0 {
+			if lv >= 0 && f.c.dots != nil { // a veil of dots, thicker where it's brighter
+				for i := 0; i < 2; i++ {
+					if bayer(x+i, y) < v*.9 {
+						f.mote(float64(x+i), float64(y), auroraRamps[hue][lv])
+					}
+				}
+			} else if lv >= 0 {
 				f.dot(x, y, auroraRamps[hue][lv])
 				f.dot(x+1, y, auroraRamps[hue][lv])
 			}

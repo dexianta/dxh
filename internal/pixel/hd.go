@@ -26,6 +26,9 @@ type HDOptions struct {
 	// HalfBlock renders natively at 1×2 square truecolor pixels per terminal cell (for ▀/▄/█
 	// text-grid rendering with zero Kitty graphics / GPU texture overhead).
 	HalfBlock bool
+	// Fine says the terminal can draw 2×3 blocks (sextants), so with HalfBlock the mixed scenes
+	// (fine.go) come as those and braille dots.
+	Fine bool
 	// MaxBoxCols and MaxBoxRows optionally cap the rendered diorama window (in terminal cells)
 	// centered on the anchor so Kitty HD stays lightweight even on 327×95 displays.
 	MaxBoxCols, MaxBoxRows int
@@ -60,6 +63,10 @@ type HDFrame struct {
 	CellLit []bool
 	// Image is straight non-premultiplied RGBA (*image.NRGBA) for Kitty f=100 / f=32 output.
 	Image *image.NRGBA
+	// Fine: Image has 2×3 pixels a cell, and Dots (as CellLit) the braille that fills the cells
+	// Image leaves empty.
+	Fine bool
+	Dots []DotCell
 }
 
 // Empty reports whether the frame has no visible pixels.
@@ -80,6 +87,7 @@ type hdScratch struct {
 	lit       []litPx   // sprites waiting for light (flat.go)
 	dist      []float32 // a sprite's distance from its edge
 	glow      []float32 // light laid over the picture
+	dots      []DotCell
 }
 
 func reuseMats(buf []pixelMat, n int) []pixelMat {
@@ -208,6 +216,9 @@ type RGBACanvas struct {
 	bw, bh int     // backing window dimensions
 	pix    []uint8 // 4 bytes/pixel over [0..bw)×[0..bh): R, G, B, A (non-premultiplied)
 	flat   bool    // half-block art: clean flat steps of colour, no dither
+
+	dots    []DotCell // a mixed scene's braille, by terminal cell (nil: none)
+	dotCols int
 }
 
 // rgbaCanvas is an internal alias kept for concise scene code.
@@ -495,44 +506,52 @@ func (c *RGBACanvas) applyPostTheme(opt HDOptions) {
 		hero = rgb{0x58, 0xA6, 0xFF}
 	}
 	for i := 0; i < len(c.pix); i += 4 {
-		a := c.pix[i+3]
-		if a == 0 {
-			continue
+		if c.pix[i+3] != 0 {
+			q := opt.themed(rgb{c.pix[i], c.pix[i+1], c.pix[i+2]}, hero)
+			c.pix[i], c.pix[i+1], c.pix[i+2] = q.r, q.g, q.b
 		}
-		r, g, b := float64(c.pix[i]), float64(c.pix[i+1]), float64(c.pix[i+2])
-		if opt.Mono {
-			lum := 0.299*r + 0.587*g + 0.114*b
-			if lum > 205 {
-				t := clampF((lum-205)/50.0, 0, 1) * 0.55
-				r = lum*(1-t) + float64(hero.r)*t
-				g = lum*(1-t) + float64(hero.g)*t
-				b = lum*(1-t) + float64(hero.b)*t
-			} else {
-				r, g, b = lum, lum, lum
-			}
-		}
-		if opt.LightTheme {
-			lum := 0.299*r + 0.587*g + 0.114*b
-			if lum > 0 {
-				maxC := math.Max(r, math.Max(g, b))
-				minC := math.Min(r, math.Min(g, b))
-				chroma := (maxC - minC) / 255.0
-				u := lum / 255.0
-				// Compress highlights so white/pale pixels remain crisp against light
-				// terminal backgrounds, while keeping dark details uncrushed and
-				// saturated hues (amber/gold/cyan) rich instead of turning muddy olive.
-				hiDrop := u * u * (0.32 - 0.14*chroma)
-				newLum := lum * (1.0 - hiDrop)
-				satBoost := 1.0 + 0.45*u*(1.0-0.4*chroma)
-				r = newLum + (r-lum)*satBoost
-				g = newLum + (g-lum)*satBoost
-				b = newLum + (b-lum)*satBoost
-			}
-		}
-		c.pix[i] = clampU8(r)
-		c.pix[i+1] = clampU8(g)
-		c.pix[i+2] = clampU8(b)
 	}
+	for i := range c.dots {
+		if d := &c.dots[i]; d.Bits != 0 {
+			q := opt.themed(rgb{d.R, d.G, d.B}, hero)
+			d.R, d.G, d.B = q.r, q.g, q.b
+		}
+	}
+}
+
+// themed is colour q in a mono or light theme.
+func (opt HDOptions) themed(q, hero rgb) rgb {
+	r, g, b := float64(q.r), float64(q.g), float64(q.b)
+	if opt.Mono {
+		lum := 0.299*r + 0.587*g + 0.114*b
+		if lum > 205 {
+			t := clampF((lum-205)/50.0, 0, 1) * 0.55
+			r = lum*(1-t) + float64(hero.r)*t
+			g = lum*(1-t) + float64(hero.g)*t
+			b = lum*(1-t) + float64(hero.b)*t
+		} else {
+			r, g, b = lum, lum, lum
+		}
+	}
+	if opt.LightTheme {
+		lum := 0.299*r + 0.587*g + 0.114*b
+		if lum > 0 {
+			maxC := math.Max(r, math.Max(g, b))
+			minC := math.Min(r, math.Min(g, b))
+			chroma := (maxC - minC) / 255.0
+			u := lum / 255.0
+			// Compress highlights so white/pale pixels remain crisp against light
+			// terminal backgrounds, while keeping dark details uncrushed and
+			// saturated hues (amber/gold/cyan) rich instead of turning muddy olive.
+			hiDrop := u * u * (0.32 - 0.14*chroma)
+			newLum := lum * (1.0 - hiDrop)
+			satBoost := 1.0 + 0.45*u*(1.0-0.4*chroma)
+			r = newLum + (r-lum)*satBoost
+			g = newLum + (g-lum)*satBoost
+			b = newLum + (b-lum)*satBoost
+		}
+	}
+	return rgb{clampU8(r), clampU8(g), clampU8(b)}
 }
 
 // ToHDFrame crops the logical canvas to the tight cell-aligned bounding box inside [cropTop..cropBottom]
@@ -586,7 +605,7 @@ func (c *RGBACanvas) toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, 
 		for col := scanCol0; col <= scanCol1; col++ {
 			x0 := max(c.ox, col*cellW)
 			x1 := min(winX1, (col+1)*cellW)
-			lit := false
+			lit := c.dots != nil && c.dots[row*cols+col].Bits != 0
 		cellLoop:
 			for y := y0; y < y1; y++ {
 				base := (y - c.oy) * c.bw * 4
@@ -621,6 +640,13 @@ func (c *RGBACanvas) toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, 
 	boxCols := maxCol - minCol + 1
 	boxRows := maxRow - minRow + 1
 	cellLit := make([]bool, boxCols*boxRows)
+	var dots []DotCell
+	if c.dots != nil {
+		dots = make([]DotCell, boxCols*boxRows)
+		for r := 0; r < boxRows; r++ {
+			copy(dots[r*boxCols:(r+1)*boxCols], c.dots[(minRow+r)*cols+minCol:])
+		}
+	}
 	for r := 0; r < boxRows; r++ {
 		srcRow := (minRow + r) * cols
 		dstRow := r * boxCols
@@ -772,6 +798,8 @@ func (c *RGBACanvas) toHDFrameWithScratch(cols, rows, cellW, cellH, pixelScale, 
 		PixelScale: pixelScale,
 		CellLit:    cellLit,
 		Image:      img,
+		Fine:       c.dots != nil,
+		Dots:       dots,
 	}
 }
 
@@ -853,6 +881,12 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		return &HDFrame{FullCols: cols, FullRows: rows}
 	}
 	cellW, cellH, pixelScale, scaleX, scaleY := opt.resolveGrid()
+	fine := opt.HalfBlock && opt.Fine && fineScenes[scene]
+	if fine {
+		// Twice as many pixels across as half-blocks have, and half as many again down.
+		cellW, cellH = fineW, fineH
+		an = scaleAnchorXY(an, fineW, fineH/2.0)
+	}
 	cropTop, cropBottom := opt.CropTop, opt.CropBottom
 	if cropTop < 0 {
 		cropTop = 0
@@ -935,6 +969,13 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		(winCol1-winCol0+1)*cellW, (winRow1-winRow0+1)*cellH,
 		&mo.hdBuf,
 	)
+	if fine {
+		if cap(mo.hdBuf.dots) < cols*rows {
+			mo.hdBuf.dots = make([]DotCell, cols*rows)
+		}
+		c.dots, c.dotCols = mo.hdBuf.dots[:cols*rows], cols
+		clear(c.dots)
+	}
 
 	switch {
 	case opt.HalfBlock && mo.drawFlat(c, scene, effAn, st, opt):
@@ -949,7 +990,7 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 		mo.drawGenericHD(c, scene, cols, rows, effAn, opt, cellW, cellH)
 	}
 
-	quiet := opt.HalfBlock && scene != SceneHole && scene != SceneEmbers
+	quiet := opt.HalfBlock && !fine && scene != SceneHole && scene != SceneEmbers
 	keep := 1.0
 	if scene == SceneVending { // (a big red box full of colours)
 		keep = .6
