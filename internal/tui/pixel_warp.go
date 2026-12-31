@@ -114,7 +114,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	}
 	m.pix.Day = pixel.DayNumber(m.currentNow())
 	halfBlock := m.pixelHalfBlockActive()
-	fine := halfBlock && HasSextants
+	fine := halfBlock && FineBlocks(m.height)
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,

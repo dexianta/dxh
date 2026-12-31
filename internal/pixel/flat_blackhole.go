@@ -77,7 +77,14 @@ func (h *holeFluid) look(s *holeScene, v bhView, k int) {
 			todo = append(todo, i)
 		}
 	}
-	reach(0, 0)
+	for x := 0; x < lens.w; x++ {
+		reach(x, 0)
+		reach(x, lens.h-1)
+	}
+	for y := 0; y < lens.h; y++ {
+		reach(0, y)
+		reach(lens.w-1, y)
+	}
 	for len(todo) > 0 {
 		x, y := todo[len(todo)-1]%lens.w, todo[len(todo)-1]/lens.w
 		todo = todo[:len(todo)-1]
@@ -188,12 +195,20 @@ func drawFlatHole(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	f.holeStar(field, v, st, now, false)
 	f.holePlanet(field, v, st, now, false)
 	f.holeDisk(&mo.fluid, s, v, k, st, spots, surges, dc)
+	f.dots(dc)
+	clear(dc.ink)
 	field.drawCompanion(dc, v, st, now, true)
+	f.dotsBefore(dc)
 	f.holeStar(field, v, st, now, true)
 	f.holePlanet(field, v, st, now, true)
-	field.drawPass(dc, v, st, now)
-	f.dots(dc)
+	clear(dc.ink)
+	if !holeNoPass {
+		field.drawPass(dc, v, st, now)
+	}
+	f.dotsBefore(dc)
 }
+
+var holeNoPass bool // for a test: leave the visitors out
 
 func (f *flatArt) holeDisk(h *holeFluid, s *holeScene, v bhView, k int, st ambientState, spots, surges []bhSpot, dc *dotCanvas) {
 	fv := v

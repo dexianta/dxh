@@ -170,7 +170,21 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 	if m.pixelHalfBlockActive() {
 		t.Fatalf("rain should stay in braille in a short window")
 	}
-	m.height = 50
+	// The black hole has half-blocks of its own for where the fine ones can't be drawn.
+	m.pixelScene = pixel.SceneHole
+	for _, c := range []struct {
+		sextants bool
+		height   int
+	}{{true, 50}, {false, 50}, {true, mixedRowsMin - 1}} {
+		HasSextants, m.height = c.sextants, c.height
+		if !m.pixelHalfBlockActive() {
+			t.Errorf("blackhole should be in blocks with sextants %v, %d rows", c.sextants, c.height)
+		}
+		if got, want := FineBlocks(m.height), c.sextants && c.height >= mixedRowsMin; got != want {
+			t.Errorf("fine blocks with sextants %v, %d rows: %v", c.sextants, c.height, got)
+		}
+	}
+	HasSextants, m.height = true, 50
 
 	// Explicit braille disables halfblock everywhere.
 	m.pixelRenderMode = normalizePixelRenderMode("braille")

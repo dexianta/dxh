@@ -171,10 +171,11 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		out.WriteString(fmt.Sprintf("\x1b[1;1H\x1b[0;38;5;252m%s\x1b[0m\x1b[K", header))
 
 		var grid [][]string
-		if mode == "halfblock" {
+		fine := tui.FineBlocks(rows)
+		if mode == "halfblock" && (pixel.BestLook(scene) != pixel.LookMixed || pixel.BestLookOn(scene, fine) != pixel.LookBraille) {
 			f := mo.FrameHD(scene, cols, rows, an, pixel.HDOptions{
 				HalfBlock:  true,
-				Fine:       tui.HasSextants,
+				Fine:       fine,
 				CropTop:    cropTop,
 				CropBottom: cropBottom,
 				Mono:       curMono,
