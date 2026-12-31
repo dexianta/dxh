@@ -10,6 +10,8 @@ type spaceAnchor struct {
 	cx, cy, r           float64
 	top, bottom         float64 // open area below the floating cards (dots)
 	chatTop, chatBottom float64 // the whole chat area (dots), for full-screen scenes
+	cards               float64 // how much of its right the floating cards may cover (dots)
+	behind              bool    // the chat's text covers its middle: there's no room beside it
 }
 
 // drawBackdropStars scatters a sparse, still field of distant stars.

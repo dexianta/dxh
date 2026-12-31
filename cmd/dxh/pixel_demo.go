@@ -28,6 +28,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	mono := fs.Bool("mono", false, "monochrome atmospheric greys with accent")
 	light := fs.Bool("light", false, "light terminal theme palette")
 	forceCat := fs.Bool("cat", false, "show the firelit cat immediately in embers")
+	beside := fs.Bool("beside", false, "place the scene as the chat does: beside the prose, under the floating cards")
 	dumpPath := fs.String("dump", "", "render one headless PNG preview to this path and exit")
 	dumpCols := fs.Int("cols", 140, "terminal columns for --dump")
 	dumpRows := fs.Int("rows", 44, "terminal rows for --dump")
@@ -151,6 +152,9 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			cropBottom = rows - 1
 		}
 		an := demoAnchor(cols, rows, cropTop, cropBottom)
+		if *beside && cols >= 184 {
+			an = demoBeside(cols, cropTop, cropBottom)
+		}
 
 		var out bytes.Buffer
 		out.WriteString("\x1b[?2026h") // synchronized update
@@ -188,6 +192,9 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 			grid = demoBrailleCells(&mo, scene, cols, rows, an, curMono)
 		}
 
+		if *beside && cols >= 184 {
+			demoCards(grid, cols)
+		}
 		curTextRows := make([]string, rows)
 		lit := 0
 		for r := cropTop; r <= cropBottom && r < len(grid); r++ {
@@ -309,6 +316,47 @@ func demoAnchor(cols, rows, cropTop, cropBottom int) pixel.Anchor {
 		float64(cropTop)*4, float64(cropBottom+1)*4,
 		float64(cropTop)*4, float64(cropBottom+1)*4,
 	)
+}
+
+// demoBeside is the anchor of a scene beside the prose in the chat of a wide window.
+func demoBeside(cols, cropTop, cropBottom int) pixel.Anchor {
+	left, right := 115.0, float64(cols-2)
+	top, bottom := float64(cropTop)*4, float64(cropBottom+1)*4
+	return pixel.NewAnchor(left+right+1, (top+bottom)/2, (right-left)*.95, top, bottom, top, bottom).WithCards(demoCardCols * 2)
+}
+
+const demoCardCols = 46
+
+// demoCards outlines the cards that float over the scene there, and stands in for the prose.
+func demoCards(grid [][]string, cols int) {
+	put := func(x, y int, s string) {
+		if y < len(grid) && x < len(grid[y]) {
+			grid[y][x] = "\x1b[38;2;84;82;77m" + s + "\x1b[0m"
+		}
+	}
+	x0 := cols - demoCardCols - 1
+	for _, c := range [...]struct{ y0, y1 int }{{2, 12}, {14, 17}} {
+		for y := c.y0; y <= c.y1; y++ {
+			for x := x0; x < x0+demoCardCols; x++ {
+				switch {
+				case y == c.y0 || y == c.y1:
+					put(x, y, "─")
+				case x == x0 || x == x0+demoCardCols-1:
+					put(x, y, "│")
+				default:
+					put(x, y, " ")
+				}
+			}
+		}
+	}
+	for y := 3; y < len(grid)-6; y++ {
+		if y%5 == 4 {
+			continue
+		}
+		for x := range 44 + (y*37)%50 {
+			put(18+x, y, "·")
+		}
+	}
 }
 
 func demoBrailleCells(mo *pixel.Motion, scene pixel.Scene, cols, rows int, an pixel.Anchor, mono bool) [][]string {

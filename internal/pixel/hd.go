@@ -869,6 +869,8 @@ func scaleAnchorXY(an Anchor, sx, sy float64) Anchor {
 		top:        an.top * sy,
 		bottom:     an.bottom * sy,
 		chatTop:    an.chatTop * sy,
+		cards:      an.cards * sx,
+		behind:     an.behind,
 		chatBottom: an.chatBottom * sy,
 	}
 }
@@ -1034,6 +1036,10 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 		drawSteamField(dc, an, st)
 	case SceneAbyss:
 		mo.bio.of(scene).draw(dc, an, st, mo.Tick)
+	case SceneJupiter:
+		mo.jupiter.draw(dc, an, st, mo.Tick)
+	case SceneChickens:
+		mo.yard.draw(dc, an, st)
 	default:
 		mo.hole.draw(dc, an, mo.state(SceneHole), mo.Tick)
 	}

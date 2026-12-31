@@ -307,6 +307,8 @@ var slashCommands = []slashCommand{
 			{Value: "train", Desc: "A green local train running through the snow past far-off mountains — typing drives it faster; Enter: a burst of speed"},
 			{Value: "steam", Desc: "An old coal-fired steam locomotive on the same snowy line — typing drives it faster; Enter: the whistle"},
 			{Value: "abyss", Desc: "The deep sea: jellyfish, glowing wakes; Enter trips a burglar alarm"},
+			{Value: "jupiter", Desc: "Jupiter and three of its moons — typing turns it faster; Enter: a comet strikes"},
+			{Value: "chickens", Desc: "Hens and a rooster in a yard at night — typing drops them a grain; Enter: a handful of corn"},
 			{Value: "color", Desc: "Full colour palette (default)"},
 			{Value: "mono", Desc: "Minimal greys with only your harness colour"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},

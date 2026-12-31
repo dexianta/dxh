@@ -70,6 +70,10 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 	case SceneAbyss:
 		var bio bioScenes
 		bio.of(sc).draw(c, an, st, 0)
+	case SceneJupiter:
+		new(jupiterScene).draw(c, an, st, 0)
+	case SceneChickens:
+		new(henYard).draw(c, an, st)
 	default:
 		drawBlackHoleField(c, an, st)
 	}

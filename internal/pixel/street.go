@@ -60,8 +60,8 @@ func (r tones) at(t float64) pixelMat {
 	return r.base + pixelMat(clampF(float64(t*float64(r.n-1))+0.5, 0, float64(r.n-1)))
 }
 
-// streetMats is how many materials those scenes use (TestStreetMaterialsAllUsed).
-const streetMats = 126
+// streetMats is how many materials those scenes and the chickens use (TestStreetMaterialsAllUsed).
+const streetMats = 126 + 46
 
 var streetNext = matStreetBase
 

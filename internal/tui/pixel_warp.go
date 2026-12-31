@@ -389,13 +389,17 @@ func (m *Model) spaceAnchorFor(top, bottom int) pixel.Anchor {
 	if openR-openL >= openColumnMin && bottom-openTop >= 10 {
 		cx := float64(openL+openR) / 2
 		cy := float64(openTop+bottom) / 2
-		return pixel.NewAnchor(cx*2+1, cy*4+2, float64(openR-openL)*0.95,
+		an := pixel.NewAnchor(cx*2+1, cy*4+2, float64(openR-openL)*0.95,
 			float64(openTop)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
+		if m.width >= hqBoxMinExpandedWidth {
+			an = an.WithCards(float64(chatSideWidth(m.width)) * 2)
+		}
+		return an
 	}
 	cx := float64(m.width) / 2
 	cy := float64(top+bottom) / 2
 	return pixel.NewAnchor(cx*2, cy*4+2, math.Min(float64(m.width)*0.8, 140),
-		float64(top)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4)
+		float64(top)*4, float64(bottom+1)*4, float64(top)*4, float64(bottom+1)*4).BehindText()
 }
 
 // warpHUD is the corner readout for the space scenes.

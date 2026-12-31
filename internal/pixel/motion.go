@@ -26,12 +26,14 @@ type Motion struct {
 	rainWind        float64 // how far the rain has blown sideways: its slant times each bit it fell (weather.go)
 	velEase         float64 // Vel eased over about half a second: the weather swells and settles by it (weather.go)
 
-	hole   holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
-	holeHD holeScene  // HD-resolution lensing map cache (hd_blackhole.go)
-	fluid  holeFluid  // the disk as a fluid (flat_blackhole.go)
-	hdBuf  hdScratch  // reusable pixel/image buffers for FrameHD (hd.go)
-	bio    bioScenes  // abyss (bio.go)
-	held   triviaHeld // the last event note, kept up long enough to read (trivia.go)
+	hole    holeScene    // the black hole's lensing maps and hot spots (blackhole.go)
+	holeHD  holeScene    // HD-resolution lensing map cache (hd_blackhole.go)
+	fluid   holeFluid    // the disk as a fluid (flat_blackhole.go)
+	hdBuf   hdScratch    // reusable pixel/image buffers for FrameHD (hd.go)
+	bio     bioScenes    // abyss (bio.go)
+	jupiter jupiterScene // the planet, and where comets struck it (flat_jupiter.go)
+	yard    henYard      // the chickens, and the corn they're after (chickens.go)
+	held    triviaHeld   // the last event note, kept up long enough to read (trivia.go)
 }
 
 // EventTicks is the micro-event's length in ticks; IdleDrift is the drift added per tick.
@@ -63,6 +65,12 @@ func (mo *Motion) Send(scene Scene, active bool) {
 	if scene == SceneHole {
 		mo.hole.send(mo.state(scene), mo.Tick)
 	}
+	if scene == SceneJupiter {
+		mo.jupiter.send(mo.state(scene), mo.Tick)
+	}
+	if scene == SceneChickens {
+		mo.yard.send(mo.Seed)
+	}
 	if b := mo.bio.of(scene); b != nil {
 		b.send(mo.state(scene), mo.Tick)
 	}
@@ -93,6 +101,9 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 		if active && Drifts(scene) {
 			mo.Drift += float64(warpIdleDrift * step)
 		}
+		if active && scene == SceneChickens {
+			mo.yard.advance(step*yardTick, clampF(mo.TypedEase/MaxVel*2, 0, 1), mo.Seed)
+		}
 		if whole {
 			mo.tickSkies(scene, active)
 		}
@@ -112,6 +123,9 @@ func (mo *Motion) tickSkies(scene Scene, active bool) {
 	}
 	if active && scene == SceneHole {
 		mo.hole.advance(mo.state(scene), mo.Tick)
+	}
+	if active && scene == SceneJupiter {
+		mo.jupiter.advance(mo.state(scene))
 	}
 	if active {
 		mo.holdTrivia(scene)
@@ -151,6 +165,8 @@ func (mo *Motion) Reset() {
 	mo.hole = holeScene{}
 	mo.holeHD = holeScene{}
 	mo.bio = bioScenes{}
+	mo.jupiter = jupiterScene{}
+	mo.yard = henYard{}
 	mo.Sends = 0
 }
 
@@ -174,6 +190,18 @@ type Anchor = spaceAnchor
 // its top and bottom (below any floating cards), and the whole chat area's top and bottom.
 func NewAnchor(cx, cy, r, top, bottom, chatTop, chatBottom float64) Anchor {
 	return spaceAnchor{cx: cx, cy: cy, r: r, top: top, bottom: bottom, chatTop: chatTop, chatBottom: chatBottom}
+}
+
+// WithCards tells the scene that cards float over the anchor's right-most width dots.
+func (an spaceAnchor) WithCards(width float64) Anchor {
+	an.cards = width
+	return an
+}
+
+// BehindText tells the scene that the chat's text covers its middle, and only its right is open.
+func (an spaceAnchor) BehindText() Anchor {
+	an.behind = true
+	return an
 }
 
 // CenteredAnchor centres a scene on a cols×rows canvas with no chat text beside it.
@@ -235,6 +263,10 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		drawSteamField(c, an, st)
 	case SceneAbyss:
 		mo.bio.of(scene).draw(c, an, st, mo.Tick)
+	case SceneJupiter:
+		mo.jupiter.draw(c, an, st, mo.Tick)
+	case SceneChickens:
+		mo.yard.draw(c, an, st)
 	default:
 		mo.hole.draw(c, an, mo.state(SceneHole), mo.Tick)
 	}
@@ -304,6 +336,10 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return trainReadout(st)
 	case SceneAbyss:
 		return mo.bio.of(scene).readout(st, mo.Tick)
+	case SceneJupiter:
+		return mo.jupiter.readout(st, mo.Tick)
+	case SceneChickens:
+		return mo.yard.readout(st)
 	}
 	return ""
 }
