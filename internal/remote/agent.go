@@ -99,7 +99,7 @@ type AgentConfig struct {
 	WorkConnectIntegration     func(ctx context.Context, name, redirectURI string) (authURL, userCode, authType string, err error)
 	WorkCompleteOAuth          func(ctx context.Context, name, code, state string) (integration, account string, err error)
 	WorkDisconnectIntegration  func(ctx context.Context, name string) error
-	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool) (output string, err error)
+	WorkAdminSaveIntegration   func(ctx context.Context, integrationJSON json.RawMessage, setupScript string, runSetup *bool, oauthClientID, oauthClientSecret string) (output string, err error)
 	WorkAdminDetectSkill       func(ctx context.Context, setupScript string) (integrationJSON json.RawMessage, source, summary, output string, err error)
 	WorkAdminDiscoverMCP       func(ctx context.Context, rawURL, authHeader, authEnv string) (integrationJSON json.RawMessage, note string, err error)
 	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
@@ -1982,6 +1982,8 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 		rawIg := append(json.RawMessage(nil), msg.WorkIntegration...)
 		setupScript := msg.SetupScript
+		oauthClientID := msg.OAuthClientID
+		oauthClientSecret := msg.OAuthClientSecret
 		var runSetup *bool
 		if msg.RunSetup != nil {
 			v := *msg.RunSetup
@@ -1989,7 +1991,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 		}
 		reqID := msg.ReqID
 		a.spawn(func() {
-			out, err := a.cfg.WorkAdminSaveIntegration(a.ctx, rawIg, setupScript, runSetup)
+			out, err := a.cfg.WorkAdminSaveIntegration(a.ctx, rawIg, setupScript, runSetup, oauthClientID, oauthClientSecret)
 			if err != nil {
 				a.sendActionResult(clientID, reqID, false, err.Error(), "", out)
 				return

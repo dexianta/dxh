@@ -163,9 +163,10 @@ type WorkModeView struct {
 	DefaultModel      string                        `json:"default_model,omitempty"`
 	Integrations      []WorkIntegrationView         `json:"integrations,omitempty"`
 	Skills            []WorkSkillView               `json:"skills,omitempty"`
-	IsAdmin           bool                          `json:"is_admin,omitempty"`
-	AdminIntegrations []work.AdminIntegrationRecord `json:"admin_integrations,omitempty"`
-	Todos             []core.WorkTodo               `json:"todos,omitempty"`
+	IsAdmin             bool                                `json:"is_admin,omitempty"`
+	AdminIntegrations   []work.AdminIntegrationRecord       `json:"admin_integrations,omitempty"`
+	AdminOAuthProviders map[string]work.OAuthProviderStatus `json:"admin_oauth_providers,omitempty"`
+	Todos               []core.WorkTodo                     `json:"todos,omitempty"`
 	TodoScanTaskID    string                        `json:"todo_scan_task_id,omitempty"`
 	TodoScanPrompt    string                        `json:"todo_scan_prompt,omitempty"`
 }
@@ -216,10 +217,12 @@ type ClientEnvelope struct {
 	Chunk           *FileChunk      `json:"chunk,omitempty"`
 	FileLimit       int64           `json:"file_limit,omitempty"` // state_sync, bytes per file
 	Audio           []byte          `json:"audio,omitempty"`      // transcribe only, recorded container in Kind
-	WorkIntegration  json.RawMessage `json:"integration,omitempty"`
-	SetupScript      string          `json:"setup_script,omitempty"`
-	RunSetup         *bool           `json:"run_setup,omitempty"`
-	WorkDetectSource string          `json:"detect_source,omitempty"`
+	WorkIntegration   json.RawMessage `json:"integration,omitempty"`
+	SetupScript       string          `json:"setup_script,omitempty"`
+	RunSetup          *bool           `json:"run_setup,omitempty"`
+	OAuthClientID     string          `json:"oauth_client_id,omitempty"`
+	OAuthClientSecret string          `json:"oauth_client_secret,omitempty"`
+	WorkDetectSource  string          `json:"detect_source,omitempty"`
 	WorkDetectNote   string          `json:"detect_note,omitempty"`
 	RedirectURI      string          `json:"redirect_uri,omitempty"`
 	OAuthCode        string          `json:"oauth_code,omitempty"`

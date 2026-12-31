@@ -42,6 +42,7 @@ type pendingOAuthState struct {
 	clientID          string
 	clientSecret      string
 	clientSecretEnv   string
+	secretFromStore   bool
 	tokenAuthMethod   string
 	tokenField        string
 	refreshTokenField string
@@ -189,25 +190,57 @@ func (r *Registry) integrationUsesOAuth(ig IntegrationConfig) bool {
 	}
 }
 
-func resolveOAuthClientCredentials(oa *OAuthConfig) (clientID, clientSecret, secretEnv string, err error) {
+func (r *Registry) resolveOAuthClientCredentials(igName string, oa *OAuthConfig) (clientID, clientSecret, secretEnv string, fromStore bool, err error) {
 	if oa == nil {
-		return "", "", "", nil
+		return "", "", "", false, nil
 	}
+	serverDir := r.cfg.serverRootDataDir()
+	var stored storedOAuthClient
+	var hasStored bool
+	if oa.Provider != "" {
+		stored, hasStored = loadStoredOAuthClient(serverDir, oa.Provider)
+	}
+	if !hasStored && igName != "" {
+		stored, hasStored = loadStoredOAuthClient(serverDir, igName)
+	}
+	envID, envSec := envFallbackOAuthCredentials(oa.Provider)
+
 	clientID = strings.TrimSpace(oa.ClientID)
 	if clientID == "" && oa.ClientIDEnv != "" {
 		clientID = strings.TrimSpace(os.Getenv(oa.ClientIDEnv))
-		if clientID == "" {
-			return "", "", "", fmt.Errorf("missing server env %s", oa.ClientIDEnv)
-		}
 	}
+	if clientID == "" && stored.ClientID != "" {
+		clientID = strings.TrimSpace(stored.ClientID)
+	}
+	if clientID == "" && envID != "" {
+		clientID = envID
+	}
+	if clientID == "" && (oa.ClientIDEnv != "" || oa.Provider != "") {
+		if oa.Provider != "" {
+			return "", "", "", false, fmt.Errorf("missing %s OAuth Client ID — configure it in Skills", oa.Provider)
+		}
+		return "", "", "", false, fmt.Errorf("missing server env %s", oa.ClientIDEnv)
+	}
+
 	if oa.ClientSecretEnv != "" {
 		secretEnv = oa.ClientSecretEnv
 		clientSecret = strings.TrimSpace(os.Getenv(oa.ClientSecretEnv))
-		if clientSecret == "" {
-			return "", "", "", fmt.Errorf("missing server env %s", oa.ClientSecretEnv)
-		}
 	}
-	return clientID, clientSecret, secretEnv, nil
+	if clientSecret == "" && stored.ClientSecret != "" {
+		clientSecret = strings.TrimSpace(stored.ClientSecret)
+		fromStore = true
+		secretEnv = ""
+	}
+	if clientSecret == "" && envSec != "" {
+		clientSecret = envSec
+	}
+	if clientSecret == "" && (oa.ClientSecretEnv != "" || oa.Provider == "google" || oa.Provider == "slack") {
+		if oa.Provider != "" {
+			return "", "", "", false, fmt.Errorf("missing %s OAuth Client Secret — configure it in Skills", oa.Provider)
+		}
+		return "", "", "", false, fmt.Errorf("missing server env %s", oa.ClientSecretEnv)
+	}
+	return clientID, clientSecret, secretEnv, fromStore, nil
 }
 
 func (r *Registry) oauthConfigReady(ig IntegrationConfig) (bool, string) {
@@ -215,11 +248,9 @@ func (r *Registry) oauthConfigReady(ig IntegrationConfig) (bool, string) {
 		// Remote MCP with OAuth 2.1 auto-discovery + DCR needs no static env vars.
 		return true, ""
 	}
-	if ig.OAuth.ClientID == "" && ig.OAuth.ClientIDEnv != "" && strings.TrimSpace(os.Getenv(ig.OAuth.ClientIDEnv)) == "" {
-		return false, fmt.Sprintf("missing env %s", ig.OAuth.ClientIDEnv)
-	}
-	if ig.OAuth.ClientSecretEnv != "" && strings.TrimSpace(os.Getenv(ig.OAuth.ClientSecretEnv)) == "" {
-		return false, fmt.Sprintf("missing env %s", ig.OAuth.ClientSecretEnv)
+	_, _, _, _, err := r.resolveOAuthClientCredentials(ig.Name, ig.OAuth)
+	if err != nil {
+		return false, err.Error()
 	}
 	return true, ""
 }
@@ -249,6 +280,7 @@ func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OA
 	var extraParams map[string]string
 	usePKCE := true
 	var clientID, clientSecret, clientSecretEnv string
+	var secretFromStore bool
 
 	if ig.OAuth != nil {
 		authURL = ig.OAuth.AuthorizeURL
@@ -264,7 +296,7 @@ func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OA
 		if ig.OAuth.PKCE != nil {
 			usePKCE = *ig.OAuth.PKCE
 		}
-		clientID, clientSecret, clientSecretEnv, err = resolveOAuthClientCredentials(ig.OAuth)
+		clientID, clientSecret, clientSecretEnv, secretFromStore, err = r.resolveOAuthClientCredentials(ig.Name, ig.OAuth)
 		if err != nil {
 			return OAuthStartResult{}, fmt.Errorf("%s OAuth not configured: %w", ig.Label, err)
 		}
@@ -365,6 +397,7 @@ func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OA
 		clientID:          clientID,
 		clientSecret:      clientSecret,
 		clientSecretEnv:   clientSecretEnv,
+		secretFromStore:   secretFromStore,
 		tokenAuthMethod:   tokenAuthMethod,
 		tokenField:        tokenField,
 		refreshTokenField: refreshField,
@@ -527,7 +560,7 @@ func (r *Registry) CompleteOAuth(ctx context.Context, name, code, state string) 
 		TokenField:        pend.tokenField,
 		RefreshTokenField: pend.refreshTokenField,
 	}
-	if pend.clientSecretEnv == "" && pend.clientSecret != "" {
+	if pend.clientSecretEnv == "" && !pend.secretFromStore && pend.clientSecret != "" {
 		saved.ClientSecret = pend.clientSecret
 	}
 
@@ -795,7 +828,7 @@ func (r *Registry) refreshOAuthTokenLocked(ctx context.Context, ig IntegrationCo
 	clientID := cur.ClientID
 	clientSecret := cur.ClientSecret
 	if ig.OAuth != nil {
-		if cid, csec, _, err := resolveOAuthClientCredentials(ig.OAuth); err == nil {
+		if cid, csec, _, _, err := r.resolveOAuthClientCredentials(ig.Name, ig.OAuth); err == nil {
 			if cid != "" {
 				clientID = cid
 			}

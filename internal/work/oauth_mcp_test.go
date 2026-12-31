@@ -543,3 +543,109 @@ func TestRemoteMCPOAuth21DCRSSEAndPythonRouting(t *testing.T) {
 		t.Fatalf("expected MCP tools in system prompt catalog, got:\n%s", prompt)
 	}
 }
+
+func TestOAuthSecretsSharedProviderAndNoLeak(t *testing.T) {
+	base := Config{
+		DataDir:             t.TempDir(),
+		ServerURL:           "https://dxh.fdry.dev",
+		BootstrapAdminEmail: "admin@fdry.dev",
+	}
+	base.ApplyDefaults()
+	adminMgr, err := NewAdminManager(base)
+	if err != nil {
+		t.Fatalf("NewAdminManager: %v", err)
+	}
+
+	ctx := context.Background()
+	cal := IntegrationConfig{
+		Name:    "google-calendar",
+		Label:   "Google Calendar",
+		Type:    "http",
+		BaseURL: "https://www.googleapis.com/calendar/v3",
+		OAuth: &OAuthConfig{
+			Provider:     "google",
+			AuthorizeURL: "https://accounts.google.com/o/oauth2/v2/auth",
+			TokenURL:     "https://oauth2.googleapis.com/token",
+			Scopes:       []string{"openid", "email"},
+		},
+		Endpoints: []HTTPEndpointConfig{
+			{Name: "list_events", Method: "GET", Path: "/calendars/primary/events"},
+		},
+	}
+
+	// Saving without credentials must return a clear error.
+	if _, err := adminMgr.SaveAndInstall(ctx, "u_admin", "admin@fdry.dev", AdminIntegrationInput{Integration: cal}); err == nil {
+		t.Fatal("expected missing Google OAuth credentials error")
+	}
+
+	// Saving Calendar with Google Client ID & Secret persists secrets to 0600 oauth_secrets.json.
+	const secretVal = "GOCSPX-super-secret-value-999"
+	if _, err := adminMgr.SaveAndInstall(ctx, "u_admin", "admin@fdry.dev", AdminIntegrationInput{
+		Integration:       cal,
+		OAuthClientID:     "1234567890-abc.apps.googleusercontent.com",
+		OAuthClientSecret: secretVal,
+	}); err != nil {
+		t.Fatalf("SaveAndInstall calendar: %v", err)
+	}
+
+	// Verify oauth_secrets.json perms are 0600 and managed_integrations.json NEVER contains the secret.
+	secPath := filepath.Join(base.DataDir, oauthSecretsFileName)
+	fi, err := os.Stat(secPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 oauth_secrets.json, got err=%v mode=%o", err, fi.Mode().Perm())
+	}
+	managedRaw, _ := os.ReadFile(base.AdminStorePath())
+	if strings.Contains(string(managedRaw), secretVal) {
+		t.Fatal("OAuth client secret leaked into managed_integrations.json!")
+	}
+
+	// OAuthProviderStatuses exposes non-secret hint only.
+	statuses := adminMgr.OAuthProviderStatuses()
+	gst := statuses["google"]
+	if !gst.Configured || !gst.HasSecret || !strings.Contains(gst.ClientIDHint, "googleusercontent.com") {
+		t.Fatalf("unexpected google provider status: %+v", gst)
+	}
+	rawStatuses, _ := json.Marshal(statuses)
+	if strings.Contains(string(rawStatuses), secretVal) {
+		t.Fatal("OAuth client secret leaked into OAuthProviderStatuses!")
+	}
+
+	// Enabling Gmail immediately reuses the saved Google OAuth credentials with zero re-entry!
+	gmail := IntegrationConfig{
+		Name:    "gmail",
+		Label:   "Gmail",
+		Type:    "http",
+		BaseURL: "https://gmail.googleapis.com/gmail/v1",
+		OAuth: &OAuthConfig{
+			Provider:     "google",
+			AuthorizeURL: "https://accounts.google.com/o/oauth2/v2/auth",
+			TokenURL:     "https://oauth2.googleapis.com/token",
+			Scopes:       []string{"openid", "email"},
+		},
+		Endpoints: []HTTPEndpointConfig{
+			{Name: "list_messages", Method: "GET", Path: "/users/me/messages"},
+		},
+	}
+	if _, err := adminMgr.SaveAndInstall(ctx, "u_admin", "admin@fdry.dev", AdminIntegrationInput{Integration: gmail}); err != nil {
+		t.Fatalf("SaveAndInstall gmail reusing saved google creds: %v", err)
+	}
+
+	// Per-user Registry resolves shared server-side Google credentials cleanly.
+	effCfg, _ := adminMgr.EffectiveConfigVersioned()
+	userCfg, err := effCfg.ForUser("u_alice")
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	reg := NewRegistry(userCfg)
+	defer reg.Close()
+	if ready, note := reg.oauthConfigReady(gmail); !ready {
+		t.Fatalf("expected gmail ready via shared google creds, got note=%q", note)
+	}
+	startRes, err := reg.StartOAuth(ctx, "gmail", "https://dxh.fdry.dev/oauth/callback")
+	if err != nil {
+		t.Fatalf("StartOAuth gmail: %v", err)
+	}
+	if !strings.Contains(startRes.AuthorizeURL, "1234567890-abc.apps.googleusercontent.com") {
+		t.Fatalf("expected shared google client_id in authorize URL, got %s", startRes.AuthorizeURL)
+	}
+}

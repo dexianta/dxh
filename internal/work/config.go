@@ -143,6 +143,7 @@ type IntegrationConfig struct {
 // for an "http" or "mcp" integration. Tokens are stored strictly per user under
 // <UserConfigDir>/oauth/<integration>.json (0600) and never exposed to the browser or LLM.
 type OAuthConfig struct {
+	Provider          string            `json:"provider,omitempty"`
 	AuthorizeURL      string            `json:"authorize_url,omitempty"`
 	TokenURL          string            `json:"token_url,omitempty"`
 	RevokeURL         string            `json:"revoke_url,omitempty"`
@@ -465,6 +466,7 @@ func NormalizeIntegration(baseDir string, ig *IntegrationConfig) {
 	ig.ConfirmTools = cleanTools(ig.ConfirmTools)
 	if ig.OAuth != nil {
 		oa := ig.OAuth
+		oa.Provider = strings.ToLower(strings.TrimSpace(oa.Provider))
 		oa.AuthorizeURL = strings.TrimSpace(oa.AuthorizeURL)
 		oa.TokenURL = strings.TrimSpace(oa.TokenURL)
 		oa.RevokeURL = strings.TrimSpace(oa.RevokeURL)
@@ -825,6 +827,9 @@ func validateOAuthConfig(igName string, oa *OAuthConfig, requireEndpoints bool) 
 	if oa == nil {
 		return nil
 	}
+	if oa.Provider != "" && !oauthProviderKeyRe.MatchString(oa.Provider) {
+		return fmt.Errorf("integration %q: invalid oauth.provider %q", igName, oa.Provider)
+	}
 	if requireEndpoints {
 		if !isHTTPSOrLoopbackURL(oa.AuthorizeURL) {
 			return fmt.Errorf("integration %q: oauth.authorize_url must be https:// (or loopback http://)", igName)
@@ -832,8 +837,8 @@ func validateOAuthConfig(igName string, oa *OAuthConfig, requireEndpoints bool) 
 		if !isHTTPSOrLoopbackURL(oa.TokenURL) {
 			return fmt.Errorf("integration %q: oauth.token_url must be https:// (or loopback http://)", igName)
 		}
-		if oa.ClientID == "" && oa.ClientIDEnv == "" {
-			return fmt.Errorf("integration %q: oauth.client_id or oauth.client_id_env is required", igName)
+		if oa.ClientID == "" && oa.ClientIDEnv == "" && oa.Provider == "" {
+			return fmt.Errorf("integration %q: oauth.client_id, oauth.client_id_env, or oauth.provider is required", igName)
 		}
 	} else {
 		if oa.AuthorizeURL != "" && !isHTTPSOrLoopbackURL(oa.AuthorizeURL) {

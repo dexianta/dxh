@@ -447,7 +447,9 @@
     saving: false,
     detecting: false,
     detected: false,
-    addMode: 'install', // 'install' (paste curl | sh) | 'manual' (JSON / HTTP API)
+    addMode: 'catalog', // 'catalog' (Google/Slack picker) | 'install' (curl | sh) | 'manual' (MCP / custom JSON)
+    selectedPreset: '',
+    editOAuthCreds: false,
     runningScript: false,
     detectNote: '',
     detectOutput: '',
@@ -475,7 +477,9 @@
     workAdminState.mode = 'list';
     workAdminState.editingName = '';
     workAdminState.type = 'cli';
-    workAdminState.addMode = 'install';
+    workAdminState.addMode = 'catalog';
+    workAdminState.selectedPreset = '';
+    workAdminState.editOAuthCreds = false;
     workAdminState.saving = false;
     workAdminState.detecting = false;
     workAdminState.detected = false;
@@ -500,8 +504,10 @@
     const cfg = rec?.config || null;
     workAdminState.mode = 'edit';
     workAdminState.editingName = cfg ? cfg.name : '';
-    workAdminState.type = cfg?.type || 'cli';
-    workAdminState.addMode = 'install';
+    workAdminState.type = cfg?.type || 'http';
+    workAdminState.addMode = cfg ? 'manual' : 'catalog';
+    workAdminState.selectedPreset = '';
+    workAdminState.editOAuthCreds = false;
     workAdminState.saving = false;
     workAdminState.detecting = false;
     workAdminState.detected = false;
@@ -572,7 +578,14 @@
 
   const WORK_OAUTH_PRESETS = {
     'google-calendar': {
+      id: 'google-calendar',
+      group: 'Google Workspace',
+      provider: 'google',
+      providerLabel: 'Google',
+      apiName: 'Google Calendar API',
       label: 'Google Calendar',
+      tagline: 'View upcoming events and create calendar invites',
+      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>',
       config: {
         name: 'google-calendar',
         label: 'Google Calendar',
@@ -580,13 +593,12 @@
         type: 'http',
         base_url: 'https://www.googleapis.com/calendar/v3',
         oauth: {
+          provider: 'google',
           authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth',
           token_url: 'https://oauth2.googleapis.com/token',
           revoke_url: 'https://oauth2.googleapis.com/revoke',
-          user_info_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
-          user_info_field: 'email',
-          client_id: 'YOUR_GOOGLE_CLIENT_ID',
-          client_secret_env: 'GOOGLE_OAUTH_CLIENT_SECRET',
+          userinfo_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+          userinfo_field: 'email',
           scopes: ['openid', 'email', 'https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/calendar.events'],
           extra_auth_params: { access_type: 'offline', prompt: 'consent' },
         },
@@ -607,6 +619,15 @@
             ],
           },
           {
+            name: 'get_event',
+            method: 'GET',
+            path: '/calendars/primary/events/{eventId}',
+            description: 'Read details of one calendar event',
+            params: [
+              { name: 'eventId', in: 'path', required: true },
+            ],
+          },
+          {
             name: 'create_event',
             method: 'POST',
             path: '/calendars/primary/events',
@@ -624,7 +645,14 @@
       },
     },
     gmail: {
+      id: 'gmail',
+      group: 'Google Workspace',
+      provider: 'google',
+      providerLabel: 'Google',
+      apiName: 'Gmail API',
       label: 'Gmail',
+      tagline: 'Search threads, read emails, and create drafts',
+      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3 7 9 6 9-6"/></svg>',
       config: {
         name: 'gmail',
         label: 'Gmail',
@@ -632,13 +660,12 @@
         type: 'http',
         base_url: 'https://gmail.googleapis.com/gmail/v1',
         oauth: {
+          provider: 'google',
           authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth',
           token_url: 'https://oauth2.googleapis.com/token',
           revoke_url: 'https://oauth2.googleapis.com/revoke',
-          user_info_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
-          user_info_field: 'email',
-          client_id: 'YOUR_GOOGLE_CLIENT_ID',
-          client_secret_env: 'GOOGLE_OAUTH_CLIENT_SECRET',
+          userinfo_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+          userinfo_field: 'email',
           scopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose'],
           extra_auth_params: { access_type: 'offline', prompt: 'consent' },
         },
@@ -665,6 +692,27 @@
             ],
           },
           {
+            name: 'list_threads',
+            method: 'GET',
+            path: '/users/me/threads',
+            description: 'Search or list recent Gmail threads',
+            rows_field: 'threads',
+            params: [
+              { name: 'q', in: 'query' },
+              { name: 'maxResults', in: 'query' },
+            ],
+          },
+          {
+            name: 'get_thread',
+            method: 'GET',
+            path: '/users/me/threads/{id}',
+            description: 'Read all messages in a Gmail thread',
+            params: [
+              { name: 'id', in: 'path', required: true },
+              { name: 'format', in: 'query' },
+            ],
+          },
+          {
             name: 'create_draft',
             method: 'POST',
             path: '/users/me/drafts',
@@ -678,7 +726,14 @@
       },
     },
     'google-drive': {
+      id: 'google-drive',
+      group: 'Google Workspace',
+      provider: 'google',
+      providerLabel: 'Google',
+      apiName: 'Google Drive API',
       label: 'Google Drive',
+      tagline: 'Search, read, and export Docs, Sheets & Drive files',
+      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 17l3 4h10l3-4L12 3Z"/><path d="M7.5 11h9M10 17h4"/></svg>',
       config: {
         name: 'google-drive',
         label: 'Google Drive',
@@ -686,13 +741,12 @@
         type: 'http',
         base_url: 'https://www.googleapis.com/drive/v3',
         oauth: {
+          provider: 'google',
           authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth',
           token_url: 'https://oauth2.googleapis.com/token',
           revoke_url: 'https://oauth2.googleapis.com/revoke',
-          user_info_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
-          user_info_field: 'email',
-          client_id: 'YOUR_GOOGLE_CLIENT_ID',
-          client_secret_env: 'GOOGLE_OAUTH_CLIENT_SECRET',
+          userinfo_url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+          userinfo_field: 'email',
           scopes: ['openid', 'email', 'https://www.googleapis.com/auth/drive.readonly'],
           extra_auth_params: { access_type: 'offline', prompt: 'consent' },
         },
@@ -707,6 +761,7 @@
               { name: 'q', in: 'query' },
               { name: 'pageSize', in: 'query' },
               { name: 'fields', in: 'query' },
+              { name: 'orderBy', in: 'query' },
             ],
           },
           {
@@ -719,11 +774,28 @@
               { name: 'fields', in: 'query' },
             ],
           },
+          {
+            name: 'export_file',
+            method: 'GET',
+            path: '/files/{fileId}/export',
+            description: 'Export a Google Doc or Sheet as text/plain or text/csv',
+            params: [
+              { name: 'fileId', in: 'path', required: true },
+              { name: 'mimeType', in: 'query', required: true },
+            ],
+          },
         ],
       },
     },
     slack: {
+      id: 'slack',
+      group: 'Team Chat',
+      provider: 'slack',
+      providerLabel: 'Slack',
+      apiName: 'Slack App',
       label: 'Slack',
+      tagline: 'Search messages, read channels & threads, and post updates',
+      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v18M16 3v18M3 8h18M3 16h18"/></svg>',
       config: {
         name: 'slack',
         label: 'Slack',
@@ -731,14 +803,13 @@
         type: 'http',
         base_url: 'https://slack.com/api',
         oauth: {
+          provider: 'slack',
           authorize_url: 'https://slack.com/oauth/v2/authorize',
           token_url: 'https://slack.com/api/oauth.v2.access',
           revoke_url: 'https://slack.com/api/auth.revoke',
-          user_info_url: 'https://slack.com/api/auth.test',
-          user_info_field: 'user',
-          client_id: 'YOUR_SLACK_CLIENT_ID',
-          client_secret_env: 'SLACK_OAUTH_CLIENT_SECRET',
-          extra_auth_params: { user_scope: 'channels:read,groups:read,im:read,search:read,chat:write' },
+          userinfo_url: 'https://slack.com/api/auth.test',
+          userinfo_field: 'user',
+          extra_auth_params: { user_scope: 'channels:read,channels:history,groups:read,groups:history,im:read,im:history,mpim:read,mpim:history,users:read,search:read,chat:write' },
           token_field: 'authed_user.access_token',
           refresh_token_field: 'authed_user.refresh_token',
         },
@@ -751,16 +822,52 @@
             params: [
               { name: 'query', in: 'query', required: true },
               { name: 'count', in: 'query' },
+              { name: 'sort', in: 'query' },
             ],
           },
           {
             name: 'list_channels',
             method: 'GET',
             path: '/conversations.list',
-            description: 'List Slack channels',
+            description: 'List Slack channels and DMs',
             rows_field: 'channels',
             params: [
               { name: 'types', in: 'query' },
+              { name: 'limit', in: 'query' },
+              { name: 'exclude_archived', in: 'query' },
+            ],
+          },
+          {
+            name: 'channel_history',
+            method: 'GET',
+            path: '/conversations.history',
+            description: 'Read recent messages in a Slack channel or DM',
+            rows_field: 'messages',
+            params: [
+              { name: 'channel', in: 'query', required: true },
+              { name: 'limit', in: 'query' },
+              { name: 'oldest', in: 'query' },
+            ],
+          },
+          {
+            name: 'thread_replies',
+            method: 'GET',
+            path: '/conversations.replies',
+            description: 'Read replies in a Slack thread',
+            rows_field: 'messages',
+            params: [
+              { name: 'channel', in: 'query', required: true },
+              { name: 'ts', in: 'query', required: true },
+              { name: 'limit', in: 'query' },
+            ],
+          },
+          {
+            name: 'list_users',
+            method: 'GET',
+            path: '/users.list',
+            description: 'List workspace members to resolve user names',
+            rows_field: 'members',
+            params: [
               { name: 'limit', in: 'query' },
             ],
           },
@@ -780,6 +887,11 @@
       },
     },
   };
+
+  const WORK_CATALOG_GROUPS = [
+    { title: 'Google Workspace', provider: 'google', items: ['google-calendar', 'gmail', 'google-drive'] },
+    { title: 'Team Chat', provider: 'slack', items: ['slack'] },
+  ];
 
   const WORK_SKILL_AGENT_PROMPT = [
     'Generate a DXH Work skill JSON config (and optional bash setup script) for <TOOL_NAME>.',
@@ -867,7 +979,7 @@
     return parts.join(' · ');
   }
 
-  // Edit only the two action lists in the JSON draft (works for both CLI subcommands and MCP tools).
+  // Edit action confirmations in the JSON draft (CLI subcommands, MCP tools, and mutating HTTP endpoints).
   // Saving still goes through the normal admin validation and live catalog update.
   function renderWorkAutoActions(config, editor) {
     const section = $('waAutoActions');
@@ -876,7 +988,51 @@
     section.hidden = true;
     list.replaceChildren();
     if (!config) return;
-    const t = String(config.type || (config.command ? 'cli' : config.mcp_url ? 'mcp' : '')).trim().toLowerCase();
+    const t = String(config.type || (config.command ? 'cli' : config.mcp_url ? 'mcp' : config.base_url ? 'http' : '')).trim().toLowerCase();
+    if (t === 'http') {
+      const eps = Array.isArray(config.endpoints) ? config.endpoints : [];
+      const mutating = eps.filter(ep => ep && ep.name && String(ep.method || 'GET').toUpperCase() !== 'GET' && !ep.read_only);
+      if (!mutating.length) return;
+      section.hidden = false;
+      const refresh = () => {
+        const checked = list.querySelectorAll('input:checked').length;
+        const cnt = $('waAutoCount');
+        if (cnt) cnt.textContent = checked + ' of ' + mutating.length;
+        const allBtn = $('btnWorkAutoAll');
+        const noneBtn = $('btnWorkAutoNone');
+        if (allBtn) allBtn.disabled = checked === mutating.length;
+        if (noneBtn) noneBtn.disabled = checked === 0;
+      };
+      const setAll = selected => {
+        for (const ep of mutating) ep.confirm = !selected;
+        list.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = selected; });
+        editor.value = JSON.stringify(config, null, 2);
+        refresh();
+      };
+      const allBtn = $('btnWorkAutoAll');
+      const noneBtn = $('btnWorkAutoNone');
+      if (allBtn?.parentElement) allBtn.parentElement.hidden = mutating.length < 2;
+      if (allBtn) allBtn.onclick = () => setAll(true);
+      if (noneBtn) noneBtn.onclick = () => setAll(false);
+      for (const ep of mutating) {
+        const label = document.createElement('label');
+        label.className = 'work-action-pill';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = !ep.confirm;
+        box.onchange = () => {
+          ep.confirm = !box.checked;
+          editor.value = JSON.stringify(config, null, 2);
+          refresh();
+        };
+        const text = document.createElement('span');
+        text.textContent = ep.name;
+        label.append(box, text);
+        list.append(label);
+      }
+      refresh();
+      return;
+    }
     if (t !== 'cli' && t !== 'mcp') return;
     const roKey = t === 'mcp' ? 'read_only_tools' : 'read_only_subcommands';
     const allowKey = t === 'mcp' ? 'allow_tools' : 'allow_subcommands';
@@ -963,19 +1119,29 @@
     wrapEl.hidden = false;
 
     const editing = !!workAdminState.editingName;
-    const cfg = opts.configOverride || initialRec?.config || null;
+    const presetObj = !editing && workAdminState.selectedPreset ? WORK_OAUTH_PRESETS[workAdminState.selectedPreset] : null;
+    const cfg = opts.configOverride || initialRec?.config || (presetObj ? structuredClone(presetObj.config) : null);
     const savedScript = opts.scriptOverride != null ? String(opts.scriptOverride) : String(initialRec?.setup_script || '');
     const savedMcpUrl = opts.mcpUrlOverride != null ? String(opts.mcpUrlOverride) : String(cfg?.mcp_url || '');
     const type = (cfg?.type || workAdminState.type || 'cli').toLowerCase();
+    const isCatalogPicker = !editing && workAdminState.addMode === 'catalog' && !presetObj;
     const isInstallFlow = !editing && workAdminState.addMode === 'install';
     const isMcpFlow = !editing && workAdminState.addMode === 'mcp';
     const awaitingDetect = isInstallFlow && !workAdminState.detected;
     const awaitingMcpDiscover = isMcpFlow && !workAdminState.detected;
-    const showDetailsForm = !awaitingDetect && !awaitingMcpDiscover;
-    const openAdvanced = (!editing && workAdminState.addMode === 'manual') || (editing && (type === 'http' || type === 'mcp'));
-    const showOAuthHint = type === 'mcp' || (type === 'http' && !!cfg?.oauth);
+    const showDetailsForm = !isCatalogPicker && !awaitingDetect && !awaitingMcpDiscover;
+    const oauthProvider = String(cfg?.oauth?.provider || presetObj?.provider || '').toLowerCase();
+    const oauthProviderStatus = oauthProvider ? (state.workMode?.admin_oauth_providers?.[oauthProvider] || null) : null;
+    const hasGuidedOAuth = showDetailsForm && type === 'http' && !!cfg?.oauth && (oauthProvider === 'google' || oauthProvider === 'slack');
+    const showCredInputs = hasGuidedOAuth && (!oauthProviderStatus?.configured || workAdminState.editOAuthCreds);
+    const openAdvanced = (!editing && workAdminState.addMode === 'manual') || (editing && !hasGuidedOAuth && (type === 'http' || type === 'mcp'));
+    const showOAuthHint = !hasGuidedOAuth && (type === 'mcp' || (type === 'http' && !!cfg?.oauth));
 
-    if (titleEl) titleEl.textContent = editing ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}` : 'Add skill';
+    if (titleEl) {
+      titleEl.textContent = editing
+        ? `Edit ${cfg?.label || cfg?.name || workAdminState.editingName}`
+        : presetObj ? `Add ${presetObj.label}` : 'Add skill';
+    }
     if (subEl) subEl.textContent = 'for everyone on this server';
 
     const initialObj = cfg || WORK_SKILL_TEMPLATES[type] || WORK_SKILL_TEMPLATES.cli;
@@ -983,15 +1149,89 @@
     const initialLabel = String(initialObj.label || initialObj.name || '');
     const initialDesc = String(initialObj.description || '');
     const initialRunSetup = editing || workAdminState.detected ? false : Boolean(savedScript.trim());
+    const adminMap = workAdminRecordMap();
+
+    const catalogHtml = isCatalogPicker
+      ? WORK_CATALOG_GROUPS.map(grp => {
+          const pSt = state.workMode?.admin_oauth_providers?.[grp.provider];
+          const badge = pSt?.configured
+            ? `<span class="work-catalog-ready">✓ OAuth ready</span>`
+            : '';
+          const rows = grp.items.map(id => {
+            const p = WORK_OAUTH_PRESETS[id];
+            if (!p) return '';
+            const installed = adminMap.has(id);
+            return `<button type="button" class="work-catalog-row${installed ? ' is-added' : ''}" data-catalog-pick="${esc(id)}">` +
+              `<span class="work-catalog-icon" aria-hidden="true">${p.icon}</span>` +
+              `<span class="work-catalog-text">` +
+                `<strong>${esc(p.label)}</strong>` +
+                `<small>${esc(p.tagline)}</small>` +
+              `</span>` +
+              `<span class="work-catalog-action">${installed ? 'Added · Edit' : 'Set up →'}</span>` +
+            `</button>`;
+          }).join('');
+          return `<div class="work-catalog-group">` +
+            `<div class="work-catalog-head"><h3>${esc(grp.title)}</h3>${badge}</div>` +
+            `<div class="work-catalog-list">${rows}</div>` +
+          `</div>`;
+        }).join('') +
+        `<div class="work-admin-hint">Installing an internal CLI (<code>curl … | sh</code>), Remote MCP server, or custom HTTP API? Switch tabs above.</div>`
+      : '';
+
+    const guidedOAuthHtml = hasGuidedOAuth
+      ? (() => {
+          const pName = oauthProvider === 'google' ? 'Google' : 'Slack';
+          const apiName = presetObj?.apiName || (oauthProvider === 'google' ? 'the Google API' : 'Slack');
+          const hint = oauthProviderStatus?.client_id_hint || '';
+          const steps = oauthProvider === 'google'
+            ? `<ol class="work-oauth-steps">` +
+                `<li>Open <strong>Google Cloud Console → APIs &amp; Services → Credentials</strong> (you can reuse your existing Sign in with Google OAuth Web Client).</li>` +
+                `<li>Add the redirect URI below and enable <strong>${esc(apiName)}</strong> in that project.</li>` +
+                `<li>Paste the Client ID &amp; Client Secret once — shared across Calendar, Gmail &amp; Drive.</li>` +
+              `</ol>`
+            : `<ol class="work-oauth-steps">` +
+                `<li>Open <strong>api.slack.com/apps</strong> → your Slack app → <strong>OAuth &amp; Permissions</strong>.</li>` +
+                `<li>Add the redirect URL below and add User Token Scopes (<code>channels:read</code>, <code>channels:history</code>, <code>groups:read</code>, <code>groups:history</code>, <code>im:read</code>, <code>im:history</code>, <code>users:read</code>, <code>search:read</code>, <code>chat:write</code>).</li>` +
+                `<li>Paste your App Client ID &amp; Client Secret from <strong>Basic Information → App Credentials</strong>.</li>` +
+              `</ol>`;
+          return `<div class="work-oauth-card">` +
+            `<div class="work-oauth-card-head">` +
+              `<strong>${esc(pName)} OAuth credentials</strong>` +
+              (oauthProviderStatus?.configured && !showCredInputs
+                ? `<button type="button" class="work-tool-link-btn" id="btnWorkOAuthChangeCreds">Change</button>`
+                : (oauthProviderStatus?.configured
+                    ? `<button type="button" class="work-tool-link-btn" id="btnWorkOAuthCancelCreds">Keep saved</button>`
+                    : '')) +
+            `</div>` +
+            (oauthProviderStatus?.configured && !showCredInputs
+              ? `<div class="work-oauth-saved-row"><span class="work-dot ready" aria-hidden="true"></span><span>Using saved ${esc(pName)} credentials${hint ? ` (<code>${esc(hint)}</code>)` : ''}</span></div>`
+              : `${steps}` +
+                `<div class="work-oauth-cb-bar">` +
+                  `<span>Redirect URI:</span><code>${esc(workOAuthRedirectURI())}</code>` +
+                  `<button type="button" class="work-tool-link-btn" id="btnCopyOAuthCallback">Copy</button>` +
+                `</div>` +
+                `<div class="work-admin-field">` +
+                  `<label for="waOAuthClientId">${esc(pName)} Client ID</label>` +
+                  `<input type="text" id="waOAuthClientId" placeholder="${oauthProvider === 'google' ? '1234567890-abc.apps.googleusercontent.com' : '1234567890.9876543210'}" autocomplete="off" spellcheck="false">` +
+                `</div>` +
+                `<div class="work-admin-field">` +
+                  `<label for="waOAuthClientSecret">${esc(pName)} Client Secret</label>` +
+                  `<input type="password" id="waOAuthClientSecret" placeholder="${oauthProviderStatus?.has_secret ? 'Leave blank to keep saved secret' : 'Paste Client Secret (stored privately on server)'}" autocomplete="new-password" spellcheck="false">` +
+                `</div>`) +
+          `</div>`;
+        })()
+      : '';
 
     wrapEl.innerHTML = `<form id="workAdminForm" class="work-admin-form" novalidate>` +
       (!editing
         ? `<div class="work-tools-tabs" role="group" aria-label="Setup method">` +
-            `<button type="button" class="work-tools-tab" data-admin-addmode="install" aria-pressed="${workAdminState.addMode === 'install'}">Install command</button>` +
+            `<button type="button" class="work-tools-tab" data-admin-addmode="catalog" aria-pressed="${workAdminState.addMode === 'catalog'}">Integrations</button>` +
+            `<button type="button" class="work-tools-tab" data-admin-addmode="install" aria-pressed="${workAdminState.addMode === 'install'}">Install CLI</button>` +
             `<button type="button" class="work-tools-tab" data-admin-addmode="mcp" aria-pressed="${workAdminState.addMode === 'mcp'}">Remote MCP</button>` +
-            `<button type="button" class="work-tools-tab" data-admin-addmode="manual" aria-pressed="${workAdminState.addMode === 'manual'}">HTTP / OAuth</button>` +
+            `<button type="button" class="work-tools-tab" data-admin-addmode="manual" aria-pressed="${workAdminState.addMode === 'manual'}">Custom</button>` +
           `</div>`
         : '') +
+      catalogHtml +
       (awaitingDetect
         ? `<div class="work-admin-field">` +
             `<label for="waScript">Install command (bash, admin-only)</label>` +
@@ -1006,14 +1246,8 @@
         : '') +
       (awaitingMcpDiscover
         ? `<div class="work-admin-field">` +
-            `<label>Popular remote MCP servers</label>` +
-            `<div class="work-preset-row">` +
-              WORK_MCP_PRESETS.map(p => `<button type="button" class="work-preset-chip" data-mcp-preset="${esc(p.url)}">${esc(p.label)}</button>`).join('') +
-            `</div>` +
-          `</div>` +
-          `<div class="work-admin-field">` +
             `<label for="waMcpUrl">MCP server URL</label>` +
-            `<input type="url" id="waMcpUrl" value="${esc(savedMcpUrl)}" placeholder="https://mcp.linear.app/mcp" autocomplete="off" spellcheck="false">` +
+            `<input type="url" id="waMcpUrl" value="${esc(savedMcpUrl)}" placeholder="https://mcp.example.com/mcp" autocomplete="off" spellcheck="false">` +
             `<div class="work-admin-hint">Paste any Streamable HTTP MCP URL. DXH probes its tools and OAuth 2.1 metadata automatically. Each user connects with their own account.</div>` +
           `</div>` +
           `<details class="work-admin-section">` +
@@ -1021,7 +1255,7 @@
             `<div class="work-admin-row">` +
               `<div class="work-admin-field">` +
                 `<label for="waMcpAuthEnv">Env var name</label>` +
-                `<input type="text" id="waMcpAuthEnv" placeholder="LINEAR_API_KEY" autocomplete="off" spellcheck="false">` +
+                `<input type="text" id="waMcpAuthEnv" placeholder="API_KEY_ENV" autocomplete="off" spellcheck="false">` +
               `</div>` +
               `<div class="work-admin-field">` +
                 `<label for="waMcpAuthHeader">Header (optional)</label>` +
@@ -1040,7 +1274,10 @@
           `</div>`
         : '') +
       (showDetailsForm
-        ? (workAdminState.detectNote
+        ? (presetObj
+            ? `<button type="button" class="work-tool-link-btn work-catalog-back" id="btnWorkCatalogBack">← All integrations</button>`
+            : '') +
+          (workAdminState.detectNote
             ? `<div class="work-detect-banner">` +
                 `<div>✓ ${esc(workAdminState.detectNote)}</div>` +
                 (workAdminState.detectOutput
@@ -1050,15 +1287,7 @@
             : '') +
           (!editing && workAdminState.addMode === 'manual'
             ? `<div class="work-admin-field">` +
-                `<label>Per-user OAuth presets</label>` +
-                `<div class="work-preset-row">` +
-                  Object.entries(WORK_OAUTH_PRESETS).map(([k, p]) =>
-                    `<button type="button" class="work-preset-chip" data-oauth-preset="${esc(k)}">${esc(p.label)}</button>`
-                  ).join('') +
-                `</div>` +
-              `</div>` +
-              `<div class="work-admin-field">` +
-                `<label>Custom templates</label>` +
+                `<label>Starter template</label>` +
                 `<div class="work-tools-tabs" role="group" aria-label="Skill template">` +
                   `<button type="button" class="work-tools-tab" data-admin-tpl="http" aria-pressed="${type === 'http'}">HTTP API</button>` +
                   `<button type="button" class="work-tools-tab" data-admin-tpl="mcp" aria-pressed="${type === 'mcp'}">Remote MCP</button>` +
@@ -1067,6 +1296,7 @@
                 `</div>` +
               `</div>`
             : '') +
+          guidedOAuthHtml +
           `<div class="work-admin-basic">` +
             `<div class="work-admin-field">` +
               `<label for="waLabel">Display name</label>` +
@@ -1152,7 +1382,7 @@
       if (metaEl) metaEl.textContent = v.obj ? workSkillMetaText(v.obj) : '';
       const cbBar = $('waOAuthCallbackBar');
       if (cbBar) {
-        const isOAuth = !!(v.obj && (v.obj.type === 'mcp' || v.obj.mcp_url || v.obj.oauth));
+        const isOAuth = !hasGuidedOAuth && !!(v.obj && (v.obj.type === 'mcp' || v.obj.mcp_url || v.obj.oauth));
         cbBar.hidden = !isOAuth;
       }
       if (!fromBasicInput && v.obj) {
@@ -1204,10 +1434,12 @@
     wrapEl.querySelectorAll('[data-admin-addmode]').forEach(b => {
       b.onclick = () => {
         if (workAdminState.saving || workAdminState.detecting) return;
-        const nextMode = b.dataset.adminAddmode || 'install';
-        if (nextMode === workAdminState.addMode) return;
+        const nextMode = b.dataset.adminAddmode || 'catalog';
+        if (nextMode === workAdminState.addMode && !workAdminState.selectedPreset) return;
         const curScript = $('waScript')?.value ?? savedScript;
         workAdminState.addMode = nextMode;
+        workAdminState.selectedPreset = '';
+        workAdminState.editOAuthCreds = false;
         workAdminState.detected = false;
         workAdminState.detectNote = '';
         workAdminState.detectOutput = '';
@@ -1220,29 +1452,41 @@
       };
     });
 
-    wrapEl.querySelectorAll('[data-mcp-preset]').forEach(b => {
+    wrapEl.querySelectorAll('[data-catalog-pick]').forEach(b => {
       b.onclick = () => {
-        const inp = $('waMcpUrl');
-        if (inp) {
-          inp.value = b.dataset.mcpPreset || '';
-          inp.focus();
+        const id = b.dataset.catalogPick || '';
+        if (!id || !WORK_OAUTH_PRESETS[id]) return;
+        if (adminMap.has(id)) {
+          openWorkAdminEditor(id);
+          return;
         }
+        workAdminState.selectedPreset = id;
+        workAdminState.editOAuthCreds = false;
+        workAdminState.type = 'http';
         workAdminState.error = '';
-        renderWorkAdminFeedback();
+        workAdminState.output = '';
+        renderWorkAdminEditor(null);
       };
     });
 
-    wrapEl.querySelectorAll('[data-oauth-preset]').forEach(b => {
-      b.onclick = () => {
-        const preset = WORK_OAUTH_PRESETS[b.dataset.oauthPreset || ''];
-        if (!preset) return;
-        workAdminState.type = 'http';
-        const ta = $('waJson');
-        if (ta) ta.value = JSON.stringify(preset.config, null, 2);
-        workAdminState.error = '';
-        renderWorkAdminFeedback();
-        updateLiveStatus();
-      };
+    $('btnWorkCatalogBack')?.addEventListener('click', () => {
+      workAdminState.selectedPreset = '';
+      workAdminState.editOAuthCreds = false;
+      workAdminState.error = '';
+      renderWorkAdminEditor(null);
+    });
+
+    $('btnWorkOAuthChangeCreds')?.addEventListener('click', () => {
+      workAdminState.editOAuthCreds = true;
+      workAdminState.error = '';
+      renderWorkAdminEditor(initialRec, { configOverride: cfg });
+      $('waOAuthClientId')?.focus();
+    });
+
+    $('btnWorkOAuthCancelCreds')?.addEventListener('click', () => {
+      workAdminState.editOAuthCreds = false;
+      workAdminState.error = '';
+      renderWorkAdminEditor(initialRec, { configOverride: cfg });
     });
 
     $('btnCopyOAuthCallback')?.addEventListener('click', () => {
@@ -1321,11 +1565,12 @@
     syncRunToggle(false);
     if (showDetailsForm) {
       updateLiveStatus();
-      if (openAdvanced) $('waJson')?.focus();
+      if (showCredInputs) $('waOAuthClientId')?.focus();
+      else if (openAdvanced) $('waJson')?.focus();
       else $('waLabel')?.focus();
     } else if (awaitingMcpDiscover) {
       $('waMcpUrl')?.focus();
-    } else {
+    } else if (awaitingDetect) {
       $('waScript')?.focus();
     }
   }
@@ -1546,6 +1791,8 @@
     ig.name = name;
     const setupScript = ($('waScript')?.value || '').trim();
     const runSetup = Boolean(setupScript && $('waRunSetup')?.checked);
+    const oauthClientId = ($('waOAuthClientId')?.value || '').trim();
+    const oauthClientSecret = ($('waOAuthClientSecret')?.value || '').trim();
 
     workAdminState.saving = true;
     workAdminState.runningScript = runSetup;
@@ -1563,13 +1810,16 @@
       }
     }, 130000);
     state.bgActionReqIds.set(reqId, { kind: 'work_admin_save_integration', name: ig.name, label: ig.label || ig.name, timer });
-    if (!sendWS({
+    const payload = {
       type: 'work_admin_save_integration',
       req_id: reqId,
       integration: ig,
       setup_script: setupScript,
       run_setup: runSetup,
-    })) {
+    };
+    if (oauthClientId) payload.oauth_client_id = oauthClientId;
+    if (oauthClientSecret) payload.oauth_client_secret = oauthClientSecret;
+    if (!sendWS(payload)) {
       clearTimeout(timer);
       state.bgActionReqIds.delete(reqId);
       workAdminState.saving = false;

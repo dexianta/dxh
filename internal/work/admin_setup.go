@@ -31,9 +31,11 @@ const (
 // exposed to the LLM). When RunSetup is nil, a non-empty SetupScript executes (backwards
 // compatible); when explicitly false, SetupScript is saved without executing.
 type AdminIntegrationInput struct {
-	Integration IntegrationConfig `json:"integration"`
-	SetupScript string            `json:"setup_script,omitempty"`
-	RunSetup    *bool             `json:"run_setup,omitempty"`
+	Integration       IntegrationConfig `json:"integration"`
+	SetupScript       string            `json:"setup_script,omitempty"`
+	RunSetup          *bool             `json:"run_setup,omitempty"`
+	OAuthClientID     string            `json:"-"`
+	OAuthClientSecret string            `json:"-"`
 }
 
 // AdminIntegrationRecord pairs an effective IntegrationConfig with its provenance and admin-only
@@ -368,6 +370,24 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 			Error:        err.Error(),
 		})
 		return AdminSetupResult{}, err
+	}
+
+	if ig.OAuth != nil && (strings.TrimSpace(in.OAuthClientID) != "" || strings.TrimSpace(in.OAuthClientSecret) != "") {
+		secretKey := ig.OAuth.Provider
+		if secretKey == "" {
+			secretKey = ig.Name
+		}
+		if err := saveStoredOAuthClient(m.baseCfg.serverRootDataDir(), secretKey, in.OAuthClientID, in.OAuthClientSecret); err != nil {
+			return AdminSetupResult{}, fmt.Errorf("save OAuth credentials: %w", err)
+		}
+	}
+	if ig.Type == "http" && ig.OAuth != nil {
+		probe := NewRegistry(m.baseCfg)
+		_, _, _, _, credErr := probe.resolveOAuthClientCredentials(ig.Name, ig.OAuth)
+		probe.Close()
+		if credErr != nil {
+			return AdminSetupResult{}, credErr
+		}
 	}
 
 	if err := os.MkdirAll(m.baseCfg.ManagedBinDir(), 0o755); err != nil {

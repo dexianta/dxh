@@ -154,7 +154,19 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.locator('.work-tool-caps summary').click();
     assert.ok(await page.locator('.work-chip', {hasText: 'search'}).isVisible());
     await page.click('#btnWorkAdminAdd');
-    // Default Add view starts cleanly on Install command (no raw JSON box shown yet).
+    // Default Add view opens the Integrations catalog (Google Calendar, Gmail, Google Drive, Slack).
+    assert.ok(await el('[data-catalog-pick="google-calendar"]').isVisible(), 'Google Calendar listed in catalog');
+    assert.ok(await el('[data-catalog-pick="slack"]').isVisible(), 'Slack listed in catalog');
+    await shot('skill-catalog');
+    await page.click('[data-catalog-pick="google-calendar"]');
+    assert.ok(await el('#waOAuthClientId').isVisible(), 'guided Google OAuth client ID input shown');
+    assert.ok(await el('#waOAuthClientSecret').isVisible(), 'guided Google OAuth client secret input shown');
+    assert.ok(!(await el('#waJson').isVisible()), 'advanced JSON stays collapsed on guided OAuth setup');
+    await shot('skill-google');
+    await page.click('#btnWorkCatalogBack');
+    assert.ok(await el('[data-catalog-pick="gmail"]').isVisible(), 'back returns to catalog');
+    // Install CLI tab starts cleanly on Install command (no raw JSON box shown yet).
+    await page.click('[data-admin-addmode="install"]');
     assert.ok(await el('#waScript').isVisible(), 'install command box shown first');
     assert.equal(await el('#waJson').count(), 0, 'JSON hidden until detected or manual');
     await page.fill('#waScript', 'curl -fsSL https://vaca.fdry.dev/install.sh | sh');
@@ -177,19 +189,12 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     assert.equal(await el('#waAutoCount').textContent(), '1 of 2');
     await page.click('#waScriptSection summary');
     assert.ok(!(await el('#waRunSetup').isChecked()), 'setup does not re-run by default after detect');
-    // Remote MCP tab: preset chips fill URL and show static OAuth callback URL.
+    // Remote MCP tab shows URL input and static OAuth callback URL.
     await page.click('[data-admin-addmode="mcp"]');
     assert.ok(await el('#waMcpUrl').isVisible(), 'MCP URL field shown');
-    await page.click('[data-mcp-preset="https://mcp.linear.app/mcp"]');
-    assert.equal(await page.inputValue('#waMcpUrl'), 'https://mcp.linear.app/mcp');
     assert.ok(await el('.work-oauth-cb-bar').isVisible(), 'OAuth callback URL hint shown');
-    await shot('skill-mcp');
-    // HTTP / OAuth tab: OAuth presets + custom CLI/HTTP/MCP/Guide starter templates.
+    // Custom tab: CLI / HTTP / MCP / Guide starter templates.
     await page.click('[data-admin-addmode="manual"]');
-    await page.click('[data-oauth-preset="slack"]');
-    const slackDraft = JSON.parse(await page.inputValue('#waJson'));
-    assert.equal(slackDraft.oauth.token_field, 'authed_user.access_token');
-    assert.ok(await el('#waOAuthCallbackBar').isVisible(), 'OAuth callback hint visible for OAuth preset');
     await page.click('[data-admin-tpl="cli"]');
     const starter = JSON.parse(await page.inputValue('#waJson'));
     assert.deepStrictEqual(starter.allow_subcommands, ['create', 'update', 'delete']);
