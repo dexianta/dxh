@@ -23,7 +23,7 @@ import (
 func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 	fs := flag.NewFlagSet("pixel-demo", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	modeFlag := fs.String("mode", "halfblock", "render mode: halfblock (truecolor ▀/▄ square pixels) or braille")
+	modeFlag := fs.String("mode", "halfblock", "render mode: halfblock (truecolor blocks, for the scenes drawn in them) or braille")
 	fps := fs.Int("fps", 12, "target animation FPS (1..30, default 12)")
 	mono := fs.Bool("mono", false, "monochrome atmospheric greys with accent")
 	light := fs.Bool("light", false, "light terminal theme palette")
@@ -172,7 +172,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 
 		var grid [][]string
 		fine := tui.FineBlocks(rows)
-		if mode == "halfblock" && (pixel.BestLook(scene) != pixel.LookMixed || pixel.BestLookOn(scene, fine) != pixel.LookBraille) {
+		if mode == "halfblock" && pixel.BestLookOn(scene, fine) != pixel.LookBraille { // as in the chat
 			f := mo.FrameHD(scene, cols, rows, an, pixel.HDOptions{
 				HalfBlock:  true,
 				Fine:       fine,
