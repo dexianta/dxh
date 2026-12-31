@@ -163,7 +163,7 @@ func (mo *Motion) DriftFor(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, vel: mo.Vel, velEase: mo.velEase, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, vel: mo.Vel, velEase: mo.velEase, eased: true, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole

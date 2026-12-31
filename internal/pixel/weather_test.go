@@ -18,9 +18,11 @@ func typeInWeather(scene Scene, seed uint32, enter bool, each func(st ambientSta
 	for f := range 120 {
 		if f < 40 && f%3 == 0 {
 			mo.Key(false)
+			each(mo.state(scene)) // the window may draw before the clock moves on
 		}
 		if enter && f == 44 {
 			mo.Send(scene, true)
+			each(mo.state(scene))
 		}
 		mo.Advance(scene, true, 50.0/120)
 		each(mo.state(scene))
@@ -95,6 +97,33 @@ func TestRainSwellsInsteadOfFlickering(t *testing.T) {
 	}
 	if worst > 0.05 {
 		t.Errorf("%.0f%% of the sky's drops came or went in one frame", worst*100)
+	}
+}
+
+// The first key or Enter after a rest builds up the weather, too: it doesn't flash heavy for
+// the one frame drawn before the clock moves on.
+func TestWeatherBuildsUpFromRest(t *testing.T) {
+	for _, scene := range []Scene{SceneRain, SceneSnow} {
+		for _, enter := range []bool{false, true} {
+			mo := Motion{Seed: 7}
+			for range 50 {
+				mo.Step(scene, true)
+			}
+			prev := mo.state(scene).easedVel()
+			if enter {
+				mo.Send(scene, true)
+			} else {
+				mo.Key(false)
+			}
+			for f := range 6 {
+				if now := mo.state(scene).easedVel(); now < prev-.02 || now > prev+.35 {
+					t.Errorf("%s, enter %v, frame %d: the weather went from %.2f to %.2f", scene, enter, f, prev, now)
+				} else {
+					prev = now
+				}
+				mo.Advance(scene, true, 50.0/120)
+			}
+		}
 	}
 }
 
