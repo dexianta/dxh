@@ -356,10 +356,7 @@ func init() {
 	flatScenes = map[Scene]func(*Motion, *flatArt, spaceAnchor, ambientState, HDOptions){
 		SceneEmbers:    drawFlatEmbers,
 		SceneFireflies: drawFlatFireflies,
-		SceneAurora:    drawFlatAurora,
-		ScenePond:      drawFlatPond,
 		SceneShore:     drawFlatShore,
-		SceneAbyss:     drawFlatAbyss,
 		SceneIcefish:   drawFlatIcefish,
 		SceneHole:      drawFlatHole,
 		SceneTrain:     drawFlatTrain,

@@ -425,13 +425,16 @@ const (
 	matAntStone // ants: the twig and the pebbles
 	matAntNest  // ants: the nest's crater of excavated soil
 
-	// abyss: materials go here (at most 8; reuse matFlash and plain inks where you can)
-	matAbyssSnowFar  // abyss: far marine snow, the siphonophore
+	// abyss
+	matAbyssSnowFar  // abyss: far marine snow, what shows through a bell from behind
 	matAbyssVeil     // abyss: tentacles, oral arms, mid-depth snow, bell interiors
 	matAbyssBell     // abyss: a translucent bell's rim, near snow
 	matAbyssGlow     // abyss: bioluminescence (~480 nm), the bell margins
 	matAbyssSpark    // abyss: a fresh flash
 	matAbyssEmber    // abyss: a flash fading out
+	matAbyssPale     // abyss: the pale medusa's bright edge
+	matAbyssWarm     // abyss: its gonads, the one warm thing down here
+	matAbyssWarmFar  // abyss: the far pair of them, through the bell
 	matAbyssAtolla   // abyss: the red Atolla
 	matAbyssAtollaIn // abyss: the Atolla's stomach and rim
 
@@ -1084,6 +1087,9 @@ var pixelPaletteDark = [matCount][3]string{
 	matAbyssGlow:     {"#3D9BE0", "#3D9BE0", "#3D9BE0"},
 	matAbyssSpark:    {"#9BE6FF", "#9BE6FF", "#9BE6FF"},
 	matAbyssEmber:    {"#1F5C78", "#1F5C78", "#1F5C78"},
+	matAbyssPale:     {"#DCE9F7", "#DCE9F7", "#DCE9F7"},
+	matAbyssWarm:     {"#E8A583", "#E8A583", "#E8A583"},
+	matAbyssWarmFar:  {"#A8776A", "#A8776A", "#A8776A"},
 	matAbyssAtolla:   {"#6E2A3C", "#6E2A3C", "#6E2A3C"},
 	matAbyssAtollaIn: {"#A23A4E", "#A23A4E", "#A23A4E"},
 

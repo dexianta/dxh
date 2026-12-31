@@ -1,6 +1,6 @@
 package pixel
 
-const pondCarpNote = "A carp rising to feed: its flank flashes silver as it turns just under the surface, and the swirl it leaves sends out one wide ring."
+const pondCarpNote = "A carp rising to feed: its back rolls silver through the surface, and the water it pushed aside runs out in wide rings."
 
 var pondNotes = []string{
 	"Raindrop ripples are capillary-gravity waves: surface tension and gravity both pull the water flat. On water they can't run slower than about 23 cm/s.",
