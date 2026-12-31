@@ -3,8 +3,10 @@ package pixel
 import "math"
 
 // /pixel rain as a mixed scene, in the same night as the train (flat_train.go). The rain, the
-// puddles along the bottom and Enter's lightning are the braille scene's own, dot for dot; in them
-// stands one lit thing: a street lamp, and by it a cat keeping dry under an umbrella somebody left.
+// puddles along the bottom and Enter's bolt are the braille scene's own; in them stands one lit
+// thing: a street lamp, and by it a cat keeping dry under an umbrella somebody left. Beside the
+// prose the drops land all over the wet street, and Enter lights the edges of things that face the
+// bolt, not the whole sky: that many dots behind the prose are noise.
 
 var (
 	rainIron = newPal("", 'k', 0x232b49, 'i', 0x3f4c76, 'h', 0x6d7eac,
