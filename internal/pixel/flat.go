@@ -61,8 +61,7 @@ func lampTones(shade, lamp frgb) toneSet {
 }
 
 var (
-	toneMoon    = lampTones(frgb{.24, .27, .38}, frgb{.92, 1.0, 1.12})
-	toneLantern = lampTones(frgb{.24, .25, .36}, frgb{1.12, .92, .62})
+	toneMoon = lampTones(frgb{.24, .27, .38}, frgb{.92, 1.0, 1.12})
 )
 
 // flatLamp is a light in the scene, in pixels. A lamp with far set is the moon: it lights
