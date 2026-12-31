@@ -39,10 +39,14 @@ func normalizePixelRenderMode(raw string) string {
 // mixedRowsMin is the least window height for a mixed scene.
 const mixedRowsMin = 30
 
+// FineBlocks is whether mixed scenes can be drawn in 2×3 blocks here, in a window rows high.
+func FineBlocks(rows int) bool { return HasSextants && rows >= mixedRowsMin }
+
 func (m *Model) pixelHalfBlockActive() bool {
 	// The mixed scenes are drawn in finer blocks, which not every terminal has, and need some
-	// height; without them the braille scene is the better picture, asked for blocks or not.
-	if pixel.BestLook(m.pixelScene) == pixel.LookMixed && (!HasSextants || m.height < mixedRowsMin) {
+	// height; without them the braille scene is the better picture, asked for blocks or not
+	// (but the black hole has half-blocks to fall back on).
+	if pixel.BestLook(m.pixelScene) == pixel.LookMixed && pixel.BestLookOn(m.pixelScene, FineBlocks(m.height)) == pixel.LookBraille {
 		return false
 	}
 	switch m.pixelRenderMode {

@@ -19,6 +19,19 @@ const (
 	LookMixed               // 2×3 blocks for things, dots for the air
 )
 
+// BestLookOn is scene's best look on a terminal with or without the fine 2×3 blocks. A mixed scene
+// without them is its braille self, but the black hole has half-blocks of its own.
+func BestLookOn(scene Scene, fine bool) Look {
+	l := BestLook(scene)
+	if l == LookMixed && !fine {
+		if scene == SceneHole {
+			return LookBlocks
+		}
+		return LookBraille
+	}
+	return l
+}
+
 // BestLook is scene's best look.
 func BestLook(scene Scene) Look {
 	switch {
@@ -55,6 +68,18 @@ func (c *RGBACanvas) putDot(x, y int, col rgb) {
 	if int(col.r)+int(col.g)+int(col.b) >= int(d.R)+int(d.G)+int(d.B) {
 		d.R, d.G, d.B = col.r, col.g, col.b
 	}
+}
+
+// solidCell is whether a cell of a mixed scene has any block in it.
+func (c *RGBACanvas) solidCell(col, row int) bool {
+	for y := row * fineH; y < (row+1)*fineH; y++ {
+		for x := col * fineW; x < (col+1)*fineW; x++ {
+			if lx, ly := x-c.ox, y-c.oy; lx >= 0 && ly >= 0 && lx < c.bw && ly < c.bh && c.pix[(ly*c.bw+lx)*4+3] != 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mote puts a tiny thing at (x, y) in pixels, anywhere in the chat, behind the prose too: a

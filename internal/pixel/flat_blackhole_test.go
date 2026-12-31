@@ -105,3 +105,28 @@ func TestHoleDarkAndRing(t *testing.T) {
 		t.Errorf("the ring shows on %d of the %d rays the gas leaves clear", rings, rays)
 	}
 }
+
+// What passes in front of the gas shows on it: a visitor on its way in, falling round the disk.
+func TestHoleVisitorCrossesTheGas(t *testing.T) {
+	const cols, rows = 289, 89
+	mo := Motion{Seed: 1}
+	for i := 0; i <= 80; i++ {
+		mo.Step(SceneHole, true)
+	}
+	with := append([]uint8(nil), holeFrame(&mo, cols, rows).Image.Pix...)
+	pass := 0
+	holeNoPass = true // the same moment with nobody passing
+	defer func() { holeNoPass = false }()
+	without := holeFrame(&mo, cols, rows).Image.Pix
+	if len(with) != len(without) {
+		t.Fatalf("the picture changed size: %d, %d", len(with), len(without))
+	}
+	for i := 0; i < len(with); i += 4 {
+		if with[i+3] != 0 && without[i+3] != 0 && (with[i] != without[i] || with[i+1] != without[i+1] || with[i+2] != without[i+2]) {
+			pass++
+		}
+	}
+	if pass < 6 {
+		t.Errorf("a visitor in front of the gas changes only %d of its pixels", pass)
+	}
+}

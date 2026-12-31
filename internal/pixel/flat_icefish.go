@@ -489,7 +489,13 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 }
 
 // dots puts what's drawn on a braille canvas into the scene's dots.
-func (f *flatArt) dots(dc *dotCanvas) {
+func (f *flatArt) dots(dc *dotCanvas) { f.putDots(dc, false) }
+
+// dotsBefore does the same for what passes in front of the things already drawn: where there's a
+// solid thing in the cell, which would win it, the dot is a pixel of that thing instead.
+func (f *flatArt) dotsBefore(dc *dotCanvas) { f.putDots(dc, true) }
+
+func (f *flatArt) putDots(dc *dotCanvas, before bool) {
 	var known [matCount]bool
 	var col [matCount]rgb
 	for i, ink := range dc.ink {
@@ -505,7 +511,12 @@ func (f *flatArt) dots(dc *dotCanvas) {
 			}
 			col[m], _ = hexToRGB(hex)
 		}
-		f.c.putDot(i%dc.w, i/dc.w, col[m])
+		x, y := i%dc.w, i/dc.w
+		if before && f.c.solidCell(x/fineW, y/4) {
+			f.c.setOpaque(x, y*fineH/4, col[m])
+			continue
+		}
+		f.c.putDot(x, y, col[m])
 	}
 }
 
