@@ -489,13 +489,17 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 }
 
 // dots puts what's drawn on a braille canvas into the scene's dots.
-func (f *flatArt) dots(dc *dotCanvas) { f.putDots(dc, false) }
+func (f *flatArt) dots(dc *dotCanvas) { f.dotsOver(dc, nil) }
 
 // dotsBefore does the same for what passes in front of the things already drawn: where there's a
 // solid thing in the cell, which would win it, the dot is a pixel of that thing instead.
-func (f *flatArt) dotsBefore(dc *dotCanvas) { f.putDots(dc, true) }
+func (f *flatArt) dotsBefore(dc *dotCanvas) {
+	f.dotsOver(dc, func(c, _ frgb) frgb { return c })
+}
 
-func (f *flatArt) putDots(dc *dotCanvas, before bool) {
+// dotsOver does it with on's choice of colour for a dot in front of a solid pixel, from both of
+// theirs; without it, solid things hide the dots.
+func (f *flatArt) dotsOver(dc *dotCanvas, on func(c, under frgb) frgb) {
 	var known [matCount]bool
 	var col [matCount]rgb
 	for i, ink := range dc.ink {
@@ -512,8 +516,12 @@ func (f *flatArt) putDots(dc *dotCanvas, before bool) {
 			col[m], _ = hexToRGB(hex)
 		}
 		x, y := i%dc.w, i/dc.w
-		if before && f.c.solidCell(x/fineW, y/4) {
-			f.c.setOpaque(x, y*fineH/4, col[m])
+		if on != nil && f.c.solidCell(x/fineW, y/4) {
+			c := frgb{float64(col[m].r), float64(col[m].g), float64(col[m].b)}
+			if under, ok := f.c.pixel(x, y*fineH/4); ok {
+				c = on(c, under)
+			}
+			f.c.setOpaque(x, y*fineH/4, c.rgb())
 			continue
 		}
 		f.c.putDot(x, y, col[m])

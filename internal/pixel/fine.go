@@ -8,7 +8,7 @@ import "math"
 // A cell holds one or the other, and things win.
 
 // fineScenes are the scenes drawn this way.
-var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true}
+var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true, SceneTrain: true}
 
 // Look is how a scene looks best on a terminal with 24-bit colour and room beside the prose.
 type Look uint8
@@ -80,6 +80,16 @@ func (c *RGBACanvas) solidCell(col, row int) bool {
 		}
 	}
 	return false
+}
+
+// pixel is the solid pixel at (x, y), if there's one.
+func (c *RGBACanvas) pixel(x, y int) (frgb, bool) {
+	x, y = x-c.ox, y-c.oy
+	if x < 0 || y < 0 || x >= c.bw || y >= c.bh {
+		return frgb{}, false
+	}
+	p := c.pix[(y*c.bw+x)*4:]
+	return frgb{float64(p[0]), float64(p[1]), float64(p[2])}, p[3] != 0
 }
 
 // mote puts a tiny thing at (x, y) in pixels, anywhere in the chat, behind the prose too: a
