@@ -1350,14 +1350,20 @@ func (a *Agent) markTaskSeen(taskID string) {
 		return
 	}
 	key := remoteSessionKey(snap.Task.ActiveHarness, snap.NativeID, snap.Task.ID)
-	seenAt := time.Now()
-	if snap.LastMessageAt.After(seenAt) {
-		seenAt = snap.LastMessageAt
+	upd := snap.Task.UpdatedAt
+	if snap.LastMessageAt.After(upd) {
+		upd = snap.LastMessageAt
 	}
-	if snap.Task.UpdatedAt.After(seenAt) {
-		seenAt = snap.Task.UpdatedAt
+	seenAt := time.Now()
+	if upd.After(seenAt) {
+		seenAt = upd
 	}
 	a.mgr.MarkSessionSeen(key, seenAt)
+	// Viewing a completed reply clears soft trailing-'?' NeedsReply while keeping
+	// real blocking prompts (PendingInput / StateNeedsInput) pinned until answered.
+	if snap.NeedsReply && snap.PendingInput == nil && snap.Task.State != core.StateNeedsInput {
+		a.mgr.DismissSessionQuestion(key, upd)
+	}
 }
 
 func (a *Agent) buildTaskView(snap manager.TaskSnapshot, snaps []manager.TaskSnapshot, parents map[string]manager.SubagentParent) TaskView {

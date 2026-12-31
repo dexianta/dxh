@@ -54,7 +54,7 @@ async function checkNoOverflow(page, label) {
     // Inherited upper-right panel shows Topics | Notes | Schedules right rail on desktop!
     assert.ok(await page.locator('#hqRail').isVisible(), 'Upper-right Topics/Notes/Schedules rail visible in Work Mode');
     assert.strictEqual(await page.locator('#hqTab').textContent(), 'Topics');
-    assert.strictEqual(await page.locator('#hqCronTab').textContent(), 'Schedules');
+    assert.strictEqual(await page.locator('#hqCronTab').textContent(), 'Cron');
     await page.fill('#promptInput', 'Quick note check');
     await page.click('#btnSend');
     await page.locator('.prose', { hasText: 'Quick check complete.' }).waitFor({ timeout: 15000 });

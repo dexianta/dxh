@@ -744,6 +744,17 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .cron-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .cron-presets button { font-size: 12px; border-radius: 999px; padding: 7px 10px; background: var(--surface-2); }
 .cron-presets button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+.cron-advanced { border-top: 1px solid var(--border); padding-top: 10px; }
+.cron-advanced summary {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; list-style: none;
+  font-size: 12.5px; font-weight: 600; color: var(--muted); min-height: 28px;
+}
+.cron-advanced summary::-webkit-details-marker { display: none; }
+.cron-advanced summary::before { content: '▸'; font-size: 10px; transition: transform 140ms var(--ease-out); }
+.cron-advanced[open] summary::before { transform: rotate(90deg); }
+.cron-adv-summary { font-weight: 400; font-size: 11.5px; color: var(--muted); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cron-adv-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding-top: 10px; }
+#cronProjectField[hidden], #cronCwdField[hidden] { display: none !important; }
 #cronError, #cronNotice { color: var(--red); font-size: 13px; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
   #cronForm { padding: 16px 12px; gap: 12px; }

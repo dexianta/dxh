@@ -66,7 +66,7 @@ const {chromium} = require('playwright');
 
     // `/cron add <sentence>` is the fast-path manual form pre-filled by cron_draft.
     await send(desktop, '/cron add ' + naturalPrompt);
-    await desktop.locator('#cronDialog[open] #cronHeading', {hasText:'Add cron job'}).waitFor();
+    await desktop.locator('#cronDialog[open] #cronHeading', {hasText:'Add cron'}).waitFor();
     assert.ok(await desktop.inputValue('#cronName'));
     assert.equal(await desktop.inputValue('#cronSchedule'), '0 18 * * *');
     assert.equal(await desktop.inputValue('#cronTimezone'), 'Europe/Madrid');
@@ -118,6 +118,8 @@ const {chromium} = require('playwright');
 
     await send(desktop, '/cron');
     await desktop.click('#cronAdd');
+    assert.equal(await desktop.locator('#cronAdvanced').evaluate(el => el.open), false, 'advanced starts collapsed');
+    await desktop.click('#cronAdvanced summary');
     assert.equal(await desktop.inputValue('#cronCwd'), process.env.DXH_TEST_CWD);
     assert.equal(await desktop.inputValue('#cronHarness'), 'codex');
     for (const id of ['cronName', 'cronSchedule', 'cronTimezone', 'cronPrompt', 'cronTopic']) {
@@ -165,6 +167,7 @@ const {chromium} = require('playwright');
     await phone.click('#hqClose');
     await send(phone, '/schedule add');
     await phone.fill('#cronName', 'Design check');
+    await phone.click('#cronAdvanced summary');
     await phone.fill('#cronCwd', process.env.DXH_TEST_OTHER);
     await phone.fill('#cronPrompt', 'Check the design handoff.');
     await phone.getByText('Every 30m', {exact:true}).click();
@@ -194,7 +197,7 @@ const {chromium} = require('playwright');
       await checkWidth(width, ['.topbar','.chat-layout','#promptInput',narrow ? '#hqDialog' : '#hqRail',
         '#hqPanel','.hq-tabs','.hq-tabs button','#hq-cron','#cronList','.cron-job','.cron-toggle','.cron-details','.cron-actions','.cron-run']);
       await row.getByText('Edit', {exact:true}).click();
-      await checkWidth(width, ['#cronDialog','#cronForm','.cron-presets','.cron-settings','#cronForm .field','#cronForm select','#cronTimezone']);
+      await checkWidth(width, ['#cronDialog','#cronForm','.cron-presets','.cron-advanced','#cronForm .field']);
       await desktop.click('#cronCancel');
       if (narrow) await desktop.click('#hqClose');
     }

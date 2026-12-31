@@ -3050,6 +3050,17 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 .cron-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .cron-presets button { font-size: 12px; border-radius: 999px; padding: 7px 10px; background: var(--surface-2); }
 .cron-presets button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+.cron-advanced { border-top: 1px solid var(--border); padding-top: 10px; }
+.cron-advanced summary {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; list-style: none;
+  font-size: 12.5px; font-weight: 600; color: var(--muted); min-height: 28px;
+}
+.cron-advanced summary::-webkit-details-marker { display: none; }
+.cron-advanced summary::before { content: '▸'; font-size: 10px; transition: transform 140ms var(--ease-out); }
+.cron-advanced[open] summary::before { transform: rotate(90deg); }
+.cron-adv-summary { font-weight: 400; font-size: 11.5px; color: var(--muted); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cron-adv-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding-top: 10px; }
+#cronProjectField[hidden], #cronCwdField[hidden] { display: none !important; }
 #cronError, #cronNotice { color: var(--red); font-size: 13px; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
   #cronForm { padding: 16px 12px; gap: 12px; }
@@ -5110,7 +5121,7 @@ const readingFont = (() => {
 
 <dialog id="cronDialog" aria-labelledby="cronHeading">
   <form id="cronForm" autocomplete="off">
-    <h2 id="cronHeading">Add cron job</h2>
+    <h2 id="cronHeading">Add cron</h2>
     <div class="field">
       <label for="cronName">Name</label>
       <input id="cronName" name="name" placeholder="Morning review" autofocus>
@@ -5130,37 +5141,46 @@ const readingFont = (() => {
         <button type="button" data-schedule="0 9 * * 1-5">Weekdays 9:00</button>
         <button type="button" data-schedule="0 9 * * *; 0 14 * * *; 0 19 * * *">3× daily</button>
       </div>
-      <small id="cronHint">Use cron, a date (YYYY-MM-DD HH:MM), or add multiple schedules for one job.</small>
+      <small id="cronHint">Cron, date (YYYY-MM-DD HH:MM), or multiple schedules.</small>
       <small id="cronDraftHint" hidden></small>
-    </div>
-    <div class="field">
-      <label for="cronTimezone">Timezone</label>
-      <input id="cronTimezone" name="timezone" placeholder="Host local (e.g. Europe/Madrid)" aria-describedby="cronTimezoneHint" spellcheck="false" autocapitalize="off">
-      <small id="cronTimezoneHint">Blank uses host local time · IANA name like Europe/Madrid</small>
     </div>
     <div class="field">
       <label for="cronPrompt">Prompt</label>
       <textarea id="cronPrompt" name="prompt" rows="3" placeholder="What should the agent do?" required></textarea>
     </div>
-    <div class="cron-settings">
-      <div class="field" id="cronHarnessField"><label for="cronHarness">Harness</label>
-        <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
-      </div>
-      <div class="field"><label for="cronMode">Session mode</label>
-        <select id="cronMode" name="session_mode"><option>reuse</option><option>fresh</option></select>
-      </div>
-      <div class="field"><label for="cronOverlap">Overlap</label>
-        <select id="cronOverlap" name="overlap_policy"><option>skip</option><option>queue</option></select>
-      </div>
+    <div class="field" id="cronProjectField" hidden>
+      <label for="cronWorkProject">Project</label>
+      <select id="cronWorkProject"></select>
     </div>
-    <div class="field">
-      <label for="cronCwd" id="cronCwdLabel">Working directory</label>
-      <input id="cronCwd" name="cwd" required spellcheck="false">
-    </div>
-    <div class="field">
-      <label for="cronTopic">Topic slug (optional)</label>
-      <input id="cronTopic" name="topic_slug" placeholder="release" spellcheck="false">
-    </div>
+    <details class="cron-advanced" id="cronAdvanced">
+      <summary>Advanced <span class="cron-adv-summary" id="cronAdvSummary"></span></summary>
+      <div class="cron-adv-body">
+        <div class="field">
+          <label for="cronTimezone">Timezone</label>
+          <input id="cronTimezone" name="timezone" placeholder="Host local (e.g. Europe/Madrid)" aria-describedby="cronTimezoneHint" spellcheck="false" autocapitalize="off">
+          <small id="cronTimezoneHint">Blank uses host local time · IANA name like Europe/Madrid</small>
+        </div>
+        <div class="cron-settings">
+          <div class="field" id="cronHarnessField"><label for="cronHarness">Harness</label>
+            <select id="cronHarness" name="harness"><option>agy</option><option>codex</option><option>claude</option></select>
+          </div>
+          <div class="field"><label for="cronMode">Session mode</label>
+            <select id="cronMode" name="session_mode"><option>reuse</option><option>fresh</option></select>
+          </div>
+          <div class="field"><label for="cronOverlap">Overlap</label>
+            <select id="cronOverlap" name="overlap_policy"><option>skip</option><option>queue</option></select>
+          </div>
+        </div>
+        <div class="field" id="cronCwdField">
+          <label for="cronCwd" id="cronCwdLabel">Working directory</label>
+          <input id="cronCwd" name="cwd" required spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="cronTopic">Topic slug (optional)</label>
+          <input id="cronTopic" name="topic_slug" placeholder="release" spellcheck="false">
+        </div>
+      </div>
+    </details>
     <div id="cronError" role="alert" hidden></div>
     <div class="opt-grid">
       <button type="button" class="opt-btn" id="cronCancel">Cancel</button>
@@ -5227,7 +5247,7 @@ const readingFont = (() => {
       <button class="drawer-foot-btn" id="btnNewOnHost" aria-controls="newSheet" type="button">+ New session</button>
       <button class="drawer-foot-btn work-only" id="btnDrawerFiles" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg> Files</button>
       <button class="drawer-foot-btn work-only" id="btnDrawerTools" type="button" aria-controls="workPane"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Skills</button>
-      <button class="drawer-foot-btn work-only" id="btnDrawerSchedules" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg> Schedules</button>
+      <button class="drawer-foot-btn work-only" id="btnDrawerSchedules" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg> Cron</button>
       <button class="drawer-foot-btn" id="btnDrawerScan" aria-controls="qrSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5m11-5h5v5M4 16v5h5m11-5v5h-5M2 12h20"/></svg> Scan</button>
       <button class="drawer-foot-btn" id="btnDrawerNotes" aria-controls="notesSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 21v-6h6M8 8h8M8 12h4"/></svg> Notes</button>
       <button class="drawer-foot-btn" id="btnDrawerUsage" aria-controls="usageSheet" type="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M5 15v-4m7 4V4m7 11V8"/></svg> Usage</button>
@@ -11055,7 +11075,7 @@ function startRemote(gateway, distributed) {
     if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
     if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
     const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
-    const hasUnseen = !!(curSummary && curSummary.unread);
+    const hasUnseen = !!(curSummary && (curSummary.unread || curSummary.needs_input)) || !!t.needs_reply;
     if (!hasUnseen) return;
     const stamp = (curSummary && curSummary.updated_at) || t.updated_at || '';
     const seenKey = `${t.id}:${stamp}`;
@@ -11266,7 +11286,8 @@ function startRemote(gateway, distributed) {
     const t = state.task;
     const allSessions = workspaceSessions();
     const waitingSessions = allSessions.filter(isYourTurnSession).sort(compareSessionRecency);
-    const attnCount = waitingSessions.length;
+    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
+    const attnCount = otherWaiting.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
       badge.textContent = String(attnCount);
@@ -11277,7 +11298,6 @@ function startRemote(gateway, distributed) {
     recordVisit(t);
     renderVisitArrows();
 
-    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
     const first = state.connected && state.hostOnline ? otherWaiting[0] : null;
     if (first) {
       const machine = availableHosts().length > 1 && first.machineName ? first.machineName + ' · ' : '';
@@ -11321,7 +11341,7 @@ function startRemote(gateway, distributed) {
     }
 
     const curSessSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
-    const isYourTurn = t.state === 'needs_input' || !!t.needs_reply || !!(curSessSummary && curSessSummary.needs_input);
+    const isBlocked = t.state === 'needs_input' || !!t.pending_input;
 
     $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 
@@ -11336,7 +11356,7 @@ function startRemote(gateway, distributed) {
 
     // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
     const sEl = $('sessState');
-    const effState = (isYourTurn && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
+    const effState = (isBlocked && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
     if (sEl.dataset.state !== effState) {
       sEl.dataset.state = effState;
       if (effState === 'running') {
@@ -13574,7 +13594,7 @@ function startRemote(gateway, distributed) {
     if ($('newFolderLabel')) $('newFolderLabel').textContent = on ? 'Project' : 'Project folder';
     if ($('cronCwdLabel')) $('cronCwdLabel').textContent = on ? 'Project' : 'Working directory';
     if ($('hqTab')) $('hqTab').textContent = 'Topics';
-    if ($('hqCronTab')) $('hqCronTab').textContent = on ? 'Schedules' : 'Cron';
+    if ($('hqCronTab')) $('hqCronTab').textContent = 'Cron';
     if ($('hqHistoryHeading')) $('hqHistoryHeading').textContent = 'Topics & history';
     if ($('btnHeaderFiles')) $('btnHeaderFiles').hidden = !on;
     if ($('btnHeaderTools')) $('btnHeaderTools').hidden = !on;
@@ -15192,15 +15212,14 @@ function startRemote(gateway, distributed) {
     const btnImg = $('btnAttachImage');
     if (btnImg) btnImg.classList.toggle('active', hasAttachments);
     const isRunning = state.task && state.task.state === 'running';
-    const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
-    const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
+    const isBlocked = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.pending_input));
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
     elStop.disabled = !!state.stopping;
     $('btnVoice').hidden = !onlineTask;
     $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
-      : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
+      : (isBlocked ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
         : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
     syncModelPicker();
@@ -15698,14 +15717,64 @@ function startRemote(gateway, distributed) {
     };
   }
 
+  function updateCronAdvSummary() {
+    const el = $('cronAdvSummary');
+    if (!el) return;
+    const parts = [];
+    const tz = ($('cronTimezone')?.value || '').trim();
+    parts.push(tz || 'host local');
+    const mode = $('cronMode')?.value || 'reuse';
+    if (mode !== 'reuse') parts.push(mode);
+    const ov = $('cronOverlap')?.value || 'skip';
+    if (ov !== 'skip') parts.push(ov);
+    const topic = ($('cronTopic')?.value || '').trim();
+    if (topic) parts.push('#' + topic);
+    el.textContent = parts.join(' · ');
+  }
+
+  function populateCronWorkProjects(selectedPath) {
+    const field = $('cronProjectField');
+    const cwdField = $('cronCwdField');
+    const sel = $('cronWorkProject');
+    const cwdInp = $('cronCwd');
+    const workOn = isWorkMode();
+    if (cwdField) cwdField.hidden = workOn;
+    if (!workOn || !sel) {
+      if (field) field.hidden = true;
+      return;
+    }
+    const dirs = Array.isArray(state.folders) ? state.folders.slice() : [];
+    const defDir = typeof workDefaultProject === 'function' ? workDefaultProject() : '';
+    if (selectedPath && !dirs.includes(selectedPath)) dirs.unshift(selectedPath);
+    if (!dirs.length && defDir) dirs.push(defDir);
+    sel.innerHTML = dirs.map(p => {
+      const label = folderBaseLabel(p) || p;
+      return `<option value="${esc(p)}">${esc(label)}</option>`;
+    }).join('');
+    const chosen = (selectedPath && dirs.includes(selectedPath)) ? selectedPath : (defDir && dirs.includes(defDir) ? defDir : (dirs[0] || ''));
+    sel.value = chosen;
+    if (cwdInp && chosen) cwdInp.value = chosen;
+    if (field) field.hidden = dirs.length <= 1;
+  }
+
+  $('cronWorkProject')?.addEventListener('change', () => {
+    const v = $('cronWorkProject')?.value || '';
+    if (v && $('cronCwd')) $('cronCwd').value = v;
+  });
+  for (const id of ['cronTimezone', 'cronMode', 'cronOverlap', 'cronTopic']) {
+    $(id)?.addEventListener('input', updateCronAdvSummary);
+    $(id)?.addEventListener('change', updateCronAdvSummary);
+  }
+
   function openCronEditor(jobOrDraft) {
     cronEditing = jobOrDraft?.id || null;
     cronSaveReq++;
     const form = $('cronForm');
     form.reset();
     if ($('cronExtraSchedules')) $('cronExtraSchedules').innerHTML = '';
-    $('cronHeading').textContent = cronEditing ? (isWorkMode() ? 'Edit schedule' : 'Edit cron job') : (isWorkMode() ? 'Add schedule' : 'Add cron job');
-    $('cronCwd').value = state.task?.cwd || (isWorkMode() ? (state.selectedFolder || state.folders[0] || '') : '');
+    $('cronHeading').textContent = cronEditing ? 'Edit cron' : 'Add cron';
+    const initialCwd = jobOrDraft?.cwd || state.task?.cwd || (isWorkMode() ? (state.selectedFolder || (typeof workDefaultProject === 'function' ? workDefaultProject() : '') || state.folders[0] || '') : '');
+    $('cronCwd').value = initialCwd;
     if (isWorkMode()) {
       const hSel = $('cronHarness');
       if (!Array.from(hSel.options).some(o => o.value === 'work')) {
@@ -15718,7 +15787,19 @@ function startRemote(gateway, distributed) {
     for (const field of form.elements) {
       if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
     }
+    populateCronWorkProjects($('cronCwd').value);
     setCronSchedules(jobOrDraft?.schedule || '');
+    const adv = $('cronAdvanced');
+    if (adv) {
+      const hasCustomAdv = Boolean(
+        ($('cronTimezone')?.value || '').trim() ||
+        ($('cronTopic')?.value || '').trim() ||
+        ($('cronMode')?.value && $('cronMode').value !== 'reuse') ||
+        ($('cronOverlap')?.value && $('cronOverlap').value !== 'skip')
+      );
+      adv.open = hasCustomAdv;
+    }
+    updateCronAdvSummary();
     cronEditValues = cronEditing ? Object.assign(Object.fromEntries(new FormData(form)), { schedule: combinedCronSchedule() }) : null;
     const isDraft = !!jobOrDraft && !cronEditing;
     $('cronDraftHint').textContent = jobOrDraft?.matched ? 'Schedule detected. Review it before saving.' : 'Enter a schedule for this prompt.';
@@ -16058,7 +16139,7 @@ function startRemote(gateway, distributed) {
     $('hqCount').textContent = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Cron' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
     const agentTopicTitles = new Map();
     for (const topic of topics) {
       for (const s of agents) {

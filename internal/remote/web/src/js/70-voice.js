@@ -390,15 +390,14 @@
     const btnImg = $('btnAttachImage');
     if (btnImg) btnImg.classList.toggle('active', hasAttachments);
     const isRunning = state.task && state.task.state === 'running';
-    const curSummary = state.task ? state.sessions.find(s => s.task_id && s.task_id === state.task.id) : null;
-    const isYourTurn = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.needs_reply || (curSummary && curSummary.needs_input)));
+    const isBlocked = !!(state.task && !isRunning && (state.task.state === 'needs_input' || state.task.pending_input));
     elStop.style.display = isRunning ? 'inline-flex' : 'none';
     elStop.disabled = !!state.stopping;
     $('btnVoice').hidden = !onlineTask;
     $('btnVoice').disabled = !!state.pendingSelectTaskId;
     elInput.placeholder = isRunning
       ? 'Queue follow-up or /command…'
-      : (isYourTurn ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
+      : (isBlocked ? `Needs you — reply to ${senderDisplayName(state.task.harness)}…`
         : (state.task ? `Message ${senderDisplayName(state.task.harness)} or /command…` : 'Type /help or select a session…'));
     updateSlashUI();
     syncModelPicker();

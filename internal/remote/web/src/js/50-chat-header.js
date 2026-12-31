@@ -20,7 +20,7 @@
     if (state.manualUnreadTaskId && state.manualUnreadTaskId === t.id) return;
     if (t.state === 'running' || t.state === 'needs_input' || t.pending_input) return;
     const curSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
-    const hasUnseen = !!(curSummary && curSummary.unread);
+    const hasUnseen = !!(curSummary && (curSummary.unread || curSummary.needs_input)) || !!t.needs_reply;
     if (!hasUnseen) return;
     const stamp = (curSummary && curSummary.updated_at) || t.updated_at || '';
     const seenKey = `${t.id}:${stamp}`;
@@ -231,7 +231,8 @@
     const t = state.task;
     const allSessions = workspaceSessions();
     const waitingSessions = allSessions.filter(isYourTurnSession).sort(compareSessionRecency);
-    const attnCount = waitingSessions.length;
+    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
+    const attnCount = otherWaiting.length;
     const badge = $('attnBadge');
     if (attnCount > 0) {
       badge.textContent = String(attnCount);
@@ -242,7 +243,6 @@
     recordVisit(t);
     renderVisitArrows();
 
-    const otherWaiting = waitingSessions.filter(s => !(t && s.task_id && (!s.machine || s.machine === tunnelId) && s.task_id === t.id));
     const first = state.connected && state.hostOnline ? otherWaiting[0] : null;
     if (first) {
       const machine = availableHosts().length > 1 && first.machineName ? first.machineName + ' · ' : '';
@@ -286,7 +286,7 @@
     }
 
     const curSessSummary = state.sessions.find(s => s.task_id && s.task_id === t.id);
-    const isYourTurn = t.state === 'needs_input' || !!t.needs_reply || !!(curSessSummary && curSessSummary.needs_input);
+    const isBlocked = t.state === 'needs_input' || !!t.pending_input;
 
     $('sessTitle').textContent = curSessSummary?.hq_root === t.id ? curSessSummary.name : t.name;
 
@@ -301,7 +301,7 @@
 
     // Row 2: [live/blocked/error state] · harness · model (effort) [· ask].
     const sEl = $('sessState');
-    const effState = (isYourTurn && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
+    const effState = (isBlocked && t.state !== 'running' && t.state !== 'error') ? 'needs_input' : t.state;
     if (sEl.dataset.state !== effState) {
       sEl.dataset.state = effState;
       if (effState === 'running') {

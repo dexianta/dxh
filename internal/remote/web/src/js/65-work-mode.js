@@ -265,7 +265,7 @@
     if ($('newFolderLabel')) $('newFolderLabel').textContent = on ? 'Project' : 'Project folder';
     if ($('cronCwdLabel')) $('cronCwdLabel').textContent = on ? 'Project' : 'Working directory';
     if ($('hqTab')) $('hqTab').textContent = 'Topics';
-    if ($('hqCronTab')) $('hqCronTab').textContent = on ? 'Schedules' : 'Cron';
+    if ($('hqCronTab')) $('hqCronTab').textContent = 'Cron';
     if ($('hqHistoryHeading')) $('hqHistoryHeading').textContent = 'Topics & history';
     if ($('btnHeaderFiles')) $('btnHeaderFiles').hidden = !on;
     if ($('btnHeaderTools')) $('btnHeaderTools').hidden = !on;

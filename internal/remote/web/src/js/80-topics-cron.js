@@ -490,14 +490,64 @@
     };
   }
 
+  function updateCronAdvSummary() {
+    const el = $('cronAdvSummary');
+    if (!el) return;
+    const parts = [];
+    const tz = ($('cronTimezone')?.value || '').trim();
+    parts.push(tz || 'host local');
+    const mode = $('cronMode')?.value || 'reuse';
+    if (mode !== 'reuse') parts.push(mode);
+    const ov = $('cronOverlap')?.value || 'skip';
+    if (ov !== 'skip') parts.push(ov);
+    const topic = ($('cronTopic')?.value || '').trim();
+    if (topic) parts.push('#' + topic);
+    el.textContent = parts.join(' · ');
+  }
+
+  function populateCronWorkProjects(selectedPath) {
+    const field = $('cronProjectField');
+    const cwdField = $('cronCwdField');
+    const sel = $('cronWorkProject');
+    const cwdInp = $('cronCwd');
+    const workOn = isWorkMode();
+    if (cwdField) cwdField.hidden = workOn;
+    if (!workOn || !sel) {
+      if (field) field.hidden = true;
+      return;
+    }
+    const dirs = Array.isArray(state.folders) ? state.folders.slice() : [];
+    const defDir = typeof workDefaultProject === 'function' ? workDefaultProject() : '';
+    if (selectedPath && !dirs.includes(selectedPath)) dirs.unshift(selectedPath);
+    if (!dirs.length && defDir) dirs.push(defDir);
+    sel.innerHTML = dirs.map(p => {
+      const label = folderBaseLabel(p) || p;
+      return `<option value="${esc(p)}">${esc(label)}</option>`;
+    }).join('');
+    const chosen = (selectedPath && dirs.includes(selectedPath)) ? selectedPath : (defDir && dirs.includes(defDir) ? defDir : (dirs[0] || ''));
+    sel.value = chosen;
+    if (cwdInp && chosen) cwdInp.value = chosen;
+    if (field) field.hidden = dirs.length <= 1;
+  }
+
+  $('cronWorkProject')?.addEventListener('change', () => {
+    const v = $('cronWorkProject')?.value || '';
+    if (v && $('cronCwd')) $('cronCwd').value = v;
+  });
+  for (const id of ['cronTimezone', 'cronMode', 'cronOverlap', 'cronTopic']) {
+    $(id)?.addEventListener('input', updateCronAdvSummary);
+    $(id)?.addEventListener('change', updateCronAdvSummary);
+  }
+
   function openCronEditor(jobOrDraft) {
     cronEditing = jobOrDraft?.id || null;
     cronSaveReq++;
     const form = $('cronForm');
     form.reset();
     if ($('cronExtraSchedules')) $('cronExtraSchedules').innerHTML = '';
-    $('cronHeading').textContent = cronEditing ? (isWorkMode() ? 'Edit schedule' : 'Edit cron job') : (isWorkMode() ? 'Add schedule' : 'Add cron job');
-    $('cronCwd').value = state.task?.cwd || (isWorkMode() ? (state.selectedFolder || state.folders[0] || '') : '');
+    $('cronHeading').textContent = cronEditing ? 'Edit cron' : 'Add cron';
+    const initialCwd = jobOrDraft?.cwd || state.task?.cwd || (isWorkMode() ? (state.selectedFolder || (typeof workDefaultProject === 'function' ? workDefaultProject() : '') || state.folders[0] || '') : '');
+    $('cronCwd').value = initialCwd;
     if (isWorkMode()) {
       const hSel = $('cronHarness');
       if (!Array.from(hSel.options).some(o => o.value === 'work')) {
@@ -510,7 +560,19 @@
     for (const field of form.elements) {
       if (field.name && jobOrDraft?.[field.name] != null) field.value = jobOrDraft[field.name];
     }
+    populateCronWorkProjects($('cronCwd').value);
     setCronSchedules(jobOrDraft?.schedule || '');
+    const adv = $('cronAdvanced');
+    if (adv) {
+      const hasCustomAdv = Boolean(
+        ($('cronTimezone')?.value || '').trim() ||
+        ($('cronTopic')?.value || '').trim() ||
+        ($('cronMode')?.value && $('cronMode').value !== 'reuse') ||
+        ($('cronOverlap')?.value && $('cronOverlap').value !== 'skip')
+      );
+      adv.open = hasCustomAdv;
+    }
+    updateCronAdvSummary();
     cronEditValues = cronEditing ? Object.assign(Object.fromEntries(new FormData(form)), { schedule: combinedCronSchedule() }) : null;
     const isDraft = !!jobOrDraft && !cronEditing;
     $('cronDraftHint').textContent = jobOrDraft?.matched ? 'Schedule detected. Review it before saving.' : 'Enter a schedule for this prompt.';
@@ -850,7 +912,7 @@
     $('hqCount').textContent = cronOnly ? (workOn ? 'schedules' : 'cron') : 'topics';
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
-    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Schedules' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? (workOn ? 'Schedules' : 'Cron') : ''].filter(Boolean).join(', '));
+    $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Cron' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
     const agentTopicTitles = new Map();
     for (const topic of topics) {
       for (const s of agents) {
