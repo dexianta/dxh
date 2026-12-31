@@ -4,16 +4,13 @@ import "math"
 
 // /pixel rain as a mixed scene, in the same night as the train (flat_train.go). The rain, the
 // puddles along the bottom and Enter's bolt are the braille scene's own; in them stands one lit
-// thing: a street lamp, and by it a cat keeping dry under an umbrella somebody left. Beside the
-// prose the drops land all over the wet street, and Enter lights the edges of things that face the
-// bolt, not the whole sky: that many dots behind the prose are noise.
+// thing, a street lamp. Beside the prose the drops land all over the wet street, and Enter lights
+// the edges of the lamp that face the bolt, not the whole sky: that many dots behind the prose are
+// noise.
 
 var (
 	rainIron = newPal("", 'k', 0x232b49, 'i', 0x3f4c76, 'h', 0x6d7eac,
 		'o', 0xf0a24a, 'y', 0xffc569, 'Y', 0xffe09a, 'W', 0xfff4cf)
-	rainCat = newPal("", 'd', 0x5c3030, 'o', 0xa85f3a, 'O', 0xe89a55, 'w', 0xf3dfc0, 'e', 0xe6f2a2, 'n', 0x8a4a48)
-	// the umbrella's red, from its shade to its light
-	rainRed = []frgb{hexc(0x4a1a34), hexc(0x7c2740), hexc(0xb23a46), hexc(0xdc5650), hexc(0xf78f74)}
 	// lamplight on the post, from the lantern down: its lit side and its other one
 	rainPost = [3][2]frgb{{hexc(0xd9a063), hexc(0x7a5450)}, {hexc(0x8d7a78), hexc(0x463e58)}, {hexc(0x5b6a94), hexc(0x2b3454)}}
 	rainCold = hexc(0xdfe6ff) // the lightning's
@@ -60,31 +57,6 @@ var (
 		"hhhhiikkkk",
 		"hhhhiikkkk",
 	)
-	rainCatSits = newSprite(
-		"...d........O.....",
-		"..ddd......OOO....",
-		"..ddddooooOOOO....",
-
-		"..ddooooooooOO....",
-		"..ddeeooooeeOO....",
-		"..ddeeooooeeOO....",
-
-		"..ddoownnwooOO....",
-		"...doowwwwooO.....",
-		"....oowwwwoo......",
-
-		"...doowwwwooO.....",
-		"..ddoowwwwooOO....",
-		"..ddooowwoooOO....",
-
-		"..ddooooooooOO....",
-		".dddooooooooOOO...",
-		".dddooooooooOOO...",
-
-		"ddddooooooooOOOOOO",
-		"ddddwwoddowwOOOOOO",
-		"ddddwwoddowwOOOOO.",
-	)
 )
 
 // place draws s as it is, its upper left corner at (x, y).
@@ -98,65 +70,14 @@ func (f *flatArt) place(s *flatSprite, p *flatPal, x, y int) {
 	}
 }
 
-// brolly is an open umbrella: the middle of its rim, how far the rim reaches and how high the top is
-// over it, in pixels as wide as they are high.
-type brolly struct{ x, y, r, high float64 }
-
-// part says which of the umbrella's panels the pixel (X, Y) is on, counted from the left, and how
-// high up it; ok is false beside it.
-func (b brolly) part(X, Y int) (panel int, up float64, ok bool) {
-	u, v := (float64(X)+.5-b.x)/b.r, (b.y-(float64(Y)+.5)*iceDotH)/b.high
-	if v >= 1 || v < -.5 {
-		return 0, 0, false
-	}
-	across := math.Sqrt(math.Max(0, 1-v*math.Max(v, 0)))
-	if math.Abs(u) >= across {
-		return 0, 0, false
-	}
-	// Three panels face us and one turns away at each end; between two ribs the rim curves up.
-	a := math.Asin(u/across)/math.Pi*4 + 2.5
-	panel = int(clampF(a, 0, 4))
-	in := 2*(a-float64(panel)) - 1
-	if v < -.1*math.Sqrt(1-u*u)+.2*(1-in*in) {
-		return 0, 0, false
-	}
-	return panel, v, true
-}
-
-// drawBrolly draws it, lit from up on its right. It returns the row of its top at each column from x0.
-func (f *flatArt) drawBrolly(b brolly) (x0 int, tops []int) {
-	x0 = int(b.x-b.r) - 3
-	tops = make([]int, int(2*b.r)+7)
-	for i := range tops {
-		tops[i] = math.MaxInt
-		for Y := int((b.y-b.high)/iceDotH) - 5; Y < int(b.y/iceDotH)+8; Y++ {
-			panel, up, ok := b.part(x0+i, Y)
-			if !ok {
-				continue
-			}
-			tops[i] = min(tops[i], Y)
-			step := [5]int{0, 1, 2, 3, 3}[panel]
-			if up > .55 && panel == 3 || up > .72 && panel == 2 {
-				step++
-			}
-			f.dot(x0+i, Y, rainRed[step])
-		}
-	}
-	tip := iround((b.y - b.high) / iceDotH)
-	f.dot(int(b.x), tip-1, rainIron.c['h'])
-	f.dot(int(b.x), tip-2, rainIron.c['h'])
-	return x0, tops
-}
-
 func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
 	dc, an := mo.dotLayer(f, an)
 	drawRainPuddles(dc, an, st)
 	f.dots(dc)
 
 	s := clampF(math.Min(f.h()/168, f.w()/150), .5, 1)
-	lit := f.h() > 72 && f.w() > 90 // room for the lamp and the cat
-	x := f.lo + f.w()*(.6+.07*st.vary(flatWeatherSalt+1, 0))
-	lx := 2 * iround(math.Max(x, f.lo+flatFade+60)/2) // (the cat keeps clear of the prose)
+	lit := f.h() > 72 && f.w() > 72 // room for the lamp
+	lx := 2 * iround((f.lo+f.w()*(.6+.07*st.vary(flatWeatherSalt+1, 0)))/2)
 	foot := 3 * iround((f.bot-21*s)/3)
 	head := foot - 3*iround(100*s/3)
 	mid := float64(lx + 1)
@@ -164,8 +85,6 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	if age := st.eventAge(); st.event > 0 && age < 7 {
 		flash = [7]float64{1, 1, .25, .8, .8, 0, 0}[age]
 	}
-	var brollyX int
-	var tops []int
 	if lit {
 		f.place(&rainLantern, rainIron, lx-6, head)
 		for Y := head + rainLantern.h; Y < foot-rainFoot.h; Y++ {
@@ -184,33 +103,16 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		}
 		f.place(&rainFoot, rainIron, lx-4, foot-rainFoot.h)
 
-		// The umbrella stands on its handle, and the cat sits by that.
-		ux, floor := lx-40, foot+3
-		for Y := floor - 24; Y < floor; Y++ {
-			c := rainIron.c['h']
-			if Y >= floor-7 {
-				c = rainCat.c['o']
-			}
-			f.dot(ux, Y, c)
-		}
-		f.run(float64(ux), float64(ux+4), floor-1, rainCat.c['o'])
-		f.dot(ux+3, floor-2, rainCat.c['o'])
-		f.place(&rainCatSits, rainCat, ux-18, floor-rainCatSits.h)
-		brollyX, tops = f.drawBrolly(brolly{x: float64(ux) + .5, y: float64(floor-22) * iceDotH, r: 19, high: 16})
 		if flash > 0 {
-			f.flashOn(ux-20, head, lx+8, foot+3, an.cx+(hash01(int(st.eventPos), st.mix(931))-.5)*an.r*1.4 > mid, flash)
+			f.flashOn(lx-6, head, lx+8, foot+3, an.cx+(hash01(int(st.eventPos), st.mix(931))-.5)*an.r*1.4 > mid, flash)
 		}
 	}
 
-	// The rain lands on the street, on the umbrella and on the lantern.
+	// The rain lands on the street and on the lantern.
 	clear(dc.ink)
 	drawRaindrops(dc, an, st, func(i int, x float64) float64 {
 		if f.side && x < f.lo || !lit {
 			return math.Inf(1)
-		}
-		X := int(x)
-		if d := X - brollyX; d >= 0 && d < len(tops) && tops[d] != math.MaxInt {
-			return float64(tops[d]) * iceDotH
 		}
 		if d := math.Abs(x - mid); d < 7 {
 			return (float64(head) + 1 + d*.6) * iceDotH
@@ -220,10 +122,7 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	f.dots(dc)
 	if lit {
 		f.lampOn(mid, float64(head)+8, float64(foot), 56*s)
-		f.wetStreet(st, mid, float64(foot), s, func(x, y float64) float64 {
-			u, v := (x-mid+50)/20, (y-float64(foot)-3)/5
-			return clampF(u*u+v*v-.6, .15, 1) // the umbrella's shadow
-		})
+		f.wetStreet(st, mid, float64(foot), s)
 	}
 	clear(dc.ink)
 	drawRainBolt(dc, an, st)
@@ -282,13 +181,13 @@ func (f *flatArt) lampOn(x, y, ground, r float64) {
 
 // wetStreet is the lamplight on the street round (x, y): its pool in dots, and the lamp's
 // reflection, broken into strips that tremble as the rain falls.
-func (f *flatArt) wetStreet(st ambientState, x, y, s float64, shade func(x, y float64) float64) {
+func (f *flatArt) wetStreet(st ambientState, x, y, s float64) {
 	f.spill(x-64*s, y-12*s, x+64*s, f.bot, func(px, py float64) float64 {
 		u, v := (px-x)/(58*s), (py-y-1)/(17*s)
 		if v < 0 {
 			v *= 1.7 // the far side is shorter
 		}
-		return .58 * (1 - math.Sqrt(u*u+v*v)) * shade(px, py)
+		return .58 * (1 - math.Sqrt(u*u+v*v))
 	})
 	salt := st.mix(flatWeatherSalt + 3)
 	for row := 0; ; row++ {
