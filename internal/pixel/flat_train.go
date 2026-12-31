@@ -393,7 +393,7 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 				i++
 			}
 			rim := y-y0 < 1.7 && sunk < .6 // the skyline catches the light
-			if i == len(ends) && paper { // the terminal is light: there's no night to sink into
+			if i == len(ends) && paper {   // the terminal is light: there's no night to sink into
 				i--
 			} else if i == len(ends) && !rim {
 				f.dark(X, Y)
