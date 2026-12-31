@@ -87,12 +87,22 @@ type hdScratch struct {
 	lit       []litPx   // sprites waiting for light (flat.go)
 	dist      []float32 // a sprite's distance from its edge
 	glow      []float32 // light laid over the picture
+	lift      []float32 // ripples on water (flat_ducks.go)
 	dots      []DotCell
 }
 
 func reuseMats(buf []pixelMat, n int) []pixelMat {
 	if cap(buf) < n {
 		return make([]pixelMat, n)
+	}
+	out := buf[:n]
+	clear(out)
+	return out
+}
+
+func reuseFloats(buf []float32, n int) []float32 {
+	if cap(buf) < n {
+		return make([]float32, n)
 	}
 	out := buf[:n]
 	clear(out)
@@ -1040,6 +1050,12 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 		mo.jupiter.draw(dc, an, st, mo.Tick)
 	case SceneChickens:
 		mo.yard.draw(dc, an, st)
+	case SceneSheep:
+		mo.fold.draw(dc, an, st)
+	case SceneSparrows:
+		mo.wire.draw(dc, an, st)
+	case SceneDucks:
+		mo.ducks.draw(dc, an, st)
 	default:
 		mo.hole.draw(dc, an, mo.state(SceneHole), mo.Tick)
 	}

@@ -313,7 +313,7 @@ func TestPixelColorAndMonoPersistAndDiffer(t *testing.T) {
 		return seen
 	}
 	an := pixel.NewAnchor(150, 76, 84, 8, 144, 8, 144)
-	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneIcefish, pixel.SceneAurora, pixel.SceneAbyss, pixel.SceneVending, pixel.SceneTrain, pixel.SceneSteam, pixel.SceneJupiter, pixel.SceneChickens} {
+	for _, sc := range []pixel.Scene{pixel.SceneHole, pixel.SceneEmbers, pixel.SceneIcefish, pixel.SceneAurora, pixel.SceneAbyss, pixel.SceneVending, pixel.SceneTrain, pixel.SceneSteam, pixel.SceneJupiter, pixel.SceneChickens, pixel.SceneSheep, pixel.SceneSparrows, pixel.SceneDucks} {
 		mo := pixel.Motion{Pos: 300, Vel: 2, Drift: 30}
 		cells, _ := mo.Frame(sc, 120, 36, an, nil)
 		col := distinct(colorPalette(colorCodex), cells)

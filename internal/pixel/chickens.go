@@ -487,20 +487,20 @@ func (q *henYard) light(x, y float64) float64 {
 
 // --- the dots version -------------------------------------------------------------------
 
-type coatTones struct{ neck, body, tail tones }
-
 var (
-	coatDots = [...]coatTones{
-		{shades(3, 0x988878, 0xFFF4D8), shades(3, 0x7D7069, 0xEBD7B0), shades(2, 0x6F635F, 0xC9B38E)},
-		{shades(3, 0x81462A, 0xF0B469), shades(3, 0x5C3124, 0xC87C40), shades(2, 0x432A25, 0x744933)},
-		{shades(3, 0x5A5558, 0xC6BAA9), shades(3, 0x45404A, 0x8A807A), shades(2, 0x302D35, 0x595256)},
-		{shades(3, 0x8A5528, 0xF2C469), shades(3, 0x542D22, 0xB05A38), shades(2, 0x213B39, 0x4D7F6E)},
-	}
 	toneComb  = shades(2, 0x842A2A, 0xDE5140)
 	toneBeak  = shades(2, 0x855A30, 0xE2AE58)
 	toneSoil  = shades(4, 0x2C2523, 0x5F4B32)
 	toneRails = shades(4, 0x2B262C, 0x7A5B3A)
 	toneCorn  = shades(2, 0xC9973F, 0xF7D777)
+
+	coatDots = [...]dotHide{
+		hen.with("hH", 0, shades(3, 0x988878, 0xFFF4D8)).with("bwv", 0, shades(3, 0x7D7069, 0xEBD7B0)).with("tTgG", 0, shades(2, 0x6F635F, 0xC9B38E)),
+		hen.with("hH", 0, shades(3, 0x81462A, 0xF0B469)).with("bwv", 0, shades(3, 0x5C3124, 0xC87C40)).with("tTgG", 0, shades(2, 0x432A25, 0x744933)),
+		hen.with("hH", 0, shades(3, 0x5A5558, 0xC6BAA9)).with("bwv", 0, shades(3, 0x45404A, 0x8A807A)).with("tTgG", 0, shades(2, 0x302D35, 0x595256)),
+		hen.with("hH", 0, shades(3, 0x8A5528, 0xF2C469)).with("bwv", 0, shades(3, 0x542D22, 0xB05A38)).with("tTgG", 0, shades(2, 0x213B39, 0x4D7F6E)),
+	}
+	hen = dotHide{}.with("cr", .2, toneComb).with("kl", .1, toneBeak)
 )
 
 // draw is the yard in dots, for the web gallery and for terminals without the finer blocks. A dot
@@ -508,18 +508,11 @@ var (
 func (q *henYard) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 	drawBackdropStars(c, st.mix(1601), .0008)
 	q.begin(st.seed)
-	p := newPen(c, an)
+	d := newDotField(c, an)
 	lo, hi := math.Max(0, an.cx-an.r), math.Min(float64(c.w), an.cx+an.r)
-	top, bot := float64(p.top), float64(p.bot)
+	top, bot := float64(d.top), float64(d.bot)
 	cx, foot, half := yardPlace(lo, hi, top, bot, 4)
 	q.fit(half, clampF((bot-foot)*.75-3, yardFar+6, yardNear))
-	put := func(x, y int, ink uint8, m pixelMat) {
-		if x < int(lo) || x >= int(hi) || y < p.top || y >= p.bot {
-			return
-		}
-		c.use(m)
-		c.set(x, y, ink)
-	}
 	down := func(y float64) int { return int(foot + math.Floor(y*4/3)) }
 
 	for y := int(foot); y < int(bot); y++ {
@@ -527,7 +520,7 @@ func (q *henYard) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 			c.clear(x, y)
 			l := q.light(float64(x)-cx, (float64(y)-foot)*.75)
 			if l > .12 && hash01(y*4099+x, 9410) < l*.28 {
-				put(x, y, inkFar, toneSoil.at(l))
+				d.put(x, y, inkFar, toneSoil.at(l))
 			}
 		}
 	}
@@ -538,65 +531,30 @@ func (q *henYard) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 			continue
 		}
 		for y := int(foot) - 17; y <= int(foot); y++ {
-			put(x, y, inkMid, toneRails.at(l))
-			put(x+1, y, inkMid, toneRails.at(l))
+			d.put(x, y, inkMid, toneRails.at(l))
+			d.put(x+1, y, inkMid, toneRails.at(l))
 		}
 		if float64(x+22) >= hi-6 {
 			continue
 		}
 		for k := 2; k < 22; k++ {
-			put(x+k, int(foot)-12, inkFar, toneRails.at(l*.7))
-			put(x+k, int(foot)-5, inkFar, toneRails.at(l*.7))
+			d.put(x+k, int(foot)-12, inkFar, toneRails.at(l*.7))
+			d.put(x+k, int(foot)-5, inkFar, toneRails.at(l*.7))
 		}
 	}
 	for k := range q.grain {
 		if g := &q.grain[k]; g.down() {
-			put(int(cx+g.x), down(g.y), inkNear, toneCorn.at(1))
+			d.put(int(cx+g.x), down(g.y), inkNear, toneCorn.at(1))
 		}
 	}
 	for _, i := range q.order() {
-		q.birds[i].dots(cx, down(q.birds[i].py), q.light(q.birds[i].px, q.birds[i].py), put, c)
+		b := &q.birds[i]
+		d.animal(b.pose(), int(cx+b.px), down(b.py), b.face < 0, &coatDots[b.coat], q.light(b.px, b.py))
 	}
 	for k := range q.grain {
 		if g := &q.grain[k]; !g.down() {
 			x, y := g.at()
-			put(int(cx+x), down(y), inkLight, toneCorn.at(1))
-		}
-	}
-}
-
-// dots draws the bird with its feet just above row foot.
-func (b *yardBird) dots(cx float64, foot int, l float64, put func(x, y int, ink uint8, m pixelMat), c *dotCanvas) {
-	s, coat := b.pose(), &coatDots[b.coat]
-	x0, rows := int(cx+b.px)-s.w/4*2, s.h*4/3
-	for j := range rows {
-		for i := range s.w {
-			k := i
-			if b.face < 0 {
-				k = s.w - 1 - i
-			}
-			at := s.at(k, j*3/4)
-			if at == '.' {
-				continue
-			}
-			lit := .25 + float64(.6*l) - float64(.35*(float64(j)/float64(rows)-.5)) - float64(.2*(float64(i)/float64(s.w)-.5))
-			m := matNone
-			switch at {
-			case 'e':
-				c.clear(x0+i, foot-rows+j)
-				continue
-			case 'h', 'H':
-				m = coat.neck.at(lit)
-			case 'b', 'w', 'v':
-				m = coat.body.at(lit)
-			case 't', 'T', 'g', 'G':
-				m = coat.tail.at(lit)
-			case 'c', 'r':
-				m = toneComb.at(lit + .2)
-			case 'k', 'l':
-				m = toneBeak.at(lit + .1)
-			}
-			put(x0+i, foot-rows+j, inkLight, m)
+			d.put(int(cx+x), down(y), inkLight, toneCorn.at(1))
 		}
 	}
 }

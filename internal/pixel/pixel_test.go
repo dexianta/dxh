@@ -74,6 +74,12 @@ func drawSpaceSceneForTest(c *dotCanvas, sc Scene, an spaceAnchor, pos, vel floa
 		new(jupiterScene).draw(c, an, st, 0)
 	case SceneChickens:
 		new(henYard).draw(c, an, st)
+	case SceneSheep:
+		new(sheepFold).draw(c, an, st)
+	case SceneSparrows:
+		new(sparrowWire).draw(c, an, st)
+	case SceneDucks:
+		new(duckPond).draw(c, an, st)
 	default:
 		drawBlackHoleField(c, an, st)
 	}

@@ -99,6 +99,12 @@ func (mo *Motion) triviaNow(scene Scene) (string, string) {
 		event, standing = triviaJupiter(mo, st)
 	case SceneChickens:
 		event, standing = triviaChickens(mo, st)
+	case SceneSheep:
+		event, standing = triviaSheep(mo)
+	case SceneSparrows:
+		event, standing = triviaSparrows(mo)
+	case SceneDucks:
+		event, standing = triviaDucks(mo)
 	}
 	if len(standing) == 0 || mo.Tick%triviaEvery >= triviaShown {
 		return event, ""

@@ -33,6 +33,9 @@ type Motion struct {
 	bio     bioScenes    // abyss (bio.go)
 	jupiter jupiterScene // the planet, and where comets struck it (flat_jupiter.go)
 	yard    henYard      // the chickens, and the corn they're after (chickens.go)
+	fold    sheepFold    // the sheep and their dog (sheep.go)
+	wire    sparrowWire  // the sparrows, and the wire they sit on (sparrows.go)
+	ducks   duckPond     // the ducks, their oats and their wakes (ducks.go)
 	held    triviaHeld   // the last event note, kept up long enough to read (trivia.go)
 }
 
@@ -68,8 +71,15 @@ func (mo *Motion) Send(scene Scene, active bool) {
 	if scene == SceneJupiter {
 		mo.jupiter.send(mo.state(scene), mo.Tick)
 	}
-	if scene == SceneChickens {
+	switch scene {
+	case SceneChickens:
 		mo.yard.send(mo.Seed)
+	case SceneSheep:
+		mo.fold.send(mo.Seed)
+	case SceneSparrows:
+		mo.wire.send(mo.Seed)
+	case SceneDucks:
+		mo.ducks.send(mo.Seed)
 	}
 	if b := mo.bio.of(scene); b != nil {
 		b.send(mo.state(scene), mo.Tick)
@@ -101,8 +111,8 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 		if active && Drifts(scene) {
 			mo.Drift += float64(warpIdleDrift * step)
 		}
-		if active && scene == SceneChickens {
-			mo.yard.advance(step*yardTick, clampF(mo.TypedEase/MaxVel*2, 0, 1), mo.Seed)
+		if active {
+			mo.liven(scene, step*yardTick)
 		}
 		if whole {
 			mo.tickSkies(scene, active)
@@ -114,6 +124,21 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 			st := mo.state(scene)
 			mo.rainWind += float64(rainLean(st) * (rainFall(st) - fell))
 		}
+	}
+}
+
+// liven moves the animals on by secs, livelier the faster you type.
+func (mo *Motion) liven(scene Scene, secs float64) {
+	typing := clampF(mo.TypedEase/MaxVel*2, 0, 1)
+	switch scene {
+	case SceneChickens:
+		mo.yard.advance(secs, typing, mo.Seed)
+	case SceneSheep:
+		mo.fold.advance(secs, typing, mo.Seed)
+	case SceneSparrows:
+		mo.wire.advance(secs, typing, mo.Seed)
+	case SceneDucks:
+		mo.ducks.advance(secs, typing, mo.Seed)
 	}
 }
 
@@ -167,6 +192,9 @@ func (mo *Motion) Reset() {
 	mo.bio = bioScenes{}
 	mo.jupiter = jupiterScene{}
 	mo.yard = henYard{}
+	mo.fold = sheepFold{}
+	mo.wire = sparrowWire{}
+	mo.ducks = duckPond{}
 	mo.Sends = 0
 }
 
@@ -267,6 +295,12 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		mo.jupiter.draw(c, an, st, mo.Tick)
 	case SceneChickens:
 		mo.yard.draw(c, an, st)
+	case SceneSheep:
+		mo.fold.draw(c, an, st)
+	case SceneSparrows:
+		mo.wire.draw(c, an, st)
+	case SceneDucks:
+		mo.ducks.draw(c, an, st)
 	default:
 		mo.hole.draw(c, an, mo.state(SceneHole), mo.Tick)
 	}
@@ -340,6 +374,12 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return mo.jupiter.readout(st, mo.Tick)
 	case SceneChickens:
 		return mo.yard.readout(st)
+	case SceneSheep:
+		return mo.fold.readout(st)
+	case SceneSparrows:
+		return mo.wire.readout()
+	case SceneDucks:
+		return mo.ducks.readout(st)
 	}
 	return ""
 }
