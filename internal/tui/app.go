@@ -288,19 +288,19 @@ type Model struct {
 	chatBackLinkX, chatBackLinkEndX int
 	hqBadgeY                        int
 
-	tipIdx           int  // active random tip shown below the top-right floating window
-	tipTicks         int  // tick counter for gentle automatic tip rotation
-	tipX             int  // left X column of floating tip card
-	tipEndX          int  // right X column (inclusive); < tipX when hidden
-	tipTopY          int  // top Y row of floating tip card
-	tipEndY          int  // bottom Y row (inclusive); < tipTopY when hidden
-	chatComposerTopY int  // Y row of composerTopRule from latest renderChatMainPane
+	tipIdx           int // active random tip shown below the top-right floating window
+	tipTicks         int // tick counter for gentle automatic tip rotation
+	tipX             int // left X column of floating tip card
+	tipEndX          int // right X column (inclusive); < tipX when hidden
+	tipTopY          int // top Y row of floating tip card
+	tipEndY          int // bottom Y row (inclusive); < tipTopY when hidden
+	chatComposerTopY int // Y row of composerTopRule from latest renderChatMainPane
 	voice            *voiceSession
 	voiceSeq         uint64
 	voiceHooks       *voiceDriver // test hook; nil uses real voice.StartRecorder / voice.TranscribePCM
 	chatProseEndY    int          // bottom Y row of visibleProse from latest renderChatMainPane
-	hideStickyPrompt bool // user omitted sticky question header via [✕] or /sticky off
-	stickyPromptY    int  // screen Y row of sticky question header (-1 when hidden)
+	hideStickyPrompt bool         // user omitted sticky question header via [✕] or /sticky off
+	stickyPromptY    int          // screen Y row of sticky question header (-1 when hidden)
 	// Where the visible replies' copy icons are on screen.
 	replyCopyHits        []replyCopyHit
 	sideOpenHits         []sideOpenHit
@@ -345,7 +345,6 @@ type Model struct {
 	tipsOff                        bool // /tips off (persisted setting "tips")
 	pixelArtOff                    bool // /pixel off (persisted setting "pixel_art")
 	pixelMono                      bool // /pixel mono (persisted setting "pixel_color"); default full colour
-	pixelRenderMode                string // /pixel halfblock|braille|auto (persisted setting "pixel_render")
 	pixelTriviaOff                 bool // /pixel trivia hides the notes on what the scene shows (setting "pixel_trivia")
 	pixelNoteX                     int  // where the scene's note was drawn last frame (column, first and last rows; -1 none)
 	pixelNoteTopY                  int
@@ -802,7 +801,6 @@ func NewModel(mgr backend.Backend) *Model {
 	m.pixelArtOff = mgr.Setting(pixelArtSettingKey) == "off"
 	m.pixelScene = pixel.Parse(mgr.Setting(pixelSceneSettingKey))
 	m.pixelMono = mgr.Setting(pixelColorSettingKey) == "mono"
-	m.pixelRenderMode = normalizePixelRenderMode(mgr.Setting(pixelRenderSettingKey))
 	m.pixelTriviaOff = mgr.Setting(pixelTriviaSettingKey) == "off"
 	m.loadSpinners()
 	m.loadTopics()
@@ -6779,12 +6777,12 @@ func (m *Model) View() string {
 	case modeConnectionPicker:
 		out = m.viewConnectionPicker()
 	case modeChat:
-		origScene, origOff, origMono, origRender := m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode
-		if pScene, pOff, pMono, pRender, ok := m.pixelPreviewState(); ok {
-			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode, m.pixelPreviewing = pScene, pOff, pMono, pRender, true
+		origScene, origOff, origMono := m.pixelScene, m.pixelArtOff, m.pixelMono
+		if pScene, pOff, pMono, ok := m.pixelPreviewState(); ok {
+			m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = pScene, pOff, pMono, true
 		}
 		out = m.composeWarp(m.viewChat())
-		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelRenderMode, m.pixelPreviewing = origScene, origOff, origMono, origRender, false
+		m.pixelScene, m.pixelArtOff, m.pixelMono, m.pixelPreviewing = origScene, origOff, origMono, false
 	default:
 		// All secondary actions (new, model, switch, rename, kill, help, parked) render
 		// as borderless inline panels below the active view (no centered popups).

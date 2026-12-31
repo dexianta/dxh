@@ -252,7 +252,7 @@ func TestSlashTabShowsDetailedInfoAndSubcommands(t *testing.T) {
 	view := stripANSI(m.View())
 	assertLayoutFits(t, "slash arg dropdown", m.View(), 120, 30)
 	for _, want := range []string{
-		"[on|off|halfblock|braille|auto|color|mono|trivia|<scene>]",
+		"[<scene>|color|mono|trivia|on|off]",
 		"blackhole",
 		"embers",
 		"Your typing powers the scene",
