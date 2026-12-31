@@ -903,7 +903,7 @@ func (mo *Motion) FrameHD(scene Scene, cols, rows int, an Anchor, opt HDOptions)
 	winCol0, winCol1 := 0, cols-1
 	winRow0, winRow1 := cropTop, cropBottom
 	effAn := an
-	if (scene == SceneHole || scene == SceneEmbers) && an.r >= 30 && an.cx > float64(cols)*1.1 {
+	if (scene == SceneHole && !fine || scene == SceneEmbers) && an.r >= 30 && an.cx > float64(cols)*1.1 {
 		// Scene is anchored in the open side column beside chat prose.
 		halfCols := int(math.Ceil(an.r/2.0/0.95)) + 6
 		centerCol := int(math.Round(an.cx / 2.0))

@@ -28,6 +28,7 @@ type Motion struct {
 
 	hole   holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
 	holeHD holeScene  // HD-resolution lensing map cache (hd_blackhole.go)
+	fluid  holeFluid  // the disk as a fluid (flat_blackhole.go)
 	hdBuf  hdScratch  // reusable pixel/image buffers for FrameHD (hd.go)
 	bio    bioScenes  // abyss (bio.go)
 	held   triviaHeld // the last event note, kept up long enough to read (trivia.go)
