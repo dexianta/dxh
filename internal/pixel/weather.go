@@ -41,10 +41,10 @@ func deal(i int, salt uint32) (a, b float64) {
 
 // easedVel is the throttle without each keystroke's jolt.
 func (s ambientState) easedVel() float64 {
-	if s.velEase <= 0 {
-		return s.vel
+	if s.eased {
+		return s.velEase
 	}
-	return s.velEase
+	return s.vel
 }
 
 // easedEnergy is energy likewise.
@@ -489,11 +489,13 @@ func snowGustFor(v weatherView, an spaceAnchor, st ambientState) (g snowGust) {
 }
 
 // push is how far the gust has moved what's at (x, y), near the front.
-func (g *snowGust) push(x, y float64) (dx, dy float64) {
+func (g *snowGust) push(v weatherView, x, y float64) (dx, dy float64) {
 	if g.power <= 0 {
 		return 0, 0
 	}
-	a, b := (x-g.x)/g.long, (y-g.y)/g.tall
+	off := x - g.x
+	off -= float64(v.w * math.Round(off/v.w)) // the window's sides join up
+	a, b := off/g.long, (y-g.y)/g.tall
 	if float64(a*a)+float64(b*b) > 6 {
 		return 0, 0
 	}
@@ -585,20 +587,19 @@ func (a *snowAir) flake(i int) (f snowflake) {
 	// the edges of the hills in the noise, so it never bunches them up.)
 	roll, dx, dy := 9+float64(5*a.energy), 0., 0.
 	for k, big := range [2]float64{1, 2.4} {
-		p, q := x*snowSwirl/big+a.stir, y*snowSwirl/big-float64(a.stir*.6)
-		at := func(p, q float64) float64 { return noise2(p, q, a.swirls+uint32(k)) }
+		rolls := max(2, roundInt(v.w*snowSwirl/big)) // across the window, whose sides join up
+		p, q := float64(x*float64(rolls)/v.w)+a.stir, float64(y*snowSwirl/big)-float64(a.stir*.6)
+		at := func(p, q float64) float64 { return roundNoise(p, q, rolls, a.swirls+uint32(k)) }
 		const e = .05
 		dx += float64((at(p, q+e) - at(p, q-e)) / (2 * e) * roll * big)
 		dy -= float64((at(p+e, q) - at(p-e, q)) / (2 * e) * roll * big * .6)
 	}
 	// Each rocks from side to side as it sinks, too.
 	rock := math.Mod(a.fell*f.speed*(.12+float64(.1*hash01(i, st.mix(982)))), 2*math.Pi) + float64(2*math.Pi*hash01(i, st.mix(974)))
-	// (All of which eases off at the window's sides, where flakes go out and come round again.)
-	in := f.near * smoothstep(0, math.Min(120, v.w*.25), math.Min(x, v.w-x))
-	x += float64(dx*in) + float64((.6+float64(1.3*f.near))*math.Sin(rock))
-	y += float64(dy * in)
-	px, py := a.gust.push(x, y)
-	f.x, f.y = wrapModF(x+float64(px*in), v.w), y+float64(py*in)
+	x += float64(dx*f.near) + float64((.6+float64(1.3*f.near))*math.Sin(rock))
+	y += float64(dy * f.near)
+	px, py := a.gust.push(v, x, y)
+	f.x, f.y = wrapModF(x+float64(px*f.near), v.w), y+float64(py*f.near)
 	// It tumbles: a new side to us every so often.
 	f.face = hash01(i+int(math.Floor(way/34))*131, st.mix(984))
 	return f
@@ -679,7 +680,7 @@ func (d *drift) draw(c *dotCanvas, v weatherView, front *drift) {
 	for x := range int(v.w) {
 		top := roundInt(d.top(v, float64(x)))
 		up := (d.top(v, float64(x-9)) - d.top(v, float64(x+9))) / 18      // the slope: rising to the right faces the light
-		step := (1 + float64(1.8*d.near)) * (1 + clampF(up*7, -.65, 1.2)) // rows to each halving of the light
+		step := (1 + float64(1.8*d.near)) * (1 + clampF(up*7, -.65, 1.2)) // rows for the light to halve in, or so
 		end := int(v.floor)
 		if front != nil {
 			end = min(end, roundInt(front.top(v, float64(x)))-2)
@@ -688,15 +689,34 @@ func (d *drift) draw(c *dotCanvas, v weatherView, front *drift) {
 			c.set(x, top, ink)
 		}
 		for y := top + 1; y <= end; y++ {
-			gap := 1 << (1 + int(float64(y-top-1)/step)) // every 2nd dot, then every 4th…
-			if gap > 16 {
+			light := .62 * math.Exp(-.6*float64(y-top-1)/step)
+			if light < .04 {
 				break
 			}
-			if (x+(y%2)*gap/2)%gap == 0 {
+			if evenNoise(x, y) < light {
 				c.set(x, y, ink)
 			}
 		}
 	}
+}
+
+// evenNoise is a number from 0 to 1 for each dot, spread so that any share of them lies about as
+// evenly as it can, with no lattice showing (Jimenez's interleaved gradient noise).
+func evenNoise(x, y int) float64 {
+	_, a := math.Modf(float64(float64(x)*.06711056) + float64(float64(y)*.00583715))
+	_, b := math.Modf(52.9829189 * a)
+	return b
+}
+
+// roundNoise is noise2 that comes round again every n in x.
+func roundNoise(x, y float64, n int, salt uint32) float64 {
+	xi, yi := math.Floor(x), math.Floor(y)
+	h := func(i, j int) float64 { return hash01(wrapMod(int(xi)+i, n)*73856093^(int(yi)+j)*19349663, salt) }
+	ease := func(t float64) float64 { return t * t * (3 - float64(2*t)) }
+	sx, sy := ease(x-xi), ease(y-yi)
+	a := h(0, 0) + float64((h(1, 0)-h(0, 0))*sx)
+	b := h(0, 1) + float64((h(1, 1)-h(0, 1))*sx)
+	return a + float64((b-a)*sy)
 }
 
 // drawSpindrift is the loose snow the wind drags along the drifts, hopping as it goes.

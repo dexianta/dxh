@@ -12,7 +12,8 @@ type ambientState struct {
 	drift     float64 // idle drift accumulated while the scene is shown
 	wind      float64 // how far the rain has blown sideways so far (Motion.rainWind)
 	vel       float64 // current throttle
-	velEase   float64 // vel, eased over about half a second (Motion.velEase); 0: as now
+	velEase   float64 // vel, eased over about half a second (Motion.velEase), if eased is set
+	eased     bool
 	event     int     // Enter micro-event ticks remaining
 	eventPos  float64 // pos when Enter fired (seeds per-event randomness)
 	seed      uint32  // Motion.Seed: picks the small details that vary (variety.go)
