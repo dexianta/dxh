@@ -20,7 +20,7 @@ func abyssFrame(c *dotCanvas, an spaceAnchor) abyssView {
 	} else {
 		v.cx, v.cy, v.k = w/2, (top+bottom)/2, math.Min(an.r, (bottom-top)*0.5)
 	}
-	v.k = clampF(v.k, 16, 110)
+	v.k = clampF(v.k, 16, 150)
 	return v
 }
 
@@ -40,7 +40,6 @@ func (s *abyssBio) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick int)
 		lamp.in = abyssAlarmEnvelope(a) * (0.75 + float64(0.25*math.Cos(2*math.Pi*wrapModF(float64(a)/lk.lap, 1)*float64(lk.heads))))
 	}
 	drawAbyssSnow(c, v, st.drift, lamp)
-	drawAbyssSiphonophore(c, v, st.drift, st.seed)
 	for _, i := range [...]int{abyssHydro, abyssAtolla, abyssMedusa} { // far to near
 		b.drawJelly(c, v, i)
 	}
@@ -67,9 +66,9 @@ func drawAbyssSnow(c *dotCanvas, v abyssView, drift float64, lamp abyssLamp) {
 		mat              pixelMat
 		ink              uint8
 	}{
-		{13, 0.028, 0.010, matAbyssSnowFar, inkFar},
-		{21, 0.055, 0.016, matAbyssVeil, inkFar},
-		{38, 0.10, 0.026, matAbyssBell, inkMid},
+		{24, 0.035, 0.010, matAbyssSnowFar, inkFar},
+		{37, 0.07, 0.018, matAbyssVeil, inkFar},
+		{74, 0.15, 0.034, matAbyssBell, inkMid},
 	} {
 		salt := uint32(7200 + li*10)
 		oy := wrapModF(float64(t*L.fall), L.tile*1024)
@@ -128,97 +127,6 @@ func drawAbyssSnow(c *dotCanvas, v abyssView, drift float64, lamp abyssLamp) {
 }
 
 // ---------------------------------------------------------------------------------------
-// A siphonophore: now and then, far off and dim, a colony drifts across the back of the
-// scene: a gas float, a cluster of swimming bells, and a long stem strung with repeating
-// groups of feeding and stinging zooids, each trailing a fishing tentacle. A faint wave of
-// light runs down it from time to time.
-
-const abyssSiphPass = 3600.0 // ticks to cross the scene
-
-// abyssSiph is where the siphonophore is: the clock t (ticks), which pass it's on, how far
-// across (u, 0..1), which way it's heading, and its float's place across the scene (world
-// units from the middle). A fresh clock finds it already in view; a showing finds it at its own
-// point on its way across, maybe heading the other way, along its own depths (seed 0: the
-// classic). The drawing and the trivia note both ask here, so they always agree.
-func abyssSiph(drift float64, seed uint32) (t float64, pass int, u, dir, hx float64) {
-	t = drift/warpIdleDrift + float64(0.36+float64(0.14*varyJitter(seed, 7504, 0)))*abyssSiphPass
-	p := math.Floor(t / abyssSiphPass)
-	u = t/abyssSiphPass - p
-	pass = int(wrapModF(p, 1<<20))
-	dir = 1.0
-	if pass%2 == 1 != varyChance(seed, 7505, 0, 0.5) {
-		dir = -1
-	}
-	const span = 2.9
-	hx = float64(dir * (-span + float64(2*span*u)))
-	return t, pass, u, dir, hx
-}
-
-func drawAbyssSiphonophore(c *dotCanvas, v abyssView, drift float64, seed uint32) {
-	t, pi, u, dir, hx := abyssSiph(drift, seed)
-	const length = 0.95
-	hy := 0.35 + float64(0.45*hash01(pi, varyMix(seed, 7501))) + float64(0.05*math.Sin(2*math.Pi*u))
-	slope := float64(0.5*hash01(pi, varyMix(seed, 7503))) - 0.3 // the stem trails off up or down
-	if math.Abs(hx)-length > float64(c.w)/v.k {
-		return // nowhere near the screen
-	}
-	wave := float64(2 * math.Pi * wrapModF(t/260, 1))
-	at := func(s float64) (float64, float64) {
-		f := s / length
-		y := hy + float64(slope*f) + float64(0.12*math.Sin(math.Pi*f)) + float64(0.04*f*math.Sin(wave-float64(s*7)))
-		return v.at(hx-float64(dir*s), y)
-	}
-	glowAt := float64(wrapModF(t/230, 1) * length * 1.6) // a wave of light running down the stem
-	// The float and the swimming bells.
-	c.use(matAbyssVeil)
-	x, y := at(-0.012)
-	c.set(roundInt(x), roundInt(y), inkMid)
-	c.set(roundInt(x-dir), roundInt(y), inkFar)
-	for n := 0; n < 7; n++ {
-		x, y := at(0.012 * float64(n+1))
-		side := 1.4
-		if n%2 == 0 {
-			side = -1.4
-		}
-		c.set(roundInt(x), roundInt(y+side), inkFar)
-		c.set(roundInt(x), roundInt(y+float64(side*1.7)), inkFar)
-	}
-	// The stem and its zooids.
-	step := 1.2 / v.k
-	k := 0
-	for s := 0.09; s < length; s += step {
-		x, y := at(s)
-		c.use(matAbyssSnowFar)
-		if k++; k%2 == 0 {
-			c.set(roundInt(x), roundInt(y), inkFar)
-		}
-	}
-	for n := 0; ; n++ {
-		s := 0.1 + float64(0.04*float64(n))
-		if s >= length {
-			break
-		}
-		x, y := at(s)
-		mat := matAbyssVeil
-		if d := math.Abs(s - glowAt); d < 0.05 {
-			mat = matAbyssGlow
-			if d > 0.025 {
-				mat = matAbyssEmber
-			}
-		}
-		c.use(mat)
-		c.set(roundInt(x), roundInt(y)+1, inkFar)
-		c.use(matAbyssSnowFar)
-		drop := 2 + int(hash01(n, 7502)*4)
-		for d := 2; d < drop+2; d++ {
-			if d%2 == 0 {
-				c.set(roundInt(x+float64(0.3*float64(d)*math.Sin(wave+float64(n)))), roundInt(y)+d, inkFar)
-			}
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------------------
 // The jellies.
 
 // abyssBell is a bell's shape at one moment: the outer profile's height above the margin,
@@ -232,7 +140,7 @@ func abyssBellOf(i int, c float64) abyssBell {
 	k := abyssKinds[i]
 	rc := float64(k.r * (1 - float64(k.squeeze*c)))
 	hc := float64(k.h * (1 + float64(k.stretch*c)))
-	return abyssBell{i: i, rc: rc, hc: hc, rm: float64(rc * (1 - float64(0.05*c))), md: float64(rc * 0.3)}
+	return abyssBell{i: i, rc: rc, hc: hc, rm: float64(rc * (1 - float64(0.08*c))), md: float64(rc * 0.27)}
 }
 
 // prof is the bell's height above the margin at u across it (0 beyond the edge).
@@ -290,31 +198,48 @@ func (s *abyssBio) drawJelly(c *dotCanvas, v abyssView, i int) {
 	p := s.j[i].abyssPose
 	b := abyssBellOf(i, p.c)
 	l := s.local(v, p)
+	// The bell moves a whole dot at a time, so its shading holds still on it. What hangs from it
+	// glides: each strand crosses to the next dot in its own time, not all of them at once.
+	free := l
+	free.ox, free.oy = v.at(p.x, p.y)
 	switch i {
 	case abyssMedusa:
-		s.drawTentacles(c, v, l, b, i, 9, 1.0, 0.4)
-		s.drawOralArms(c, v, l, b)
+		s.drawTentacles(c, v, free, b, i, 14, 1.05, 0.3)
+		s.drawOralArms(c, v, free, b)
 	case abyssHydro:
-		s.drawTentacles(c, v, l, b, i, 8, 0.36, 0.3)
+		s.drawTentacles(c, v, free, b, i, 8, 0.36, 0.3)
 	case abyssAtolla:
 		s.drawAtollaTentacles(c, v, l, b)
 	}
 	s.drawBell(c, l, b, p)
 }
 
-// drawBell paints a translucent bell: a faint body, thicker at the apex, a crisp rim, the
-// cavity's inner surface seen through it, and the scalloped margin with its glowing lappets.
+// chord is how much jelly a line of sight at (u, w) goes through: the bell's thickness, less the
+// hollow inside it. A shell shows best at its edge, where you look along its wall.
+func (b abyssBell) chord(u, w float64) float64 {
+	inner := float64(-.02 * b.hc)
+	through := func(r, h, base float64) float64 {
+		q := 1 - float64(u/r*u/r) - float64((w-base)/h*(w-base)/h)
+		if q <= 0 {
+			return 0
+		}
+		return r * math.Sqrt(q)
+	}
+	return math.Max(0, through(b.rc, b.hc, 0)-through(b.rc*.84, b.hc*.74, inner)) / b.rc
+}
+
+// drawBell paints a bell as clear jelly, lit a little from above and by its own margin: bright
+// along its edge, all but empty in the middle, with its canals and gonads showing through, and
+// a scalloped hem that glows.
 func (s *abyssBio) drawBell(c *dotCanvas, l abyssLocal, b abyssBell, p abyssPose) {
 	far := abyssKinds[b.i].scale < 0.7
-	body, rim := matAbyssVeil, matAbyssBell
+	dim, body, rim := matAbyssVeil, matAbyssBell, matAbyssPale
 	rimInk := inkNear
-	dens0, apex := 0.045, 0.09
 	switch {
 	case b.i == abyssAtolla:
-		body, rim = matAbyssAtolla, matAbyssAtollaIn
-		dens0, apex = 0.03, 0.05
+		dim, body, rim = matAbyssAtolla, matAbyssAtollaIn, matAbyssAtollaIn
 	case far:
-		rim, rimInk = matAbyssVeil, inkMid
+		dim, body, rim, rimInk = matAbyssSnowFar, matAbyssVeil, matAbyssVeil, inkMid
 	}
 	ext := math.Max(b.rc, b.hc) + b.md + 0.02
 	x0, x1 := int(l.ox-float64(ext*l.k))-1, int(l.ox+float64(ext*l.k))+1
@@ -325,85 +250,160 @@ func (s *abyssBio) drawBell(c *dotCanvas, l abyssLocal, b abyssBell, p abyssPose
 			alarm = abyssAlarmEnvelope(a)
 		}
 	}
-	// The body, and (the Atolla) its red stomach.
 	for y := y0; y <= y1; y++ {
 		for x := x0; x <= x1; x++ {
 			u, w := l.from(x, y)
 			if math.Abs(u) >= b.rc {
 				continue
 			}
-			top := b.prof(u)
 			f := u / b.rm
 			low := 0.0
 			if f*f < 1 {
 				low = -b.md * math.Sqrt(1-float64(f*f))
 			}
-			if w > top || w < low {
+			if w > b.prof(u) || w < low {
 				continue
 			}
-			dx, dy := x-int(l.ox), y-int(l.oy)
-			if b.i == abyssAtolla {
-				su, sw := u/(0.26*b.rc), (w-float64(0.42*b.hc))/(0.26*b.hc)
-				if float64(su*su)+float64(sw*sw) <= 1 {
-					c.use(matAbyssAtollaIn)
-					if dither(dx, dy, 0.4) {
-						c.set(x, y, inkMid)
-					}
-					continue
-				}
+			up := clampF(w/b.hc, 0, 1)
+			in := float64(b.chord(u, math.Max(0, w)) * (.42 + float64(.78*up))) // the light comes from above
+			if w < 0 {                                                          // looking up into the opening
+				in = .1
 			}
-			dens := dens0 + float64(apex*smoothstep(0.45, 1, w/b.hc)) + float64(0.06*alarm)
-			c.use(body)
-			if dither(dx, dy, dens) {
+			in += float64(.16*alarm) + float64(.1*math.Exp(-9*up)) // and from the hem
+			if b.i == abyssAtolla {
+				in = float64(in*.8) + .06
+			}
+			if b.i == abyssMedusa && b.nearGonad(u, w) {
+				continue // clear jelly round them, so they show crisp
+			}
+			dx, dy := x-int(l.ox), y-int(l.oy)
+			switch grain := evenNoise(dx+512, dy+512); {
+			case in > .42 && grain < float64(1.5*in)-.2:
+				c.use(body)
+				c.set(x, y, inkMid)
+			case in > .09 && grain < float64(.95*in)-.02:
+				c.use(dim)
 				c.set(x, y, inkFar)
 			}
 		}
 	}
-	if b.i == abyssAtolla { // the coronal groove, between the dome and the marginal zone
+	switch b.i {
+	case abyssAtolla: // the coronal groove, between the dome and the marginal zone, and its red stomach
 		gr := float64(0.56 * b.rc)
 		c.use(rim)
-		s.ellipse(c, l, gr, gr*0.24, b.prof(gr), func(a float64, front bool) (bool, uint8) {
-			return front && wrapMod(int(a*30), 3) != 0, inkMid
-		})
-	} else { // the cavity's inner surface, seen through the bell
-		c.use(matAbyssVeil)
-		ri := float64(b.rm * 0.78)
-		for n := 0; n <= 30; n++ {
-			u := -ri + float64(2*ri*float64(n)/30)
-			w := float64(b.prof(u*b.rc/ri)*0.6) - float64(b.md*0.3)
-			if n%2 == 0 {
-				x, y := l.at(u, w)
-				c.set(roundInt(x), roundInt(y), inkFar)
-			}
+		s.ellipse(c, l, gr, gr*0.24, b.prof(gr), func(a float64, front bool) (bool, uint8) { return front, inkMid })
+		s.ellipse(c, l, float64(.22*b.rc), float64(.1*b.rc), float64(.5*b.hc), func(float64, bool) (bool, uint8) { return true, inkMid })
+		s.ellipse(c, l, float64(.12*b.rc), float64(.05*b.rc), float64(.5*b.hc), func(float64, bool) (bool, uint8) { return true, inkMid })
+	case abyssMedusa:
+		s.drawBellInside(c, l, b)
+	default:
+		c.use(matAbyssVeil) // its stomach hangs in the middle like a clapper
+		for k := 0.; k < 1; k += .06 {
+			x, y := l.at(0, float64(b.hc*(.8-float64(.7*k))))
+			c.set(roundInt(x), roundInt(y), inkMid)
 		}
 	}
-	// The rim.
-	c.use(rim)
-	prev := [2]float64{}
-	const steps = 48
+	// The outline, brightest where the light falls on it.
+	const steps = 64
+	px, py := 0., 0.
 	for n := 0; n <= steps; n++ {
 		ph := -math.Pi/2 + float64(math.Pi*float64(n)/steps)
 		u := b.rc * math.Sin(ph)
 		x, y := l.at(u, b.prof(u))
-		if n > 0 {
-			c.lineF(prev[0], prev[1], x, y, rimInk)
+		c.use(rim)
+		if math.Abs(ph) > 1.15 {
+			c.use(body)
 		}
-		prev = [2]float64{x, y}
+		if n > 0 {
+			c.lineF(px, py, x, y, rimInk)
+		}
+		px, py = x, y
 	}
-	// The margin: a ring of lappets, the near side crisp with a glow at each lappet's tip, a
-	// little brighter as the bell squeezes; the far side faint through the bell.
-	lappets := 16.0
+	s.drawHem(c, l, b, p, dim, rim, rimInk)
+}
+
+// abyssTilt is how open the rings inside the pale medusa's bell look: we see it from a little
+// below its shoulder.
+const abyssTilt = .42
+
+// gonad is where the k-th of the pale medusa's four gonads sits round its stomach, in the
+// bell's own frame, and whether it's on the far side.
+func (b abyssBell) gonad(k int) (a, u, w float64, far bool) {
+	a = float64(math.Pi/2*float64(k)) + .35
+	r := float64(b.rc * .37)
+	return a, float64(r * math.Cos(a)), float64(b.hc*.5) - float64(r*abyssTilt*math.Sin(a)), math.Sin(a) < 0
+}
+
+const gonadR = .19 // of the bell's radius
+
+func (b abyssBell) nearGonad(u, w float64) bool {
+	for k := range 4 {
+		_, gu, gw, _ := b.gonad(k)
+		dx, dy := (u-gu)/b.rc, (w-gw)/(b.rc*abyssTilt)
+		if float64(dx*dx)+float64(dy*dy) < (gonadR+.07)*(gonadR+.07) {
+			return true
+		}
+	}
+	return false
+}
+
+// drawBellInside is what shows through the pale medusa: the canals running down from its
+// stomach to the hem, and its four gonads round it, horseshoes with a little warmth in them.
+func (s *abyssBio) drawBellInside(c *dotCanvas, l abyssLocal, b abyssBell) {
+	c.use(matAbyssVeil)
+	const canals = 12
+	for k := range canals {
+		a := 2 * math.Pi * (float64(k) + .5) / canals
+		ca, sa := math.Cos(a), math.Sin(a)
+		for q := .42; q < .97; q += .022 {
+			ph := q * math.Pi / 2 // down the bell's wall from the top
+			r, h := float64(b.rc*.93*math.Sin(ph)), float64(b.hc*.93*math.Cos(ph))
+			u, w := float64(r*ca), h-float64(r*.3*sa)
+			if b.nearGonad(u, w) {
+				continue
+			}
+			x, y := l.at(u, w)
+			if gx, gy := roundInt(x), roundInt(y); c.at(gx, gy) < inkMid && (sa > 0 || int(q*200)%3 == 0) {
+				c.set(gx, gy, inkFar)
+			}
+		}
+	}
+	for k := range 4 {
+		a, gu, gw, far := b.gonad(k)
+		c.use(matAbyssWarm)
+		ink := inkNear
+		if far {
+			c.use(matAbyssWarmFar)
+			ink = inkMid
+		}
+		px, py := 0., 0.
+		for n := 0; n <= 14; n++ { // open towards the middle
+			t := a - 2.2 + float64(4.4*float64(n)/14)
+			x, y := l.at(gu+float64(b.rc*gonadR*math.Cos(t)), gw-float64(b.rc*gonadR*abyssTilt*math.Sin(t)))
+			if n > 0 {
+				c.lineF(px, py, x, y, ink)
+			}
+			px, py = x, y
+		}
+	}
+}
+
+// drawHem is the bell's margin: a ring of lappets, the near side crisp with a glow at each one's
+// tip, brighter as the bell squeezes; the far side faint through the bell.
+func (s *abyssBio) drawHem(c *dotCanvas, l abyssLocal, b abyssBell, p abyssPose, dim, rim pixelMat, rimInk uint8) {
+	far := abyssKinds[b.i].scale < 0.7
+	lappets := 26.0
 	if b.i == abyssAtolla {
 		lappets = 22
 	} else if b.i == abyssHydro {
 		lappets = 8
 	}
 	s.ellipse(c, l, b.rm, b.md, 0, func(a float64, front bool) (bool, uint8) {
-		if !front {
-			c.use(body)
-			return math.Abs(math.Cos(float64(a*lappets)/2)) > 0.85, inkFar // the far lappets, faintly
-		}
 		tip := math.Abs(math.Cos(float64(a*lappets) / 2)) // 1 mid-lappet, 0 between lappets
+		if !front {
+			c.use(dim)
+			return tip > 0.6, inkFar // the far lappets, faintly
+		}
 		if b.i == abyssAtolla {
 			c.use(rim)
 			if tip > 0.92 {
@@ -421,6 +421,12 @@ func (s *abyssBio) drawBell(c *dotCanvas, l abyssLocal, b abyssBell, p abyssPose
 		}
 		return tip > 0.25, rimInk
 	})
+	if b.i == abyssMedusa { // each lappet's tip hangs a dot lower
+		s.ellipse(c, l, b.rm, b.md, -1.2/l.k, func(a float64, front bool) (bool, uint8) {
+			c.use(matAbyssGlow)
+			return front && math.Abs(math.Cos(float64(a*lappets)/2)) > .72, inkMid
+		})
+	}
 }
 
 // ellipse walks a ring of radius r about the axis, w up from the margin, seen from a little
@@ -458,17 +464,24 @@ func (s *abyssBio) strand(i int, rx, ry float64, n int, seg, fan, sway, salt flo
 	for j := 1; j <= n; j++ {
 		sj := float64(float64(j) * seg)
 		f := sj / length
-		hp := s.pose(i, sj/0.011) // a bend runs down at about a dot a tick
-		const drag = 180.0
+		// A bend runs down at about a dot a tick; the water it has to push aside evens it out.
+		hp := s.pose(i, sj/0.011)
+		for _, ago := range [...]float64{4, 8, 12} {
+			q := s.pose(i, sj/0.011+ago)
+			hp.vx += q.vx
+			hp.vy += q.vy
+		}
+		hp.vx, hp.vy = float64(hp.vx/4), float64(hp.vy/4)
+		const drag = 110.0
 		dx, dy := 0.05-float64(hp.vx*drag), 1-float64(hp.vy*drag)
 		speed := math.Hypot(hp.vx, hp.vy)
-		spread := 1 - float64(0.8*smoothstep(0.0006, 0.0035, speed))
-		wave := math.Sin(float64(2*math.Pi*wrapModF(t/(190+float64(90*salt))+salt, 1)) - float64(sj*7))
+		spread := 1 - float64(0.5*smoothstep(0.0006, 0.0035, speed))
+		wave := math.Sin(float64(2*math.Pi*wrapModF(t/(280+float64(130*salt))+salt, 1)) - float64(sj*7))
 		ang := -float64(fan*spread*(1-float64(0.4*f))) + float64(sway*f*wave)
 		ca, sa := math.Cos(ang), math.Sin(ang)
 		dx, dy = float64(dx*ca)-float64(dy*sa), float64(dx*sa)+float64(dy*ca)
 		m := math.Hypot(dx, dy)
-		bl := smoothstep(0, 0.06, sj)
+		bl := float64(smoothstep(0, 0.06, sj))
 		dx = float64(dx0*(1-bl)) + float64(dx/m*bl)
 		dy = float64(dy0*(1-bl)) + float64(dy/m*bl)
 		m = math.Hypot(dx, dy)
@@ -525,6 +538,16 @@ func (s *abyssBio) drawTentacles(c *dotCanvas, v abyssView, l abyssLocal, b abys
 		x, y := l.at(u, w)
 		rx, ry := (x-v.cx)/v.k, (y-v.cy)/v.k
 		pts := s.strand(i, rx, ry, int(lt/seg), seg, float64(fan*math.Cos(a)), 0.18+float64(0.16*hash01(t, uint32(7320+i))), hash01(t, uint32(7310+i)))
+		// The hem pulls its root in as the bell squeezes, and the pull runs down it as a wave,
+		// dying away in the water.
+		rest := abyssBellOf(i, .3).rm
+		for j := 1; j < len(pts); j++ {
+			was := abyssBellOf(i, s.pose(i, float64(float64(j)*seg)/0.011).c)
+			keep := math.Exp(-float64(1.6 * float64(j) / float64(len(pts))))
+			d := float64((rest + float64((was.rm-rest)*keep) - b.rm) * math.Cos(a))
+			pts[j][0] += float64(d * l.cs)
+			pts[j][1] += float64(d * l.sn)
+		}
 		c.use(matAbyssVeil)
 		ink := inkFar
 		if front && abyssKinds[i].scale > 0.7 {
@@ -539,41 +562,54 @@ func (s *abyssBio) drawTentacles(c *dotCanvas, v abyssView, l abyssLocal, b abys
 	}
 }
 
-// drawOralArms hangs the medusa's four frilly oral arms from the middle of its bell: each a
-// ruffled ribbon, seen as a line that frills from side to side as the ribbon twists, lagging
-// the bell like the tentacles but heavier. The two in front are paler.
+// drawOralArms hangs the medusa's four oral arms from the middle of its bell: long ribbons with
+// ruffled edges, wide at the top and drawn out to a thread, that turn as they hang, so they show
+// their breadth and then their edge. They lag the bell like the tentacles, but heavier.
 func (s *abyssBio) drawOralArms(c *dotCanvas, v abyssView, l abyssLocal, b abyssBell) {
-	const seg = 0.012
+	const seg = 0.007
 	t := float64(s.now)
 	for _, a := range [...]int{0, 3, 1, 2} { // the far pair first
 		side := float64(a) - 1.5
-		x, y := l.at(float64(side*0.22*b.rm), -float64(b.md*0.5))
+		x, y := l.at(float64(side*0.2*b.rm), -float64(b.md*0.35))
 		rx, ry := (x-v.cx)/v.k, (y-v.cy)/v.k
-		length := 0.4 + float64(0.18*hash01(a, 7320))
-		pts := s.strand(abyssMedusa, rx, ry, int(length/seg), seg, float64(0.3*side/1.5), 0.5, 0.3+float64(0.23*float64(a)))
-		twist := float64(2 * math.Pi * wrapModF(t/120+float64(float64(a)*0.29), 1))
+		length := 0.62 + float64(0.3*hash01(a, 7320))
+		pts := s.strand(abyssMedusa, rx, ry, int(length/seg), seg, float64(0.22*side/1.5), 0.42, 0.3+float64(0.23*float64(a)))
+		turn := float64(2 * math.Pi * wrapModF(t/330+float64(float64(a)*0.29), 1))
 		near := a == 1 || a == 2
-		lx, ly := math.NaN(), math.NaN()
+		edge, fill, ink := matAbyssBell, matAbyssVeil, inkMid
+		if !near {
+			edge, fill, ink = matAbyssVeil, matAbyssSnowFar, inkFar
+		}
+		var last [2][2]float64
 		for j := 1; j < len(pts); j++ {
-			sj := float64(j) / float64(len(pts)-1)
+			q := float64(j) / float64(len(pts)-1)
 			dx, dy := pts[j][0]-pts[j-1][0], pts[j][1]-pts[j-1][1]
 			m := math.Hypot(dx, dy)
 			nx, ny := -dy/m, dx/m
-			amp := 0.02 * (1 - float64(0.4*sj)) * (0.3 + float64(0.7*math.Abs(math.Sin(twist+float64(sj*4)))))
-			off := float64(amp * math.Sin(float64(sj*length*80)+twist))
-			sx, sy := v.at(pts[j][0]+float64(off*nx), pts[j][1]+float64(off*ny))
-			mat, ink := matAbyssVeil, inkFar
-			if near {
-				mat, ink = matAbyssBell, inkMid
-				if sj > 0.5 {
-					mat = matAbyssVeil
+			wide := .052 * math.Pow(1-q, .8) * (.2 + float64(.8*math.Abs(math.Sin(turn+float64(q*5.5)))))
+			for k, sd := range [2]float64{-1, 1} {
+				ruffle := float64(.011 * (1 - q) * math.Sin(float64(q*length*(95+float64(24*float64(k))))+turn+float64(2.1*float64(k))))
+				off := float64(sd*wide) + ruffle
+				ex, ey := v.at(pts[j][0]+float64(off*nx), pts[j][1]+float64(off*ny))
+				if j > 1 && (q < .8 || j%3 != 0) {
+					c.use(edge)
+					c.lineF(last[k][0], last[k][1], ex, ey, ink)
+				}
+				last[k] = [2]float64{ex, ey}
+			}
+			// The ribbon between its edges, a thin veil, its specks fixed in the ribbon.
+			c.use(fill)
+			const lanes = 6
+			for k := range lanes {
+				if hash01(j*64+k, uint32(7340+a)) > .24 {
+					continue
+				}
+				f := (float64(k) + hash01(j*64+k, uint32(7350+a))) / lanes
+				gx, gy := roundInt(last[0][0]+float64((last[1][0]-last[0][0])*f)), roundInt(last[0][1]+float64((last[1][1]-last[0][1])*f))
+				if c.at(gx, gy) < ink {
+					c.set(gx, gy, inkFar)
 				}
 			}
-			c.use(mat)
-			if !math.IsNaN(lx) && (sj < 0.75 || j%2 == 0) {
-				c.lineF(lx, ly, sx, sy, ink)
-			}
-			lx, ly = sx, sy
 		}
 	}
 }

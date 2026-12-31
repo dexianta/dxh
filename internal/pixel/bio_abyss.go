@@ -7,11 +7,10 @@ import (
 
 // ---------------------------------------------------------------------------------------
 // /pixel abyss: the midnight zone, some 1,200 m down. Marine snow sifts through black water
-// in three depths of parallax. Three jellies hang in it: a pale medusa trailing tentacles and
-// frilly oral arms, a small hydromedusa further off, and a deep-red Atolla with its crown of
-// short tentacles and one long one trailing. Every stroke of a bell sheds a vortex ring, and
-// the plankton it sweeps through flash blue and fade. Now and then a siphonophore drifts past
-// far behind, like a string of beads. Typing stirs the jellies: quicker strokes, shorter
+// in three depths of parallax. Three jellies hang in it, clear as glass: a pale medusa trailing
+// tentacles and frilly oral arms, a small hydromedusa further off, and a deep-red Atolla with
+// its crown of short tentacles and one long one trailing. Every stroke of a bell sheds a vortex
+// ring, and the plankton it sweeps through flash blue and fade. Typing stirs the jellies: quicker strokes, shorter
 // pauses, more sparks. Enter trips the Atolla's burglar alarm: light races round its bell and
 // catches the snow around it. The readout is the depth and the water's temperature.
 //
@@ -50,8 +49,9 @@ import (
 //     day, the deep sea's main food. It thins with depth as it's eaten on the way down, and
 //     some of it glows with luminous bacteria.
 //   - About 4 °C: typical of the open ocean at 1,000–1,500 m, cooling with depth.
-//   - Siphonophores: colonies of specialised zooids along a stem, with a gas float and a
-//     cluster of swimming bells at the front; many grow tens of metres long, and many glow.
+//   - Glass jelly: a bell is a shell, so a line of sight through its edge runs along the wall
+//     and through much more jelly than one through its middle. The edge shows, the middle is
+//     all but empty, and the canals and the four horseshoe gonads show through it.
 //
 // Liberties taken: the pale medusa is a composite. Frilly oral arms and a fringe of marginal
 // tentacles belong to semaeostomes that mostly live shallower, and deep-sea bells are as often
@@ -63,7 +63,7 @@ import (
 // alarm's light on the snow is brighter than it would be. One spark stands for many animals,
 // each flashing for a fraction of a second. The frame is only a couple of metres tall, so the
 // snow thinning towards its bottom exaggerates a change that takes hundreds of metres; the
-// siphonophore's travelling wave of light is invented; the jellies keep their depth more tidily
+// jellies keep their depth more tidily
 // than real ones, and the camera's slow wander in depth (the readout) is ours.
 
 const (
@@ -100,11 +100,11 @@ type abyssKind struct {
 }
 
 var abyssKinds = [abyssJellies]abyssKind{
-	abyssMedusa: {scale: 1, homeX: 0.3, homeY: -0.42, r: 0.2, h: 0.14, squeeze: 0.18, stretch: 0.2,
+	abyssMedusa: {scale: 1, homeX: 0.26, homeY: -0.36, r: 0.29, h: 0.23, squeeze: 0.18, stretch: 0.2,
 		tc: 6, tr: 17, rest: 20, thrust: 0.0048, recapture: 0.25, sink: 0.00013, drag: 0.92, phase: 30},
-	abyssHydro: {scale: 0.55, homeX: -0.5, homeY: -0.56, r: 0.07, h: 0.12, squeeze: 0.25, stretch: 0.18,
+	abyssHydro: {scale: 0.55, homeX: -0.62, homeY: -0.5, r: 0.075, h: 0.12, squeeze: 0.25, stretch: 0.18,
 		tc: 3, tr: 10, rest: 26, thrust: 0.0048, recapture: 0, sink: 0.00011, drag: 0.9, phase: 4},
-	abyssAtolla: {scale: 0.8, homeX: -0.46, homeY: 0.44, r: 0.17, h: 0.09, squeeze: 0.16, stretch: 0.25,
+	abyssAtolla: {scale: 0.8, homeX: -0.52, homeY: 0.4, r: 0.19, h: 0.11, squeeze: 0.16, stretch: 0.25,
 		tc: 5, tr: 13, rest: 26, thrust: 0.0036, recapture: 0.15, sink: 0.00011, drag: 0.92, phase: 12},
 }
 

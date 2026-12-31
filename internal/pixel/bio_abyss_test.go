@@ -90,10 +90,6 @@ func TestAbyssStrips(t *testing.T) {
 		// One frame, whole canvas, fresh and after a while.
 		var fresh Motion
 		writePNG(t, fmt.Sprintf("%s/abyss_%s_fresh.png", dir, sz.name), abyssShot(&fresh, sz.cols, sz.rows, sz.an, false))
-		// The siphonophore passing (its crossing is a function of the idle clock).
-		sm := abyssRun(240, 0, 0, -1)
-		sm.Drift = IdleDrift * abyssSiphPass * 0.2
-		writePNG(t, fmt.Sprintf("%s/abyss_%s_siph.png", dir, sz.name), abyssShot(sm, sz.cols, sz.rows, sz.an, false))
 		// A close look at one moment.
 		if sz.crop || sz.name == "gallery" {
 			zm := abyssRun(240, 0, 0, -1)
