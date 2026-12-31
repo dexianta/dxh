@@ -50,7 +50,7 @@ printf '{"id":9007199254740993,"units":12}'
 			t.Error(err)
 			return
 		}
-		if len(req.Tools) != 5 || req.Tools[0].Function.Name != "python" || !strings.Contains(req.Tools[0].Function.Description, "dxh.call_http") || !strings.Contains(req.Tools[0].Function.Description, "dxh.run_cli") {
+		if len(req.Tools) != 8 || req.Tools[0].Function.Name != "python" || !strings.Contains(req.Tools[0].Function.Description, "dxh.call_http") || !strings.Contains(req.Tools[0].Function.Description, "dxh.run_cli") {
 			t.Error("only the Python SDK should offer these reads")
 		}
 		last := req.Messages[len(req.Messages)-1]

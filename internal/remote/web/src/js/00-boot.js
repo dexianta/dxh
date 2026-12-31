@@ -2,7 +2,7 @@
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v147';
+const PWA_VERSION = 'v148';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 let gatewayCallback = null;
 if (gatewayMode) {
@@ -35,7 +35,7 @@ function takeWorkOAuthFragment() {
   const state = p.get('work_oauth_state') || '';
   const error = p.get('work_oauth_error') || '';
   const error_description = p.get('work_oauth_error_desc') || '';
-  try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+  try { history.replaceState(null, '', appBase); } catch (_) {}
   if (!code && !error) return null;
   return { code, state, error, error_description };
 }

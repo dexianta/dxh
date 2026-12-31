@@ -428,7 +428,7 @@ func TestNativeHTTPResponseLimit(t *testing.T) {
 
 func TestNativeToolSet(t *testing.T) {
 	a := nativeAgent(t, "http://127.0.0.1:8080")
-	if names := nativeToolNames(a); names != "python write_file edit_file update_steps ask_user" {
+	if names := nativeToolNames(a); names != "python write_file edit_file update_memory propose_todo update_todo update_steps ask_user" {
 		t.Fatal(names)
 	}
 	if p := a.buildSystemPrompt(); strings.Contains(p, "vfs.") || strings.Contains(p, "ops.") || !strings.Contains(p, "dxh.result") {
