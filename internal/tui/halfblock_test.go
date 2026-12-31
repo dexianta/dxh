@@ -117,7 +117,7 @@ func TestPixelDrawsEachSceneItsBestWay(t *testing.T) {
 	var m Model
 	t.Setenv("TMUX", "")
 	// Braille where the terminal has no 24-bit colour, blocks elsewhere.
-	m.pixelScene, m.width, m.height = pixel.SceneRain, 200, 50
+	m.pixelScene, m.width, m.height = pixel.SceneTrain, 200, 50
 	if m.pixelHalfBlockActive() {
 		t.Fatalf("it should fall back to braille without truecolor")
 	}
@@ -137,24 +137,25 @@ func TestPixelDrawsEachSceneItsBestWay(t *testing.T) {
 	if !m.pixelHalfBlockActive() {
 		t.Fatalf("it should enable halfblock for embers")
 	}
-	m.pixelScene = pixel.SceneRain
+	m.pixelScene = pixel.SceneTrain
 	if !m.pixelHalfBlockActive() {
-		t.Fatalf("it should draw rain in blocks and dots")
+		t.Fatalf("it should draw the train in blocks and dots")
 	}
 	HasSextants = false
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("it should keep rain in braille where the terminal lacks 2×3 blocks")
+		t.Fatalf("it should keep the train in braille where the terminal lacks 2×3 blocks")
 	}
 	HasSextants = true
-	m.pixelScene = pixel.SceneVending
-	if m.pixelHalfBlockActive() {
-		t.Fatalf("it should keep the vending machines in braille")
+	for _, sc := range []pixel.Scene{pixel.SceneVending, pixel.SceneRain, pixel.SceneSnow} {
+		if m.pixelScene = sc; m.pixelHalfBlockActive() {
+			t.Fatalf("it should keep %s in braille", sc)
+		}
 	}
-	m.pixelScene = pixel.SceneRain
+	m.pixelScene = pixel.SceneTrain
 
 	HasSextants, m.height = true, mixedRowsMin-1
 	if m.pixelHalfBlockActive() {
-		t.Fatalf("rain should stay in braille in a short window")
+		t.Fatalf("the train should stay in braille in a short window")
 	}
 	// The black hole has half-blocks of its own for where the fine ones can't be drawn.
 	m.pixelScene = pixel.SceneHole

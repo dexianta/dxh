@@ -2,13 +2,13 @@ package pixel
 
 import "math"
 
-// Mixed scenes draw with two kinds of mark. Things (a lamp, a cat, an igloo) are solid flat art
-// in blocks of 2×3 to a terminal cell, three times as fine as half-blocks. Tiny things in the
-// air (rain, snow, stars) are braille dots, 2×4 to a cell: as solid blocks they turn to noise.
+// Mixed scenes draw with two kinds of mark. Things (a train, an igloo) are solid flat art in
+// blocks of 2×3 to a terminal cell, three times as fine as half-blocks. Tiny things in the air
+// (snow, sparks, stars) are braille dots, 2×4 to a cell: as solid blocks they turn to noise.
 // A cell holds one or the other, and things win.
 
 // fineScenes are the scenes drawn this way.
-var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true, SceneTrain: true, SceneSteam: true}
+var fineScenes = map[Scene]bool{SceneIcefish: true, SceneHole: true, SceneTrain: true, SceneSteam: true}
 
 // Look is how a scene looks best on a terminal with 24-bit colour and room beside the prose.
 type Look uint8
