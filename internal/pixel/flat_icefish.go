@@ -115,9 +115,17 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	salt := st.mix(flatIceSalt)
 	by := math.Round(f.bot - 24*q)
 	hz := math.Round(by - 36*q)
+	camp := 1.0
+	if f.c.dots != nil {
+		by, q = math.Round(f.bot-19), .8
+		camp = clampF(f.w()/150, .5, 1)
+	}
 	at := func(d float64) float64 { return math.Round(f.cx() + dir*d*q) } // px out from the middle
 	gx, gy, gr, gh := at(-50), by-9*q, 41*q, 42*q
 	fx, lx, hx, hy := at(36), at(2), at(64), by+3*q
+	if f.c.dots != nil {
+		fx, lx = math.Round(f.cx()+dir*37*camp), math.Round(f.cx()+dir*8*camp)
+	}
 	doorX, doorY := gx+dir*gr*.62, gy+6*q
 
 	// The sky: stars, the crescent, and on some nights a green curtain over the ridges.
@@ -145,113 +153,118 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		}
 	}
 
-	// The snow: low cushions, blue under the moon, amber where the door and the lantern reach.
 	flick := .92 + .16*flatNoise(T*3.1, salt+8)
-	moon := flatLamp{x: dir * .55, y: -.75, z: .5, power: .62, tone: &toneMoon, far: true}
-	door := flatLamp{x: doorX + dir*5*q, y: doorY - 6*q, z: 12 * q, power: 1.7 * flick, reach: 26 * q, tone: &toneLantern}
-	lamp := flatLamp{x: lx, y: by - 1*q, z: 11 * q, power: 1.45 * flick, reach: 21 * q, tone: &toneLantern}
-	for x := int(f.lo); x < int(f.hi); x++ {
-		fx := float64(x)
-		for y := int(hz); y < int(f.bot); y++ {
-			d := (float64(y) - hz) / (f.bot - hz)
-			w := flatNoise(fx*.022/q+float64(y)*.03, salt+9) - flatNoise(fx*.022/q+float64(y)*.03+.12, salt+9)
-			ny := -.55 - .5*d
-			if opt.LightTheme || f.c.dots != nil { // (on paper, light on the snow is just paper)
-				continue
-			}
-			f.face(x, y, snowFlat.mul(.8), w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
-		}
-	}
-	f.light(moon, door, lamp)
-	if f.c.dots != nil && !opt.LightTheme {
-		// The door throws a fan of light out over the snow; the lantern stands in its own small ring.
-		f.spill(doorX-40*q, doorY, doorX+60*q, f.bot, func(x, y float64) float64 {
-			d := (y - doorY) / (21 * q) // how far out from the doorstep
-			u := math.Abs(x-doorX-dir*5*q*d) / (7*q + 13*q*d)
-			v := (1.05 - d) * clampF(2.2*(1-u), 0, 1) * (.9 + .1*flick)
-			lu, lv := (x-lx)/(13*q), (y-by-3*q)/(5.5*q)
-			return math.Max(v, .75*flick*(1-math.Sqrt(lu*lu+lv*lv)))
-		})
-	}
-
-	// The hole: black water in a rim of ice.
-	rx, ry := 9*q, 3.2*q
-	for y := int(hy - ry*1.7); y <= int(hy+ry*1.7); y++ {
-		for x := int(hx - rx*1.5); x <= int(hx+rx*1.5); x++ {
-			dx, dy := (float64(x)+.5-hx)/rx, (float64(y)+.5-hy)/ry
-			switch d := math.Hypot(dx, dy); {
-			case d < 1:
-				c := hexc(0x0d1a28)
-				if dy > .3 {
-					c = hexc(0x1b3a52)
+	if f.c.dots != nil {
+		f.iceCamp(v, st, T, e, by, camp, flick, opt.LightTheme, salt)
+	} else {
+		// The snow: low cushions, blue under the moon, amber where the door and the lantern reach.
+		moon := flatLamp{x: dir * .55, y: -.75, z: .5, power: .62, tone: &toneMoon, far: true}
+		door := flatLamp{x: doorX + dir*5*q, y: doorY - 6*q, z: 12 * q, power: 1.7 * flick, reach: 26 * q, tone: &toneLantern}
+		lamp := flatLamp{x: lx, y: by - 1*q, z: 11 * q, power: 1.45 * flick, reach: 21 * q, tone: &toneLantern}
+		for x := int(f.lo); x < int(f.hi); x++ {
+			fx := float64(x)
+			for y := int(hz); y < int(f.bot); y++ {
+				d := (float64(y) - hz) / (f.bot - hz)
+				w := flatNoise(fx*.022/q+float64(y)*.03, salt+9) - flatNoise(fx*.022/q+float64(y)*.03+.12, salt+9)
+				ny := -.55 - .5*d
+				if opt.LightTheme || f.c.dots != nil { // (on paper, light on the snow is just paper)
+					continue
 				}
-				f.dot(x, y, c)
-			case d < 1.32:
-				c := hexc(0xe4f2ff)
-				if dy < 0 {
-					c = hexc(0x86a4c4)
+				f.face(x, y, snowFlat.mul(.8), w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
+			}
+		}
+		f.light(moon, door, lamp)
+		if f.c.dots != nil && !opt.LightTheme {
+			// The door throws a fan of light out over the snow; the lantern stands in its own small ring.
+			f.spill(doorX-40*q, doorY, doorX+60*q, f.bot, func(x, y float64) float64 {
+				d := (y - doorY) / (21 * q) // how far out from the doorstep
+				u := math.Abs(x-doorX-dir*5*q*d) / (7*q + 13*q*d)
+				v := (1.05 - d) * clampF(2.2*(1-u), 0, 1) * (.9 + .1*flick)
+				lu, lv := (x-lx)/(13*q), (y-by-3*q)/(5.5*q)
+				return math.Max(v, .75*flick*(1-math.Sqrt(lu*lu+lv*lv)))
+			})
+		}
+
+		// The hole: black water in a rim of ice.
+		rx, ry := 9*q, 3.2*q
+		for y := int(hy - ry*1.7); y <= int(hy+ry*1.7); y++ {
+			for x := int(hx - rx*1.5); x <= int(hx+rx*1.5); x++ {
+				dx, dy := (float64(x)+.5-hx)/rx, (float64(y)+.5-hy)/ry
+				switch d := math.Hypot(dx, dy); {
+				case d < 1:
+					c := hexc(0x0d1a28)
+					if dy > .3 {
+						c = hexc(0x1b3a52)
+					}
+					f.dot(x, y, c)
+				case d < 1.32:
+					c := hexc(0xe4f2ff)
+					if dy < 0 {
+						c = hexc(0x86a4c4)
+					}
+					f.dot(x, y, c)
 				}
-				f.dot(x, y, c)
 			}
 		}
-	}
 
-	f.igloo(gx, gy, gr, gh, dir, doorX, doorY, q, []flatLamp{moon, door, lamp})
+		f.igloo(gx, gy, gr, gh, dir, doorX, doorY, q, []flatLamp{moon, door, lamp})
 
-	// Shadows on the snow, away from the lantern.
-	shade := func(x, y, w float64) {
-		for X := iround(x - w); X <= iround(x+w); X++ {
-			u := (float64(X) - x) / w
-			for Y := iround(y - 1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y <= iround(y+1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y++ {
-				f.dark(X, Y)
+		// Shadows on the snow, away from the lantern.
+		shade := func(x, y, w float64) {
+			for X := iround(x - w); X <= iround(x+w); X++ {
+				u := (float64(X) - x) / w
+				for Y := iround(y - 1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y <= iround(y+1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y++ {
+					f.dark(X, Y)
+				}
 			}
 		}
-	}
 
-	// The husky: out of the door, to sit beside him, and home again.
-	if hv := iceHuskyVisit(st); hv.on {
-		m, b := v.huskyMoment(hv), v.huskyBeats(hv)
-		sx, sy := v.huskySpotX(), v.huskySpotY()
-		u := (m.x - v.ox) / (sx - v.ox)
-		w := (m.y - v.ob) / math.Max(1, sy-v.ob)
-		spot := at(17.5)
-		x, y := doorX+(spot-doorX)*u, doorY+(by+5*q-doorY)*w
-		size := q * (.72 + .28*clampF(u*3, 0, 1))
-		s, bob, flip := &huskyStands, 0.0, dir < 0
-		switch {
-		case hv.t >= b.sitFrom+huskyDown*.5 && hv.t < b.upFrom+huskyDown*.5:
-			s = &huskySits
-		case hv.t < b.outEnd || hv.t >= b.back:
-			if int(T*5)&1 == 0 {
-				s = &huskyWalks
-			} else {
-				bob = -.6
+		// The husky: out of the door, to sit beside him, and home again.
+		if hv := iceHuskyVisit(st); hv.on {
+			m, b := v.huskyMoment(hv), v.huskyBeats(hv)
+			sx, sy := v.huskySpotX(), v.huskySpotY()
+			u := (m.x - v.ox) / (sx - v.ox)
+			w := (m.y - v.ob) / math.Max(1, sy-v.ob)
+			spot := at(17.5)
+			x, y := doorX+(spot-doorX)*u, doorY+(by+5*q-doorY)*w
+			size := q * (.72 + .28*clampF(u*3, 0, 1))
+			s, bob, flip := &huskyStands, 0.0, dir < 0
+			switch {
+			case hv.t >= b.sitFrom+huskyDown*.5 && hv.t < b.upFrom+huskyDown*.5:
+				s = &huskySits
+			case hv.t < b.outEnd || hv.t >= b.back:
+				if int(T*5)&1 == 0 {
+					s = &huskyWalks
+				} else {
+					bob = -.6
+				}
+				flip = (dir < 0) != (hv.t >= b.back)
 			}
-			flip = (dir < 0) != (hv.t >= b.back)
-		}
-		if m.presence > .5 {
-			f.rim = 0
-			if f.c.dots == nil {
-				shade(x, y, 7*size)
+			if m.presence > .5 {
+				f.rim = 0
+				if f.c.dots == nil {
+					shade(x, y, 7*size)
+				}
+				f.sprite(s, huskyPal, x, y+bob, size, 4, 4, 0, flip)
+				f.light(moon, door, flatLamp{x: lamp.x, y: lamp.y, z: 14 * q, power: 1.1 * flick, reach: 34 * q, tone: &toneLantern})
 			}
-			f.sprite(s, huskyPal, x, y+bob, size, 4, 4, 0, flip)
-			f.light(moon, door, flatLamp{x: lamp.x, y: lamp.y, z: 14 * q, power: 1.1 * flick, reach: 34 * q, tone: &toneLantern})
 		}
-	}
 
-	// The lantern, then him: his back to us, one arm out over the ice.
-	shade(fx-dir*1*q, by+.5*q, 13*q)
-	f.rim = 0 // (they show whole)
-	f.sprite(&iceFisher, iceFisherPal, fx, by+1*q, q, 5, 4, 0, dir < 0)
-	f.light(moon, flatLamp{x: lamp.x, y: lamp.y - 6*q, z: 16 * q, power: 2.3 * flick, reach: 34 * q, tone: &toneLantern},
-		flatLamp{x: -dir * .7, y: -.3, z: .6, power: .25, tone: &toneLantern, far: true})
-	if f.c.dots == nil {
-		shade(lx, by+3*q, 4*q)
-	}
-	f.sprite(&iceLamp, iceLampPal, lx, by+3*q, math.Max(q, .6), 2, 2, 0, false)
-	f.light(lamp)
+		// The lantern, then him: his back to us, one arm out over the ice.
+		shade(fx-dir*1*q, by+.5*q, 13*q)
+		f.rim = 0 // (they show whole)
+		f.sprite(&iceFisher, iceFisherPal, fx, by+1*q, q, 5, 4, 0, dir < 0)
+		f.light(moon, flatLamp{x: lamp.x, y: lamp.y - 6*q, z: 16 * q, power: 2.3 * flick, reach: 34 * q, tone: &toneLantern},
+			flatLamp{x: -dir * .7, y: -.3, z: .6, power: .25, tone: &toneLantern, far: true})
+		if f.c.dots == nil {
+			shade(lx, by+3*q, 4*q)
+		}
+		f.sprite(&iceLamp, iceLampPal, lx, by+3*q, math.Max(q, .6), 2, 2, 0, false)
+		f.light(lamp)
 
-	f.iceLine(st, T, e, fx, by, hx, hy, q, dir)
+		f.iceLine(st, T, e, fx+dir*11*q, by-10*q, by, hx, hy, q, dir)
+
+	}
 
 	// His breath.
 	n := math.Floor(T / iceBreathGap)
@@ -457,8 +470,7 @@ func (f *flatArt) iceCurtain(env, T, hz, q float64, salt uint32) {
 
 // iceLine is his stick and line, jigging; and Enter's catch: the stick dips, the water breaks,
 // and a fish comes up in an arc to flop on the ice.
-func (f *flatArt) iceLine(st ambientState, T, e, fx, by, hx, hy, q, dir float64) {
-	handX, handY := fx+dir*11*q, by-10*q
+func (f *flatArt) iceLine(st ambientState, T, e, handX, handY, by, hx, hy, q, dir float64) {
 	tipX, tipY := hx-dir*2*q, by-17*q-4*q*iceJig(T, st)
 	line := hexc(0xaebccf)
 	fight := -1.0
@@ -478,7 +490,9 @@ func (f *flatArt) iceLine(st ambientState, T, e, fx, by, hx, hy, q, dir float64)
 	lineTo(tipX, tipY, hx, hy-1, func(X, Y, _ int) { f.dot(X, Y, line) })
 	lineTo(handX, handY, tipX, tipY, func(X, Y, _ int) {
 		f.dot(X, Y, hexc(0xd8a56a))
-		f.dot(X, Y+1, hexc(0x7a5230))
+		if f.c.dots == nil {
+			f.dot(X, Y+1, hexc(0x7a5230))
+		}
 	})
 	if fight < 0 {
 		return
