@@ -91,3 +91,32 @@ func (f *flatArt) speed() float64 {
 	}
 	return 1.6
 }
+
+// spill lays lamplight on the ground in x0..x1, y0..y1: level is how strong it is at a point,
+// 0..1. Light has no surface of its own, so it's bright dots, thinner where it's weaker (dim
+// orange in solid blocks is brown, and looks like earth); only where it's strongest is it solid.
+func (f *flatArt) spill(x0, y0, x1, y1 float64, level func(x, y float64) float64) {
+	dy := fineH / 4.0
+	for y := math.Max(y0, f.top); y < math.Min(y1, f.bot); y += dy {
+		for x := math.Floor(math.Max(x0, f.lo)); x < math.Min(x1, f.hi); x++ {
+			v := level(x+.5, y)
+			if v < .03 {
+				continue
+			}
+			row := int(math.Floor(y / dy))
+			b := bayer(int(x), row)
+			c := hexc(0x9a6a3c)
+			if v > .3 {
+				c = hexc(0xd2934e)
+			}
+			if v > .55 {
+				c = hexc(0xffc873)
+			}
+			if v > .92 {
+				f.dot(int(x), int(y), hexc(0xffd287))
+			} else if b < v*.95 {
+				f.mote(x, (float64(row)+.5)*dy, c)
+			}
+		}
+	}
+}

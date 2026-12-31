@@ -127,9 +127,9 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 			dy := (float64(y) - base) / (26 * s)
 			l := 2.6 * flick * (1 - dx*dx - dy*dy)
 			// its reflection: a column of strips under the lamp, trembling
-			row := int(v) / 2
+			row, strip := int(v)/2, false
 			if w := (5 + 5*fireHash(row, int(tick+3*fireHash(row, 1, salt)), salt)) * s; math.Abs(float64(x)-lx+2*math.Sin(tick*.6+float64(row))) < w && y > int(base) && row%2 == 0 {
-				l += 1.6
+				l, strip = l+1.6, true
 			}
 			if flash > 0 {
 				l = math.Max(l, 1.4*flash)
@@ -141,12 +141,26 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 			switch {
 			case y == int(street) && l <= 1.6:
 				if chrNoise(float64(x)*.05, salt) > .4 { // the kerb, in a few broken strokes
-					f.dot(x, y, wet[1].mul(1.5))
+					if f.c.dots != nil {
+						f.mote(float64(x), float64(y), wet[1].mul(1.7))
+					} else {
+						f.dot(x, y, wet[1].mul(1.5))
+					}
+				}
+			case f.c.dots != nil && !opt.LightTheme: // (its light is laid on below)
+				if strip && l > 1.8 || flash > .5 && bayer(x, y) < .3 {
+					f.dot(x, y, c)
 				}
 			case l > 1.6 && (!opt.LightTheme || l > 3):
 				f.dot(x, y, c)
 			}
 		}
+	}
+	if f.c.dots != nil && !opt.LightTheme {
+		f.spill(lx-64*s, street, lx+64*s, f.bot, func(x, y float64) float64 {
+			u, v := (x-lx)/(56*s), (y-base)/(19*s)
+			return .55 * flick * (1 - math.Sqrt(u*u+v*v))
+		})
 	}
 	// The post, its foot and its lantern.
 	for y := int(ly); y < int(base); y++ {
@@ -273,6 +287,9 @@ var snowFlat = hexc(0xc9d6f2)
 // foot, post, platform, the fire box with its paper windows, and a wide roof with curled eaves.
 func (f *flatArt) stoneLantern(x, y, s, snow float64) (fire float64) {
 	stone, dark := hexc(0x99a0b0), hexc(0x4a5060)
+	if f.c.dots != nil { // (small, a dark outline round every piece only muddles it)
+		dark = hexc(0x7d8496)
+	}
 	slab := func(top, bot, w0, w1, z float64) { // a turned piece: w0 half-wide at its top, w1 at its foot
 		f.blob(int(x-math.Max(w0, w1)*s)-1, int(y-top*s)-1, int(x+math.Max(w0, w1)*s)+1, int(y-bot*s)+1, 4*s, z,
 			func(X, Y float64) bool {
@@ -322,10 +339,32 @@ func (f *flatArt) stoneLantern(x, y, s, snow float64) (fire float64) {
 		}
 		u := dx / (22 * s)
 		r := roof(dx)
-		for Y := iround(r); Y <= iround(math.Min(y-47.5*s, r+(7+6*(1-u*u))*s)); Y++ {
+		eave := iround(math.Min(y-47.5*s, r+(7+6*(1-u*u))*s))
+		deep := (2 + snow) * s * (1 - .75*u*u*u*u)
+		if f.c.dots != nil {
+			// The candle is under the roof: it warms the edge of the eaves, and the moon has the
+			// snow on top.
+			for Y := iround(r); Y <= eave; Y++ {
+				c := hexc(0x4d5468)
+				if Y > eave-2 && math.Abs(u) < .75 {
+					c = hexc(0xa9794a)
+				}
+				f.set(X, Y, litPx{c: c, emit: true})
+			}
+			c := hexc(0xb4c2e2)
+			if u < -.1 {
+				c = hexc(0xe6edfb)
+			} else if u > .5 {
+				c = hexc(0x8696bc)
+			}
+			for Y := iround(r - deep); Y <= iround(r+1.2*s); Y++ {
+				f.set(X, Y, litPx{c: c, emit: true})
+			}
+			continue
+		}
+		for Y := iround(r); Y <= eave; Y++ {
 			f.face(X, Y, stone, u*1.1, -.5+(float64(Y)-r)*.16/s, 8)
 		}
-		deep := (2 + snow) * s * (1 - .75*u*u*u*u)
 		for Y := iround(r - deep); Y <= iround(r+1.2*s); Y++ {
 			f.face(X, Y, snowFlat, u*1.1, -.9, 10)
 		}
@@ -366,7 +405,7 @@ func drawFlatSnow(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		fx := float64(x)
 		h := hill(fx)
 		slope := (hill(fx+2) - hill(fx-2)) / 4
-		for y := int(h); y < int(f.bot) && !opt.LightTheme; y++ {
+		for y := int(h); y < int(f.bot) && !opt.LightTheme && f.c.dots == nil; y++ {
 			d := float64(y) - h
 			// The lantern's pool of light, round, its edge broken; past it the snow is dark.
 			px, py := (fx-lx)/(42*s), (float64(y)-foot)/(15*s)
@@ -382,15 +421,36 @@ func drawFlatSnow(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 		}
 	}
 	f.light(lamp, moon)
+	if f.c.dots != nil && !opt.LightTheme {
+		f.spill(lx-60*s, foot-8*s, lx+60*s, f.bot, func(x, y float64) float64 {
+			if y < hill(x) {
+				return 0
+			}
+			u, v := (x-lx)/(52*s), (y-foot)/(17*s)
+			return flick * .7 * (1 - math.Sqrt(u*u+v*v))
+		})
+	}
 	for x := int(f.lo); x < int(f.hi); x++ { // and just the line of them against the night
 		if (opt.LightTheme || math.Abs(float64(x)-lx) > 40*s) && bayer(x, int(hill(float64(x)))) < .8 {
-			f.dot(x, int(hill(float64(x))), hexc(0x6f7c96))
+			if f.c.dots != nil {
+				f.mote(float64(x), hill(float64(x)), hexc(0x6f7c96))
+			} else {
+				f.dot(x, int(hill(float64(x))), hexc(0x6f7c96))
+			}
 		}
 	}
 	f.stoneLantern(lx, foot, s, depth*.5)
 	for x := int(lx - 22*s); x < int(lx+22*s); x++ { // the snow banked against its foot
 		u := (float64(x) + .5 - lx) / (22 * s)
 		for y := foot - 5*s*(1-u*u)*(.6+.4*flatNoise(float64(x)*.2, salt+5)); y < foot+3*s; y++ {
+			if f.c.dots != nil {
+				c := hexc(0xf3e2c4)
+				if math.Abs(u) > .55 {
+					c = hexc(0xb9bccb)
+				}
+				f.set(x, int(y), litPx{c: c, emit: true})
+				continue
+			}
 			f.face(x, int(y), snowFlat, u, -1.1, 12)
 		}
 	}

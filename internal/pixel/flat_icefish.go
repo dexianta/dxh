@@ -156,13 +156,23 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			d := (float64(y) - hz) / (f.bot - hz)
 			w := flatNoise(fx*.022/q+float64(y)*.03, salt+9) - flatNoise(fx*.022/q+float64(y)*.03+.12, salt+9)
 			ny := -.55 - .5*d
-			if opt.LightTheme { // (on paper, light on the snow is just paper)
+			if opt.LightTheme || f.c.dots != nil { // (on paper, light on the snow is just paper)
 				continue
 			}
 			f.face(x, y, snowFlat.mul(.8), w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
 		}
 	}
 	f.light(moon, door, lamp)
+	if f.c.dots != nil && !opt.LightTheme {
+		// The door throws a fan of light out over the snow; the lantern stands in its own small ring.
+		f.spill(doorX-40*q, doorY, doorX+60*q, f.bot, func(x, y float64) float64 {
+			d := (y - doorY) / (21 * q) // how far out from the doorstep
+			u := math.Abs(x-doorX-dir*5*q*d) / (7*q + 13*q*d)
+			v := (1.05 - d) * clampF(2.2*(1-u), 0, 1) * (.9 + .1*flick)
+			lu, lv := (x-lx)/(13*q), (y-by-3*q)/(5.5*q)
+			return math.Max(v, .75*flick*(1-math.Sqrt(lu*lu+lv*lv)))
+		})
+	}
 
 	// The hole: black water in a rim of ice.
 	rx, ry := 9*q, 3.2*q
@@ -221,7 +231,9 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		}
 		if m.presence > .5 {
 			f.rim = 0
-			shade(x, y, 7*size)
+			if f.c.dots == nil {
+				shade(x, y, 7*size)
+			}
 			f.sprite(s, huskyPal, x, y+bob, size, 4, 4, 0, flip)
 			f.light(moon, door, flatLamp{x: lamp.x, y: lamp.y, z: 14 * q, power: 1.1 * flick, reach: 34 * q, tone: &toneLantern})
 		}
@@ -233,7 +245,9 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	f.sprite(&iceFisher, iceFisherPal, fx, by+1*q, q, 5, 4, 0, dir < 0)
 	f.light(moon, flatLamp{x: lamp.x, y: lamp.y - 6*q, z: 16 * q, power: 2.3 * flick, reach: 34 * q, tone: &toneLantern},
 		flatLamp{x: -dir * .7, y: -.3, z: .6, power: .25, tone: &toneLantern, far: true})
-	shade(lx, by+3*q, 4*q)
+	if f.c.dots == nil {
+		shade(lx, by+3*q, 4*q)
+	}
 	f.sprite(&iceLamp, iceLampPal, lx, by+3*q, math.Max(q, .6), 2, 2, 0, false)
 	f.light(lamp)
 
@@ -343,7 +357,7 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 					continue
 				}
 				// a little of the light inside seeps through on the door's side
-				if g := dir*nx - .15 - .5*ny; g > 0 && fireHash(X/3, Y/2, 0x1CF) < g*1.2 {
+				if g := dir*nx - .15 - .5*ny; f.c.dots == nil && g > 0 && fireHash(X/3, Y/2, 0x1CF) < g*1.2 {
 					c = hexc(0xffb765)
 				}
 			}
@@ -358,7 +372,11 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 			f.face(X, Y, c, 2.2*nx, -1.9*ny-.1, nz*r*.4)
 		}
 	}
-	f.light(lamps...)
+	if f.c.dots != nil { // (its door faces away from its own walls)
+		f.light(lamps[0])
+	} else {
+		f.light(lamps...)
+	}
 	f.rim = rim
 	// The tunnel: an arch of blocks round the doorway.
 	aw, ah := 14.5*q, 17*q
@@ -388,6 +406,8 @@ func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLa
 					f.set(X, Y, litPx{c: hexc(0x8e9cb8), emit: true})
 				case a-math.Floor(a) < .14:
 					f.set(X, Y, litPx{c: hexc(0x5d6a84), emit: true})
+				case f.c.dots != nil:
+					f.set(X, Y, litPx{c: hexc(0x6a799f), emit: true})
 				default:
 					f.dark(X, Y)
 				}
