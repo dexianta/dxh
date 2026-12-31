@@ -352,22 +352,25 @@
     }
   };
   const themeOptions = $('themeOptions');
+  const sysThemeIcon = '<svg class="theme-sys-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 2a6 6 0 0 1 0 12V2Z" fill="currentColor"/></svg>';
   for (const [value, name] of mobileTheme.names) {
     const label = document.createElement('label');
-    label.className = 'theme-option';
-    label.innerHTML = `<input type="radio" name="theme" value="${value}">
-      <span class="theme-tile"><span class="theme-label">${name}</span></span>`;
-    if (value !== 'system') {
+    label.className = value === 'system' ? 'theme-option is-system' : 'theme-option';
+    if (value === 'system') {
+      label.innerHTML = `<input type="radio" name="theme" value="${value}">
+        <span class="theme-tile theme-tile-system"><span class="theme-label">${sysThemeIcon}<span class="theme-name">${name}</span><span class="theme-check" aria-hidden="true"></span></span></span>`;
+    } else {
+      label.innerHTML = `<input type="radio" name="theme" value="${value}">
+        <span class="theme-tile" data-theme="${value}"><span class="theme-label"><span class="theme-name">${name}</span><span class="theme-check" aria-hidden="true"></span></span></span>`;
       const preview = $('themePreview').content.firstElementChild.cloneNode(true);
-      preview.dataset.theme = value;
       label.querySelector('.theme-tile').prepend(preview);
     }
     themeOptions.append(label);
   }
   const fontOptions = $('fontOptions');
-  fontOptions.innerHTML = [...readingFont.names].map(([value, name]) => `<label class="theme-option">
+  fontOptions.innerHTML = [...readingFont.names].map(([value, name]) => `<label class="font-option">
     <input type="radio" name="reading-font" value="${value}">
-    <span class="theme-tile"><span class="theme-label"><span class="font-sample ${value}" aria-hidden="true">Aa</span><span>${name}</span></span></span></label>`).join('');
+    <span class="font-seg"><span class="font-sample ${value}" aria-hidden="true">Aa</span><span class="font-name">${name}</span></span></label>`).join('');
   fontOptions.onchange = event => readingFont.select(event.target.value);
   function openThemePicker() {
     fontOptions.querySelector(`input[value="${readingFont.choice}"]`).checked = true;

@@ -732,17 +732,19 @@
 
 <dialog id="themeSheet" aria-labelledby="themeTitle">
   <form method="dialog" class="theme-head"><h2 id="themeTitle">Theme</h2><button>Done</button></form>
+  <div class="theme-sec-label" aria-hidden="true">reading font</div>
   <div id="fontOptions" role="radiogroup" aria-label="Reading font"></div>
+  <div class="theme-sec-label" aria-hidden="true">appearance</div>
   <div id="themeOptions" role="radiogroup" aria-labelledby="themeTitle"></div>
   <template id="themePreview">
-    <svg class="theme-preview" viewBox="0 0 128 64" aria-hidden="true">
-      <rect x="2" y="10" width="124" height="19" rx="6" fill="var(--user-bg)"/>
-      <rect x="10" y="17" width="34" height="5" rx="2.5" fill="var(--accent)"/>
-      <rect x="49" y="17" width="54" height="5" rx="2.5" fill="var(--text)" opacity=".72"/>
-      <circle cx="7" cy="40" r="3.5" fill="var(--codex)"/>
-      <rect x="16" y="38" width="80" height="4" rx="2" fill="var(--text)"/>
-      <rect x="16" y="48" width="31" height="4" rx="2" fill="var(--cmd)"/>
-      <rect x="51" y="48" width="21" height="4" rx="2" fill="var(--muted)"/>
+    <svg class="theme-preview" viewBox="0 0 140 62" aria-hidden="true">
+      <path d="M12 14l4 3.5-4 3.5" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="22" y="15.5" width="54" height="3.8" rx="1.9" fill="var(--bright)" opacity=".85"/>
+      <line x1="12" y1="28" x2="128" y2="28" stroke="var(--border)" stroke-width="1"/>
+      <circle cx="15" cy="39" r="2.7" fill="var(--codex)"/>
+      <rect x="23" y="37.2" width="88" height="3.5" rx="1.75" fill="var(--text)" opacity=".82"/>
+      <rect x="23" y="46.2" width="56" height="3.5" rx="1.75" fill="var(--text)" opacity=".46"/>
+      <rect x="85" y="45.6" width="26" height="4.6" rx="2.3" fill="var(--cmd)" opacity=".72"/>
     </svg>
   </template>
 </dialog>
