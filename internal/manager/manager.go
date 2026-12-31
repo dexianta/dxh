@@ -929,6 +929,9 @@ func (m *Manager) ProviderUsageSnapshot() map[core.Harness]core.ProviderUsage {
 		if len(u.Windows) > 0 {
 			cp.Windows = append([]core.UsageWindow(nil), u.Windows...)
 		}
+		if len(u.Daily) > 0 {
+			cp.Daily = append([]core.DailyTokenUsage(nil), u.Daily...)
+		}
 		out[h] = cp
 	}
 	return out
@@ -962,11 +965,14 @@ func (m *Manager) RecordProviderUsage(u core.ProviderUsage) {
 	} else if u.Note != "" && len(cur.Windows) == 0 {
 		cur.Note = u.Note
 	}
-	if u.Local5h.Messages > 0 || u.Local5h.Sessions > 0 || u.Local5h.InputTokens > 0 {
+	if u.Local5h.Messages > 0 || u.Local5h.Sessions > 0 || u.Local5h.InputTokens > 0 || u.Local5h.OutputTokens > 0 || u.Local5h.CacheTokens > 0 {
 		cur.Local5h = u.Local5h
 	}
-	if u.Local7d.Messages > 0 || u.Local7d.Sessions > 0 || u.Local7d.InputTokens > 0 {
+	if u.Local7d.Messages > 0 || u.Local7d.Sessions > 0 || u.Local7d.InputTokens > 0 || u.Local7d.OutputTokens > 0 || u.Local7d.CacheTokens > 0 {
 		cur.Local7d = u.Local7d
+	}
+	if len(u.Daily) > 0 {
+		cur.Daily = append([]core.DailyTokenUsage(nil), u.Daily...)
 	}
 	if u.Source != "" {
 		cur.Source = u.Source
@@ -1037,8 +1043,11 @@ func (m *Manager) RefreshUsage(ctx context.Context) map[core.Harness]core.Provid
 		if u.Plan == "" {
 			u.Plan = cur.Plan
 		}
+		if len(u.Daily) == 0 && len(cur.Daily) > 0 {
+			u.Daily = append([]core.DailyTokenUsage(nil), cur.Daily...)
+		}
 		m.providerUsage[h] = u
-		if m.store != nil && len(u.Windows) > 0 {
+		if m.store != nil && (len(u.Windows) > 0 || len(u.Daily) > 0) {
 			cp := u
 			go func(snapshot core.ProviderUsage) {
 				_ = m.store.SaveProviderUsage(snapshot)

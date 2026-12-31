@@ -20,7 +20,7 @@ import (
 // FetchAllUsage gathers live rate-limit / weekly quota windows and 5h/7d local activity
 // across all three harnesses concurrently, merging any persisted live stream snapshots.
 func FetchAllUsage(ctx context.Context, persisted map[core.Harness]core.ProviderUsage) map[core.Harness]core.ProviderUsage {
-	uCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	uCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	harnesses := []core.Harness{core.HarnessCodex, core.HarnessClaude, core.HarnessAgy}
@@ -284,6 +284,18 @@ func fetchCodexUsage(ctx context.Context, cached core.ProviderUsage) core.Provid
 		UpdatedAt: now,
 	}
 
+	// Run local 14d transcript scan concurrently with the live app-server RPC probe.
+	type codexLocalRes struct {
+		b5h, b7d core.LocalUsageBucket
+		daily    []core.DailyTokenUsage
+		fallback core.ProviderUsage
+	}
+	localCh := make(chan codexLocalRes, 1)
+	go func() {
+		b5h, b7d, daily, fb := scanCodexLocalUsage(now)
+		localCh <- codexLocalRes{b5h: b5h, b7d: b7d, daily: daily, fallback: fb}
+	}()
+
 	// 1. Live official RPC: codex app-server account/rateLimits/read.
 	// Use standalone stdio:// directly instead of `app-server proxy` so an idle/unreachable
 	// desktop daemon socket never burns 2.5s of our budget before falling back.
@@ -310,17 +322,17 @@ func fetchCodexUsage(ctx context.Context, cached core.ProviderUsage) core.Provid
 		}
 	}
 
-	// 2. Fast local tail scan of ~/.codex/sessions (7d mtime window) for local tokens + fallback limits.
-	local5h, local7d, fallback := scanCodexLocalUsage(now)
-	u.Local5h = local5h
-	u.Local7d = local7d
-	if len(u.Windows) == 0 && len(fallback.Windows) > 0 {
-		u.Windows = fallback.Windows
+	local := <-localCh
+	u.Local5h = local.b5h
+	u.Local7d = local.b7d
+	u.Daily = local.daily
+	if len(u.Windows) == 0 && len(local.fallback.Windows) > 0 {
+		u.Windows = local.fallback.Windows
 		if u.Plan == "" {
-			u.Plan = fallback.Plan
+			u.Plan = local.fallback.Plan
 		}
 		if u.ExtraCredits == "" {
-			u.ExtraCredits = fallback.ExtraCredits
+			u.ExtraCredits = local.fallback.ExtraCredits
 		}
 		u.Source = "codex session logs"
 	}
@@ -337,108 +349,117 @@ func fetchCodexUsage(ctx context.Context, cached core.ProviderUsage) core.Provid
 	return u
 }
 
-func scanCodexLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket, fallback core.ProviderUsage) {
+var codexTokenCountNeedle = []byte(`"token_count"`)
+
+func scanCodexLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage, fallback core.ProviderUsage) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	root := filepath.Join(home, ".codex", "sessions")
-	cutoff7d := now.Add(-7 * 24 * time.Hour)
-	cutoff5h := now.Add(-5 * time.Hour)
+	return scanCodexLocalUsageIn(filepath.Join(home, ".codex", "sessions"), now, codexUsageCache, true)
+}
 
-	type fileMeta struct {
-		path  string
-		mtime time.Time
-		size  int64
+func scanCodexLocalUsageIn(root string, now time.Time, cache *usageCache, persist bool) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage, fallback core.ProviderUsage) {
+	if cache == nil {
+		cache = &usageCache{files: make(map[string]*usageFile)}
 	}
-	var recent []fileMeta
+	firstDay, _, _ := usageDailyWindow(now)
+	files := make(map[string]os.FileInfo)
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".jsonl") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.ModTime().Before(cutoff7d) {
+		if err != nil || info.ModTime().Before(firstDay) {
 			return nil
 		}
-		recent = append(recent, fileMeta{path: path, mtime: info.ModTime(), size: info.Size()})
+		files[path] = info
 		return nil
 	})
-
-	sort.Slice(recent, func(i, j int) bool {
-		return recent[i].mtime.After(recent[j].mtime)
-	})
-
-	const tailBytes = 128 * 1024
-	for _, fm := range recent {
-		b7d.Sessions++
-		in5h := !fm.mtime.Before(cutoff5h)
-		if in5h {
-			b5h.Sessions++
-		}
-		tail := readFileTail(fm.path, fm.size, tailBytes)
-		if len(tail) == 0 {
-			continue
-		}
-		lines := bytes.Split(tail, []byte{'\n'})
-		var lastTotal struct {
-			in, out, cache int64
-			found          bool
-		}
-		for i := len(lines) - 1; i >= 0; i-- {
-			ln := bytes.TrimSpace(lines[i])
-			if len(ln) == 0 || !bytes.Contains(ln, []byte(`"token_count"`)) {
-				continue
-			}
-			var ev struct {
-				Payload struct {
-					Type string `json:"type"`
-					Info *struct {
-						Total struct {
-							Input  int64 `json:"input_tokens"`
-							Output int64 `json:"output_tokens"`
-							Cached int64 `json:"cached_input_tokens"`
-						} `json:"total_token_usage"`
-					} `json:"info"`
-					RateLimits json.RawMessage `json:"rate_limits"`
-				} `json:"payload"`
-			}
-			if json.Unmarshal(ln, &ev) != nil || ev.Payload.Type != "token_count" {
-				continue
-			}
-			if !lastTotal.found && ev.Payload.Info != nil {
-				t := ev.Payload.Info.Total
-				lastTotal.in = t.Input
-				lastTotal.out = t.Output
-				lastTotal.cache = t.Cached
-				lastTotal.found = true
-			}
-			if len(fallback.Windows) == 0 && len(ev.Payload.RateLimits) > 0 && string(ev.Payload.RateLimits) != "null" {
-				if parsed, ok := ParseCodexRateLimitsJSON(ev.Payload.RateLimits); ok {
-					fallback = parsed
-				}
-			}
-			if lastTotal.found && len(fallback.Windows) > 0 {
-				break
-			}
-		}
-		if lastTotal.found {
-			b7d.InputTokens += lastTotal.in
-			b7d.OutputTokens += lastTotal.out
-			b7d.CacheTokens += lastTotal.cache
-			if in5h {
-				b5h.InputTokens += lastTotal.in
-				b5h.OutputTokens += lastTotal.out
-				b5h.CacheTokens += lastTotal.cache
-			}
+	res := cache.collect(files, now, parseCodexUsageLine, false, persist)
+	if len(res.latestRateLim) > 0 {
+		if parsed, ok := ParseCodexRateLimitsJSON(res.latestRateLim); ok {
+			fallback = parsed
 		}
 	}
-	return b5h, b7d, fallback
+	return res.b5h, res.b7d, res.daily, fallback
+}
+
+func parseCodexUsageLine(line []byte, f *usageFile, fileMod, now, firstDay time.Time, cutoff7d int64) {
+	if !bytes.Contains(line, codexTokenCountNeedle) {
+		return
+	}
+	var ev struct {
+		Timestamp string `json:"timestamp"`
+		Payload   struct {
+			Type string `json:"type"`
+			Info *struct {
+				Total *struct {
+					Input  int64 `json:"input_tokens"`
+					Output int64 `json:"output_tokens"`
+					Cached int64 `json:"cached_input_tokens"`
+				} `json:"total_token_usage"`
+				Last *struct {
+					Input  int64 `json:"input_tokens"`
+					Output int64 `json:"output_tokens"`
+					Cached int64 `json:"cached_input_tokens"`
+				} `json:"last_token_usage"`
+			} `json:"info"`
+			RateLimits json.RawMessage `json:"rate_limits"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "token_count" {
+		return
+	}
+	if len(ev.Payload.RateLimits) > 0 && string(ev.Payload.RateLimits) != "null" {
+		f.lastRateLimits = append(f.lastRateLimits[:0], ev.Payload.RateLimits...)
+	}
+	if ev.Payload.Info == nil {
+		return
+	}
+
+	var rawIn, dOut, dCache int64
+	if tot := ev.Payload.Info.Total; tot != nil {
+		cur := [3]int64{tot.Input, tot.Output, tot.Cached}
+		if f.hasCodexPrev {
+			if cur == f.codexPrev {
+				// Duplicate token_count event with identical cumulative total: skip.
+				return
+			}
+			if cur[0] >= f.codexPrev[0] && cur[1] >= f.codexPrev[1] && cur[2] >= f.codexPrev[2] {
+				rawIn = cur[0] - f.codexPrev[0]
+				dOut = cur[1] - f.codexPrev[1]
+				dCache = cur[2] - f.codexPrev[2]
+			} else if lst := ev.Payload.Info.Last; lst != nil {
+				rawIn, dOut, dCache = lst.Input, lst.Output, lst.Cached
+			} else {
+				rawIn, dOut, dCache = cur[0], cur[1], cur[2]
+			}
+		} else {
+			rawIn, dOut, dCache = cur[0], cur[1], cur[2]
+		}
+		f.codexPrev = cur
+		f.hasCodexPrev = true
+	} else if lst := ev.Payload.Info.Last; lst != nil {
+		rawIn, dOut, dCache = lst.Input, lst.Output, lst.Cached
+	} else {
+		return
+	}
+
+	// OpenAI/Codex input_tokens already includes cached_input_tokens; separate them so
+	// InputTokens + OutputTokens + CacheTokens equals total_tokens without double-counting.
+	uncachedIn := rawIn - dCache
+	if uncachedIn < 0 {
+		uncachedIn = 0
+	}
+	if uncachedIn == 0 && dOut == 0 && dCache == 0 {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339Nano, ev.Timestamp)
+	if err != nil {
+		ts = fileMod
+	}
+	f.record(ts, uncachedIn, dOut, dCache, true, cutoff7d, firstDay)
 }
 
 // --- Claude usage & rate-limit capture ---
@@ -522,11 +543,24 @@ func fetchClaudeUsage(ctx context.Context, cached core.ProviderUsage) core.Provi
 		Windows:   MergeUsageWindows(cached.Windows, nil, now),
 		UpdatedAt: now,
 	}
-	b5h, b7d := scanClaudeLocalUsage(now)
-	u.Local5h = b5h
-	u.Local7d = b7d
 
-	if pu, ok := maybeProbeClaudePlanUsage(ctx, now); ok {
+	type claudeLocalRes struct {
+		b5h, b7d core.LocalUsageBucket
+		daily    []core.DailyTokenUsage
+	}
+	localCh := make(chan claudeLocalRes, 1)
+	go func() {
+		b5h, b7d, daily := scanClaudeLocalUsage(now)
+		localCh <- claudeLocalRes{b5h: b5h, b7d: b7d, daily: daily}
+	}()
+
+	pu, probed := maybeProbeClaudePlanUsage(ctx, now)
+	local := <-localCh
+	u.Local5h = local.b5h
+	u.Local7d = local.b7d
+	u.Daily = local.daily
+
+	if probed {
 		u.Windows = MergeUsageWindows(u.Windows, pu.windows, now)
 		if pu.plan != "" {
 			u.Plan = pu.plan
@@ -547,38 +581,50 @@ func fetchClaudeUsage(ctx context.Context, cached core.ProviderUsage) core.Provi
 	return u
 }
 
-func scanClaudeLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
+func scanClaudeLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	return scanClaudeLocalUsageIn(filepath.Join(home, ".claude", "projects"), now)
+	return scanClaudeLocalUsageDailyIn(filepath.Join(home, ".claude", "projects"), now, claudeUsageCache, true)
 }
 
 var (
 	usageNeedle     = []byte(`"usage"`)
+	assistantNeedle = []byte(`"assistant"`)
 	costStateNeedle = []byte(`"cost-state"`)
 )
 
 func scanClaudeLocalUsageIn(root string, now time.Time) (b5h, b7d core.LocalUsageBucket) {
-	cutoff7d := now.Add(-7 * 24 * time.Hour)
+	b5h, b7d, _ = scanClaudeLocalUsageDailyIn(root, now, claudeUsageCache, false)
+	return b5h, b7d
+}
+
+func scanClaudeLocalUsageDailyIn(root string, now time.Time, cache *usageCache, persist bool) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage) {
+	if cache == nil {
+		cache = &usageCache{files: make(map[string]*usageFile)}
+	}
+	firstDay, _, _ := usageDailyWindow(now)
 	files := make(map[string]os.FileInfo)
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.ModTime().Before(cutoff7d) {
+		if err != nil || info.ModTime().Before(firstDay) {
 			return nil
 		}
 		files[path] = info
 		return nil
 	})
-	return claudeUsageCache.collect(files, now, parseClaudeUsageLine, true)
+	res := cache.collect(files, now, parseClaudeUsageLine, true, persist)
+	return res.b5h, res.b7d, res.daily
 }
 
-func parseClaudeUsageLine(line []byte, f *usageFile, _, now time.Time) {
-	if !bytes.Contains(line, usageNeedle) && !bytes.Contains(line, costStateNeedle) {
+func parseClaudeUsageLine(line []byte, f *usageFile, fileMod, now, firstDay time.Time, cutoff7d int64) {
+	isCost := bytes.Contains(line, costStateNeedle)
+	isAsst := bytes.Contains(line, usageNeedle) && bytes.Contains(line, assistantNeedle)
+	if !isCost && !isAsst {
 		return
 	}
 	var rec struct {
@@ -586,6 +632,7 @@ func parseClaudeUsageLine(line []byte, f *usageFile, _, now time.Time) {
 		Timestamp    string  `json:"timestamp"`
 		TotalCostUSD float64 `json:"totalCostUSD"`
 		Message      *struct {
+			ID    string `json:"id"`
 			Usage *struct {
 				InputTokens         int64 `json:"input_tokens"`
 				OutputTokens        int64 `json:"output_tokens"`
@@ -597,16 +644,45 @@ func parseClaudeUsageLine(line []byte, f *usageFile, _, now time.Time) {
 	if json.Unmarshal(line, &rec) != nil {
 		return
 	}
-	if rec.Type == "cost-state" && rec.TotalCostUSD > f.maxCost {
-		f.maxCost = rec.TotalCostUSD
-	}
-	if rec.Type == "assistant" && rec.Message != nil && rec.Message.Usage != nil {
-		ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
-		if err != nil {
+	ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
+	if err != nil {
+		if rec.Type == "cost-state" {
+			ts = fileMod
+		} else {
 			ts = now
 		}
+	}
+	if rec.Type == "cost-state" {
+		f.recordCost(ts, rec.TotalCostUSD, firstDay)
+	}
+	if rec.Type == "assistant" && rec.Message != nil && rec.Message.Usage != nil {
 		u := rec.Message.Usage
-		f.recs = append(f.recs, usageRec{ts: ts.UnixNano(), in: u.InputTokens, out: u.OutputTokens, cacheToks: u.CacheReadTokens + u.CacheCreationTokens})
+		in, out, cache := u.InputTokens, u.OutputTokens, u.CacheReadTokens+u.CacheCreationTokens
+		// Claude writes one JSONL row per content block (thinking/text/tool_use) sharing
+		// the same message.id and usage. Deduplicate by message.id when present.
+		if mid := rec.Message.ID; mid != "" {
+			if f.seenMsgs == nil {
+				f.seenMsgs = make(map[string]usageTuple)
+			}
+			if prev, seen := f.seenMsgs[mid]; seen {
+				dIn := max(int64(0), in-prev.In)
+				dOut := max(int64(0), out-prev.Out)
+				dCache := max(int64(0), cache-prev.CacheToks)
+				if dIn == 0 && dOut == 0 && dCache == 0 {
+					return
+				}
+				f.seenMsgs[mid] = usageTuple{
+					In:        max(prev.In, in),
+					Out:       max(prev.Out, out),
+					CacheToks: max(prev.CacheToks, cache),
+				}
+				f.record(ts, dIn, dOut, dCache, false, cutoff7d, firstDay)
+				return
+			}
+			f.seenMsgs[mid] = usageTuple{In: in, Out: out, CacheToks: cache}
+			f.seenOrder = append(f.seenOrder, mid)
+		}
+		f.record(ts, in, out, cache, true, cutoff7d, firstDay)
 	}
 }
 
@@ -780,6 +856,17 @@ func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.Provider
 		Source:    "local logs",
 	}
 
+	// Run local 14d transcript scan concurrently with `agy usage --json`.
+	type agyLocalRes struct {
+		b5h, b7d core.LocalUsageBucket
+		daily    []core.DailyTokenUsage
+	}
+	localCh := make(chan agyLocalRes, 1)
+	go func() {
+		b5h, b7d, daily := scanAgyLocalUsage(now)
+		localCh <- agyLocalRes{b5h: b5h, b7d: b7d, daily: daily}
+	}()
+
 	// 1. Live official CLI: `agy usage --json`.
 	bin := resolveBin("agy")
 	cliCtx, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
@@ -796,10 +883,10 @@ func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.Provider
 		}
 	}
 
-	// 2. Incremental local scan of ~/.gemini/antigravity-cli/brain for 5h/7d token & session totals.
-	b5h, b7d := scanAgyLocalUsage(now)
-	u.Local5h = b5h
-	u.Local7d = b7d
+	local := <-localCh
+	u.Local5h = local.b5h
+	u.Local7d = local.b7d
+	u.Daily = local.daily
 	if len(u.Windows) == 0 && len(cached.Windows) > 0 {
 		u.Windows = MergeUsageWindows(cached.Windows, nil, now)
 		u.Source = "cached"
@@ -814,12 +901,12 @@ func fetchAgyUsage(ctx context.Context, cached core.ProviderUsage) core.Provider
 	return u
 }
 
-func scanAgyLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket) {
+func scanAgyLocalUsage(now time.Time) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	return scanAgyLocalUsageIn(filepath.Join(home, ".gemini", "antigravity-cli", "brain"), now)
+	return scanAgyLocalUsageDailyIn(filepath.Join(home, ".gemini", "antigravity-cli", "brain"), now, agyUsageCache, true)
 }
 
 var (
@@ -828,11 +915,19 @@ var (
 )
 
 func scanAgyLocalUsageIn(brainRoot string, now time.Time) (b5h, b7d core.LocalUsageBucket) {
+	b5h, b7d, _ = scanAgyLocalUsageDailyIn(brainRoot, now, agyUsageCache, false)
+	return b5h, b7d
+}
+
+func scanAgyLocalUsageDailyIn(brainRoot string, now time.Time, cache *usageCache, persist bool) (b5h, b7d core.LocalUsageBucket, daily []core.DailyTokenUsage) {
+	if cache == nil {
+		cache = &usageCache{files: make(map[string]*usageFile)}
+	}
 	entries, err := os.ReadDir(brainRoot)
 	if err != nil {
 		return
 	}
-	cutoff7d := now.Add(-7 * 24 * time.Hour)
+	firstDay, _, _ := usageDailyWindow(now)
 	files := make(map[string]os.FileInfo)
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -840,15 +935,16 @@ func scanAgyLocalUsageIn(brainRoot string, now time.Time) (b5h, b7d core.LocalUs
 		}
 		tp := filepath.Join(brainRoot, e.Name(), ".system_generated", "logs", "transcript.jsonl")
 		info, err := os.Stat(tp)
-		if err != nil || info.ModTime().Before(cutoff7d) {
+		if err != nil || info.ModTime().Before(firstDay) {
 			continue
 		}
 		files[tp] = info
 	}
-	return agyUsageCache.collect(files, now, parseAgyUsageLine, false)
+	res := cache.collect(files, now, parseAgyUsageLine, false, persist)
+	return res.b5h, res.b7d, res.daily
 }
 
-func parseAgyUsageLine(line []byte, f *usageFile, fileMod, _ time.Time) {
+func parseAgyUsageLine(line []byte, f *usageFile, fileMod, _, firstDay time.Time, cutoff7d int64) {
 	if !bytes.Contains(line, agyInTokensNeedle) && !bytes.Contains(line, agyOutTokensNeedle) {
 		return
 	}
@@ -865,7 +961,7 @@ func parseAgyUsageLine(line []byte, f *usageFile, fileMod, _ time.Time) {
 	if err != nil {
 		ts = fileMod
 	}
-	f.recs = append(f.recs, usageRec{ts: ts.UnixNano(), in: rec.InputTokens, out: rec.OutputTokens, cacheToks: rec.CacheReadTokens})
+	f.record(ts, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, true, cutoff7d, firstDay)
 }
 
 func readFileTail(path string, size, maxBytes int64) []byte {

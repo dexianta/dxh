@@ -932,7 +932,7 @@ func runUsage(args []string) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 	defer cancel()
 	usageMap := discover.FetchAllUsage(ctx, persisted)
 
@@ -1049,5 +1049,88 @@ func runUsage(args []string) error {
 			formatCLIWindow(ew.Label, &ew, "", "")
 		}
 	}
+
+	printCLIDailyTokens(usageMap, now)
 	return nil
+}
+
+func printCLIDailyTokens(usageMap map[core.Harness]core.ProviderUsage, now time.Time) {
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	firstDay := todayStart.AddDate(0, 0, -(discover.UsageDailyDays - 1))
+	type dayRow struct {
+		date            string
+		total, in, out  int64
+		cache           int64
+		codex, claude   int64
+		agy             int64
+		sessions        int
+		cost            float64
+	}
+	days := make([]dayRow, discover.UsageDailyDays)
+	idxByDate := make(map[string]int, discover.UsageDailyDays)
+	for i := range days {
+		k := firstDay.AddDate(0, 0, i).Format("2006-01-02")
+		days[i].date = k
+		idxByDate[k] = i
+	}
+	var sum14, sum7, maxDay int64
+	for _, h := range []core.Harness{core.HarnessCodex, core.HarnessClaude, core.HarnessAgy} {
+		for _, d := range usageMap[h].Daily {
+			i, ok := idxByDate[d.Date]
+			if !ok {
+				continue
+			}
+			tot := d.TotalTokens()
+			days[i].total += tot
+			days[i].in += d.InputTokens
+			days[i].out += d.OutputTokens
+			days[i].cache += d.CacheTokens
+			days[i].sessions += d.Sessions
+			days[i].cost += d.CostUSD
+			switch h {
+			case core.HarnessCodex:
+				days[i].codex += tot
+			case core.HarnessClaude:
+				days[i].claude += tot
+			case core.HarnessAgy:
+				days[i].agy += tot
+			}
+		}
+	}
+	for i, d := range days {
+		sum14 += d.total
+		if i >= len(days)-7 {
+			sum7 += d.total
+		}
+		if d.total > maxDay {
+			maxDay = d.total
+		}
+	}
+	if sum14 == 0 {
+		return
+	}
+	todayTot := days[len(days)-1].total
+	fmt.Printf("\n[personal token usage · last %dd]  today %s · 7d %s · 14d %s · avg %s/d\n",
+		discover.UsageDailyDays,
+		core.CompactTokens(todayTot),
+		core.CompactTokens(sum7),
+		core.CompactTokens(sum14),
+		core.CompactTokens(sum14/int64(len(days))),
+	)
+	const barWidth = 24
+	for i, d := range days {
+		t, _ := time.ParseInLocation("2006-01-02", d.date, now.Location())
+		lbl := t.Format("Mon 02")
+		if i == len(days)-1 {
+			lbl = "Today "
+		}
+		filled := 0
+		if maxDay > 0 && d.total > 0 {
+			filled = max(1, int(math.Round(float64(d.total)/float64(maxDay)*barWidth)))
+		}
+		bar := strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled)
+		fmt.Printf("  %-6s  %s  %7s  (codex %-6s · claude %-6s · agy %-6s)\n",
+			lbl, bar, core.CompactTokens(d.total),
+			core.CompactTokens(d.codex), core.CompactTokens(d.claude), core.CompactTokens(d.agy))
+	}
 }

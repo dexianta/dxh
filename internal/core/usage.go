@@ -17,6 +17,16 @@ func (w UsageWindow) IsWeekly() bool {
 	return low == "weekly" || low == "7d" || (w.WindowMins >= 9000 && w.WindowMins <= 11520 && !strings.Contains(low, " "))
 }
 
+// TotalTokens returns all tokens recorded on this day (input + output + cache).
+func (d DailyTokenUsage) TotalTokens() int64 {
+	return d.InputTokens + d.OutputTokens + d.CacheTokens
+}
+
+// DirectTokens returns non-cached tokens recorded on this day (input + output).
+func (d DailyTokenUsage) DirectTokens() int64 {
+	return d.InputTokens + d.OutputTokens
+}
+
 // CompactTokens formats a token count briefly: 950, 12k, 3.4M, 1.2B.
 func CompactTokens(n int64) string {
 	switch {

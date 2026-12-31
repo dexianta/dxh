@@ -2147,6 +2147,164 @@ label.ctl-row { cursor: pointer; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
 }
+.usage-personal-card {
+  gap: 10px;
+}
+.usage-personal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap;
+}
+.usage-personal-title {
+  font-weight: 700; font-size: 13.5px; color: var(--bright);
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.usage-mode-seg {
+  display: inline-flex; padding: 2px; border-radius: 8px;
+  background: color-mix(in srgb, var(--border) 45%, var(--bg));
+  border: 1px solid var(--border); gap: 2px;
+}
+.usage-mode-btn {
+  border: 0; background: transparent; color: var(--muted);
+  font: inherit; font-size: 11px; font-weight: 600;
+  padding: 3px 7px; border-radius: 6px; cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.usage-mode-btn.active {
+  background: var(--surface-2); color: var(--bright);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+}
+.usage-mode-btn:active { transform: scale(0.97); }
+.usage-filter-pills {
+  display: flex; flex-wrap: wrap; gap: 5px;
+}
+.usage-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+  font: inherit; font-size: 11.5px; font-weight: 600;
+  padding: 3px 8px; border-radius: 99px; cursor: pointer;
+  transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.usage-pill .dot {
+  width: 6px; height: 6px; border-radius: 99px; flex: 0 0 auto;
+}
+.usage-pill .dot.codex { background: var(--codex); }
+.usage-pill .dot.claude { background: var(--claude); }
+.usage-pill .dot.agy { background: var(--agy); }
+.usage-pill.active {
+  border-color: color-mix(in srgb, var(--bright) 35%, var(--border));
+  background: var(--surface-2); color: var(--bright);
+}
+.usage-pill:active { transform: scale(0.97); }
+.usage-kpi-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+}
+.usage-kpi {
+  min-width: 0; padding: 6px 6px; border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.usage-kpi-lbl {
+  font-size: 10.5px; color: var(--muted); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.usage-kpi-val {
+  font-size: 12.5px; font-weight: 700; color: var(--bright);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.usage-chart-wrap {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 6px 2px 2px;
+}
+.usage-chart-axis-top {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.usage-chart-bars {
+  display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px;
+  align-items: end; height: 92px; padding-top: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--border) 38%, transparent) 1px, transparent 1px);
+  background-size: 100% 50%;
+  background-repeat: repeat-y;
+}
+.usage-bar-col {
+  appearance: none; border: 0; background: transparent; padding: 0; margin: 0;
+  height: 100%; width: 100%; min-width: 0; cursor: pointer;
+  display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch;
+  border-radius: 3px 3px 0 0; position: relative;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.usage-bar-col:active { transform: scaleY(0.96); transform-origin: bottom; }
+.usage-bar-stack {
+  width: 100%; display: flex; flex-direction: column-reverse;
+  border-radius: 3px 3px 0 0; overflow: hidden; min-height: 2px;
+}
+.usage-bar-stack.empty {
+  height: 2px !important;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 1px;
+}
+.usage-bar-seg { width: 100%; }
+.usage-bar-seg.codex { background: var(--codex); }
+.usage-bar-seg.claude { background: var(--claude); }
+.usage-bar-seg.agy { background: var(--agy); }
+.usage-bar-col.dimmed { opacity: 0.45; }
+.usage-bar-col.selected .usage-bar-stack {
+  box-shadow: 0 0 0 1.5px var(--bright);
+}
+.usage-bar-col.today::after {
+  content: ''; position: absolute; left: 50%; bottom: -4px;
+  width: 4px; height: 4px; border-radius: 99px;
+  background: var(--accent); transform: translateX(-50%);
+}
+.usage-chart-dates {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  padding-top: 3px;
+}
+.usage-day-detail {
+  padding: 7px 9px; border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  display: flex; flex-direction: column; gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-day-detail-top {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 12px;
+}
+.usage-day-detail-date { font-weight: 700; color: var(--bright); }
+.usage-day-detail-tot { font-weight: 700; color: var(--text); }
+.usage-day-detail-sub {
+  font-size: 11px; color: var(--muted); line-height: 1.4;
+  display: flex; flex-wrap: wrap; gap: 3px 10px;
+}
+.usage-day-detail-mix {
+  font-size: 10.5px; color: var(--muted); line-height: 1.35; opacity: 0.9;
+}
+.usage-share-bar {
+  display: flex; height: 5px; border-radius: 99px; overflow: hidden;
+  background: color-mix(in srgb, var(--border) 60%, var(--bg));
+  gap: 1px;
+}
+.usage-share-seg.codex { background: var(--codex); }
+.usage-share-seg.claude { background: var(--claude); }
+.usage-share-seg.agy { background: var(--agy); }
+.usage-legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px;
+  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.usage-legend-item {
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.usage-legend-dot {
+  width: 7px; height: 7px; border-radius: 2px; flex: 0 0 auto;
+}
+.usage-legend-dot.codex { background: var(--codex); }
+.usage-legend-dot.claude { background: var(--claude); }
+.usage-legend-dot.agy { background: var(--agy); }
 .toast {
   width: max-content; max-width: calc(100vw - 32px); text-align: center;
   position: fixed; left: 50%; bottom: 78px; transform: translate(-50%, 8px);
@@ -8121,6 +8279,9 @@ function startRemote(gateway, distributed) {
     usage: [],
     usageLoading: false,
     usageUpdatedAt: 0,
+    usageChartFilter: '',
+    usageChartDirect: false,
+    usageChartDay: '',
     models: {},
     modelsLoading: false,
     workMode: null,
@@ -13571,6 +13732,205 @@ function startRemote(gateway, distributed) {
     if (localBrief) parts.push(localBrief);
     return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span><span class="usage-meta">${esc(parts.join(' · ') || '—')}</span></div></div>`;
   }
+  function formatCompactKPI(n) {
+    if (!n || n <= 0) return '0';
+    if (n >= 1e10) return Math.round(n / 1e9) + 'B';
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e8) return Math.round(n / 1e6) + 'M';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+    return String(n);
+  }
+  function localDateKey(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  function formatDayLabel(isoDate, isToday) {
+    const parts = String(isoDate || '').split('-').map(Number);
+    if (parts.length !== 3) return isoDate || '';
+    const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+    const short = dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+    return isToday ? `Today · ${short}` : short;
+  }
+  function aggregatePersonalUsage(raw, filter, directOnly) {
+    const DAYS = 14;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = [];
+    const idxByDate = Object.create(null);
+    for (let i = DAYS - 1; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const date = localDateKey(dt);
+      idxByDate[date] = days.length;
+      days.push({
+        date,
+        total: 0, codex: 0, claude: 0, agy: 0,
+        inTok: 0, outTok: 0, cacheTok: 0,
+        sessions: 0, messages: 0, costUSD: 0,
+      });
+    }
+    const byHarness = { codex: 0, claude: 0, agy: 0 };
+    let allHarnessesTotal = 0;
+    for (const u of raw) {
+      const h = String(u.harness || '');
+      if (h !== 'codex' && h !== 'claude' && h !== 'agy') continue;
+      const list = Array.isArray(u.daily) ? u.daily : [];
+      for (const d of list) {
+        const idx = idxByDate[d.date];
+        if (idx === undefined) continue;
+        const inTok = Number(d.input_tokens) || 0;
+        const outTok = Number(d.output_tokens) || 0;
+        const cacheTok = Number(d.cache_tokens) || 0;
+        const val = directOnly ? (inTok + outTok) : (inTok + outTok + cacheTok);
+        byHarness[h] += val;
+        allHarnessesTotal += val;
+        if (filter && filter !== h) continue;
+        const slot = days[idx];
+        slot.total += val;
+        slot[h] += val;
+        slot.inTok += inTok;
+        slot.outTok += outTok;
+        slot.cacheTok += cacheTok;
+        slot.sessions += Number(d.sessions) || 0;
+        slot.messages += Number(d.messages) || 0;
+        slot.costUSD += Number(d.cost_usd) || 0;
+      }
+    }
+    let sum14 = 0, sum7 = 0, maxDay = 0, peakDate = '', totalIn = 0, totalOut = 0, totalCache = 0, totalCost = 0;
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i];
+      sum14 += d.total;
+      totalIn += d.inTok;
+      totalOut += d.outTok;
+      totalCache += d.cacheTok;
+      totalCost += d.costUSD;
+      if (i >= days.length - 7) sum7 += d.total;
+      if (d.total > maxDay) { maxDay = d.total; peakDate = d.date; }
+    }
+    let streak = 0;
+    let end = days.length - 1;
+    if (end > 0 && days[end].total === 0 && days[end - 1].total > 0) end--;
+    for (let i = end; i >= 0 && days[i].total > 0; i--) streak++;
+    return {
+      days,
+      today: days[days.length - 1]?.total || 0,
+      todayDate: days[days.length - 1]?.date || '',
+      sum7, sum14,
+      avg14: Math.round(sum14 / DAYS),
+      maxDay, peakDate, streak,
+      totalIn, totalOut, totalCache, totalCost,
+      byHarness, allHarnessesTotal,
+    };
+  }
+  function renderPersonalTokenUsageHTML(raw) {
+    const filter = state.usageChartFilter || '';
+    const directOnly = !!state.usageChartDirect;
+    const st = aggregatePersonalUsage(raw, filter, directOnly);
+    const hasAny = st.allHarnessesTotal > 0;
+    if (!hasAny) {
+      return '';
+    }
+    let selDate = state.usageChartDay;
+    if (!selDate || !st.days.some(d => d.date === selDate)) {
+      selDate = st.todayDate;
+    }
+    const selDay = st.days.find(d => d.date === selDate) || st.days[st.days.length - 1];
+    const isSelToday = selDay && selDay.date === st.todayDate;
+    const explicitSelect = !!(state.usageChartDay && state.usageChartDay !== st.todayDate);
+
+    const pills = [
+      { id: '', label: 'All' },
+      { id: 'codex', label: 'codex' },
+      { id: 'claude', label: 'claude' },
+      { id: 'agy', label: 'agy' },
+    ].map(p => {
+      const dot = p.id ? `<span class="dot ${p.id}"></span>` : '';
+      const active = filter === p.id ? ' active' : '';
+      return `<button class="usage-pill${active}" type="button" data-usage-filter="${p.id}">${dot}${esc(p.label)}</button>`;
+    }).join('');
+
+    const barsHtml = st.days.map(d => {
+      const isToday = d.date === st.todayDate;
+      const isSel = d.date === selDay.date;
+      const pct = st.maxDay > 0 && d.total > 0 ? Math.max(4, Math.round((d.total / st.maxDay) * 100)) : 0;
+      const cls = ['usage-bar-col'];
+      if (isToday) cls.push('today');
+      if (isSel) cls.push('selected');
+      else if (explicitSelect) cls.push('dimmed');
+      let stack = '<div class="usage-bar-stack empty"></div>';
+      if (pct > 0) {
+        const segs = ['codex', 'claude', 'agy'].filter(h => d[h] > 0).map(h => {
+          const share = (d[h] / d.total) * 100;
+          return `<div class="usage-bar-seg ${h}" style="height:${share.toFixed(2)}%"></div>`;
+        }).join('');
+        stack = `<div class="usage-bar-stack" style="height:${pct}%">${segs}</div>`;
+      }
+      const aria = `${d.date}: ${formatCompactTokens(d.total)} tokens`;
+      return `<button class="${cls.join(' ')}" type="button" data-usage-day="${esc(d.date)}" aria-label="${esc(aria)}" aria-pressed="${isSel ? 'true' : 'false'}">${stack}</button>`;
+    }).join('');
+
+    const firstD = st.days[0]?.date.slice(5) || '';
+    const midD = st.days[Math.floor(st.days.length / 2)]?.date.slice(5) || '';
+
+    const detailParts = [];
+    for (const h of ['codex', 'claude', 'agy']) {
+      if (selDay[h] > 0 && (!filter || filter === h)) {
+        detailParts.push(`<span><strong class="usage-harness ${h}" style="font-size:11px">${h}</strong> ${formatCompactTokens(selDay[h])}</span>`);
+      }
+    }
+    const mixParts = [`in ${formatCompactTokens(selDay.inTok)}`, `out ${formatCompactTokens(selDay.outTok)}`];
+    if (!directOnly && selDay.cacheTok > 0) mixParts.push(`cache ${formatCompactTokens(selDay.cacheTok)}`);
+    if (selDay.sessions > 0) mixParts.push(`${selDay.sessions} sess`);
+    if (selDay.costUSD >= 0.01 && (!filter || filter === 'claude')) mixParts.push(`$${selDay.costUSD.toFixed(2)}`);
+
+    const shareSegs = ['codex', 'claude', 'agy'].filter(h => st.byHarness[h] > 0).map(h => {
+      const w = (st.byHarness[h] / st.allHarnessesTotal) * 100;
+      return `<div class="usage-share-seg ${h}" style="width:${w.toFixed(2)}%"></div>`;
+    }).join('');
+    const legendItems = ['codex', 'claude', 'agy'].filter(h => st.byHarness[h] > 0).map(h => {
+      const pct = Math.round((st.byHarness[h] / st.allHarnessesTotal) * 100);
+      return `<span class="usage-legend-item"><span class="usage-legend-dot ${h}"></span>${h} ${formatCompactTokens(st.byHarness[h])} (${pct}%)</span>`;
+    }).join('');
+
+    const peakShort = st.peakDate ? st.peakDate.slice(5) : '';
+    const axisLeft = st.maxDay > 0 ? `peak ${formatCompactTokens(st.maxDay)} (${peakShort})` : '';
+    const axisRight = st.streak > 1 ? `${st.streak}d streak` : '';
+
+    return `<div class="usage-card usage-personal-card">` +
+      `<div class="usage-personal-head">` +
+        `<span class="usage-personal-title">Personal tokens <span class="usage-meta">14d</span></span>` +
+        `<div class="usage-mode-seg" role="group" aria-label="Token scope">` +
+          `<button class="usage-mode-btn${!directOnly ? ' active' : ''}" type="button" data-usage-direct="0">All</button>` +
+          `<button class="usage-mode-btn${directOnly ? ' active' : ''}" type="button" data-usage-direct="1">In+Out</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="usage-filter-pills">${pills}</div>` +
+      `<div class="usage-kpi-grid">` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">Today</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.today))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">7d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.sum7))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">14d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.sum14))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">Avg/d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.avg14))}</span></div>` +
+      `</div>` +
+      `<div class="usage-chart-wrap">` +
+        `<div class="usage-chart-axis-top"><span>${esc(axisLeft)}</span><span>${esc(axisRight)}</span></div>` +
+        `<div class="usage-chart-bars">${barsHtml}</div>` +
+        `<div class="usage-chart-dates"><span>${esc(firstD)}</span><span>${esc(midD)}</span><span style="color:var(--bright);font-weight:600">Today</span></div>` +
+      `</div>` +
+      `<div class="usage-day-detail">` +
+        `<div class="usage-day-detail-top">` +
+          `<span class="usage-day-detail-date">${esc(formatDayLabel(selDay.date, isSelToday))}</span>` +
+          `<span class="usage-day-detail-tot">${esc(formatCompactTokens(selDay.total))} tok</span>` +
+        `</div>` +
+        (detailParts.length ? `<div class="usage-day-detail-sub">${detailParts.join('')}</div>` : '') +
+        `<div class="usage-day-detail-mix">${esc(mixParts.join(' · '))}</div>` +
+      `</div>` +
+      `<div class="usage-share-bar">${shareSegs}</div>` +
+      `<div class="usage-legend">${legendItems}</div>` +
+    `</div>`;
+  }
   function renderUsageSheet() {
     const sub = $('usageSub');
     const list = $('usageList');
@@ -13578,9 +13938,9 @@ function startRemote(gateway, distributed) {
     if (state.usageLoading) {
       sub.textContent = 'Refreshing usage & limits…';
     } else if (state.usageUpdatedAt) {
-      sub.textContent = 'Remaining quota · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
+      sub.textContent = 'Remaining quota & personal token stats · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
     } else {
-      sub.textContent = 'Remaining quota across harnesses';
+      sub.textContent = 'Remaining quota & personal token stats';
     }
     const raw = Array.isArray(state.usage) ? state.usage.slice() : [];
     if (raw.length === 0) {
@@ -13591,7 +13951,7 @@ function startRemote(gateway, distributed) {
     if (activeH) {
       raw.sort((a, b) => (a.harness === activeH ? -1 : (b.harness === activeH ? 1 : 0)));
     }
-    list.innerHTML = raw.map(u => {
+    const harnessCards = raw.map(u => {
       const h = String(u.harness || '');
       const wins = Array.isArray(u.windows) ? u.windows : [];
       let win5h = null, winWeekly = null;
@@ -13621,6 +13981,27 @@ function startRemote(gateway, distributed) {
       ].join('');
       return `<div class="usage-card"><div class="usage-card-head"><span class="usage-harness ${esc(h)}">${esc(h)}</span>${meta.length ? `<span class="usage-meta">${esc(meta.join(' · '))}</span>` : ''}</div>${rows}</div>`;
     }).join('');
+    const personalCard = renderPersonalTokenUsageHTML(raw);
+    list.innerHTML = harnessCards + personalCard;
+    list.querySelectorAll('[data-usage-filter]').forEach(btn => {
+      btn.onclick = () => {
+        state.usageChartFilter = btn.dataset.usageFilter || '';
+        renderUsageSheet();
+      };
+    });
+    list.querySelectorAll('[data-usage-direct]').forEach(btn => {
+      btn.onclick = () => {
+        state.usageChartDirect = btn.dataset.usageDirect === '1';
+        renderUsageSheet();
+      };
+    });
+    list.querySelectorAll('[data-usage-day]').forEach(btn => {
+      btn.onclick = () => {
+        const d = btn.dataset.usageDay || '';
+        state.usageChartDay = (state.usageChartDay === d) ? '' : d;
+        renderUsageSheet();
+      };
+    });
   }
   function openUsageSheet(forceRefresh) {
     if (!elUsage) return;

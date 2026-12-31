@@ -307,19 +307,32 @@ type LocalUsageBucket struct {
 	CostUSD      float64 `json:"cost_usd,omitempty"`
 }
 
-// ProviderUsage holds live quota/rate-limit windows plus local 5h/7d activity telemetry for one harness.
+// DailyTokenUsage summarizes one local calendar day (YYYY-MM-DD) of locally recorded
+// token activity for a single harness.
+type DailyTokenUsage struct {
+	Date         string  `json:"date"` // local calendar date: YYYY-MM-DD
+	InputTokens  int64   `json:"input_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
+	CacheTokens  int64   `json:"cache_tokens,omitempty"`
+	Messages     int     `json:"messages,omitempty"`
+	Sessions     int     `json:"sessions,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+// ProviderUsage holds live quota/rate-limit windows plus local 5h/7d/14d activity telemetry for one harness.
 type ProviderUsage struct {
-	Harness      Harness          `json:"harness"`
-	Plan         string           `json:"plan,omitempty"`
-	Windows      []UsageWindow    `json:"windows,omitempty"`
-	ResetCredits int              `json:"reset_credits,omitempty"`
-	ExtraCredits string           `json:"extra_credits,omitempty"`
-	Local5h      LocalUsageBucket `json:"local_5h"`
-	Local7d      LocalUsageBucket `json:"local_7d"`
-	Note         string           `json:"note,omitempty"`
-	Source       string           `json:"source,omitempty"`
-	UpdatedAt    time.Time        `json:"updated_at,omitempty"`
-	Err          string           `json:"err,omitempty"`
+	Harness      Harness           `json:"harness"`
+	Plan         string            `json:"plan,omitempty"`
+	Windows      []UsageWindow     `json:"windows,omitempty"`
+	ResetCredits int               `json:"reset_credits,omitempty"`
+	ExtraCredits string            `json:"extra_credits,omitempty"`
+	Local5h      LocalUsageBucket  `json:"local_5h"`
+	Local7d      LocalUsageBucket  `json:"local_7d"`
+	Daily        []DailyTokenUsage `json:"daily,omitempty"`
+	Note         string            `json:"note,omitempty"`
+	Source       string            `json:"source,omitempty"`
+	UpdatedAt    time.Time         `json:"updated_at,omitempty"`
+	Err          string            `json:"err,omitempty"`
 }
 
 // Event is a normalized, harness-agnostic stream item persisted in SQLite and rendered in the TUI.

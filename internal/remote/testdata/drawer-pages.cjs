@@ -45,9 +45,21 @@ async function check(browser, width) {
     sync = () => send({type: 'state_sync', task, parked, sessions, default_task_id: task.id});
     ws.onMessage(data => {
       const {type} = JSON.parse(data);
-      if (type === 'get_usage') send({type: 'usage_data', usage: ['codex', 'claude', 'agy'].map(harness => ({
-        harness, windows: [{label: '5h', has_percent: true, used_percent: 36}],
-      }))});
+      if (type === 'get_usage') {
+        const now = new Date();
+        const mkDaily = scale => Array.from({length: 14}, (_, i) => {
+          const d = new Date(now);
+          d.setDate(now.getDate() - (13 - i));
+          const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          const m = ((i % 5) + 1) * scale;
+          return {date, input_tokens: m * 120000, output_tokens: m * 18000, cache_tokens: m * 4200000, messages: i + 1, sessions: (i % 3) + 1};
+        });
+        send({type: 'usage_data', usage: [
+          {harness: 'codex', plan: 'prolite', windows: [{label: '5h', has_percent: true, used_percent: 36}], daily: mkDaily(2)},
+          {harness: 'claude', plan: 'max', windows: [{label: '5h', has_percent: true, used_percent: 25}], daily: mkDaily(3)},
+          {harness: 'agy', windows: [{label: '5h', has_percent: true, used_percent: 8}], daily: mkDaily(4)},
+        ]});
+      }
       if (type !== 'auth') return;
       send({type: 'auth_ok', online: true, host_name: 'Studio'});
       sync();
@@ -106,6 +118,13 @@ async function check(browser, width) {
   await catalog();
   await tap('#btnDrawerUsage');
   await el('.usage-card').nth(2).waitFor();
+  await el('.usage-personal-card .usage-bar-col').nth(13).waitFor();
+  await panel('usageSheet');
+  await tap('.usage-personal-card [data-usage-filter="claude"]');
+  await tap('.usage-personal-card [data-usage-direct="1"]');
+  await tap('.usage-personal-card .usage-bar-col >> nth=6');
+  await tap('.usage-personal-card [data-usage-filter=""]');
+  await tap('.usage-personal-card [data-usage-direct="0"]');
   await panel('usageSheet');
   await tap('#btnRefreshUsage');
   await tap('#btnDrawerBack');

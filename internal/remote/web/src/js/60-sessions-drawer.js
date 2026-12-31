@@ -1235,6 +1235,205 @@
     if (localBrief) parts.push(localBrief);
     return `<div class="usage-row"><div class="usage-row-top"><span class="usage-win-lbl">${esc(label)}</span><span class="usage-meta">${esc(parts.join(' · ') || '—')}</span></div></div>`;
   }
+  function formatCompactKPI(n) {
+    if (!n || n <= 0) return '0';
+    if (n >= 1e10) return Math.round(n / 1e9) + 'B';
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e8) return Math.round(n / 1e6) + 'M';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+    return String(n);
+  }
+  function localDateKey(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  function formatDayLabel(isoDate, isToday) {
+    const parts = String(isoDate || '').split('-').map(Number);
+    if (parts.length !== 3) return isoDate || '';
+    const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+    const short = dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+    return isToday ? `Today · ${short}` : short;
+  }
+  function aggregatePersonalUsage(raw, filter, directOnly) {
+    const DAYS = 14;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = [];
+    const idxByDate = Object.create(null);
+    for (let i = DAYS - 1; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const date = localDateKey(dt);
+      idxByDate[date] = days.length;
+      days.push({
+        date,
+        total: 0, codex: 0, claude: 0, agy: 0,
+        inTok: 0, outTok: 0, cacheTok: 0,
+        sessions: 0, messages: 0, costUSD: 0,
+      });
+    }
+    const byHarness = { codex: 0, claude: 0, agy: 0 };
+    let allHarnessesTotal = 0;
+    for (const u of raw) {
+      const h = String(u.harness || '');
+      if (h !== 'codex' && h !== 'claude' && h !== 'agy') continue;
+      const list = Array.isArray(u.daily) ? u.daily : [];
+      for (const d of list) {
+        const idx = idxByDate[d.date];
+        if (idx === undefined) continue;
+        const inTok = Number(d.input_tokens) || 0;
+        const outTok = Number(d.output_tokens) || 0;
+        const cacheTok = Number(d.cache_tokens) || 0;
+        const val = directOnly ? (inTok + outTok) : (inTok + outTok + cacheTok);
+        byHarness[h] += val;
+        allHarnessesTotal += val;
+        if (filter && filter !== h) continue;
+        const slot = days[idx];
+        slot.total += val;
+        slot[h] += val;
+        slot.inTok += inTok;
+        slot.outTok += outTok;
+        slot.cacheTok += cacheTok;
+        slot.sessions += Number(d.sessions) || 0;
+        slot.messages += Number(d.messages) || 0;
+        slot.costUSD += Number(d.cost_usd) || 0;
+      }
+    }
+    let sum14 = 0, sum7 = 0, maxDay = 0, peakDate = '', totalIn = 0, totalOut = 0, totalCache = 0, totalCost = 0;
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i];
+      sum14 += d.total;
+      totalIn += d.inTok;
+      totalOut += d.outTok;
+      totalCache += d.cacheTok;
+      totalCost += d.costUSD;
+      if (i >= days.length - 7) sum7 += d.total;
+      if (d.total > maxDay) { maxDay = d.total; peakDate = d.date; }
+    }
+    let streak = 0;
+    let end = days.length - 1;
+    if (end > 0 && days[end].total === 0 && days[end - 1].total > 0) end--;
+    for (let i = end; i >= 0 && days[i].total > 0; i--) streak++;
+    return {
+      days,
+      today: days[days.length - 1]?.total || 0,
+      todayDate: days[days.length - 1]?.date || '',
+      sum7, sum14,
+      avg14: Math.round(sum14 / DAYS),
+      maxDay, peakDate, streak,
+      totalIn, totalOut, totalCache, totalCost,
+      byHarness, allHarnessesTotal,
+    };
+  }
+  function renderPersonalTokenUsageHTML(raw) {
+    const filter = state.usageChartFilter || '';
+    const directOnly = !!state.usageChartDirect;
+    const st = aggregatePersonalUsage(raw, filter, directOnly);
+    const hasAny = st.allHarnessesTotal > 0;
+    if (!hasAny) {
+      return '';
+    }
+    let selDate = state.usageChartDay;
+    if (!selDate || !st.days.some(d => d.date === selDate)) {
+      selDate = st.todayDate;
+    }
+    const selDay = st.days.find(d => d.date === selDate) || st.days[st.days.length - 1];
+    const isSelToday = selDay && selDay.date === st.todayDate;
+    const explicitSelect = !!(state.usageChartDay && state.usageChartDay !== st.todayDate);
+
+    const pills = [
+      { id: '', label: 'All' },
+      { id: 'codex', label: 'codex' },
+      { id: 'claude', label: 'claude' },
+      { id: 'agy', label: 'agy' },
+    ].map(p => {
+      const dot = p.id ? `<span class="dot ${p.id}"></span>` : '';
+      const active = filter === p.id ? ' active' : '';
+      return `<button class="usage-pill${active}" type="button" data-usage-filter="${p.id}">${dot}${esc(p.label)}</button>`;
+    }).join('');
+
+    const barsHtml = st.days.map(d => {
+      const isToday = d.date === st.todayDate;
+      const isSel = d.date === selDay.date;
+      const pct = st.maxDay > 0 && d.total > 0 ? Math.max(4, Math.round((d.total / st.maxDay) * 100)) : 0;
+      const cls = ['usage-bar-col'];
+      if (isToday) cls.push('today');
+      if (isSel) cls.push('selected');
+      else if (explicitSelect) cls.push('dimmed');
+      let stack = '<div class="usage-bar-stack empty"></div>';
+      if (pct > 0) {
+        const segs = ['codex', 'claude', 'agy'].filter(h => d[h] > 0).map(h => {
+          const share = (d[h] / d.total) * 100;
+          return `<div class="usage-bar-seg ${h}" style="height:${share.toFixed(2)}%"></div>`;
+        }).join('');
+        stack = `<div class="usage-bar-stack" style="height:${pct}%">${segs}</div>`;
+      }
+      const aria = `${d.date}: ${formatCompactTokens(d.total)} tokens`;
+      return `<button class="${cls.join(' ')}" type="button" data-usage-day="${esc(d.date)}" aria-label="${esc(aria)}" aria-pressed="${isSel ? 'true' : 'false'}">${stack}</button>`;
+    }).join('');
+
+    const firstD = st.days[0]?.date.slice(5) || '';
+    const midD = st.days[Math.floor(st.days.length / 2)]?.date.slice(5) || '';
+
+    const detailParts = [];
+    for (const h of ['codex', 'claude', 'agy']) {
+      if (selDay[h] > 0 && (!filter || filter === h)) {
+        detailParts.push(`<span><strong class="usage-harness ${h}" style="font-size:11px">${h}</strong> ${formatCompactTokens(selDay[h])}</span>`);
+      }
+    }
+    const mixParts = [`in ${formatCompactTokens(selDay.inTok)}`, `out ${formatCompactTokens(selDay.outTok)}`];
+    if (!directOnly && selDay.cacheTok > 0) mixParts.push(`cache ${formatCompactTokens(selDay.cacheTok)}`);
+    if (selDay.sessions > 0) mixParts.push(`${selDay.sessions} sess`);
+    if (selDay.costUSD >= 0.01 && (!filter || filter === 'claude')) mixParts.push(`$${selDay.costUSD.toFixed(2)}`);
+
+    const shareSegs = ['codex', 'claude', 'agy'].filter(h => st.byHarness[h] > 0).map(h => {
+      const w = (st.byHarness[h] / st.allHarnessesTotal) * 100;
+      return `<div class="usage-share-seg ${h}" style="width:${w.toFixed(2)}%"></div>`;
+    }).join('');
+    const legendItems = ['codex', 'claude', 'agy'].filter(h => st.byHarness[h] > 0).map(h => {
+      const pct = Math.round((st.byHarness[h] / st.allHarnessesTotal) * 100);
+      return `<span class="usage-legend-item"><span class="usage-legend-dot ${h}"></span>${h} ${formatCompactTokens(st.byHarness[h])} (${pct}%)</span>`;
+    }).join('');
+
+    const peakShort = st.peakDate ? st.peakDate.slice(5) : '';
+    const axisLeft = st.maxDay > 0 ? `peak ${formatCompactTokens(st.maxDay)} (${peakShort})` : '';
+    const axisRight = st.streak > 1 ? `${st.streak}d streak` : '';
+
+    return `<div class="usage-card usage-personal-card">` +
+      `<div class="usage-personal-head">` +
+        `<span class="usage-personal-title">Personal tokens <span class="usage-meta">14d</span></span>` +
+        `<div class="usage-mode-seg" role="group" aria-label="Token scope">` +
+          `<button class="usage-mode-btn${!directOnly ? ' active' : ''}" type="button" data-usage-direct="0">All</button>` +
+          `<button class="usage-mode-btn${directOnly ? ' active' : ''}" type="button" data-usage-direct="1">In+Out</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="usage-filter-pills">${pills}</div>` +
+      `<div class="usage-kpi-grid">` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">Today</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.today))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">7d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.sum7))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">14d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.sum14))}</span></div>` +
+        `<div class="usage-kpi"><span class="usage-kpi-lbl">Avg/d</span><span class="usage-kpi-val">${esc(formatCompactKPI(st.avg14))}</span></div>` +
+      `</div>` +
+      `<div class="usage-chart-wrap">` +
+        `<div class="usage-chart-axis-top"><span>${esc(axisLeft)}</span><span>${esc(axisRight)}</span></div>` +
+        `<div class="usage-chart-bars">${barsHtml}</div>` +
+        `<div class="usage-chart-dates"><span>${esc(firstD)}</span><span>${esc(midD)}</span><span style="color:var(--bright);font-weight:600">Today</span></div>` +
+      `</div>` +
+      `<div class="usage-day-detail">` +
+        `<div class="usage-day-detail-top">` +
+          `<span class="usage-day-detail-date">${esc(formatDayLabel(selDay.date, isSelToday))}</span>` +
+          `<span class="usage-day-detail-tot">${esc(formatCompactTokens(selDay.total))} tok</span>` +
+        `</div>` +
+        (detailParts.length ? `<div class="usage-day-detail-sub">${detailParts.join('')}</div>` : '') +
+        `<div class="usage-day-detail-mix">${esc(mixParts.join(' · '))}</div>` +
+      `</div>` +
+      `<div class="usage-share-bar">${shareSegs}</div>` +
+      `<div class="usage-legend">${legendItems}</div>` +
+    `</div>`;
+  }
   function renderUsageSheet() {
     const sub = $('usageSub');
     const list = $('usageList');
@@ -1242,9 +1441,9 @@
     if (state.usageLoading) {
       sub.textContent = 'Refreshing usage & limits…';
     } else if (state.usageUpdatedAt) {
-      sub.textContent = 'Remaining quota · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
+      sub.textContent = 'Remaining quota & personal token stats · updated ' + relTime(new Date(state.usageUpdatedAt).toISOString());
     } else {
-      sub.textContent = 'Remaining quota across harnesses';
+      sub.textContent = 'Remaining quota & personal token stats';
     }
     const raw = Array.isArray(state.usage) ? state.usage.slice() : [];
     if (raw.length === 0) {
@@ -1255,7 +1454,7 @@
     if (activeH) {
       raw.sort((a, b) => (a.harness === activeH ? -1 : (b.harness === activeH ? 1 : 0)));
     }
-    list.innerHTML = raw.map(u => {
+    const harnessCards = raw.map(u => {
       const h = String(u.harness || '');
       const wins = Array.isArray(u.windows) ? u.windows : [];
       let win5h = null, winWeekly = null;
@@ -1285,6 +1484,27 @@
       ].join('');
       return `<div class="usage-card"><div class="usage-card-head"><span class="usage-harness ${esc(h)}">${esc(h)}</span>${meta.length ? `<span class="usage-meta">${esc(meta.join(' · '))}</span>` : ''}</div>${rows}</div>`;
     }).join('');
+    const personalCard = renderPersonalTokenUsageHTML(raw);
+    list.innerHTML = harnessCards + personalCard;
+    list.querySelectorAll('[data-usage-filter]').forEach(btn => {
+      btn.onclick = () => {
+        state.usageChartFilter = btn.dataset.usageFilter || '';
+        renderUsageSheet();
+      };
+    });
+    list.querySelectorAll('[data-usage-direct]').forEach(btn => {
+      btn.onclick = () => {
+        state.usageChartDirect = btn.dataset.usageDirect === '1';
+        renderUsageSheet();
+      };
+    });
+    list.querySelectorAll('[data-usage-day]').forEach(btn => {
+      btn.onclick = () => {
+        const d = btn.dataset.usageDay || '';
+        state.usageChartDay = (state.usageChartDay === d) ? '' : d;
+        renderUsageSheet();
+      };
+    });
   }
   function openUsageSheet(forceRefresh) {
     if (!elUsage) return;

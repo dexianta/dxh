@@ -607,6 +607,8 @@ type Model struct {
 	draining         string // why the dxh server refuses new prompts (manager.DrainStopping, ...), or ""
 	usageLoading     bool
 	lastUsageRefresh time.Time
+	usageFilter      core.Harness // "" = all harnesses, or codex/claude/agy in /usage token chart
+	usageDirectOnly  bool         // true = in+out (excl. cache) in /usage token chart
 
 	// Per-provider permissions inline panel (/permission, y in Catalog)
 	permHarnessIdx int

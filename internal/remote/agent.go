@@ -2861,7 +2861,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 					a.usageRefreshing = false
 					a.connMu.Unlock()
 				}()
-				ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
+				ctx, cancel := context.WithTimeout(a.ctx, 11*time.Second)
 				defer cancel()
 				fresh := a.mgr.RefreshUsage(ctx)
 				doneAt := time.Now()

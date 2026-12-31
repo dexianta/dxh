@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,94 @@ func TestAgyLocalUsageScan(t *testing.T) {
 	if b7d != (core.LocalUsageBucket{InputTokens: 77, OutputTokens: 33, CacheTokens: 2, Messages: 2, Sessions: 1}) ||
 		b5h != (core.LocalUsageBucket{InputTokens: 7, OutputTokens: 3, CacheTokens: 2, Messages: 1, Sessions: 1}) {
 		t.Fatalf("agy usage 5h=%+v 7d=%+v", b5h, b7d)
+	}
+}
+
+func TestDailyUsageAcrossCodexClaudeAgyAndDedup(t *testing.T) {
+	// Anchor at local noon so offsets of -1h, -24h, -10d stay cleanly on distinct local dates.
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.Local)
+	todayKey := now.Format("2006-01-02")
+	yestKey := now.AddDate(0, 0, -1).Format("2006-01-02")
+	day10Key := now.AddDate(0, 0, -10).Format("2006-01-02")
+
+	// 1. Codex: monotonic delta of total_token_usage, duplicate skipping, uncached input split,
+	//    and rate-limit fallback extraction.
+	codexRoot := t.TempDir()
+	future := now.Add(48 * time.Hour).Unix()
+	codexBody := strings.Join([]string{
+		// Step 1 on day -10: input=1000 (incl 400 cached) -> uncached=600, out=100, cache=400 (total=1100)
+		fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":100,"cached_input_tokens":400},"last_token_usage":{"input_tokens":1000,"output_tokens":100,"cached_input_tokens":400}}}}`,
+			now.AddDate(0, 0, -10).Format(time.RFC3339Nano)),
+		// Duplicate cumulative total -> must be skipped!
+		fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":100,"cached_input_tokens":400},"last_token_usage":{"input_tokens":1000,"output_tokens":100,"cached_input_tokens":400}}}}`,
+			now.AddDate(0, 0, -10).Add(time.Second).Format(time.RFC3339Nano)),
+		// Step 2 today (-1h): delta rawIn=2000, dCache=1500 -> uncached=500, dOut=200, dCache=1500 (total=2200)
+		fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":3000,"output_tokens":300,"cached_input_tokens":1900},"last_token_usage":{"input_tokens":2000,"output_tokens":200,"cached_input_tokens":1500}},"rate_limits":{"limit_id":"codex","primary":{"used_percent":12,"window_minutes":300,"resets_at":%d},"plan_type":"prolite"}}}`,
+			now.Add(-time.Hour).Format(time.RFC3339Nano), future),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexRoot, "rollout-1.jsonl"), []byte(codexBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cb5, cb7, cDaily, cFB := scanCodexLocalUsageIn(codexRoot, now, nil, false)
+	if len(cDaily) != UsageDailyDays {
+		t.Fatalf("codex daily len = %d, want %d", len(cDaily), UsageDailyDays)
+	}
+	// 5h & 7d must ONLY include step 2 (not step 1 from 10 days ago!).
+	wantC5 := core.LocalUsageBucket{InputTokens: 500, OutputTokens: 200, CacheTokens: 1500, Messages: 1, Sessions: 1}
+	if cb5 != wantC5 || cb7 != wantC5 {
+		t.Fatalf("codex 5h=%+v 7d=%+v, want %+v", cb5, cb7, wantC5)
+	}
+	if cFB.Plan != "prolite" || len(cFB.Windows) != 1 {
+		t.Fatalf("codex fallback rate_limits = %+v", cFB)
+	}
+	byDate := map[string]core.DailyTokenUsage{}
+	for _, d := range cDaily {
+		byDate[d.Date] = d
+	}
+	if got := byDate[day10Key]; got.InputTokens != 600 || got.OutputTokens != 100 || got.CacheTokens != 400 || got.TotalTokens() != 1100 || got.Messages != 1 || got.Sessions != 1 {
+		t.Fatalf("codex day-10 = %+v", got)
+	}
+	if got := byDate[todayKey]; got.InputTokens != 500 || got.OutputTokens != 200 || got.CacheTokens != 1500 || got.TotalTokens() != 2200 || got.Messages != 1 || got.Sessions != 1 {
+		t.Fatalf("codex today = %+v", got)
+	}
+
+	// 2. Claude: multi-block rows sharing message.id are deduplicated (not double-counted),
+	//    and daily cost deltas are attributed to the right day.
+	claudeRoot := t.TempDir()
+	claudeBody := strings.Join([]string{
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":400,"cache_creation_input_tokens":100}}}`,
+			now.AddDate(0, 0, -1).Format(time.RFC3339Nano)),
+		// Duplicate content block for msg_1 (exact same usage) -> must NOT double-count!
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":400,"cache_creation_input_tokens":100}}}`,
+			now.AddDate(0, 0, -1).Add(time.Second).Format(time.RFC3339Nano)),
+		// Final block for msg_1 where output_tokens grew from 50 -> 80 -> add ONLY +30 output delta, 0 extra messages!
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":80,"cache_read_input_tokens":400,"cache_creation_input_tokens":100}}}`,
+			now.AddDate(0, 0, -1).Add(2*time.Second).Format(time.RFC3339Nano)),
+		fmt.Sprintf(`{"type":"cost-state","timestamp":%q,"totalCostUSD":2.50}`, now.AddDate(0, 0, -1).Format(time.RFC3339Nano)),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"msg_2","usage":{"input_tokens":20,"output_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":0}}}`,
+			now.Add(-30*time.Minute).Format(time.RFC3339Nano)),
+		fmt.Sprintf(`{"type":"cost-state","timestamp":%q,"totalCostUSD":3.25}`, now.Add(-30*time.Minute).Format(time.RFC3339Nano)),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(claudeRoot, "sess.jsonl"), []byte(claudeBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cl5, cl7, clDaily := scanClaudeLocalUsageDailyIn(claudeRoot, now, nil, false)
+	if cl5.InputTokens != 20 || cl5.OutputTokens != 10 || cl5.CacheTokens != 70 {
+		t.Fatalf("claude 5h = %+v", cl5)
+	}
+	if cl7.InputTokens != 120 || cl7.OutputTokens != 90 || cl7.CacheTokens != 570 || cl7.CostUSD != 3.25 {
+		t.Fatalf("claude 7d = %+v", cl7)
+	}
+	clByDate := map[string]core.DailyTokenUsage{}
+	for _, d := range clDaily {
+		clByDate[d.Date] = d
+	}
+	if got := clByDate[yestKey]; got.InputTokens != 100 || got.OutputTokens != 80 || got.CacheTokens != 500 || got.Messages != 1 || got.CostUSD != 2.50 {
+		t.Fatalf("claude yesterday = %+v", got)
+	}
+	if got := clByDate[todayKey]; got.InputTokens != 20 || got.OutputTokens != 10 || got.CacheTokens != 70 || got.Messages != 1 || got.CostUSD != 0.75 {
+		t.Fatalf("claude today = %+v", got)
 	}
 }
