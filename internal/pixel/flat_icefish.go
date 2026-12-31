@@ -2,148 +2,379 @@ package pixel
 
 import "math"
 
-// Ice fishing in half-blocks: the igloo glowing at its door, the fisher and the hole, the husky
-// that comes out now and then. Everything keeps the braille scene's clock (icefish.go).
+// Ice fishing in fine blocks and dots, cut open at the ice. Above, the camp: a low snow house
+// lit from inside, warm through its blocks and cold at its edges, the fisher on his box and the
+// husky, each drawn by hand at this size. Below, the dark water: the line and its lure, char
+// circling it, a school of small fry, the camp's light coming down through the ice; typing draws
+// the fish in, and Enter's bite comes up through the hole. Every so often a narwhal goes by.
+// It keeps the braille scene's clock (icefish.go).
 
 var (
-	iceFisher = newSprite(
-		".........fffff..........",
-		".......fffffffff........",
-		"......ffpppppppff.......",
-		".....ffpppppppppff......",
-		".....fpppppppppppf......",
-		".....fpppppppppppf......",
-		".....fpppppppppppf......",
-		".....ffpppppppppff......",
-		"......fdpppppppdf.......",
-		".......ddddddddd........",
-		".....pppppppppppp.......",
-		"....pppppppppppppp......",
-		"...ppppppppppppppppp....",
-		"...pppppppppppppppppppp.",
-		"...pppppppppppppddpppppm",
-		"...ppppppppppppppp.dppmm",
-		"...ppppppppppppppp...mm.",
-		"..ppppppppppppppppp.....",
-		"..ppppppppppppppppp.....",
-		"..ppppppppppppppppp.....",
-		".ddddddddddddddddddd....",
-		".wwwwwwwwwwwwwwwwwww....",
-		".wrwwrwwrwwrwwrwwrww....",
-		"..wwwwwwwwwwwwwwwww.....",
-		"...bbbbb.....bbbbb......",
-		"...bbbbb.....bbbbb......",
+	campFisher = newSprite( // on his box, his back to the lantern
+		".....ffff.......",
+		"....opppff......",
+		"...oppppfff.....",
+		"...opppffsss....",
+		"...opppffsks....",
+		"...opppffssss...",
+		"...oppppffss....",
+		"....oddddff.....",
+		"..ooppppppp.....",
+		"..oopppppppp....",
+		"..oopppdppppp...",
+		"..ooppppddpppmm.",
+		"..oopppppp.ddmm.",
+		"..oodppppp......",
+		"..ffffffffff....",
+		"...uuuuuuuuuu...",
+		".LBBBBBBuuuuu...",
+		".LbbbbbbB.uuu...",
+		".LbBBBBbB.uuu...",
+		".LbbbbbbB.kkkk..",
 	)
-	iceFisherPal = newPal("", 'f', 0xf2e6d2, 'p', 0xc07c48, 'd', 0x86512f, 'm', 0x8c4038, 'w', 0xeee4d4, 'r', 0xb0433a, 'b', 0x5c4638)
+	campFisherPal = newPal("", 'f', 0xeadbbd, 'p', 0xb4603a, 'o', 0xf2a052, 'd', 0x71402f, 's', 0xe0a67c, 'k', 0x2a2226,
+		'm', 0xd8c49c, 'u', 0x4a5676, 'B', 0x9a6a40, 'b', 0x6f4a30, 'L', 0xe0a45c)
 
-	huskySits = newSprite(
-		"..g.......g..",
-		"..gg.....gg..",
-		"..gpg...gpg..",
-		"..ggggggggg..",
-		".ggwwgggwwgg.",
-		".gwkwgggwkwg.",
-		".gwwwwgwwwwg.",
-		"..gwwkkkwwg..",
-		"...wwwkwww...",
-		"..ggwwwwwgg..",
-		".gggwwwwwggg.",
-		".gggwwwwwggg.",
-		"ggggwwwwwgggg",
-		"ggggwwwwwgggg",
-		"gggwwwgwwwggg",
-		".wwwww.wwwww.",
+	campDogSits = newSprite(
+		".g.....g.",
+		".gg...gg.",
+		".gggGggG.",
+		".wkgGgkw.",
+		".wwwGwww.",
+		"..wwkww..",
+		"..gwwwG..",
+		".ggwwwGG.",
+		".ggwwwGG.",
+		"gggwwwGGG",
+		"ggwwwwwGG",
+		".ww...ww.",
 	)
-	huskyStands = newSprite(
-		".................g.g..",
-		"................ggggg.",
-		".gg.............gwkggg",
-		"ggwg............gwwwwk",
-		"gw.g...........gggwww.",
-		".g.gg.........gggww...",
-		"...ggggggggggggggww...",
-		"...ggggggggggggggw....",
-		"...gggggggggggggww....",
-		"...gggwwwwwwwwwwww....",
-		"...gggw......gww......",
-		"...ggw.......gww......",
-		"...ggw.......gww......",
-		"...gw........gw.......",
-		"...ww........ww.......",
+	campDogStands = newSprite(
+		"..........g.g..",
+		".g........ggg..",
+		"gw........gwkg.",
+		"g.........gwwwk",
+		"gg.......ggww..",
+		".gggggggggww...",
+		"..ggggggggww...",
+		"..gggggggww....",
+		"..ggwwwwwww....",
+		"..gg.....gw....",
+		"..gw.....gw....",
+		"..ww.....ww....",
 	)
-	huskyWalks = newSprite(
-		".................g.g..",
-		"................ggggg.",
-		".gg.............gwkggg",
-		"ggwg............gwwwwk",
-		"gw.g...........gggwww.",
-		".g.gg.........gggww...",
-		"...ggggggggggggggww...",
-		"...ggggggggggggggw....",
-		"...gggggggggggggww....",
-		"...gggwwwwwwwwwwww....",
-		"...ggwg......wgww.....",
-		"..gg..gw.....gw.gw....",
-		"..gw...gw...gw...gw...",
-		".gw....gw...gw....w...",
-		".ww....ww...ww....ww..",
+	campDogWalks = newSprite(
+		"..........g.g..",
+		".g........ggg..",
+		"gw........gwkg.",
+		"g.........gwwwk",
+		"gg.......ggww..",
+		".gggggggggww...",
+		"..ggggggggww...",
+		"..gggggggww....",
+		"..ggwwwwwww....",
+		"..gg.....ggw...",
+		".gw.w...gw..w..",
+		".w...w..w...w..",
 	)
-	huskyPal = newPal("", 'g', 0x4c5568, 'w', 0xe6eaf2, 'k', 0x1c2028, 'p', 0xc49a96)
+	campDogPal = newPal("", 'g', 0x8b94a8, 'G', 0x667089, 'w', 0xf1ede4, 'k', 0x22242c)
 
-	iceLamp = newSprite(
-		"..kk..",
-		".k..k.",
-		".kkkk.",
-		"kyyyyk",
-		"kyYYyk",
-		"kyYYyk",
-		"kyyyyk",
-		"kkkkkk",
+	campSled = newSprite( // the sled, its load under a hide
+		"......hhhhhh........",
+		"....hhhhHHhhhh......",
+		"...hhrhhhhhhrhh.....",
+		"..hhhrhhhhhhrhhh...n",
+		".nnnnnnnnnnnnnnnnnnn",
+		"..n...n....n...n.n..",
+		"nnnnnnnnnnnnnnnnn...",
 	)
-	iceLampPal = newPal("yY", 'k', 0x4a4038, 'y', 0xffc45c, 'Y', 0xfff0b8)
+	campSledPal = newPal("", 'h', 0x6b5a52, 'H', 0x8d7866, 'r', 0xb08a5c, 'n', 0x8a6242)
+
+	char = newSprite( // an Arctic char, heading right
+		".........ggg........",
+		"g.....gggggggggg....",
+		"gg..gggwggwggwgggg..",
+		".gggssssssssssssgkg.",
+		"gg..ssosssossssssggg",
+		"g....oooooooooooo...",
+	)
+	charPal = newPal("", 'g', 0x5f9a8c, 's', 0xcfdde4, 'w', 0xe8d9b8, 'o', 0xf07c54, 'k', 0x10181f)
+
+	campLamp = newSprite(
+		"..k..",
+		".k.k.",
+		".kkk.",
+		"kyYyk",
+		"kYYYk",
+		"kyYyk",
+		"kkkkk",
+	)
+	campLampPal = newPal("yY", 'k', 0x6a5a4c, 'y', 0xffbf58, 'Y', 0xfff2c0)
 )
+
+// stamp draws s as it is, in flat colours, the middle of its feet at (x, y).
+func (f *flatArt) stamp(s *flatSprite, p *flatPal, x, y float64, flip bool) {
+	x0, y0 := iround(x-float64(s.w)/2), iround(y)-s.h
+	for j := 0; j < s.h; j++ {
+		for i := 0; i < s.w; i++ {
+			k := i
+			if flip {
+				k = s.w - 1 - i
+			}
+			if ch := s.at(k, j); ch != '.' {
+				f.dot(x0+i, y0+j, p.c[ch])
+			}
+		}
+	}
+}
+
+// snowHouse is the igloo on the line y, lit from inside: warm is how bright its lamp burns.
+func (f *flatArt) snowHouse(x, y, r, dir, doorX, warm float64) {
+	h := r * .78 // (a pixel is taller than it's wide: this is a low half circle)
+	const courses = 5
+	// Its blocks keep the night's blue; the lamp shows through the joins between them.
+	cold := [5]frgb{hexc(0x36436a), hexc(0x44548a), hexc(0x5b629a), hexc(0x9a7296), hexc(0xe09a68)}
+	seam := [5]frgb{hexc(0x27304c), hexc(0x5c5270), hexc(0xb0703f), hexc(0xf0a04a), hexc(0xffd07c)}
+	glow := func(X, Y float64) float64 {
+		return warm * (1.06 - math.Hypot((X-doorX+dir*r*.12)/(r*.98), (y-Y)/(h*1.05)))
+	}
+	step := func(v float64) int { return int(clampF(v*5, 0, 4)) }
+	for Y := int(y - h); Y < int(y); Y++ {
+		for X := int(x - r); X <= int(x+r); X++ {
+			nx, ny := (float64(X)+.5-x)/r, math.Max(0, y-float64(Y)-.5)/h
+			d := nx*nx + ny*ny
+			if d >= 1 {
+				continue
+			}
+			lat := (ny + .07*nx*nx) * courses * 1.04
+			row := math.Floor(lat)
+			wide := math.Sqrt(math.Max(.05, 1-ny*ny))
+			lon := math.Asin(clampF(nx/wide, -1, 1))/math.Pi + .5 // 0..1 across the course
+			n := [5]float64{10, 9, 8, 6, 3}[int(clampF(row, 0, 4))]
+			at := lon*n + .5*math.Mod(row, 2)
+			// Each block is one flat tone, by the light at its middle.
+			mid := (math.Floor(at) + .5 - .5*math.Mod(row, 2)) / n
+			bx := x + r*wide*math.Sin((clampF(mid, 0, 1)-.5)*math.Pi)
+			v := glow(bx, y-(row+.5)/courses*h) + .07*(fireHash(int(row), int(at), 0x1CE)-.5)
+			c := cold[step(v)]
+			px := n / math.Pi / (r * wide * math.Max(.3, math.Cos((lon-.5)*math.Pi)))
+			if row > 0 && lat-row < courses/h*1.04 || at-math.Floor(at) < px {
+				c = seam[step(glow(float64(X)+.5, float64(Y)+.5)+.06)]
+			}
+			// The moon along the crown.
+			if e := 1 - d; e < 2.6/r && dir*nx > -.35 && ny > .25 {
+				c = hexc(0xb4c4e8)
+			}
+			f.dot(X, Y, c)
+		}
+	}
+	// The doorway: an arch of blocks standing out in front, and the lamp behind it.
+	const aw, ah, iw, ih = 11.5, 12.0, 7.0, 8.6
+	for Y := int(y - ah); Y < int(y); Y++ {
+		for X := int(doorX - aw); X <= int(doorX+aw); X++ {
+			dx, dy := float64(X)+.5-doorX, math.Max(0, y-float64(Y)-.5)
+			o, i := math.Hypot(dx/aw, dy/ah), math.Hypot(dx/iw, dy/ih)
+			switch {
+			case o >= 1:
+			case i < 1:
+				c := hexc(0xf0963e)
+				if g := math.Hypot(dx/iw, (dy-1)/ih); g < .5*warm {
+					c = hexc(0xfff0bc)
+				} else if g < .8*warm {
+					c = hexc(0xffc766)
+				}
+				f.dot(X, Y, c)
+			default:
+				c := hexc(0x6d7ca6)
+				if o > .86 { // its lit outer edge
+					c = hexc(0xa3b3da)
+				} else if i < 1.18 {
+					c = hexc(0xd9945a)
+				}
+				f.dot(X, Y, c)
+			}
+		}
+	}
+	// Snow drifted against its foot.
+	for X := int(x - r - 6); X <= int(x+r+6); X++ {
+		if math.Abs(float64(X)+.5-doorX) < iw {
+			continue
+		}
+		u := (float64(X) + .5 - x) / (r + 6)
+		top := iround(y - .6 - 4.5*math.Pow(math.Max(0, 1-u*u), .6)*clampF(1.7*flatNoise(float64(X)*.11, 0x1D3)-.3, 0, 1))
+		near := math.Abs(float64(X)+.5-doorX) < iw+7
+		for Y := top; Y < int(y); Y++ {
+			c := hexc(0x5a6a94)
+			if near {
+				c = hexc(0xd9a878)
+			}
+			if Y == top {
+				c = hexc(0x9fb0d6)
+				if near {
+					c = hexc(0xffd9a0)
+				}
+			}
+			f.dot(X, Y, c)
+		}
+	}
+}
+
+// fishAt draws a char at (x, y), heading a (radians, 0 along the picture) and turned wide
+// (1 side on, negative facing left, small as it comes about), in light l: 0 a dim shape in the
+// deep, 1 in full colour.
+func (f *flatArt) fishAt(x, y, a, wide, beat, gone, l float64) {
+	if math.Abs(wide) < .5 {
+		wide = math.Copysign(.5, wide)
+	}
+	sa, ca := math.Sin(a), math.Cos(a)
+	for Y := int(y - 10); Y <= int(y+10); Y++ {
+		for X := int(x - 13); X <= int(x+13); X++ {
+			dx, dy := float64(X)+.5-x, (float64(Y)+.5-y)*4/3
+			u, w := (dx*ca+dy*sa)/wide+float64(char.w)/2, (dy*ca-dx*sa)*.75+float64(char.h)/2
+			if u < 5 { // its tail sweeps
+				w += beat * (5 - u) * .22
+			}
+			ch := char.at(int(math.Floor(u)), int(math.Floor(w)))
+			if ch == '.' || gone > 0 && bayer(X, Y) < gone {
+				continue
+			}
+			f.dot(X, Y, hexc(0x24405a).mix(charPal.c[ch], .22+.78*clampF(l, 0, 1)))
+		}
+	}
+}
+
+// narwhal draws one passing in the deep, in dots alone, its middle at (x, y).
+func (f *flatArt) narwhal(x, y, dir, T, env float64) {
+	const long = 98.0
+	spine := func(s float64) float64 { return 2.4 * math.Sin(T*1.5+s*4.2) * (1 - s) * (1 - s) } // s: 0 tail … 1 nose
+	for i := 0; i < int(long); i++ {
+		s := (float64(i) + .5) / long
+		th := 7.4 * math.Pow(math.Min(1, s*1.6), 1.15)
+		if s > .72 {
+			t := (s - .72) / .28
+			th *= math.Sqrt(math.Max(0, 1-t*t*.98))
+		}
+		for j := -14; j <= 14; j++ {
+			w := float64(j) * .75
+			if math.Abs(w) > th {
+				continue
+			}
+			t := w / th // -1 back … 1 belly
+			keep, c := .34, hexc(0x4f6a86)
+			switch {
+			case t < -.8 || th-math.Abs(w) < .8: // its outline
+				keep, c = .92, hexc(0x6f8dab)
+			case t > .3:
+				keep, c = .5, hexc(0x86a0b8)
+			case hash01(i/4*31+j/3, 0x4A1) < .3: // mottled
+				keep = .08
+			}
+			if hash01(i*64+j, 0x4A2) < keep*env {
+				f.mote(x+dir*(s-.5)*long, y+w+spine(s), c)
+			}
+		}
+	}
+	for i := 0.0; i < 11; i++ { // the flukes, and a flipper
+		for _, k := range []float64{-1, 1} {
+			f.mote(x-dir*(long*.5+i*.55-2), y+spine(0)+k*i*.5, hexc(0x6f8dab).mul(env))
+		}
+		f.mote(x+dir*(long*.24-i*.7), y+6.6+i*.45+spine(.7), hexc(0x5c7894).mul(env))
+	}
+	for i := 0.0; i < 34; i++ { // the tusk, a twist of light along it
+		c := hexc(0x9fb2c2)
+		if math.Mod(i, 5) < 2 {
+			c = hexc(0xe6eef2)
+		}
+		f.mote(x+dir*(long*.5-1+i), y-1-i*.16+spine(1), c.mul(env))
+	}
+	f.dot(iround(x+dir*long*.4), iround(y-1), hexc(0xdce8ee).mul(env))
+}
+
+// veil is the aurora in dots: rays standing on a folded hem, green low down and violet above.
+func (f *flatArt) veil(env, T, sky float64, salt uint32) {
+	const row = fineH / 4.0
+	for x := math.Floor(f.lo); x < f.hi; x++ {
+		u := (x - f.lo) / f.w()
+		p := x + T*.7
+		fold := flatNoise(p*.011+T*.008, salt+30)
+		ray := .35*flatNoise(p*.42, salt+31) + .4*flatNoise(p*.12-T*.05, salt+32) + .55*fold
+		b := env * clampF(ray*1.7-.62, 0, 1) * math.Min(1, 7*u*(1-u))
+		if b < .04 {
+			continue
+		}
+		foot := f.top + sky*(.7-.16*u) + 7*math.Sin(p*.021+T*.02) + 3*math.Sin(p*.063-T*.05)
+		high := sky * (.16 + .4*ray)
+		col := hash01(int(math.Floor(p)), salt+33) // each column of dots is a ray of its own strength
+		for y := foot; y > math.Max(f.top, foot-high); y -= row {
+			t := (foot - y) / high
+			v := .62 * b * math.Pow(1-t, 1.2)
+			if t < .05 { // the hem
+				v = b
+			}
+			if k := int(math.Floor(y / row)); v < .55*col+.4*bayer(k, int(math.Floor(p))) {
+				continue
+			}
+			c := hexc(0x58c08a)
+			if t > .3 {
+				c = hexc(0x3b8f82)
+			}
+			if t > .55 {
+				c = hexc(0x43688f)
+			}
+			if t > .75 {
+				c = hexc(0x5a4c88)
+			}
+			f.mote(x, y, c.mul(.45+.55*clampF(v*1.6, 0, 1)))
+		}
+	}
+}
 
 const flatIceSalt = 0xF1A7D0
 
 func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
-	v := iceLayout(&dotCanvas{w: f.c.w * 2, h: f.c.h * 2}, an, st)
-	if f.h() < 20 {
+	if f.h() < 44 || f.w() < 40 {
 		return
 	}
+	v := iceLayout(&dotCanvas{w: f.c.w * 2, h: f.c.h * 2}, an, st)
 	T, e, dir := iceTime(st), iceWindE(st), v.dir
-	q := clampF(math.Min(f.h()/160, f.w()/195), .36, .8) // small, in a big night
 	salt := st.mix(flatIceSalt)
-	by := math.Round(f.bot - 24*q)
-	hz := math.Round(by - 36*q)
-	camp := 1.0
-	if f.c.dots != nil {
-		by, q = math.Round(f.bot-19), .8
-		camp = clampF(f.w()/150, .5, 1)
+	k := clampF(f.w()/150, .5, 1) // the camp closes up in a narrow space
+	by := math.Round(f.bot - clampF(f.h()*.42, 20, 104))
+	at := func(d float64) float64 { return math.Round(f.cx() + dir*d*k) }
+	r := 31 * k
+	gx, doorX, lx, spot, fx, hx := at(-36), at(-20), at(9), at(21), at(38), at(57)
+	warm := .92 + .16*flatNoise(T*3.1, salt+8)
+	deep := f.bot - by // of water
+	lureX, lureY := hx, by+10+math.Min(46, deep*.45)-3*iceJig(T, st)
+	fight, phase := -1.0, 0.0
+	if st.event > 0 {
+		fight, phase = st.eventClock(), st.eventPhase()
 	}
-	at := func(d float64) float64 { return math.Round(f.cx() + dir*d*q) } // px out from the middle
-	gx, gy, gr, gh := at(-50), by-9*q, 41*q, 42*q
-	fx, lx, hx, hy := at(36), at(2), at(64), by+3*q
-	if f.c.dots != nil {
-		fx, lx = math.Round(f.cx()+dir*37*camp), math.Round(f.cx()+dir*8*camp)
-	}
-	doorX, doorY := gx+dir*gr*.62, gy+6*q
 
-	// The sky: stars, the crescent, and on some nights a green curtain over the ridges.
-	mx, my, mr := f.cx()+dir*f.w()*.33, f.top+(hz-f.top)*.24, 7.5*q
-	for i := 0; i < int(f.w()*(hz-f.top)/900); i++ {
+	// The sky: stars, now and then one falling, the crescent, and on some nights the aurora.
+	sky := by - f.top - 26
+	for i := 0; i < int(f.w()*sky/900); i++ {
 		c := hexc(0x59627c)
 		if hash01(i, salt+1) > .8 {
-			c = hexc(0xc8d2e8)
+			c = hexc(0xc8d2e8).mul(.75 + .25*math.Sin(T*1.7+float64(i)))
 		}
-		f.mote(f.lo+hash01(i, salt+2)*f.w(), f.top+hash01(i, salt+3)*(hz-f.top)*.9, c)
+		f.mote(f.lo+hash01(i, salt+2)*f.w(), f.top+hash01(i, salt+3)*sky, c)
 	}
 	if env := iceAuroraEnv(st, T); env > .02 {
-		f.iceCurtain(env, T, hz, q, salt)
+		f.veil(env, T, sky, salt)
 	}
+	if n := math.Floor(T / 41); true {
+		if a := (T - n*41 - 30*hash01(int(n), salt+4)) / .7; a > 0 && a < 1 {
+			x, y := f.lo+f.w()*(.2+.6*hash01(int(n), salt+5))-dir*46*a, f.top+sky*(.1+.3*hash01(int(n), salt+6))+20*a
+			f.streak(x+dir*18*(1-a), y-8*(1-a), x, y, hexc(0x8d9cc0))
+			f.mote(x, y, hexc(0xffffff))
+		}
+	}
+	mx, my, mr := f.cx()+dir*f.w()*.33, f.top+sky*.2, 6.0
 	for y := int(my - mr); y <= int(my+mr); y++ {
 		for x := int(mx - mr); x <= int(mx+mr); x++ {
-			p, r := (float64(x)+.5-mx)/mr, (float64(y)+.5-my)/mr
-			if a := math.Hypot(p+dir*.5, r+.22); p*p+r*r < 1 && a > .92 {
+			p, q := (float64(x)+.5-mx)/mr, (float64(y)+.5-my)/mr
+			if a := math.Hypot(p+dir*.5, q+.1); p*p+q*q < 1 && a > .94 {
 				c := hexc(0xf3edd6)
 				if a < 1.08 {
 					c = hexc(0xb9b9b4)
@@ -153,142 +384,245 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		}
 	}
 
-	flick := .92 + .16*flatNoise(T*3.1, salt+8)
-	if f.c.dots != nil {
-		f.iceCamp(v, st, T, e, by, camp, flick, opt.LightTheme, salt)
-	} else {
-		// The snow: low cushions, blue under the moon, amber where the door and the lantern reach.
-		moon := flatLamp{x: dir * .55, y: -.75, z: .5, power: .62, tone: &toneMoon, far: true}
-		door := flatLamp{x: doorX + dir*5*q, y: doorY - 6*q, z: 12 * q, power: 1.7 * flick, reach: 26 * q, tone: &toneLantern}
-		lamp := flatLamp{x: lx, y: by - 1*q, z: 11 * q, power: 1.45 * flick, reach: 21 * q, tone: &toneLantern}
-		for x := int(f.lo); x < int(f.hi); x++ {
-			fx := float64(x)
-			for y := int(hz); y < int(f.bot); y++ {
-				d := (float64(y) - hz) / (f.bot - hz)
-				w := flatNoise(fx*.022/q+float64(y)*.03, salt+9) - flatNoise(fx*.022/q+float64(y)*.03+.12, salt+9)
-				ny := -.55 - .5*d
-				if opt.LightTheme || f.c.dots != nil { // (on paper, light on the snow is just paper)
+	// The water. Its light: a pale shaft under the hole, and the camp's own, through the ice.
+	shaft := func(x, y float64) float64 {
+		d := (y - by - 4) / math.Min(74, deep)
+		if d < 0 || d > 1 {
+			return 0
+		}
+		return math.Pow(1-d, 1.2) * clampF(1.6*(1-math.Abs(x-hx)/(5+26*d)), 0, 1)
+	}
+	hearth := func(x, y float64) float64 { // in rays, fanning out from the door
+		d := (y - by) / 40
+		u := (x - doorX) / (17 + 20*d)
+		ray := .55 + .9*flatNoise(u*4.2+T*.04, salt+68)*clampF(d*3, 0, 1) + .35*(1-clampF(d*3, 0, 1))
+		lu, lv := (x-lx)/13, (y-by)/12
+		return warm * math.Max(.78*math.Pow(math.Max(0, 1-d), 1.5)*math.Max(0, 1-u*u)*ray, .5*(1-math.Sqrt(lu*lu+lv*lv)))
+	}
+	if !opt.LightTheme {
+		for y := by + 1.5; y < math.Min(f.bot, by+42); y += fineH / 4.0 {
+			for x := math.Max(f.lo, math.Floor(doorX-40)); x < math.Min(f.hi, math.Max(doorX+40, lx+14)); x++ {
+				l := hearth(x+.5, y)
+				if l < .03 || .4*bayer(int(x), int(y/fineH*4))+.6*hash01(int(x)*512+int(y*4), salt+70) > l {
 					continue
 				}
-				f.face(x, y, snowFlat.mul(.8), w*5, ny, -1.3*math.Abs(float64(y)-by-2*q)) // (light lies long on the ground)
-			}
-		}
-		f.light(moon, door, lamp)
-		if f.c.dots != nil && !opt.LightTheme {
-			// The door throws a fan of light out over the snow; the lantern stands in its own small ring.
-			f.spill(doorX-40*q, doorY, doorX+60*q, f.bot, func(x, y float64) float64 {
-				d := (y - doorY) / (21 * q) // how far out from the doorstep
-				u := math.Abs(x-doorX-dir*5*q*d) / (7*q + 13*q*d)
-				v := (1.05 - d) * clampF(2.2*(1-u), 0, 1) * (.9 + .1*flick)
-				lu, lv := (x-lx)/(13*q), (y-by-3*q)/(5.5*q)
-				return math.Max(v, .75*flick*(1-math.Sqrt(lu*lu+lv*lv)))
-			})
-		}
-
-		// The hole: black water in a rim of ice.
-		rx, ry := 9*q, 3.2*q
-		for y := int(hy - ry*1.7); y <= int(hy+ry*1.7); y++ {
-			for x := int(hx - rx*1.5); x <= int(hx+rx*1.5); x++ {
-				dx, dy := (float64(x)+.5-hx)/rx, (float64(y)+.5-hy)/ry
-				switch d := math.Hypot(dx, dy); {
-				case d < 1:
-					c := hexc(0x0d1a28)
-					if dy > .3 {
-						c = hexc(0x1b3a52)
-					}
-					f.dot(x, y, c)
-				case d < 1.32:
-					c := hexc(0xe4f2ff)
-					if dy < 0 {
-						c = hexc(0x86a4c4)
-					}
-					f.dot(x, y, c)
+				c := hexc(0x94663c)
+				if l > .28 {
+					c = hexc(0xd2934e)
 				}
-			}
-		}
-
-		f.igloo(gx, gy, gr, gh, dir, doorX, doorY, q, []flatLamp{moon, door, lamp})
-
-		// Shadows on the snow, away from the lantern.
-		shade := func(x, y, w float64) {
-			for X := iround(x - w); X <= iround(x+w); X++ {
-				u := (float64(X) - x) / w
-				for Y := iround(y - 1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y <= iround(y+1.6*q*math.Sqrt(math.Max(0, 1-u*u))); Y++ {
-					f.dark(X, Y)
+				if l > .5 {
+					c = hexc(0xffc873)
 				}
+				f.mote(x, y, c)
 			}
 		}
-
-		// The husky: out of the door, to sit beside him, and home again.
-		if hv := iceHuskyVisit(st); hv.on {
-			m, b := v.huskyMoment(hv), v.huskyBeats(hv)
-			sx, sy := v.huskySpotX(), v.huskySpotY()
-			u := (m.x - v.ox) / (sx - v.ox)
-			w := (m.y - v.ob) / math.Max(1, sy-v.ob)
-			spot := at(17.5)
-			x, y := doorX+(spot-doorX)*u, doorY+(by+5*q-doorY)*w
-			size := q * (.72 + .28*clampF(u*3, 0, 1))
-			s, bob, flip := &huskyStands, 0.0, dir < 0
-			switch {
-			case hv.t >= b.sitFrom+huskyDown*.5 && hv.t < b.upFrom+huskyDown*.5:
-				s = &huskySits
-			case hv.t < b.outEnd || hv.t >= b.back:
-				if int(T*5)&1 == 0 {
-					s = &huskyWalks
-				} else {
-					bob = -.6
-				}
-				flip = (dir < 0) != (hv.t >= b.back)
-			}
-			if m.presence > .5 {
-				f.rim = 0
-				if f.c.dots == nil {
-					shade(x, y, 7*size)
-				}
-				f.sprite(s, huskyPal, x, y+bob, size, 4, 4, 0, flip)
-				f.light(moon, door, flatLamp{x: lamp.x, y: lamp.y, z: 14 * q, power: 1.1 * flick, reach: 34 * q, tone: &toneLantern})
-			}
-		}
-
-		// The lantern, then him: his back to us, one arm out over the ice.
-		shade(fx-dir*1*q, by+.5*q, 13*q)
-		f.rim = 0 // (they show whole)
-		f.sprite(&iceFisher, iceFisherPal, fx, by+1*q, q, 5, 4, 0, dir < 0)
-		f.light(moon, flatLamp{x: lamp.x, y: lamp.y - 6*q, z: 16 * q, power: 2.3 * flick, reach: 34 * q, tone: &toneLantern},
-			flatLamp{x: -dir * .7, y: -.3, z: .6, power: .25, tone: &toneLantern, far: true})
-		if f.c.dots == nil {
-			shade(lx, by+3*q, 4*q)
-		}
-		f.sprite(&iceLamp, iceLampPal, lx, by+3*q, math.Max(q, .6), 2, 2, 0, false)
-		f.light(lamp)
-
-		f.iceLine(st, T, e, fx+dir*11*q, by-10*q, by, hx, hy, q, dir)
-
 	}
+	for i := 0; i < int(math.Min(74, deep)*13); i++ {
+		d := hash01(i, salt+50)
+		x, y := hx+(hash01(i, salt+51)*2-1)*(5+26*d), by+4+d*math.Min(74, deep)
+		if l := shaft(x, y); hash01(i, salt+52) < l*.62 && flatNoise(T*.5+float64(i)*3.7, salt+53) > .3 {
+			f.mote(x, y, hexc(0x2f4a66).mix(hexc(0x9cc4e2), l))
+		}
+	}
+	for i := 0; i < int(f.w()*deep/420); i++ { // specks drifting down
+		y := by + 9 + wrapModF(hash01(i, salt+54)*(deep-10)+T*(.5+hash01(i, salt+55)), math.Max(1, deep-10))
+		x := f.lo + wrapModF(hash01(i, salt+56)*f.w()+3*math.Sin(T*.3+float64(i)), f.w())
+		f.mote(x, y, hexc(0x33475f))
+	}
+
+	// Something big, going by underneath.
+	if n := math.Floor(T / 140); deep > 60 {
+		if a := (T - n*140 - 18 - 40*hash01(int(n), salt+57)) / 46; a > 0 && a < 1 {
+			way := 1.0
+			if hash01(int(n), salt+58) < .5 {
+				way = -1
+			}
+			f.narwhal(f.cx()+way*(a-.5)*(f.w()+170), by+deep*.74+2*math.Sin(T*.4), way, T, math.Min(1, 6*math.Min(a, 1-a)))
+		}
+	}
+
+	// A school of small fry, dots that turn together and scatter at a bite.
+	sx, sy := f.cx()-dir*f.w()*.12+f.w()*.24*math.Sin(T*.11+1), by+deep*(.42+.16*math.Sin(T*.17))
+	burst := 0.0
+	if fight >= 0 {
+		burst = math.Sin(phase*math.Pi) * 14
+	}
+	face := math.Copysign(1, math.Cos(T*.11+1))
+	for i := 0; i < 22; i++ {
+		a, d := hash01(i, salt+60)*2*math.Pi, math.Sqrt(hash01(i, salt+61))
+		x := sx + (d*22+burst)*math.Cos(a) + 2*math.Sin(T*.9+float64(i))
+		y := sy + (d*7+burst*.5)*math.Sin(a) + math.Sin(T*1.3+float64(i)*2)
+		if y < by+10 || y > f.bot-2 {
+			continue
+		}
+		c := hexc(0x4a6a86)
+		if math.Sin(T*2.1+float64(i)*1.9) > .72 || math.Max(shaft(x, y), hearth(x, y)) > .3 { // a flank catches the light
+			c = hexc(0xb9d2e2)
+		}
+		f.mote(x, y, c)
+		f.mote(x-face, y, c)
+		f.mote(x-2*face, y+.7*math.Sin(T*7+float64(i)), c.mul(.7))
+	}
+
+	// The line and its lure, which comes up with the fish and sinks back after.
+	biteY := lureY
+	if fight >= 0 {
+		if u := fight / iceLaunch; u < 1 {
+			lureY = biteY + (by+4-biteY)*u*u
+		} else {
+			lureY = by + 6 + (biteY-by-6)*clampF((fight-iceLaunch-iceFlight*.6)/7, 0, 1)
+		}
+	}
+	f.streak(hx, by+4, lureX, lureY-3, hexc(0x66809c))
+	f.dot(iround(lureX), iround(lureY)-2, hexc(0xe4eef4))
+	f.dot(iround(lureX), iround(lureY)-1, hexc(0xe4eef4))
+	f.dot(iround(lureX), iround(lureY), hexc(0xe8553f))
+	f.dot(iround(lureX), iround(lureY)+1, hexc(0xe8553f))
+	if g := math.Mod(T, 2.3); g < .16 {
+		for _, d := range [4][2]float64{{-2, 0}, {2, 0}, {0, -4}, {0, 3}} {
+			f.mote(lureX+d[0], lureY+d[1]-.5, hexc(0xffffff))
+		}
+	}
+
+	lureY = biteY
+
+	// Char circling it: wide and slow in the dark at rest, in close while you type. The one
+	// that bites is gone while it's out of the water.
+	const fishes = 4
+	bites := int(st.eventPos) % fishes
+	for pass := -1.0; pass <= 1; pass += 2 { // those behind the line, then those in front
+		for i := 0; i < fishes; i++ {
+			h := float64(i) / fishes
+			a := T*(.23+.17*hash01(i, salt+62)) + 2*math.Pi*hash01(i, salt+69)
+			if i%2 == 1 {
+				a = -a
+			}
+			if math.Copysign(1, math.Sin(a)) != pass {
+				continue
+			}
+			reach := (34 + 40*math.Mod(h*2+.3*hash01(i, salt+63), 1)) * (1 - .6*e) * math.Min(1, f.w()/190)
+			x := lureX + reach*math.Cos(a)
+			y := clampF(lureY+(h-.35)*30*(1-.55*e)+3*math.Sin(T*.7+float64(i)*2), by+15, f.bot-6)
+			wide := clampF(-5*math.Sin(a), -1, 1) // side on, but for the turn at each end
+			if i%2 == 1 {
+				wide = -wide
+			}
+			l := math.Max(1-math.Abs(x-lureX)/46, hearth(x, y)*1.3) * (1 - .3*clampF((y-lureY)/40, 0, 1))
+			gone := 0.0
+			if fight >= 0 && i == bites {
+				if gone = 1 - clampF((phase-.75)/.25, 0, 1); fight < iceLaunch {
+					continue
+				}
+			}
+			if gone < 1 {
+				f.fishAt(x, y, 0, wide, math.Sin(T*(4+4*e)+float64(i)), gone, l)
+			}
+		}
+	}
+
+	// The ice, cut through: its snow on top, a few dots of its thickness, a ragged underside.
+	for x := math.Floor(f.lo); x < f.hi; x++ {
+		if d := math.Abs(x + .5 - hx); d < 5 {
+			continue
+		}
+		f.dot(int(x), int(by), hexc(0x8293bd))
+		under := by + 6 + 2.4*flatNoise(x*.09, salt+64)
+		if flatNoise(x*.21, salt+65) > .28 {
+			f.mote(x, under, hexc(0x5b76a4))
+		}
+		for y := by + 1.5; y < under-.5; y += .75 {
+			if hash01(int(x)*16+int(y*4), salt+66) < .13 {
+				f.mote(x, y, hexc(0x4a608a))
+			}
+		}
+	}
+	for y := by; y < by+7; y++ { // the hole's cut sides, and the water standing in it
+		f.dot(iround(hx-5), int(y), hexc(0x9db1dc))
+		f.dot(iround(hx+4), int(y), hexc(0x9db1dc))
+	}
+	for x := -4.0; x < 4; x++ {
+		c := hexc(0x2f5f80)
+		if flatNoise(x*.5+T*1.1, salt+67) > .6 {
+			c = hexc(0x6fa6c4)
+		}
+		f.dot(iround(hx+x), int(by)+2, c)
+	}
+
+	// The camp.
+	if f.w() > 190 {
+		f.stamp(&campSled, campSledPal, at(-84), by, dir < 0)
+	}
+	f.snowHouse(gx, by, r, dir, doorX, warm)
+	for i := 0; i < 26; i++ { // a thread of warm air from the vent in its crown
+		a := math.Mod(T*.16+hash01(i, salt+46), 1)
+		if hash01(i, salt+47) > 1.1-a {
+			continue
+		}
+		x := gx + 1.5*math.Sin(T*.5+a*5) + (hash01(i, salt+48)*2-1)*(1+3*a) + v.wind*a*(5+22*e)
+		f.mote(x, by-r*.78-1-a*24, hexc(0xb9a48c).mix(hexc(0x3c4358), a))
+	}
+	if hv := iceHuskyVisit(st); hv.on { // the husky, out of the door, to sit by him, and home
+		m, b := v.huskyMoment(hv), v.huskyBeats(hv)
+		u := (m.x - v.ox) / (v.huskySpotX() - v.ox)
+		s, flip := &campDogStands, dir < 0
+		switch {
+		case hv.t >= b.sitFrom+huskyDown*.5 && hv.t < b.upFrom+huskyDown*.5:
+			if s = &campDogSits; fight > iceLaunch { // a fish! up on its feet
+				s = &campDogStands
+			}
+		case hv.t < b.outEnd || hv.t >= b.back:
+			if int(T*5)&1 == 0 {
+				s = &campDogWalks
+			}
+			flip = (dir < 0) != (hv.t >= b.back)
+		}
+		if m.presence > .5 {
+			f.stamp(s, campDogPal, doorX+(spot-doorX)*u, by, flip)
+		}
+	}
+	f.stamp(&campLamp, campLampPal, lx, by, false)
+
+	// Him: nodding off when it's quiet, leaning back when one's on the line.
+	hood, seat := campFisher, campFisher
+	const neck = 8
+	hood.rows, hood.h = campFisher.rows[:neck], neck
+	seat.rows, seat.h = campFisher.rows[neck:], campFisher.h-neck
+	nx, ny := 0.0, 0.0
+	switch {
+	case fight >= 0 && fight < iceLaunch+iceFlight:
+		nx = -dir
+	case e < .08 && math.Mod(T, 17) > 13.5:
+		nx, ny = dir, 1
+	}
+	f.stamp(&seat, campFisherPal, fx, by, dir < 0)
+	f.stamp(&hood, campFisherPal, fx+nx, by-float64(seat.h)+ny, dir < 0)
+	f.catch(st, T, fx+dir*7, by-9, hx, by, lureX, lureY, dir)
 
 	// His breath.
 	n := math.Floor(T / iceBreathGap)
 	if a := T - n*iceBreathGap - 1.5*hash01(int(n), st.mix(iceSalt+80)); a >= 0 && a <= iceBreathLen {
 		u := a / iceBreathLen
-		cx, cy := fx+dir*(9+3*a)*q+v.wind*a*(1+4*e)*q, by-(20+4*a)*q
+		cx, cy := fx+dir*(8+3*a)+v.wind*a*(1+4*e), by-15-3.4*a
 		for i := 0; i < 7-int(5*u); i++ {
-			ox, oy := (2*hash01(i+int(n)*7, salt+12)-1)*(1.5+3*u)*q, (2*hash01(i+int(n)*7, salt+13)-1)*(1+1.6*u)*q
+			ox, oy := (2*hash01(i+int(n)*7, salt+12)-1)*(1.5+3*u), (2*hash01(i+int(n)*7, salt+13)-1)*(1+1.6*u)
 			f.mote(cx+ox, cy+oy, hexc(0x9fb0c8).mix(hexc(0x55617a), u))
 		}
 	}
 
-	// The snow in the air: flurries, driven flat as typing raises the wind.
+	// The snow in the air, driven flat as typing raises the wind; none of it under the ice.
 	w, band := float64(f.c.w), f.h()+4
 	wind, fall := (st.drift*iceWindIdle+st.typedPos*iceWindType)*.5*f.speed(), (st.drift*iceFallIdle+st.typedPos*iceFallType)*.5*f.speed()
-	intensity := .06 + .5*e
 	for i := 0; i < int(math.Min(700, w*band/75)); i++ {
-		if hash01(i, salt+14) > intensity {
+		if hash01(i, salt+14) > .06+.5*e {
 			continue
 		}
 		z := hash01(i, salt+15)
 		sp := .6 + .8*z
 		y := f.top - 2 + wrapModF(hash01(i, salt+16)*band+fall*sp, band)
 		x := wrapModF(hash01(i, salt+17)*w+v.wind*wind*sp+.8*math.Sin(T*1.1*sp+6.28*z), w)
+		if y >= by && x > f.lo-12 {
+			continue
+		}
 		c := hexc(0x66718a)
 		if z > .55 {
 			c = hexc(0xb4c0d6)
@@ -296,7 +630,7 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 		if z > .86 {
 			c = hexc(0xeef3ff)
 		}
-		if math.Hypot(x-lx, y-by) < 22*q {
+		if math.Hypot(x-lx, y-by) < 18 {
 			c = hexc(0xffd890)
 		}
 		if l := e*4*sp - .6; l >= 1 {
@@ -307,284 +641,82 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 			f.mote(x+1, y, c)
 		}
 	}
-	// A gust lifts loose snow off the ice, in low ribbons.
-	if env, k, age := v.gust(st, T, e); env > 0 {
-		for r := 0; r < 2+int(3*e); r++ {
-			id := k*7 + r
-			y0 := hz + 4 + (f.bot-hz-6)*hash01(id, salt+18)
-			x0 := f.lo + wrapModF(hash01(id, salt+19)*f.w()+v.wind*age*(13+8*hash01(id, salt+20)), f.w())
-			for d := 0.0; d < env*q*(16+18*hash01(id, salt+21)); d++ {
-				if x := x0 - v.wind*d; x >= f.lo && x < f.hi && (math.Abs(x-fx) > 14*q || y0 > by+2*q) {
-					f.mote(x, y0-1.2*math.Sin(x*.12+age*2), hexc(0x8fa0bc))
-				}
-			}
-		}
-	}
 }
 
-// igloo is the dome: courses of snow blocks getting smaller towards the crown, and a low arched
-// tunnel whose door glows.
-func (f *flatArt) igloo(x, y, r, h, dir, doorX, doorY, q float64, lamps []flatLamp) {
-	courses := 5.0
-	block, seam := hexc(0xdfe8f6), hexc(0x9fb0cc)
-	rim := f.rim
-	if f.c.dots != nil { // in fine pixels it's a solid little house, its blocks lit by the moon
-		f.rim, courses = 0, 4
-		block, seam = block.mul(.82), seam.mul(.82)
-	}
-	for Y := int(y - h); Y <= int(y+3*q); Y++ {
-		for X := int(x - r); X <= int(x+r); X++ {
-			nx := (float64(X) + .5 - x) / r
-			ny := (y - float64(Y) - .5) / h
-			foot := 0.0
-			if ny < 0 { // its foot curves towards us
-				foot = -ny * h
-				if foot > 3*q*math.Sqrt(math.Max(0, 1-nx*nx)) {
-					continue
-				}
-				ny = 0
-			}
-			d := nx*nx + ny*ny
-			if d >= 1 {
-				continue
-			}
-			nz := math.Sqrt(1 - d)
-			lat := math.Asin(clampF(ny+.06*nz, 0, 1)) / (math.Pi / 2) * courses
-			c := block
-			row := math.Floor(lat)
-			lon := math.Atan2(nx, nz)
-			n := math.Max(3, math.Round(9*math.Cos((row+.5)/courses*math.Pi/2)))
-			at := lon/math.Pi*n + .5*math.Mod(row, 2) + .13*row
-			px := courses / (math.Pi / 2) / h // a pixel, in courses
-			pw := n / math.Pi / (r * math.Max(.25, nz))
-			tint := .94 + .1*fireHash(int(row), int(math.Floor(at)), 0x1CE)
-			c = c.mul(tint)
-			if lat-row < px*1.1/math.Max(.35, math.Cos((row)/courses*math.Pi/2)) && row > 0 || at-math.Floor(at) < pw {
-				c = seam
-				if g := dir * nx; f.c.dots == nil && g < .5 && fireHash(X/4, Y/3, 0x1D0) < .72 { // its joints, faintly
-					c = hexc(0x475268)
-					if g > .1 {
-						c = hexc(0x5d6a84)
-					}
-					f.set(X, Y, litPx{c: c, emit: true})
-					continue
-				}
-				// a little of the light inside seeps through on the door's side
-				if g := dir*nx - .15 - .5*ny; f.c.dots == nil && g > 0 && fireHash(X/3, Y/2, 0x1CF) < g*1.2 {
-					c = hexc(0xffb765)
-				}
-			}
-			if d > 1-3/r && f.c.dots == nil { // its round outline, brighter towards the moon
-				c = hexc(0x5b6880)
-				if dir*nx+.4*ny > .3 {
-					c = hexc(0xb4c4e0)
-				}
-				f.set(X, Y, litPx{c: c, emit: true})
-				continue
-			}
-			f.face(X, Y, c, 2.2*nx, -1.9*ny-.1, nz*r*.4)
-		}
-	}
-	if f.c.dots != nil { // (its door faces away from its own walls)
-		f.light(lamps[0])
-	} else {
-		f.light(lamps...)
-	}
-	f.rim = rim
-	// The tunnel: an arch of blocks round the doorway.
-	aw, ah := 14.5*q, 17*q
-	iw, ih := 8.5*q, 11.5*q
-	for Y := int(doorY - ah); Y <= int(doorY); Y++ {
-		for X := int(doorX - aw); X <= int(doorX+aw); X++ {
-			dx, dy := float64(X)+.5-doorX, doorY-float64(Y)-.5
-			o := math.Hypot(dx/aw, dy/ah)
-			i := math.Hypot(dx/iw, dy/ih)
-			switch {
-			case o >= 1:
-			case i < 1: // the glow inside, brightest low down where the lamp stands
-				c := hexc(0xf08a3a)
-				if g := math.Hypot(dx/iw, dy/ih*.8); g < .45 {
-					c = hexc(0xffedb0)
-				} else if g < .74 {
-					c = hexc(0xffc863)
-				}
-				f.set(X, Y, litPx{c: c, emit: true})
-			default:
-				// Its blocks are dark: a warm inner edge, the joints, and a pale outline.
-				a := math.Atan2(dy, dx) / math.Pi * 7
-				switch {
-				case i < 1.16:
-					f.set(X, Y, litPx{c: hexc(0xb07848), emit: true})
-				case o > 1-1.5/aw:
-					f.set(X, Y, litPx{c: hexc(0x8e9cb8), emit: true})
-				case a-math.Floor(a) < .14:
-					f.set(X, Y, litPx{c: hexc(0x5d6a84), emit: true})
-				case f.c.dots != nil:
-					f.set(X, Y, litPx{c: hexc(0x6a799f), emit: true})
-				default:
-					f.dark(X, Y)
-				}
-			}
-		}
-	}
-	f.light(lamps...)
-}
-
-// iceCurtain is the aurora: broad rays standing on a folded hem, far off over the ridges.
-func (f *flatArt) iceCurtain(env, T, hz, q float64, salt uint32) {
-	for x := int(f.lo); x < int(f.hi); x += 2 {
-		u := (float64(x) - f.lo) / f.w()
-		pos := float64(x)/q + T*.4
-		ray := flatNoise(pos*.3, salt+30)*.5 + flatNoise(pos*.07, salt+31)*.6
-		b := env * ray * math.Min(1, 5*u*(1-u))
-		foot := f.top + (hz-f.top)*(.62-.12*u) + 5*q*math.Sin(pos*.045) + 2*q*math.Sin(pos*.13-T*.05)
-		high := (14 + 34*ray) * q
-		for y := int(math.Max(f.top, foot-high)); y <= int(foot); y++ {
-			t := (foot - float64(y)) / high
-			v := b * math.Pow(clampF(1-t, 0, 1), .8)
-			hue, lv := 0, -1
-			if t > .6 {
-				hue = 1
-			}
-			switch {
-			case v > .5:
-				lv = 2
-			case v > .3:
-				lv = 1
-			case v > .1:
-				lv = 0
-			}
-			if lv >= 0 && f.c.dots != nil { // a veil of dots, thicker where it's brighter
-				for i := 0; i < 2; i++ {
-					if bayer(x+i, y) < v*.9 {
-						f.mote(float64(x+i), float64(y), auroraRamps[hue][lv])
-					}
-				}
-			} else if lv >= 0 {
-				f.dot(x, y, auroraRamps[hue][lv])
-				f.dot(x+1, y, auroraRamps[hue][lv])
-			}
-		}
-	}
-}
-
-// iceLine is his stick and line, jigging; and Enter's catch: the stick dips, the water breaks,
-// and a fish comes up in an arc to flop on the ice.
-func (f *flatArt) iceLine(st ambientState, T, e, handX, handY, by, hx, hy, q, dir float64) {
-	tipX, tipY := hx-dir*2*q, by-17*q-4*q*iceJig(T, st)
-	line := hexc(0xaebccf)
+// catch is his stick and line, jigging; and Enter's catch: the stick bends, a fish runs up the
+// line and out through the hole in an arc, to flop on the snow.
+func (f *flatArt) catch(st ambientState, T, handX, handY, hx, by, lureX, lureY, dir float64) {
 	fight := -1.0
 	if st.event > 0 {
 		fight = st.eventClock()
 	}
+	tipX, tipY := hx, by-20-3*iceJig(T, st)
+	line := hexc(0x8fa2bd)
 	if fight >= 0 {
 		bend := clampF(fight/iceBendIn, 0, 1)
 		if r := fight - iceLaunch; r > 0 {
 			bend = math.Exp(-r/.9) * math.Cos(r*2.2)
 		}
-		tipY += 7 * q * bend
+		tipY += 6 * bend
 		if bend > .3 {
 			line = hexc(0xffffff)
 		}
 	}
-	lineTo(tipX, tipY, hx, hy-1, func(X, Y, _ int) { f.dot(X, Y, line) })
-	lineTo(handX, handY, tipX, tipY, func(X, Y, _ int) {
-		f.dot(X, Y, hexc(0xd8a56a))
-		if f.c.dots == nil {
-			f.dot(X, Y+1, hexc(0x7a5230))
-		}
-	})
+	lineTo(tipX, tipY, hx, by+1, func(X, Y, _ int) { f.dot(X, Y, line) })
+	midX, midY := (handX+tipX)/2, (handY+tipY)/2-1.5 // it has a bow to it
+	lineTo(handX, handY, midX, midY, func(X, Y, _ int) { f.dot(X, Y, hexc(0xc08a52)) })
+	lineTo(midX, midY, tipX, tipY, func(X, Y, _ int) { f.dot(X, Y, hexc(0xe0b070)) })
 	if fight < 0 {
 		return
 	}
 	k := iceCatchOf(st)
-	r := fight - iceLaunch
-	if r >= 0 && r < iceSplashIn { // the splash
-		s := r / iceSplashIn
-		for i := 0; i < 40; i++ {
-			a := float64(i) / 40 * 2 * math.Pi
-			if s < .6 || i%2 == 0 {
-				f.dot(iround(hx+(10+7*s)*q*math.Cos(a)), iround(hy+(3.6+3*s)*q*math.Sin(a)), hexc(0xe8f6ff))
-			}
+	air := fight - iceLaunch
+	if air < 0 { // on the hook, and up the line
+		u := clampF(fight/iceLaunch, 0, 1)
+		x, y := lureX, lureY+(by+4-lureY)*u*u+7 // its mouth on the lure
+		f.fishAt(x, y, -math.Pi/2, 1, math.Sin(fight*9), 0, .9)
+		for i := 0; i < 14; i++ { // bubbles
+			b := hash01(i, 0x1CE8)
+			f.mote(lureX+(hash01(i, 0x1CE9)*2-1)*5, y+3+b*(lureY-y+6), hexc(0xa9cce0))
 		}
-		for i := 0; i < 9; i++ {
-			dx := (float64(i) - 4) * 2.2 * q
-			up := (30*s - 36*s*s) * q * (.6 + .4*hash01(i, 0x1CE5))
+		return
+	}
+	if air < iceSplashIn { // the splash
+		s := air / iceSplashIn
+		for i := 0; i < 26; i++ {
+			dx := (hash01(i, 0x1CE4)*2 - 1) * 9
+			up := (34*s - 40*s*s) * (.4 + .6*hash01(i, 0x1CE5)) * (1 - math.Abs(dx)/16)
 			if up > 0 {
-				f.dot(iround(hx+dx*(.6+1.2*s)), iround(hy-up), hexc(0xd4ecff))
-				f.dot(iround(hx+dx*(.6+1.2*s)), iround(hy-up)+1, hexc(0x8fb8dc))
+				f.mote(hx+dx*(.5+1.1*s), by-up, hexc(0xd4ecff))
 			}
 		}
 	}
-	size := (k.size + 8) * q
-	land := clampF(hx+dir*(8+k.far)*q, f.lo+size, f.hi-size*.6)
-	landY := hy + 1*q
-	switch {
-	case r < 0:
-	case r < iceFlight:
-		s := r / iceFlight
-		h := (k.h + 14) * q * 1.3
-		x, y := hx+(land-hx)*s, hy+(landY-hy)*s-4*h*s*(1-s)
-		a := math.Atan2(-4*h*(1-2*s), land-hx)
-		f.fish(x, y, a, size, 0)
-		if g := 1 - math.Abs(s-k.glint)/.14; g > 0 {
-			for d := -1 - int(3*g); d <= 1+int(3*g); d++ {
-				f.dot(iround(x)+d, iround(y)-1, hexc(0xffffff))
-				f.dot(iround(x), iround(y)-1+d, hexc(0xffffff))
-			}
-		}
-	case r < iceFlight+iceLie+iceFadeOut:
-		l := r - iceFlight
-		a := 0.0
-		if dir < 0 {
-			a = math.Pi
-		}
-		if l > 1.2 && l < 2 {
-			a += .6 * math.Sin((l-1.2)/.8*math.Pi)
-		}
-		f.fish(land, landY, a, size, math.Max(0, (l-iceLie)/iceFadeOut))
-		if l < 1.2 { // the snow it throws up
-			for i := 0; i < 9; i++ {
-				o := (float64(i) - 4) * (1.6 + 1.8*l) * q
-				f.dot(iround(land+o), iround(landY-5*q*math.Sin(float64(i)/8*math.Pi)*(1-l/1.2)-1), hexc(0xf4f9ff))
-			}
-		}
-	}
-}
-
-// fish is an arctic char heading a (radians): a green back, a silver flank and a red belly,
-// fading away as gone goes to 1.
-func (f *flatArt) fish(x, y, a, size, gone float64) {
-	ca, sa := math.Cos(a), math.Sin(a)
-	up := 1.0
-	if ca < 0 {
-		up = -1
-	}
-	for Y := int(y - size); Y <= int(y+size); Y++ {
-		for X := int(x - size); X <= int(x+size); X++ {
-			dx, dy := float64(X)+.5-x, float64(Y)+.5-y
-			u, w := (dx*ca+dy*sa)/size+.5, (dy*ca-dx*sa)/size*up // 0 its tail … 1 its nose
-			th := .17 * math.Pow(math.Max(0, math.Sin(math.Pi*clampF((u-.1)/.9, 0, 1))), .7)
-			if u < .22 {
-				th = math.Max(.05, (.22-u)*.95)
-				if u < .1 && math.Abs(w) < (.1-u)*1.2 {
-					continue
+	land := clampF(hx+dir*(10+k.far), f.lo+9, f.hi-9)
+	switch lie := air - iceFlight; {
+	case lie < 0:
+		s := air / iceFlight
+		h := 17 + k.h*.4
+		x, y := hx+(land-hx)*s, by-3-4*h*s*(1-s)
+		f.fishAt(x, y, math.Atan2(-4*h*(1-2*s)*4/3, land-hx)*1, 1, math.Sin(fight*8), 0, 1)
+		if g := 1 - math.Abs(s-k.glint)/.16; g > 0 {
+			for d := 1.0; d <= 1+4*g; d++ {
+				for _, w := range [4][2]float64{{d, 0}, {-d, 0}, {0, d}, {0, -d}} {
+					f.mote(x+w[0]*1.5, y-2+w[1], hexc(0xffffff))
 				}
 			}
-			if u < 0 || u > 1 || math.Abs(w) > th || gone > 0 && bayer(X, Y) < gone {
-				continue
+		}
+	case lie < iceLie+iceFadeOut:
+		a, y := 0.0, by-3
+		if lie < 2.4 { // it flops
+			hop := math.Abs(math.Sin(lie * 2.6))
+			a, y = .5*math.Sin(lie*5.2)*(1-lie/2.4), y-4*hop*(1-lie/2.4)
+		}
+		f.fishAt(land, y, a, dir, math.Sin(lie*7), math.Max(0, (lie-iceLie)/iceFadeOut), 1)
+		if lie < 1.2 {
+			for i := 0.0; i < 9; i++ {
+				o := (i - 4) * (1.4 + 2.2*lie)
+				f.mote(land+o, by-1-5*math.Sin(i/8*math.Pi)*(1-lie/1.2), hexc(0xf4f9ff))
 			}
-			c := hexc(0xcfdde6)
-			switch {
-			case w < -th*.35:
-				c = hexc(0x55807c)
-			case w > th*.4:
-				c = hexc(0xf0785a)
-			}
-			if u > .82 && u < .9 && w < 0 && w > -th*.5 {
-				c = hexc(0x14202a)
-			}
-			f.dot(X, Y, c)
 		}
 	}
 }

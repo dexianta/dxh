@@ -342,7 +342,7 @@ func flatNoise(x float64, salt uint32) float64 { return chrNoise(x, salt) }
 // drawFlat draws scene as flat half-block art, if it has any: false leaves it to the caller.
 func (mo *Motion) drawFlat(c *RGBACanvas, scene Scene, an spaceAnchor, st ambientState, opt HDOptions) bool {
 	draw, ok := flatScenes[scene]
-	if !ok {
+	if !ok || scene == SceneIcefish && c.dots == nil { // (ice fishing needs the finer pixels)
 		return false
 	}
 	draw(mo, newFlatArt(c, an, st, &mo.hdBuf), an, st, opt)
