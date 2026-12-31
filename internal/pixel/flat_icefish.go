@@ -393,12 +393,8 @@ func (f *flatArt) fishAt(x, y, a, dir, gone float64) {
 }
 
 func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
-	w, rows := f.c.dotCols*2, f.c.h/fineH*4
-	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
-	dc := &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
-	const up = iceDotH / 2 // (the anchor comes in half pixels)
-	v := iceLayout(dc, spaceAnchor{cx: an.cx / 2, r: an.r / 2, cy: an.cy * up, top: an.top * up, bottom: an.bottom * up,
-		chatTop: an.chatTop * up, chatBottom: an.chatBottom * up}, st)
+	dc, an := mo.dotLayer(f, an)
+	v := iceLayout(dc, an, st)
 	if v.bottom-v.top < 40 {
 		return
 	}
@@ -486,6 +482,16 @@ func drawFlatIcefish(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	}
 	f.stamp(lamp, campLampPal, v.lx+.5, (v.ly+2)/iceDotH)
 	f.iceFlyingFish(v, st)
+}
+
+// dotLayer is an empty braille canvas over f's cells, for f.dots, and an measured in its dots.
+func (mo *Motion) dotLayer(f *flatArt, an spaceAnchor) (*dotCanvas, spaceAnchor) {
+	w, rows := f.c.dotCols*2, f.c.h/fineH*4
+	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
+	const up = iceDotH / 2 // (the anchor comes in half pixels)
+	return &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat},
+		spaceAnchor{cx: an.cx / 2, r: an.r / 2, cy: an.cy * up, top: an.top * up, bottom: an.bottom * up,
+			chatTop: an.chatTop * up, chatBottom: an.chatBottom * up}
 }
 
 // dots puts what's drawn on a braille canvas into the scene's dots.

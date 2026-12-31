@@ -437,12 +437,7 @@ var (
 // the wire if the line has one. It returns the view, moved so the train's front stands on whole
 // cells, and the canvas for what's still to be drawn in dots.
 func (f *flatArt) railNight(mo *Motion, an spaceAnchor, st ambientState, opt HDOptions, onCells func(trainView) trainView, wire bool) (v trainView, dc *dotCanvas, ok bool) {
-	w, rows := f.c.dotCols*2, f.c.h/fineH*4
-	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
-	dc = &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
-	const up = iceDotH / 2 // (the anchor comes in half pixels)
-	an = spaceAnchor{cx: an.cx / 2, r: an.r / 2, cy: an.cy * up, top: an.top * up, bottom: an.bottom * up,
-		chatTop: an.chatTop * up, chatBottom: an.chatBottom * up}
+	dc, an = mo.dotLayer(f, an)
 	p := newPen(dc, an)
 	if p.bot-p.top < 40 {
 		return v, dc, false

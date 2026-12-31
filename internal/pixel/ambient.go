@@ -406,19 +406,29 @@ func rainShows(i int, st ambientState, x, y float64) bool {
 }
 
 func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
+	drawRainPuddles(c, an, st)
+	drawRaindrops(c, an, st, nil)
+	drawRainFlash(c, an, st)
+	drawRainBolt(c, an, st)
+}
+
+// rainGround is where the sky starts and where the rain lands, in dots.
+func rainGround(c *dotCanvas, an spaceAnchor) (top, ground float64, ok bool) {
+	top, ground = an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
+	return top, ground, c.w > 0 && ground > top+4
+}
+
+// drawRainPuddles is the shimmering rain-slicked ground along the bottom.
+func drawRainPuddles(c *dotCanvas, an spaceAnchor, st ambientState) {
 	w := float64(c.w)
-	top, ground := an.chatTop, math.Min(an.chatBottom, float64(c.h))-3
-	if w <= 0 || ground <= top+4 {
+	_, ground, ok := rainGround(c, an)
+	if !ok {
 		return
 	}
 	// Rolling rain-curtain density field (bounded time for long-running clocks).
 	sheetT := wrapModF(st.drift*0.32+st.pos*0.02, 4096)
-
 	gY := int(ground)
-	topDot := int(math.Ceil(top))
 	maxY := int(math.Min(an.chatBottom, float64(c.h))) - 1
-
-	// Shimmering rain-slicked ground / puddle surface along the bottom band.
 	c.use(matRainFar)
 	puddleSalt := st.mix(927)
 	for x := 0; x < int(w); x++ {
@@ -430,14 +440,30 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			c.set(x, gY+2, inkFar)
 		}
 	}
+}
 
-	n := int(math.Min(920, w*(ground-top)/68))
-	span := ground - top + 18 // extra +8 below ground drives multi-stage splash & ripple decay
+// drawRaindrops is the rain and where it splashes. land, if there's one, gives a drop somewhere
+// higher to land than the ground: drop i, which is at x.
+func drawRaindrops(c *dotCanvas, an spaceAnchor, st ambientState, land func(i int, x float64) float64) {
+	w := float64(c.w)
+	top, floor, ok := rainGround(c, an)
+	if !ok {
+		return
+	}
+	topDot := int(math.Ceil(top))
+	maxY := int(math.Min(an.chatBottom, float64(c.h))) - 1
+	n := int(math.Min(920, w*(floor-top)/68))
+	span := floor - top + 18 // extra +8 below ground drives multi-stage splash & ripple decay
 	for i := 0; i < n; i++ {
 		x, y, dropLean, depthZ := rainDrop(i, st, w, top, span)
 		if !rainShows(i, st, x, y) {
 			continue
 		}
+		ground := floor
+		if land != nil {
+			ground = math.Min(floor, land(i, x))
+		}
+		gY := int(ground)
 		sp := 0.65 + 0.72*depthZ
 
 		near := depthZ > 0.74
@@ -517,35 +543,52 @@ func drawRainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 		}
 	}
+}
 
+// drawRainFlash lights the whole sky faintly at each of the lightning's two strokes.
+func drawRainFlash(c *dotCanvas, an spaceAnchor, st ambientState) {
+	top, ground, ok := rainGround(c, an)
+	age := st.eventAge()
+	if !ok || st.event <= 0 || age > 4 || age == 2 {
+		return
+	}
+	skyFlash := 0.08
+	if age > 2 {
+		skyFlash = 0.045
+	}
+	c.use(matLightning)
+	for y := int(math.Ceil(top)); y < int(ground); y++ {
+		for x := 0; x < c.w; x++ {
+			if dither(x, y, skyFlash) {
+				c.set(x, y, inkFar)
+			}
+		}
+	}
+}
+
+// drawRainBolt is Enter's lightning.
+func drawRainBolt(c *dotCanvas, an spaceAnchor, st ambientState) {
+	w := float64(c.w)
+	top, ground, ok := rainGround(c, an)
+	if !ok {
+		return
+	}
+	gY := int(ground)
+	maxY := int(math.Min(an.chatBottom, float64(c.h))) - 1
 	// Enter: double-flicker lightning bolt — initial strike, brief dark beat, bright return
 	// stroke, fading ionized trail, and wet puddle reflection right beneath the strike.
 	if age := st.eventAge(); st.event > 0 && age < 7 {
-		var skyFlash float64
 		var boltInk, forkInk, coronaInk uint8
 		var reflectInk uint8
 		switch age {
 		case 0, 1: // initial brilliant strike
-			skyFlash = 0.08
 			boltInk, forkInk, coronaInk, reflectInk = inkLight, inkNear, inkMid, inkNear
 		case 2: // brief ionized channel beat before return stroke
 			boltInk, forkInk, reflectInk = inkMid, inkFar, inkFar
 		case 3, 4: // bright second return stroke
-			skyFlash = 0.045
 			boltInk, forkInk, coronaInk, reflectInk = inkLight, inkNear, inkFar, inkMid
 		default: // ages 5-6: fading afterglow
 			boltInk, reflectInk = inkFar, inkFar
-		}
-
-		if skyFlash > 0 {
-			c.use(matLightning)
-			for y := topDot; y < gY; y++ {
-				for x := 0; x < int(w); x++ {
-					if dither(x, y, skyFlash) {
-						c.set(x, y, inkFar)
-					}
-				}
-			}
 		}
 
 		seed := int(st.eventPos)
