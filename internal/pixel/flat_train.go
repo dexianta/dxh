@@ -369,7 +369,12 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 			a := dx / (math.Max(0, down) + .067*h) * 1.32 * tall / wide
 			n := chrNoise(a*7+chrNoise2(dx/h*7.5+90, down/h*7.5+9, salt+5)*2.4+60, salt+7)
 			// How far into the dark: the ridges stay clear of it longest, and its edge drifts.
-			sunk := depth*1.08 + 1.1*(1-clear) + .24*(chrNoise2(dx/h*3.2+20, down/h*6, salt+9)-.5) - .16*(n-.5) + 1.4*math.Max(0, depth-.8)
+			sunk := depth*1.08 + 1.1*(1-clear) + .24*(chrNoise2(dx/h*3.2+20, down/h*6, salt+9)-.5) - .16*(n-.5)
+			// Its foot is lost in the snow in the air, in long thin drifts.
+			if depth+(1-clear)+.2*(chrNoise2(dx/h*2.6+60, down/h*26, salt+11)-.5) > .84 {
+				f.dark(X, Y)
+				continue
+			}
 			var ramp []frgb
 			var ends []float64
 			switch {
@@ -386,10 +391,6 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 			for i < len(ends) && sunk > ends[i] {
 				i++
 			}
-			if i == len(ends) {
-				f.dark(X, Y)
-				continue
-			}
 			c := ramp[i]
 			if y-y0 < 1.7 && sunk < .55 { // the skyline catches the light
 				c = nightRock[4]
@@ -402,16 +403,17 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 	}
 }
 
-// Each part of a mountain sinks into the night in clean steps: its colours, and how deep each goes.
+// Each part of a mountain sinks into the night in clean steps: its colours, and how deep each goes;
+// the last goes to the foot.
 var (
 	massifSnow      = []frgb{nightSnow[3], nightSnow[2], nightSnow[1], nightSnow[0], nightRock[1], nightRock[0]}
-	massifSnowEnds  = []float64{.17, .38, .57, .73, .86, .98}
+	massifSnowEnds  = []float64{.17, .38, .57, .73, .86}
 	massifGully     = []frgb{nightRock[3], nightRock[2], nightRock[1], nightRock[0]}
-	massifGullyEnds = []float64{.46, .64, .78, .92}
+	massifGullyEnds = []float64{.46, .64, .78}
 	massifRidge     = []frgb{nightRock[2], nightRock[1], nightRock[0]}
-	massifRidgeEnds = []float64{.5, .72, .95}
+	massifRidgeEnds = []float64{.5, .72}
 	massifShade     = []frgb{nightRock[1], nightRock[0]}
-	massifShadeEnds = []float64{.56, .9}
+	massifShadeEnds = []float64{.56}
 )
 
 func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
@@ -445,6 +447,7 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 	}
 	clear(dc.ink)
 	v.drawSnowfield()
+	v.drawWire()
 	f.dots(dc)
 	clear(dc.ink)
 	v.drawMasts()
