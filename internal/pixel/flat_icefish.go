@@ -351,9 +351,9 @@ var (
 		"..k..",
 		".k.k.",
 		".kkk.",
-		"kyYyk",
+		"kkkkk",
 		"kYYYk",
-		"kyYyk",
+		"kYYYk",
 		"kkkkk",
 	)
 	campLampSmall = newSprite(
@@ -361,12 +361,13 @@ var (
 		"yYy",
 		"yYy",
 	)
-	campLampPal = newPal("yY", 'k', 0x6a5a4c, 'y', 0xffbf58, 'Y', 0xfff2c0)
+	campLampPal = newPal("yY", 'k', 0x736253, 'y', 0xffbf58, 'Y', 0xfff2c0)
 )
 
-// stamp draws s as it is, in flat colours, the middle of its feet at (x, y).
+// stamp draws s as it is, in flat colours, the middle of its feet as near (x, y) as whole cells
+// allow: a thing this small keeps its shape only if its colours don't share cells by chance.
 func (f *flatArt) stamp(s *flatSprite, p *flatPal, x, y float64) {
-	x0, y0 := iround(x-float64(s.w)/2), iround(y)-s.h
+	x0, y0 := 2*iround((x-float64(s.w)/2)/2), 3*iround((y-float64(s.h))/3)
 	for j := 0; j < s.h; j++ {
 		for i := 0; i < s.w; i++ {
 			if ch := s.at(i, j); ch != '.' {
