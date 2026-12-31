@@ -32,13 +32,15 @@ type carriage struct {
 	doors    [][2]float64
 	windows  [][2]float64
 	asleep   [2]int // the windows someone sleeps against, or -1
+	paint    []frgb
+	bright   bool // its windows show through the haze
 }
 
 // carriages are the train's: the cab's, and the one behind.
 func carriages(st ambientState) (cab, second carriage) {
 	seats := [3][2]int{{1, 3}, {2, 4}, {0, 3}}
-	cab = carriage{long: trainLen, doors: trainDoors[:], windows: trainWindows[:], asleep: seats[st.pick(trainSalt+40, 0, len(seats))]}
-	second = carriage{s0: trainLen + .7, long: trainLen, asleep: [2]int{-1, -1}}
+	cab = carriage{long: trainLen, doors: trainDoors[:], windows: trainWindows[:], asleep: seats[st.pick(trainSalt+40, 0, len(seats))], paint: trainGreen}
+	second = carriage{s0: trainLen + .7, long: trainLen, asleep: [2]int{-1, -1}, paint: trainGreen}
 	for s := .9; s+2.2 < trainLen; s += 3.2 { // (so far off, a pair of windows is one)
 		second.windows = append(second.windows, [2]float64{s, s + 2.2})
 	}
@@ -140,27 +142,34 @@ func (f *flatArt) drawSide(v trainView, q *carriage) {
 		ds, dw, _ := v.ray(float64(X)+.5, v.cy/iceDotH)
 		s := trainEye.s + (trainHalf-trainEye.w)/dw*ds
 		row := func(h float64) int { return iround(v.at(s, trainHalf, h).y / iceDotH) }
+		through := s // how much haze there is before it
 		fill := func(from, to int, c frgb) {
 			for Y := from; Y < to; Y++ {
-				f.dot(X, Y, haze(c, s))
+				f.dot(X, Y, haze(c, through))
 			}
 		}
 		near := row(1)-row(2) >= 6                          // room for its trim
 		y1 := row(3.45 - .12*chrNoise(s*1.9, trainSalt+51)) // the snow's edge
 		pane, sill, floor := row(2.84), row(1.98), row(trainFloor)
-		fill(y1, sill, trainGreen[3])
-		fill(sill, floor, trainGreen[2])
+		fill(y1, sill, q.paint[3])
+		fill(sill, floor, q.paint[2])
 		fill(floor, row(.56), trainIron[1])
 		if near {
-			fill(y1, y1+1, trainGreen[4])
-			fill(row(1.06), floor, trainGreen[1])
+			fill(y1, y1+1, q.paint[4])
+			fill(row(1.06), floor, q.paint[1])
+		}
+		if col == colPlain || col >= colWindow {
+			fill(sill+1, sill+2, trainCream)
+		}
+		if q.bright {
+			through *= .3
 		}
 		half := pane + (sill-pane+1)/2
 		switch col {
 		case colDoor:
-			fill(y1+1, floor, trainGreen[0])
+			fill(y1+1, floor, q.paint[0])
 		case colPane:
-			fill(y1+1, floor, trainGreen[1])
+			fill(y1+1, floor, q.paint[1])
 			fill(pane, half, trainGold[4])
 			fill(half, sill, trainGold[3])
 		case colWindow, colSleeper, colShoulder:
@@ -174,9 +183,6 @@ func (f *flatArt) drawSide(v trainView, q *carriage) {
 			} else if near && col == colShoulder {
 				fill(sill-2, sill, hexc(0x6b382c))
 			}
-		}
-		if col == colPlain || col >= colWindow {
-			fill(sill+1, sill+2, trainCream)
 		}
 	}
 }
@@ -295,16 +301,17 @@ func (f *flatArt) wheels(v trainView, at []float64) {
 	}
 }
 
-// bank is the snow ploughed up beside the track, lit by the windows as they pass over it.
-func (f *flatArt) bank(v trainView) {
+// bank is the snow ploughed up beside the track, high times its usual height, and warm where
+// there's light on it, from s0 to s1.
+func (f *flatArt) bank(v trainView, high, s0, s1 float64) {
 	x0, x1 := v.at(2*trainLen, 1.75, trainGround).x, v.at(.2, 1.75, trainGround).x
 	for X := int(x0); X <= int(x1); X++ {
 		ds, dw, _ := v.ray(float64(X)+.5, v.cy/iceDotH)
 		s := trainEye.s + (1.75-trainEye.w)/dw*ds
-		h := (.2 + .3*chrNoise((s-v.run)*.6, trainSalt+55)) * clampF(s/1.6, .3, 1)
+		h := (.2 + .3*chrNoise((s-v.run)*.6, trainSalt+55)) * clampF(s/1.6, .3, 1) * high
 		y0, y1 := iround(v.at(s, 1.75, trainGround+h).y/iceDotH), iround(v.at(s, 1.75, trainGround-.06).y/iceDotH)
 		crest, side := nightSnow[3], nightSnow[1]
-		if s < trainLen {
+		if s > s0 && s < s1 {
 			crest, side = hexc(0xf0cfa8), hexc(0x9a7f86)
 		}
 		for Y := y0; Y < max(y1, y0+1); Y++ {
@@ -426,18 +433,21 @@ var (
 	massifShadeEnds = []float64{.4}
 )
 
-func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
+// railNight draws all there is behind a train at night: the sky, the mountains and the snow, and
+// the wire if the line has one. It returns the view, moved so the train's front stands on whole
+// cells, and the canvas for what's still to be drawn in dots.
+func (f *flatArt) railNight(mo *Motion, an spaceAnchor, st ambientState, opt HDOptions, onCells func(trainView) trainView, wire bool) (v trainView, dc *dotCanvas, ok bool) {
 	w, rows := f.c.dotCols*2, f.c.h/fineH*4
 	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
-	dc := &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
+	dc = &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
 	const up = iceDotH / 2 // (the anchor comes in half pixels)
 	an = spaceAnchor{cx: an.cx / 2, r: an.r / 2, cy: an.cy * up, top: an.top * up, bottom: an.bottom * up,
 		chatTop: an.chatTop * up, chatBottom: an.chatBottom * up}
 	p := newPen(dc, an)
 	if p.bot-p.top < 40 {
-		return
+		return v, dc, false
 	}
-	v := onCells(layTrain(p, an, st))
+	v = onCells(layTrain(p, an, st))
 	t := trainTime(st)
 	land := layCountry(v, an, st)
 
@@ -457,11 +467,15 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 	}
 	clear(dc.ink)
 	v.drawSnowfield()
-	v.drawWire()
+	if wire {
+		v.drawWire()
+	}
 	f.dots(dc)
-	clear(dc.ink)
-	v.drawMasts()
-	f.dotsOver(dc, func(_, _ frgb) frgb { return nightRock[0] }) // dark against the mountains
+	if wire {
+		clear(dc.ink)
+		v.drawMasts()
+		f.dotsOver(dc, func(_, _ frgb) frgb { return nightRock[0] }) // dark against the mountains
+	}
 	clear(dc.ink)
 	v.drawFlakes(st, t, false)
 	f.dotsOver(dc, func(c, under frgb) frgb {
@@ -470,18 +484,27 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 		}
 		return under.mix(c, .5)
 	})
+	return v, dc, true
+}
 
-	// The springs: a dropped carriage is one block lower.
-	ride := func(j trainView) trainView {
-		if j.jolt > 0 {
-			j.cy = v.cy + iceDotH
-		}
-		return j
+// wholeDrop is the view of a carriage that has dropped on its springs, one pixel lower than rest.
+func (v trainView) wholeDrop(rest trainView) trainView {
+	if v.jolt > 0 {
+		v.cy = rest.cy + iceDotH
 	}
+	return v
+}
+
+func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
+	v, dc, ok := f.railNight(mo, an, st, opt, onCells, true)
+	if !ok {
+		return
+	}
+	t := trainTime(st)
 	cab, second := carriages(st)
 	f.wheels(v, []float64{20, 21.8, 30, 31.8})
 	for i, q := range [2]*carriage{&second, &cab} {
-		on := ride(v.jolted(q.s0, trainLen, uint32(61-i)))
+		on := v.jolted(q.s0, trainLen, uint32(61-i)).wholeDrop(v)
 		if i == 1 {
 			f.wheels(v, []float64{2.3, 4.1, 12.4, 14.2})
 			clear(dc.ink)
@@ -494,7 +517,7 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 			f.drawFace(on)
 		}
 	}
-	f.bank(v)
+	f.bank(v, 1, 0, trainLen)
 
 	clear(dc.ink)
 	v.drawPowder(st, t)
