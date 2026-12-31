@@ -177,6 +177,7 @@ func drawTrainField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	t := trainTime(st)
 	layCountry(v, an, st).draw()
 	v.drawMasts()
+	v.drawWire()
 	v.drawSnowfield()
 	v.drawFlakes(st, t, false)
 	v.jolted(trainLen+0.7, trainLen, 61).drawCar(trainLen+0.7, trainLen, localCar)
@@ -260,6 +261,10 @@ func (v trainView) drawMasts() {
 		v.line(railPt{s, -2.9, 5.9}, railPt{s, 0.3, 5.75}, inkMid, mat)
 		v.line(railPt{s, -2.9, 5.1}, railPt{s, 0.3, 5.75}, inkMid, mat)
 	}
+}
+
+// drawWire draws the overhead wire the masts hold.
+func (v trainView) drawWire() {
 	a := v.at(-4.6, 0, 5.34)
 	for s := -4.2; s < 60; s += 0.4 + float64(0.02*(s+4.2)) {
 		b := v.at(s, 0, 5.34)
