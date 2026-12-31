@@ -36,6 +36,7 @@ const (
 	matNeonMountain
 	matNeonSpeed // neon: speed lines streaking along the floor
 	matRain
+	matRainMid
 	matRainFar
 	matSplash
 	matLightning
@@ -49,6 +50,7 @@ const (
 	matFirefly
 	matFireflyHalo
 	matSnow
+	matSnowMid
 	matSnowFar
 	matSnowPile
 	matGalaxyCore
@@ -686,7 +688,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matNeonMountain:     {"#3FC8FF", "#3FC8FF", "#3FC8FF"},
 	matNeonSpeed:        {"#3FE3FF", "#3FE3FF", "#3FE3FF"},
 	matRain:             {"#8FB2E0", "#8FB2E0", "#8FB2E0"},
-	matRainFar:          {"#4A6488", "#4A6488", "#4A6488"},
+	matRainMid:          {"#6E8CB8", "#6E8CB8", "#6E8CB8"},
+	matRainFar:          {"#526C94", "#526C94", "#526C94"},
 	matSplash:           {"#C8DCF5", "#C8DCF5", "#C8DCF5"},
 	matLightning:        {"#F2EEFF", "#F2EEFF", "#F2EEFF"},
 	matCurrentA:         {"#3FE0C8", "#3FE0C8", "#3FE0C8"},
@@ -699,7 +702,8 @@ var pixelPaletteDark = [matCount][3]string{
 	matFirefly:          {"#EAFF6A", "#EAFF6A", "#EAFF6A"},
 	matFireflyHalo:      {"#7F9A3A", "#7F9A3A", "#7F9A3A"},
 	matSnow:             {"#F0F5FF", "#F0F5FF", "#F0F5FF"},
-	matSnowFar:          {"#8A9AB5", "#8A9AB5", "#8A9AB5"},
+	matSnowMid:          {"#ACBAD3", "#ACBAD3", "#ACBAD3"},
+	matSnowFar:          {"#76849F", "#76849F", "#76849F"},
 	matSnowPile:         {"#D8E4F5", "#D8E4F5", "#D8E4F5"},
 	matGalaxyCore:       {"#FFE9B0", "#FFE9B0", "#FFE9B0"},
 	matGalaxyArm:        {"#A9C4FF", "#A9C4FF", "#A9C4FF"},

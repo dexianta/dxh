@@ -23,8 +23,8 @@ type Motion struct {
 	Day             int     // the calendar day (DayNumber), for the weather that changes daily; the host sets it, 0 is the classic day
 	Seed            uint32  // picks each showing's small details (variety.go); 0 is the classic scene
 	part            float64 // how far into the next tick Advance has gone (0 ≤ part < 1)
-	rainWind        float64 // how far the rain has blown sideways: its slant times each bit it fell (ambient.go)
-	rainEase        float64 // the rain's intensity eased over about half a second, so it swells and settles (ambient.go)
+	rainWind        float64 // how far the rain has blown sideways: its slant times each bit it fell (weather.go)
+	velEase         float64 // Vel eased over about half a second: the weather swells and settles by it (weather.go)
 
 	hole   holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
 	holeHD holeScene  // HD-resolution lensing map cache (hd_blackhole.go)
@@ -101,12 +101,7 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 			// The rain blows sideways by its slant for as far as it fell: a gust turns the
 			// drops rather than shoving the whole sky over.
 			st := mo.state(scene)
-			mo.rainWind += rainLean(st) * (rainFall(st) - fell)
-			if rate := rainIntensity(st); mo.rainEase <= 0 {
-				mo.rainEase = rate
-			} else {
-				mo.rainEase += (rate - mo.rainEase) * (step / (pixelEaseTicks + step))
-			}
+			mo.rainWind += float64(rainLean(st) * (rainFall(st) - fell))
 		}
 	}
 }
@@ -127,6 +122,10 @@ func (mo *Motion) glide(step float64, whole bool) {
 	mo.TypedEase += float64((mo.Typed - mo.TypedEase) * (step / (pixelEaseTicks + step)))
 	if mo.TypedEase < 1e-4 {
 		mo.TypedEase = 0
+	}
+	mo.velEase += float64((mo.Vel - mo.velEase) * (step / (pixelEaseTicks + step)))
+	if mo.velEase < 1e-4 {
+		mo.velEase = 0
 	}
 	if mo.Vel <= 0 {
 		mo.Vel, mo.Typed = 0, 0
@@ -164,7 +163,7 @@ func (mo *Motion) DriftFor(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, rainEase: mo.rainEase, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, vel: mo.Vel, velEase: mo.velEase, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole

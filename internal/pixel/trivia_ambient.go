@@ -43,7 +43,7 @@ var rainNotes = []string{
 
 func triviaRain(mo *Motion, st ambientState) (event string, standing []string) {
 	switch {
-	// The bolt itself lasts only the first 7 ticks (drawRainField), too brief to read; the
+	// The bolt itself lasts only the first 10 ticks (boltFor), too brief to read; the
 	// note stays for the whole micro-event, and is worded for it: the flash, then thunder.
 	case st.event > 0:
 		return rainLightningNote, rainNotes
