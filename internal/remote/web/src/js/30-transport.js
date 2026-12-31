@@ -1345,10 +1345,12 @@
           }
           if (bgAct.kind === 'work_connect_integration') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
-            if (!msg.ok) {
-              renderWorkToolsDialog();
-              showToast('Error: ' + (msg.error || 'Could not start sign-in'));
-            }
+            handleWorkConnectResult(msg, bgAct);
+            break;
+          }
+          if (bgAct.kind === 'work_oauth_complete') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkOAuthCompleteResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_disconnect_integration') {
@@ -1369,6 +1371,11 @@
           if (bgAct.kind === 'work_admin_detect_skill') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDetectResult(msg, bgAct);
+            break;
+          }
+          if (bgAct.kind === 'work_admin_discover_mcp') {
+            if (bgAct.timer) clearTimeout(bgAct.timer);
+            handleWorkAdminDiscoverMCPResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_admin_delete_integration') {

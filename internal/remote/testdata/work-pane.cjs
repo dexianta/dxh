@@ -177,7 +177,20 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     assert.equal(await el('#waAutoCount').textContent(), '1 of 2');
     await page.click('#waScriptSection summary');
     assert.ok(!(await el('#waRunSetup').isChecked()), 'setup does not re-run by default after detect');
+    // Remote MCP tab: preset chips fill URL and show static OAuth callback URL.
+    await page.click('[data-admin-addmode="mcp"]');
+    assert.ok(await el('#waMcpUrl').isVisible(), 'MCP URL field shown');
+    await page.click('[data-mcp-preset="https://mcp.linear.app/mcp"]');
+    assert.equal(await page.inputValue('#waMcpUrl'), 'https://mcp.linear.app/mcp');
+    assert.ok(await el('.work-oauth-cb-bar').isVisible(), 'OAuth callback URL hint shown');
+    await shot('skill-mcp');
+    // HTTP / OAuth tab: OAuth presets + custom CLI/HTTP/MCP/Guide starter templates.
     await page.click('[data-admin-addmode="manual"]');
+    await page.click('[data-oauth-preset="slack"]');
+    const slackDraft = JSON.parse(await page.inputValue('#waJson'));
+    assert.equal(slackDraft.oauth.token_field, 'authed_user.access_token');
+    assert.ok(await el('#waOAuthCallbackBar').isVisible(), 'OAuth callback hint visible for OAuth preset');
+    await page.click('[data-admin-tpl="cli"]');
     const starter = JSON.parse(await page.inputValue('#waJson'));
     assert.deepStrictEqual(starter.allow_subcommands, ['create', 'update', 'delete']);
     assert.deepStrictEqual(starter.confirm_subcommands || [], []);

@@ -15,6 +15,7 @@ if (gatewayMode) {
 } else {
   gatewayCallback = takeGatewayFragment();
 }
+let pendingWorkOAuthCallback = takeWorkOAuthFragment();
 // Scrub OAuth codes before any other boot logic or service-worker registration.
 function takeGatewayFragment() {
   // A personal relay link owns its entire fragment, including any "=" or "&".
@@ -24,6 +25,19 @@ function takeGatewayFragment() {
     history.replaceState(null, '', appBase);
     return fragment;
   }
+}
+function takeWorkOAuthFragment() {
+  if (location.pathname.startsWith('/r/')) return null;
+  const rawHash = location.hash ? location.hash.slice(1) : '';
+  if (!rawHash || (!rawHash.includes('work_oauth_code=') && !rawHash.includes('work_oauth_error='))) return null;
+  const p = new URLSearchParams(rawHash);
+  const code = p.get('work_oauth_code') || '';
+  const state = p.get('work_oauth_state') || '';
+  const error = p.get('work_oauth_error') || '';
+  const error_description = p.get('work_oauth_error_desc') || '';
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+  if (!code && !error) return null;
+  return { code, state, error, error_description };
 }
 // Set the page and browser chrome before the first paint, even on offline launches.
 const mobileTheme = (() => {
