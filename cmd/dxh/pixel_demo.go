@@ -174,6 +174,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 		if mode == "halfblock" {
 			f := mo.FrameHD(scene, cols, rows, an, pixel.HDOptions{
 				HalfBlock:  true,
+				Fine:       tui.HasSextants,
 				CropTop:    cropTop,
 				CropBottom: cropBottom,
 				Mono:       curMono,
@@ -181,7 +182,7 @@ func runPixelDemo(args []string, stdin *os.File, stdout *os.File) error {
 				HeroHex:    "#58A6FF",
 				ForceCat:   curCat,
 			})
-			grid = tui.HalfBlockCellsThemed(f, curLight)
+			grid = tui.BlockCells(f, curLight)
 		} else {
 			grid = demoBrailleCells(&mo, scene, cols, rows, an, curMono)
 		}

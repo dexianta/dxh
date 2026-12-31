@@ -47,6 +47,15 @@ func (m *Model) pixelHalfBlockActive() bool {
 		// colours scale down; tmux scales any colour down itself, so it always has it.
 		// And they're solid, so they need room of their own beside the prose: in a narrow
 		// window, where the scene lies around the text, the lighter braille stays.
+		// And only the scenes that look better in blocks get them.
+		switch pixel.BestLook(m.pixelScene) {
+		case pixel.LookBraille:
+			return false
+		case pixel.LookMixed:
+			if !HasSextants {
+				return false
+			}
+		}
 		openL, openR := m.openColumn()
 		return openR-openL >= openColumnMin && (lipgloss.ColorProfile() == termenv.TrueColor || os.Getenv("TMUX") != "")
 	}

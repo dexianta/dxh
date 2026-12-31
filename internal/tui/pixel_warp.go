@@ -114,6 +114,7 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	}
 	m.pix.Day = pixel.DayNumber(m.currentNow())
 	halfBlock := m.pixelHalfBlockActive()
+	fine := halfBlock && HasSextants
 	key := warpCacheKey{
 		scene: m.pixelScene, anchor: an,
 		cols: cols, rows: rows, pos: m.pix.Pos, vel: m.pix.Vel, event: m.pix.Event,
@@ -139,13 +140,14 @@ func (m *Model) warpCells(snap manager.TaskSnapshot, cols, rows int, an pixel.An
 	if halfBlock {
 		hbFrame := m.pix.FrameHD(m.pixelScene, cols, rows, an, pixel.HDOptions{
 			HalfBlock:  true,
+			Fine:       fine,
 			CropTop:    cropTop,
 			CropBottom: cropBottom,
 			Mono:       m.pixelMono,
 			LightTheme: lightTheme,
 			HeroHex:    heroHex,
 		})
-		cells := HalfBlockCellsThemed(hbFrame, lightTheme)
+		cells := BlockCells(hbFrame, lightTheme)
 		m.warpCache = warpRenderCache{key: key, cells: cells, ok: true, glyphs: m.warpCache.glyphs, rows: m.warpCache.rows, sentBytes: m.warpCache.sentBytes}
 		return cells
 	}

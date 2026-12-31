@@ -179,25 +179,27 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	cold := [3]frgb{hexc(0x33405a), hexc(0x4d6285), hexc(0x86a2cc)}
 	warm := [3]frgb{hexc(0x8a7450), hexc(0xd2aa66), hexc(0xffe3a6)}
 	splash := func(x, y float64, age float64, c frgb) {
-		X, Y := iround(x), iround(y)
 		switch {
 		case age < 1.6:
-			f.sky(X-1, Y-1, c)
-			f.sky(X+1, Y-1, c)
+			f.mote(x-1, y-1, c)
+			f.mote(x+1, y-1, c)
 		case age < 3.6:
-			f.sky(X-2, Y-2, c.mul(.8))
-			f.sky(X+2, Y-2, c.mul(.8))
-			f.sky(X, Y, c.mul(.7))
+			f.mote(x-2, y-2, c.mul(.8))
+			f.mote(x+2, y-2, c.mul(.8))
+			f.mote(x, y, c.mul(.7))
 		default:
-			f.sky(X-2, Y, c.mul(.55))
-			f.sky(X+2, Y, c.mul(.55))
+			f.mote(x-2, y, c.mul(.55))
+			f.mote(x+2, y, c.mul(.55))
 		}
 	}
 	n := int(math.Min(760, w*(f.bot*2-top)/86))
+	fast := st // (it falls as fast in finer pixels)
+	fast.drift *= f.speed()
+	fast.pos *= f.speed()
 	span := (f.bot-f.top)*2 + 18
 	for i := 0; i < n; i++ {
-		x, y, lean, z := rainDrop(i, st, w, top, span)
-		if !rainShows(i, st, x, y) {
+		x, y, lean, z := rainDrop(i, fast, w, top, span)
+		if !rainShows(i, fast, x, y) {
 			continue
 		}
 		x, y = x*.5, y*.5
@@ -230,7 +232,7 @@ func drawFlatRain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 			continue
 		}
 		l := 1 + 1.4*z + st.vel*1.2*(.65+.72*z)
-		lineTo(x-l*lean, y-l, x, y, func(X, Y, j int) { f.sky(X, Y, tone[k]) })
+		f.streak(x-l*lean, y-l, x, y, tone[k])
 	}
 	if flash > 0 {
 		f.bolt(st, lx+30*s, street, flash)
@@ -395,7 +397,7 @@ func drawFlatSnow(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 	f.light(lamp, moon)
 
 	// The snow, behind the whole chat: near flakes big and quick, far ones small and slow.
-	fall := (st.drift*12 + st.pos*1.1) * .5
+	fall := (st.drift*12 + st.pos*1.1) * .5 * f.speed()
 	wind := dir * (10*math.Sin(math.Mod(st.drift*.18, 2*math.Pi)) + 5*math.Sin(math.Mod(st.drift*.41+1, 2*math.Pi)) + st.pos*.5)
 	w := float64(f.c.w)
 	n := int(math.Min(620, w*f.h()/60))
@@ -439,16 +441,15 @@ func drawFlatSnow(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt H
 				c = hexc(0xffe2a0)
 			}
 		}
-		X, Y := iround(x), iround(y)
 		if math.Abs(streak) > 1 {
-			lineTo(x-streak, y-.6, x, y, func(a, b, j int) { f.sky(a, b, c.mul(.7)) })
+			f.streak(x-streak, y-.6, x, y, c.mul(.7))
 		}
-		f.sky(X, Y, c)
+		f.mote(x, y, c)
 		if z > .82 {
-			f.sky(X+1, Y, c)
+			f.mote(x+1, y, c)
 			if z > .9 {
-				f.sky(X, Y+1, c)
-				f.sky(X+1, Y+1, c.mul(.8))
+				f.mote(x, y+1, c)
+				f.mote(x+1, y+1, c.mul(.8))
 			}
 		}
 	}

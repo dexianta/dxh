@@ -122,6 +122,8 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 		t.Fatalf("auto mode should fall back to braille without truecolor")
 	}
 	useTrueColor(t)
+	defer func(v bool) { HasSextants = v }(HasSextants)
+	HasSextants = true
 	m.width = 100
 	if m.pixelHalfBlockActive() {
 		t.Fatalf("auto mode should keep braille in a window with no room beside the prose")
@@ -138,8 +140,18 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 	}
 	m.pixelScene = pixel.SceneRain
 	if !m.pixelHalfBlockActive() {
-		t.Fatalf("auto mode should enable halfblock for rain")
+		t.Fatalf("auto mode should draw rain in blocks and dots")
 	}
+	HasSextants = false
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("auto mode should keep rain in braille where the terminal lacks 2×3 blocks")
+	}
+	HasSextants = true
+	m.pixelScene = pixel.SceneTrain
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("auto mode should keep the train in braille")
+	}
+	m.pixelScene = pixel.SceneRain
 
 	// Explicit halfblock forces every scene to halfblock; legacy "hd" normalizes to halfblock.
 	m.pixelRenderMode = normalizePixelRenderMode("hd")
