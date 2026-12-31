@@ -35,12 +35,13 @@ type holeFluid struct {
 
 const holeStretch = bhStretch * 4 / fineH // a block is that much narrower than it is tall
 
-// holeRamp is the gas's colour from its coolest shade to its hottest light.
-var holeRamp = func() (out [26]rgb) {
+// holeRamp is the gas's colour from its coolest shade to its hottest light, in few clean steps:
+// the shade leans to violet, not brown, so the gas has depth and the light is the only warm thing.
+var holeRamp = func() (out [14]rgb) {
 	stops := []struct {
 		t float64
 		c uint32
-	}{{0, 0x2b1216}, {.14, 0x4a1b18}, {.3, 0x7a2f1b}, {.45, 0xac4c21}, {.58, 0xd87a31}, {.7, 0xf0a34f}, {.82, 0xf9cb82}, {.92, 0xffe6b8}, {1, 0xfff7e4}}
+	}{{0, 0x1d1430}, {.14, 0x3a1b3d}, {.29, 0x6e2a40}, {.44, 0xab4434}, {.58, 0xd97433}, {.7, 0xf2a04a}, {.82, 0xfbcb80}, {.92, 0xffe7b8}, {1, 0xfff7e4}}
 	for i := range out {
 		t := float64(i) / float64(len(out)-1)
 		for j := 1; j < len(stops); j++ {
@@ -139,13 +140,13 @@ func (h *holeFluid) density(p *holePx, t float64, salt uint32) float64 {
 		c1 := bhNoiseP(p.lr*4+age*.8, ph*6, 6, s+1) - .5
 		c2 := bhNoiseP(p.lr*4+9.3, ph*6+age, 6, s+2) - .5
 		lr, th := p.lr+.36*c1, ph+.11*c2
-		if p.fp*22 < .8 { // and small whirls, as wide as they are long
-			lr += .16 * (bhNoiseP(p.lr*4.5-age*1.3, ph*22, 22, s+8) - .5)
-			th += .030 * (bhNoiseP(p.lr*4.5+5.7, ph*22+age, 22, s+9) - .5)
+		if curl := 1 - smoothstep(.25, .75, max(p.fr*4.5, p.fp*22)); curl > 0 { // and small whirls, as wide as they are long
+			lr += .16 * curl * (bhNoiseP(p.lr*4.5-age*1.3, ph*22, 22, s+8) - .5)
+			th += .030 * curl * (bhNoiseP(p.lr*4.5+5.7, ph*22+age, 22, s+9) - .5)
 		}
-		n := 0.0
+		n, kept := 0.0, 0.0
 		for i, o := range octs {
-			see := 1 - smoothstep(.45, 1, max(p.fr*(o.r+1.5*math.Abs(turned)*o.th), p.fp*o.th))
+			see := 1 - smoothstep(.31, .8, max(p.fr*(o.r+1.5*math.Abs(turned)*o.th), p.fp*o.th))
 			if see <= 0 {
 				continue
 			}
@@ -155,8 +156,9 @@ func (h *holeFluid) density(p *holePx, t float64, salt uint32) float64 {
 				q = max(q, -.5)
 			}
 			n += see * o.w * q
+			kept += see * see * o.w * o.w
 		}
-		sum += w * n
+		sum += w * n * math.Sqrt(.40/max(kept, .16)) // (what's left keeps its strength)
 		w2 += w * w
 	}
 	return clampF(.5+1.75*sum/math.Sqrt(w2), 0, 1)
