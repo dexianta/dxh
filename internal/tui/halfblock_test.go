@@ -146,10 +146,14 @@ func TestPixelDrawsEachSceneItsBestWay(t *testing.T) {
 		t.Fatalf("it should keep the train in braille where the terminal lacks 2×3 blocks")
 	}
 	HasSextants = true
-	for _, sc := range []pixel.Scene{pixel.SceneVending, pixel.SceneRain, pixel.SceneSnow} {
+	for _, sc := range []pixel.Scene{pixel.SceneRain, pixel.SceneSnow} {
 		if m.pixelScene = sc; m.pixelHalfBlockActive() {
 			t.Fatalf("it should keep %s in braille", sc)
 		}
+	}
+	m.pixelScene = pixel.SceneVending
+	if !m.pixelHalfBlockActive() {
+		t.Fatalf("it should draw vending in blocks and dots")
 	}
 	m.pixelScene = pixel.SceneTrain
 

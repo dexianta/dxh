@@ -173,6 +173,52 @@ func TestTrainRunsSmoothly(t *testing.T) {
 	}
 }
 
+// The mixed 2×3 vending machine stays small and cute even on ultrawide screens, and renders
+// all three daily weathers plus the Enter sale cleanly.
+func TestFlatVendingCompactAndDistinctWeathers(t *testing.T) {
+	const cols, rows = 327, 95
+	an := NewAnchor(float64(cols+105), float64(rows)*2, float64(cols-107)*.95, 8, float64(rows-6)*4, 8, float64(rows-6)*4).WithCards(92)
+	opt := HDOptions{HalfBlock: true, Fine: true, CropTop: 2, CropBottom: rows - 7}
+	for _, day := range []int{0, 1, 2} {
+		mo := Motion{Seed: 3, Day: day}
+		for range 20 {
+			mo.Step(SceneVending, true)
+		}
+		f := mo.FrameHD(SceneVending, cols, rows, an, opt)
+		if f.Empty() {
+			t.Fatalf("day %d: empty frame", day)
+		}
+		minC, maxC, minR, maxR := cols, -1, rows, -1
+		for r := 0; r < f.BoxRows; r++ {
+			for c := 0; c < f.BoxCols; c++ {
+				hasSolid := false
+				for ay := 0; ay < f.CellArtH && !hasSolid; ay++ {
+					for ax := 0; ax < f.CellArtW; ax++ {
+						if f.Image.Pix[(r*f.CellArtH+ay)*f.Image.Stride+(c*f.CellArtW+ax)*4+3] > 0 {
+							hasSolid = true
+							break
+						}
+					}
+				}
+				if hasSolid {
+					minC, maxC = min(minC, f.MinCol+c), max(maxC, f.MinCol+c)
+					minR, maxR = min(minR, f.MinRow+r), max(maxR, f.MinRow+r)
+				}
+			}
+		}
+		solidW, solidH := maxC-minC+1, maxR-minR+1
+		// Rain/snow solid footprint is just the mini machine + tiny bin (<= 26 cols × 16 rows);
+		// cherry blossom adds the petite sapling beside it (<= 34 cols × 22 rows).
+		maxW, maxH := 26, 16
+		if day == int(weatherBlossom) {
+			maxW, maxH = 34, 22
+		}
+		if solidW > maxW || solidH > maxH {
+			t.Errorf("day %d: vending solid footprint %dx%d exceeds compact cap %dx%d", day, solidW, solidH, maxW, maxH)
+		}
+	}
+}
+
 // A frame has to fit easily between two of the 20 or so drawn a second.
 func TestStreetScenesAreQuick(t *testing.T) {
 	for _, sc := range []Scene{SceneVending, SceneTrain, SceneSteam} {

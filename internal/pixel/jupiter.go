@@ -52,11 +52,13 @@ func (s *jupiterScene) draw(c *dotCanvas, an spaceAnchor, st ambientState, tick 
 	p := newPen(c, an)
 	top, bot := float64(p.top), float64(p.bot)
 	lo, hi := math.Max(0, an.cx-an.r), math.Min(float64(c.w), an.cx+an.r)
+	const jupDotMaxR = 34.0 // ~34 cols × 17 rows, matching flat_jupiter's cap below the Topics box
 	right := hi - an.cards
-	r := math.Min(.30*(bot-top), (right-lo-penFade-8)/2)
+	fitBeside := (right - lo - penFade - 8) / 2
+	r := math.Min(jupDotMaxR, math.Min(.30*(bot-top), fitBeside))
 	cx, cy := math.Min((lo+hi)/2, right-r-6), (top+bot)/2
-	if r < .2*(bot-top) && an.cards > 0 {
-		r = math.Min(.24*(bot-top), (hi-lo-penFade-8)/2)
+	if fitBeside < math.Min(jupDotMaxR, .2*(bot-top)) && an.cards > 0 {
+		r = math.Min(jupDotMaxR, math.Min(.24*(bot-top), (hi-lo-penFade-8)/2))
 		cx, cy = (lo+hi)/2+penFade/4, bot-r-float64(.05*(bot-top))
 	}
 	if an.behind {

@@ -65,6 +65,10 @@ func TestJupiterIsWhole(t *testing.T) {
 			if a, b := (s.cy-s.r)*down, (s.cy+s.r)*down; a < c.an.top-2 || b > c.an.bottom+2 {
 				t.Errorf("%s, fine %v: it's %.0f to %.0f down, of %.0f to %.0f", c.name, fine, a, b, c.an.top, c.an.bottom)
 			}
+			// Even on ultrawide displays, Jupiter stays slightly smaller than the 46-col Topics box.
+			if diamCols := rx; diamCols > 38 {
+				t.Errorf("%s, fine %v: diameter %.1f cols exceeds Topics-box cap", c.name, fine, diamCols)
+			}
 		}
 	}
 }

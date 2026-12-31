@@ -103,18 +103,14 @@ func vendHeight(rows int, poster bool) int {
 func layVending(p *pen, an spaceAnchor) vendLayout {
 	lo, hi := p.span(an)
 	span, band := hi-lo, p.bot-p.top
-	v := vendLayout{n: 10, rows: 3, poster: true}
+	// Keep the braille fallback compact and cute too: at most 7 drinks × 3 shelves and no giant pole.
+	v := vendLayout{n: 7, rows: 3, poster: true}
 	switch {
-	case band >= 184:
-		v.rows = 4
 	case band >= 126:
-	case band >= 110:
+	case band >= 104:
 		v.rows = 2
 	default:
 		v.rows, v.poster = 2, false
-	}
-	if span >= 236 && v.rows == 4 {
-		v.n = 12
 	}
 	for v.n > 5 && float64(6*v.n+20+vendSide+4) > span {
 		v.n--
@@ -125,28 +121,18 @@ func layVending(p *pen, an spaceAnchor) vendLayout {
 	if bin {
 		need += vendBinRoom
 	}
-	pole := float64(need+vendPoleRoom) <= span
-	if pole {
-		need += vendPoleRoom
-	}
 	left := lo + (span-float64(need))/2
-	if pole {
-		left += vendPoleRoom
-	}
 	v.x0 = roundInt(left) / 2 * 2
 	v.x1 = v.x0 + w - 1
 	h := vendHeight(v.rows, v.poster)
-	ground := min(24, max(10, band-h-8))
+	ground := min(20, max(10, band-h-8))
 	v.y0 = max(p.top+4, p.bot-ground-h) / 4 * 4
 	v.y1 = v.y0 + h - 1
 	v.door = v.y0 + 24 + 16*(v.rows-1)
 	if bin {
-		v.bin = v.x1 + 22
+		v.bin = v.x1 + 14
 	}
-	if pole {
-		v.pole = v.x0 - 34
-	}
-	v.lx, v.ly = float64(v.x0+v.x1)/2, float64(v.y0+48)
+	v.lx, v.ly = float64(v.x0+v.x1)/2, float64(v.y0+38)
 	return v
 }
 

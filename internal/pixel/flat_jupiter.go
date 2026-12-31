@@ -27,6 +27,9 @@ const (
 	jupFall     = 8.0    // ticks a comet takes to come in
 	jupBruise   = 2600.0 // ticks its bruise lasts: about five minutes
 	jupMaxScars = 5
+	// jupMaxR caps Jupiter's vertical radius in 2×3 fine pixels so its ~35-col × 17-row disk
+	// stays slightly smaller than the 46-col Topics box even on ultrawide displays.
+	jupMaxR = 26.0
 )
 
 // jupSun is where the light comes from: the left, so night falls on the side away from the prose.
@@ -348,12 +351,13 @@ func drawFlatJupiter(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, op
 	drawBackdropStars(dc, st.mix(1601), .0007)
 
 	// The whole planet shows, in the open sky between the prose and the cards that float at the
-	// right.
+	// right, capped so it stays a bit smaller than the Topics box even on huge screens.
 	right := f.hi - an.cards*.5
-	r := math.Min(.26*f.h(), (right-f.lo-flatFade-8)/2*3/4)
+	fitBeside := (right - f.lo - flatFade - 8) / 2 * 3 / 4
+	r := math.Min(jupMaxR, math.Min(.26*f.h(), fitBeside))
 	cx, cy := math.Min(f.cx(), right-r*4/3-6), (f.top+f.bot)/2
-	if r < .2*f.h() && an.cards > 0 { // no room for it there: it goes below them
-		r = math.Min(.22*f.h(), (f.w()-flatFade-8)/2*3/4)
+	if fitBeside < math.Min(jupMaxR, .2*f.h()) && an.cards > 0 { // no room for it there: it goes below them
+		r = math.Min(jupMaxR, math.Min(.22*f.h(), (f.w()-flatFade-8)/2*3/4))
 		cx, cy = f.cx()+flatFade/4, f.bot-r-.05*f.h()
 	}
 	if an.behind { // the text is over the middle: it looks out from the right of it
