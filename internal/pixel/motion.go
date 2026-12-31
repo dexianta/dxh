@@ -26,9 +26,6 @@ type Motion struct {
 	rainWind        float64 // how far the rain has blown sideways: its slant times each bit it fell (ambient.go)
 	rainEase        float64 // the rain's intensity eased over about half a second, so it swells and settles (ambient.go)
 
-	bite    float64 // ticks since the Enter that set off a catch, for the ice fisher (flat_icefish.go); 0 before any
-	bitePos float64 // Pos at that Enter
-
 	hole   holeScene  // the black hole's lensing maps and hot spots (blackhole.go)
 	holeHD holeScene  // HD-resolution lensing map cache (hd_blackhole.go)
 	hdBuf  hdScratch  // reusable pixel/image buffers for FrameHD (hd.go)
@@ -62,9 +59,6 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		return
 	}
 	mo.Sends++
-	if mo.bite == 0 || mo.bite > biteEnd { // (another Enter while one's on the line leaves it be)
-		mo.bite, mo.bitePos = 1e-3, mo.Pos
-	}
 	if scene == SceneHole {
 		mo.hole.send(mo.state(scene), mo.Tick)
 	}
@@ -87,9 +81,6 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 		step := math.Min(ticks, 1-mo.part)
 		ticks -= step
 		mo.part += step
-		if mo.bite > 0 {
-			mo.bite += step
-		}
 		whole := mo.part >= 1-1e-9
 		if whole {
 			mo.part = 0
@@ -172,7 +163,7 @@ func (mo *Motion) DriftFor(scene Scene) float64 {
 }
 
 func (mo *Motion) state(scene Scene) ambientState {
-	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, rainEase: mo.rainEase, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day, bite: mo.bite, bitePos: mo.bitePos}
+	return ambientState{pos: mo.Pos, drift: mo.DriftFor(scene), wind: mo.rainWind, rainEase: mo.rainEase, vel: mo.Vel, event: mo.Event, eventPos: mo.EventPos, seed: mo.Seed, typed: mo.Typed, typedPos: mo.TypedPos, typedEase: mo.TypedEase, part: mo.part, sends: mo.Sends, day: mo.Day}
 }
 
 // Anchor is where a scene centres itself: the open area beside the chat text and the whole
