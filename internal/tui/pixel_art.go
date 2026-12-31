@@ -36,7 +36,15 @@ func normalizePixelRenderMode(raw string) string {
 	}
 }
 
+// mixedRowsMin is the least window height for a mixed scene.
+const mixedRowsMin = 30
+
 func (m *Model) pixelHalfBlockActive() bool {
+	// The mixed scenes are drawn in finer blocks, which not every terminal has, and need some
+	// height; without them the braille scene is the better picture, asked for blocks or not.
+	if pixel.BestLook(m.pixelScene) == pixel.LookMixed && (!HasSextants || m.height < mixedRowsMin) {
+		return false
+	}
 	switch m.pixelRenderMode {
 	case "braille":
 		return false
@@ -48,13 +56,8 @@ func (m *Model) pixelHalfBlockActive() bool {
 		// And they're solid, so they need room of their own beside the prose: in a narrow
 		// window, where the scene lies around the text, the lighter braille stays.
 		// And only the scenes that look better in blocks get them.
-		switch pixel.BestLook(m.pixelScene) {
-		case pixel.LookBraille:
+		if pixel.BestLook(m.pixelScene) == pixel.LookBraille {
 			return false
-		case pixel.LookMixed:
-			if !HasSextants {
-				return false
-			}
 		}
 		openL, openR := m.openColumn()
 		return openR-openL >= openColumnMin && (lipgloss.ColorProfile() == termenv.TrueColor || os.Getenv("TMUX") != "")

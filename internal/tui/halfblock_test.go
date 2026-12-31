@@ -117,7 +117,7 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 	var m Model
 	t.Setenv("TMUX", "")
 	// Default ("auto"): braille where the terminal has no 24-bit colour, halfblock elsewhere.
-	m.pixelScene, m.width = pixel.SceneRain, 200
+	m.pixelScene, m.width, m.height = pixel.SceneRain, 200, 50
 	if m.pixelHalfBlockActive() {
 		t.Fatalf("auto mode should fall back to braille without truecolor")
 	}
@@ -161,6 +161,16 @@ func TestPixelHalfBlockAutoAndModeRouting(t *testing.T) {
 	if !m.pixelHalfBlockActive() {
 		t.Fatalf("halfblock mode should enable halfblock for rain")
 	}
+	// But not without the finer blocks it's drawn in, or the height.
+	HasSextants = false
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("rain should stay in braille where the terminal lacks 2×3 blocks, even asked for blocks")
+	}
+	HasSextants, m.height = true, mixedRowsMin-1
+	if m.pixelHalfBlockActive() {
+		t.Fatalf("rain should stay in braille in a short window")
+	}
+	m.height = 50
 
 	// Explicit braille disables halfblock everywhere.
 	m.pixelRenderMode = normalizePixelRenderMode("braille")

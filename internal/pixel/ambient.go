@@ -22,6 +22,8 @@ type ambientState struct {
 	typedEase float64 // typed, eased over about half a second (Motion.TypedEase)
 	sends     int     // Enters while the scene was shown (Motion.Sends): the ice fisher's catches
 	day       int     // the calendar day (Motion.Day): picks the vending machine's weather
+	bite      float64 // ticks into the ice fisher's catch (Motion.bite); 0: none on the line
+	bitePos   float64 // pos when it began
 }
 
 func (s ambientState) eventAge() int {
