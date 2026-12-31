@@ -212,9 +212,9 @@ func (q *henYard) want(i int, taken map[int]bool) int {
 		}
 		for j := range q.birds {
 			if o := &q.birds[j]; j != i {
-				d += float64(70 * math.Max(0, 1-apart(g.x-o.x, g.y-o.y)/32))
+				d += float64(70 * math.Max(0, 1-apart(g.x-o.x, g.y-o.y)/40))
 				if o.grain > 0 {
-					d += float64(50 * math.Max(0, 1-apart(g.x-o.tx, g.y-o.ty)/32))
+					d += float64(50 * math.Max(0, 1-apart(g.x-o.tx, g.y-o.ty)/40))
 				}
 			}
 		}
@@ -266,6 +266,13 @@ func (q *henYard) move(i int, dt float64, down bool, taken map[int]bool) {
 	b.age += dt
 	b.turned += dt
 	b.wary -= dt
+	if b.doing != birdWalks && b.grain == 0 && b.doing != birdCrows && b.left > .25 {
+		for j := range q.birds[:i] { // one that has stopped in another's way soon moves off
+			if o := &q.birds[j]; o.doing != birdWalks && apart(b.x-o.x, b.y-o.y) < 18 {
+				b.left = .25
+			}
+		}
+	}
 	if b.doing != birdWalks {
 		idle := b.doing == birdStands || b.doing == birdScratches || b.doing == birdLooks
 		if b.left -= dt; b.left > 0 && !(down && b.wary <= 0 && idle) {
@@ -317,7 +324,7 @@ func (q *henYard) move(i int, dt float64, down bool, taken map[int]bool) {
 	for j := range q.birds {
 		o := &q.birds[j]
 		ex, ey := b.x-o.x, 2.4*(b.y-o.y)
-		if j != i && math.Hypot(ex, ey) < 25 && ex*dx < 0 && (b.grain == 0 || d > 9) {
+		if j != i && math.Hypot(ex, ey) < 32 && ex*dx < 0 && (b.grain == 0 || d > 9) {
 			way := 1.0
 			if ey < 0 || ey == 0 && i < j {
 				way = -1
@@ -341,7 +348,7 @@ func (q *henYard) idle(i int) bool {
 	b := &q.birds[i]
 	crowd := false
 	for j := range q.birds {
-		if o := &q.birds[j]; j != i && apart(b.x-o.x, b.y-o.y) < 23 {
+		if o := &q.birds[j]; j != i && apart(b.x-o.x, b.y-o.y) < 30 {
 			crowd = true
 		}
 	}

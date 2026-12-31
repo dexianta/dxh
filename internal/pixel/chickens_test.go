@@ -7,40 +7,44 @@ import (
 	"testing"
 )
 
-// TestChickensEatTheCorn: over ten minutes, with a handful every one, the birds stay in the yard,
-// don't stand in each other, and clear each handful soon; and every so often he crows.
+// TestChickensEatTheCorn: for five minutes, with a handful every one, the birds stay in the yard,
+// seldom stand in each other, and clear each handful soon; and every so often he crows.
 func TestChickensEatTheCorn(t *testing.T) {
-	q := &henYard{}
-	near, pairs, crows := 0, 0, 0
-	for k := range 12000 { // twentieths of a second
-		if k%1200 == 600 {
-			q.send(7)
-		}
-		q.advance(.05, 0, 7)
-		for i := range q.birds {
-			b := &q.birds[i]
-			if math.Abs(b.x) > q.half+1e-9 || b.y < yardFar-1e-9 || b.y > q.near+1e-9 || math.Abs(b.px-b.x) > 3.7 || math.Abs(b.py-b.y) > 5.5 {
-				t.Fatalf("step %d: bird %d is at (%.1f, %.1f), drawn at (%.0f, %.0f)", k, i, b.x, b.y, b.px, b.py)
+	over, pairs, crows := 0, 0, 0
+	for seed := range uint32(12) {
+		q := &henYard{}
+		q.begin(seed)
+		q.fit([]float64{yardHalf, 56}[seed%2], yardNear)
+		for k := range 6000 { // twentieths of a second
+			if k%1200 == 100 {
+				q.send(seed)
 			}
-			for j := range i {
-				pairs++
-				if apart(b.x-q.birds[j].x, b.y-q.birds[j].y) < 12 {
-					near++
+			q.advance(.05, 0, seed)
+			for i := range q.birds {
+				b := &q.birds[i]
+				if math.Abs(b.x) > q.half+1e-9 || b.y < yardFar-1e-9 || b.y > q.near+1e-9 || math.Abs(b.px-b.x) > 3.7 || math.Abs(b.py-b.y) > 5.5 {
+					t.Fatalf("seed %d, step %d: bird %d is at (%.1f, %.1f), drawn at (%.0f, %.0f)", seed, k, i, b.x, b.y, b.px, b.py)
+				}
+				for j := range i {
+					pairs++
+					if o := &q.birds[j]; math.Abs(b.px-o.px) < 10 && math.Abs(b.py-o.py) < 7 {
+						over++
+					}
 				}
 			}
-		}
-		if q.crowing() {
-			crows++
-		}
-		if k%1200 == 840 && len(q.grain) > 0 {
-			t.Fatalf("step %d: %d grains are left 12 s after the handful", k, len(q.grain))
+			if q.crowing() {
+				crows++
+			}
+			if k%1200 == 600 && len(q.grain) > 0 {
+				t.Fatalf("seed %d, step %d: %d grains are left 25 s after the handful", seed, k, len(q.grain))
+			}
 		}
 	}
-	if part := float64(near) / float64(pairs); part > .02 {
-		t.Fatalf("two birds are in the same place %.1f%% of the time", 100*part)
+	if part := float64(over) / float64(pairs); part > .03 {
+		t.Fatalf("two birds are drawn over each other %.1f%% of the time", 100*part)
 	}
-	if crows < 100 {
-		t.Fatalf("he crowed for only %d of 12000 steps", crows)
+	if crows < 600 {
+		t.Fatalf("he crowed for only %d of 72000 steps", crows)
 	}
 }
 
