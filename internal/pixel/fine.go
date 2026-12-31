@@ -8,7 +8,7 @@ import "math"
 // A cell holds one or the other, and things win.
 
 // fineScenes are the scenes drawn this way.
-var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true}
+var fineScenes = map[Scene]bool{SceneRain: true, SceneSnow: true, SceneIcefish: true, SceneHole: true}
 
 // Look is how a scene looks best on a terminal with 24-bit colour and room beside the prose.
 type Look uint8
@@ -24,7 +24,7 @@ func BestLook(scene Scene) Look {
 	switch {
 	case fineScenes[scene]:
 		return LookMixed
-	case scene == SceneEmbers || scene == SceneHole:
+	case scene == SceneEmbers:
 		return LookBlocks
 	}
 	return LookBraille
