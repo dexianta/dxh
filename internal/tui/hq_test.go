@@ -1495,3 +1495,63 @@ func TestStaleIdleOpenTopicsMoveToOtherTopics(t *testing.T) {
 		t.Fatalf("expanding Other topics should reveal tucked stale topics:\n%s", expanded)
 	}
 }
+
+func TestHQAgentOpenTopicBeatsInlineDoneTopic(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+
+	// 1 recent open topic (so 1 recent done topic fits inline) + 1 stale overflow open topic
+	// that links f.idleID, AND the inline done topic also links f.idleID.
+	addHQTestTopic(t, m, f.cwd, "recent-active", "Recent Active", core.HQTopicActive, f.rootID)
+	addHQTestTopic(t, m, f.cwd, "overflow-open", "Open Overflow Work", core.HQTopicActive, f.rootID, f.idleID)
+	addHQTestTopic(t, m, f.cwd, "recent-done", "Recent Done Work", core.HQTopicDone, f.rootID, f.idleID)
+
+	tp, _, ok := m.mgr.GetHQTopic(f.cwd, "overflow-open")
+	if !ok {
+		t.Fatal("missing overflow-open")
+	}
+	tp.UpdatedAt = time.Now().Add(-48 * time.Hour)
+	if err := f.st.UpsertHQTopic(tp); err != nil {
+		t.Fatalf("backdate overflow-open: %v", err)
+	}
+
+	nodes := m.hqSideNodes(f.rootID)
+	for _, n := range nodes {
+		if n.kind == hqNodeAgent && n.session.snap.Task.ID == f.idleID {
+			if n.topic == nil || n.topic.Slug != "overflow-open" {
+				got := "<nil>"
+				if n.topic != nil {
+					got = n.topic.Slug
+				}
+				t.Fatalf("open topic in Other topics must win over inline done topic; got primary=%s", got)
+			}
+			return
+		}
+	}
+	t.Fatalf("idle worker %s not found in side nodes", f.idleID)
+}
+
+func TestHQShortDockKeepsSectionHeadersAndOrphanDetail(t *testing.T) {
+	f := newHQTestFixture(t)
+	m := f.m
+
+	addHQTestTopic(t, m, f.cwd, "t1", "Auto Reasoning Engine", core.HQTopicActive, f.rootID, f.runningID)
+	addHQTestTopic(t, m, f.cwd, "t2", "VSH Exchange Audit", core.HQTopicBlocked, f.rootID, f.blockedID)
+	addHQTestTopic(t, m, f.cwd, "t3", "Radar Expand Top", core.HQTopicActive, f.rootID)
+
+	snap, _ := f.mgr.Snapshot(f.rootID)
+	panel := m.chatSidePanel(snap)
+	nodes := m.hqSideNodesForPanel(panel)
+
+	// Short height (budget=9): both TOPICS and SUB-AGENTS headers must remain visible.
+	shortBox := stripANSI(strings.Join(m.renderHQFloatingBox(nodes, nil, panel, 38, 9, 40, 0, "⠋"), "\n"))
+	if !strings.Contains(shortBox, "TOPICS") || !strings.Contains(shortBox, "SUB-AGENTS (4)") {
+		t.Fatalf("short dock dropped section headers:\n%s", shortBox)
+	}
+
+	// Taller box: check orphan sub-agent with long activity does not clip into 1 line when 2 lines fit.
+	tallBox := stripANSI(strings.Join(m.renderHQFloatingBox(nodes, nil, panel, 44, 28, 40, 0, "⠋"), "\n"))
+	if !strings.Contains(tallBox, "no topic") {
+		t.Fatalf("expected orphan sub-agent attribution in tall dock:\n%s", tallBox)
+	}
+}

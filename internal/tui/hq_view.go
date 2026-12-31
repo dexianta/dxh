@@ -348,10 +348,32 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 	if showHistory {
 		capacity--
 	}
-	if len(entries) > capacity && capacity >= 7 {
-		capacity -= capacity / 3 // Leave room for section headings and summaries.
+	var wantTopicsHead, wantAgentsHead bool
+	for _, node := range entries {
+		switch {
+		case node.kind == hqNodeTopic && !wantTopicsHead:
+			wantTopicsHead = true
+		case node.kind == hqNodeOtherTopics && !wantTopicsHead:
+			// "▸/▾ Other topics (N)" already heads the topics group.
+		case node.kind == hqNodeAgent || node.kind == hqNodeNative:
+			wantAgentsHead = true
+		}
 	}
-	visible := min(capacity, len(entries))
+	headsNeeded := 0
+	if wantTopicsHead {
+		headsNeeded++
+	}
+	if wantAgentsHead {
+		headsNeeded++
+	}
+	maxEntries := capacity
+	if headsNeeded > 0 && capacity >= headsNeeded+3 {
+		maxEntries = capacity - headsNeeded
+	}
+	if len(entries) > maxEntries && maxEntries >= 7 {
+		maxEntries -= maxEntries / 3 // Leave room for summaries when scrolling long lists.
+	}
+	visible := min(maxEntries, len(entries))
 	start := min(m.hqSideScroll, len(entries)-visible)
 	selected := min(m.hqSideCursor-1, len(entries)-1)
 	if selected >= 0 && visible > 0 {
@@ -375,7 +397,9 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 	}
 	agentHeading := fmt.Sprintf("SUB-AGENTS (%d)", totalAgents)
 	sections := make(map[int]string)
+	spacers := make(map[int]bool)
 	var hasTopics, hasAgents bool
+	agentSectionIdx := -1
 	for i, node := range window {
 		switch {
 		case node.kind == hqNodeTopic && !hasTopics && spare > 0:
@@ -386,16 +410,38 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 			hasTopics = true
 		case (node.kind == hqNodeAgent || node.kind == hqNodeNative) && !hasAgents && spare > 0:
 			sections[i], hasAgents = agentHeading, true
+			agentSectionIdx = i
+			spare--
+		}
+	}
+	// Reserve a clean 1-line breathing gap above SUB-AGENTS only when topics precede it and
+	// every visible row that wants a 1st detail line still fits.
+	if agentSectionIdx > 0 && spare > 0 {
+		needFirst := 0
+		for _, node := range window {
+			if hqSideRowHasDetail(node) {
+				needFirst++
+			}
+		}
+		if spare > needFirst {
+			spacers[agentSectionIdx] = true
 			spare--
 		}
 	}
 	detailLines := make(map[string]int)
 	for _, capLines := range []int{1, 2} {
 		for _, node := range window {
-			if spare > 0 && (capLines == 1 || hqSideRowNeedsSecondLine(node, width)) {
-				detailLines[node.key]++
-				spare--
+			if spare <= 0 {
+				break
 			}
+			if capLines == 1 && !hqSideRowHasDetail(node) {
+				continue
+			}
+			if capLines == 2 && !hqSideRowNeedsSecondLine(node, width) {
+				continue
+			}
+			detailLines[node.key]++
+			spare--
 		}
 	}
 
@@ -410,6 +456,9 @@ func (m *Model) renderHQListBody(nodes []hqSideNode, width, budget, top int, spi
 	}
 	for i, node := range window {
 		if head := sections[i]; head != "" {
+			if spacers[i] {
+				lines = append(lines, "")
+			}
 			lines = append(lines, " "+styleSectionHead.Render(head))
 		}
 		addRow(node)
@@ -451,21 +500,39 @@ func hqAgentTopicLabel(node hqSideNode) string {
 	return lbl
 }
 
+func hqSideRowHasDetail(node hqSideNode) bool {
+	switch node.kind {
+	case hqNodeAgent:
+		return true // always renders topic badge or "no topic"
+	case hqNodeTopic:
+		return hqOneLine(node.topic.summary) != ""
+	case hqNodeNative:
+		return hqOneLine(node.native.Activity) != ""
+	default:
+		return false
+	}
+}
+
 func hqSideRowNeedsSecondLine(node hqSideNode, width int) bool {
-	var summary string
+	subW := hqSideRowSubWidth(node, width)
 	switch node.kind {
 	case hqNodeTopic:
-		summary = node.topic.summary
+		clean := hqOneLine(node.topic.summary)
+		return clean != "" && lipgloss.Width(clean) > subW
 	case hqNodeAgent:
-		if node.topic != nil && strings.TrimSpace(node.session.summary) != "" && node.session.summary != "idle" {
-			return true // 1st line for topic tag, 2nd line for live/recent summary
+		clean := hqOneLine(node.session.summary)
+		if clean == "" || clean == "idle" {
+			return false
 		}
-		summary = node.session.summary
+		if node.topic != nil {
+			return true // line 1: topic tag, line 2: live/recent summary
+		}
+		return lipgloss.Width("no topic · "+clean) > subW
 	case hqNodeNative:
-		summary = node.native.Activity
+		clean := hqOneLine(node.native.Activity)
+		return clean != "" && lipgloss.Width(clean) > subW
 	}
-	clean := hqOneLine(summary)
-	return clean != "" && lipgloss.Width(clean) > hqSideRowSubWidth(node, width)
+	return false
 }
 
 func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now time.Time, otherExpanded, selected, hovered bool, detailLines int) []string {
@@ -542,11 +609,6 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 			badges = append(badges, styleDim.Render(age))
 		}
 		right = strings.Join(badges, " ")
-	case hqNodeSharedAgents:
-		lead += styleDim.Render("└ ↪") + " "
-		avail := max(1, width-lipgloss.Width(lead))
-		rendered := formatSharedAgentsInline(node.shared, avail, selected)
-		return []string{clipANSIWidth(lead+rendered, width)}
 	case hqNodeNative:
 		sub := node.native
 		glyph := stateIcon(spinIdle, nil)
@@ -616,11 +678,16 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 				lines = append(lines, subLead+topicStyle.Render(truncateDisplay(topicLbl, subW)))
 			}
 		} else {
-			orphanTxt := "no topic"
-			if cleanSum != "" && cleanSum != "idle" {
-				orphanTxt = "no topic · " + cleanSum
+			if detailLines >= 2 && cleanSum != "" && cleanSum != "idle" {
+				lines = append(lines, subLead+subStyle.Render("no topic"))
+				lines = append(lines, subLead+subStyle.Render(truncateDisplay(cleanSum, subW)))
+			} else {
+				orphanTxt := "no topic"
+				if cleanSum != "" && cleanSum != "idle" {
+					orphanTxt = "no topic · " + cleanSum
+				}
+				lines = append(lines, subLead+subStyle.Render(truncateDisplay(orphanTxt, subW)))
 			}
-			lines = append(lines, subLead+subStyle.Render(truncateDisplay(orphanTxt, subW)))
 		}
 		return lines
 	}
@@ -645,80 +712,6 @@ func renderHQSideRow(node hqSideNode, width int, spin, activeTaskID string, now 
 		}
 	}
 	return lines
-}
-
-func formatSharedAgentsInline(refs []hqSharedAgentRef, avail int, selected bool) string {
-	if len(refs) == 0 || avail <= 0 {
-		return ""
-	}
-	nameStyle := styleMuted
-	if selected {
-		nameStyle = styleSelectName
-	}
-	// Format each ref as "[1] name" (or bare "name" if >9), packing as many as fit cleanly
-	// and appending a compact "+N" suffix when remaining refs don't fit on one line.
-	labelFor := func(ref hqSharedAgentRef, maxName int) (styled string, plainW int) {
-		prefix := ""
-		if ref.number >= 1 && ref.number <= 9 {
-			prefix = fmt.Sprintf("[%d] ", ref.number)
-		}
-		name := hqOneLine(ref.session.title)
-		if maxName > 0 {
-			name = truncateDisplay(name, maxName)
-		}
-		if prefix != "" {
-			styled = styleDim.Render(strings.TrimSpace(prefix)) + " " + nameStyle.Render(name)
-		} else {
-			styled = nameStyle.Render(name)
-		}
-		return styled, lipgloss.Width(prefix) + lipgloss.Width(name)
-	}
-	sep := styleDim.Render(" · ")
-	const sepW = 3
-	var parts []string
-	used := 0
-	overflow := ""
-	for i, ref := range refs {
-		rem := len(refs) - i - 1
-		tailReserve := 0
-		if rem > 0 {
-			tailReserve = len(fmt.Sprintf(" +%d", rem))
-		}
-		prefixW := 0
-		if ref.number >= 1 && ref.number <= 9 {
-			prefixW = 4
-		}
-		addSep := 0
-		if i > 0 {
-			addSep = sepW
-		}
-		spaceLeft := avail - used - addSep - tailReserve
-		if i > 0 && spaceLeft < prefixW+5 {
-			overflow = styleDim.Render(fmt.Sprintf("+%d", len(refs)-i))
-			break
-		}
-		maxName := max(4, spaceLeft-prefixW)
-		if len(refs) > 1 && i < len(refs)-1 {
-			// Cap very long titles so the second shared agent also has room to appear.
-			capPer := max(10, (avail-sepW)/min(len(refs), 2)-prefixW)
-			if maxName > capPer {
-				maxName = capPer
-			}
-		}
-		st, w := labelFor(ref, maxName)
-		if i > 0 {
-			parts = append(parts, sep+st)
-			used += sepW + w
-		} else {
-			parts = append(parts, st)
-			used += w
-		}
-	}
-	out := strings.Join(parts, "")
-	if overflow != "" {
-		out += " " + overflow
-	}
-	return out
 }
 
 func (m *Model) chatPaneWidth() int {

@@ -1384,10 +1384,16 @@
         detailParts.push(`<span><strong class="usage-harness ${h}" style="font-size:11px">${h}</strong> ${formatCompactTokens(selDay[h])}</span>`);
       }
     }
-    const mixParts = [`in ${formatCompactTokens(selDay.inTok)}`, `out ${formatCompactTokens(selDay.outTok)}`];
-    if (!directOnly && selDay.cacheTok > 0) mixParts.push(`cache ${formatCompactTokens(selDay.cacheTok)}`);
-    if (selDay.sessions > 0) mixParts.push(`${selDay.sessions} sess`);
-    if (selDay.costUSD >= 0.01 && (!filter || filter === 'claude')) mixParts.push(`$${selDay.costUSD.toFixed(2)}`);
+    let mixHtml = '';
+    if (selDay.total > 0) {
+      const mixParts = [`in ${formatCompactTokens(selDay.inTok)}`, `out ${formatCompactTokens(selDay.outTok)}`];
+      if (!directOnly && selDay.cacheTok > 0) mixParts.push(`cache ${formatCompactTokens(selDay.cacheTok)}`);
+      if (selDay.sessions > 0) mixParts.push(`${selDay.sessions} sess`);
+      if (selDay.costUSD >= 0.01 && (!filter || filter === 'claude')) mixParts.push(`$${selDay.costUSD.toFixed(2)}`);
+      mixHtml = mixParts.map(p => `<span>${esc(p)}</span>`).join('');
+    } else {
+      mixHtml = `<span>${esc(filter ? `No ${filter} token activity recorded` : 'No local token activity recorded')}</span>`;
+    }
 
     const shareSegs = ['codex', 'claude', 'agy'].filter(h => st.byHarness[h] > 0).map(h => {
       const w = (st.byHarness[h] / st.allHarnessesTotal) * 100;
@@ -1428,7 +1434,7 @@
           `<span class="usage-day-detail-tot">${esc(formatCompactTokens(selDay.total))} tok</span>` +
         `</div>` +
         (detailParts.length ? `<div class="usage-day-detail-sub">${detailParts.join('')}</div>` : '') +
-        `<div class="usage-day-detail-mix">${esc(mixParts.join(' · '))}</div>` +
+        `<div class="usage-day-detail-mix">${mixHtml}</div>` +
       `</div>` +
       `<div class="usage-share-bar">${shareSegs}</div>` +
       `<div class="usage-legend">${legendItems}</div>` +

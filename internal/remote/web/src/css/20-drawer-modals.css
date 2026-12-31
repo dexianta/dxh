@@ -902,6 +902,9 @@ label.ctl-row { cursor: pointer; }
   box-shadow: 0 1px 2px rgba(0,0,0,0.18);
 }
 .usage-mode-btn:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .usage-mode-btn:not(.active):hover { color: var(--bright); }
+}
 .usage-filter-pills {
   display: flex; flex-wrap: wrap; gap: 5px;
 }
@@ -923,6 +926,16 @@ label.ctl-row { cursor: pointer; }
   background: var(--surface-2); color: var(--bright);
 }
 .usage-pill:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .usage-pill:not(.active):hover {
+    border-color: color-mix(in srgb, var(--bright) 24%, var(--border));
+    color: var(--text);
+  }
+}
+@media (max-width: 600px) {
+  .usage-pill { padding: 4px 10px; min-height: 28px; }
+  .usage-mode-btn { padding: 4px 9px; min-height: 26px; }
+}
 .usage-kpi-grid {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
 }
@@ -978,9 +991,15 @@ label.ctl-row { cursor: pointer; }
 .usage-bar-seg.codex { background: var(--codex); }
 .usage-bar-seg.claude { background: var(--claude); }
 .usage-bar-seg.agy { background: var(--agy); }
-.usage-bar-col.dimmed { opacity: 0.45; }
+.usage-bar-col.dimmed { opacity: 0.48; }
+@media (hover: hover) and (pointer: fine) {
+  .usage-bar-col:hover { opacity: 0.92; }
+  .usage-bar-col:not(.selected):hover .usage-bar-stack:not(.empty) {
+    filter: brightness(1.1);
+  }
+}
 .usage-bar-col.selected .usage-bar-stack {
-  box-shadow: 0 0 0 1.5px var(--bright);
+  box-shadow: 0 0 0 1.5px var(--surface), 0 0 0 3px var(--accent);
 }
 .usage-bar-col.today::after {
   content: ''; position: absolute; left: 50%; bottom: -4px;
@@ -1011,7 +1030,9 @@ label.ctl-row { cursor: pointer; }
 }
 .usage-day-detail-mix {
   font-size: 10.5px; color: var(--muted); line-height: 1.35; opacity: 0.9;
+  display: flex; flex-wrap: wrap; gap: 2px 10px;
 }
+.usage-day-detail-mix > span { white-space: nowrap; }
 .usage-share-bar {
   display: flex; height: 5px; border-radius: 99px; overflow: hidden;
   background: color-mix(in srgb, var(--border) 60%, var(--bg));

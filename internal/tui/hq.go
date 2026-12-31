@@ -34,26 +34,18 @@ const (
 	hqNodeMain hqNodeKind = iota
 	hqNodeTopic
 	hqNodeAgent
-	hqNodeSharedAgents
 	hqNodeNative
 	hqNodeOtherTopics
 	hqNodeHistory
 )
-
-type hqSharedAgentRef struct {
-	session *hqSessionItem
-	number  int
-}
 
 type hqSideNode struct {
 	kind       hqNodeKind
 	key        string
 	session    *hqSessionItem
 	topic      *hqTopicItem
-	topics     []*hqTopicItem     // all visible topics linked to this agent (primary first)
-	shared     []hqSharedAgentRef // linked agents already displayed under an earlier topic
+	topics     []*hqTopicItem // all open topics (or fallback done topic) linked to this agent, primary first
 	number     int
-	lastChild  bool
 	doneTopics int
 	native     *core.SubagentInfo
 	otherCount int
@@ -374,16 +366,22 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 	}
 	nodes := []hqSideNode{{kind: hqNodeMain, key: hqSessionKey(p.rootID, p.rootID), session: &p.items[0]}}
 
-	// Collect linked topics per sub-agent across visible topics, overflow/other open topics,
-	// and (as fallback) recent done topics so sub-agents in the dedicated SUB-AGENTS category
-	// always display their primary topic even if that topic rolled into Other topics.
+	// Collect linked topics per sub-agent prioritizing open topics (visible open first, then
+	// overflow/other open topics) before falling back to done topics so an active topic always
+	// wins as the primary badge even if a recent done topic is shown inline.
 	agentTopics := make(map[string][]*hqTopicItem)
 	seenTopicForAgent := make(map[string]map[string]bool)
-	recordTopicLinks := func(list []hqTopicItem) {
+	recordTopicLinks := func(list []hqTopicItem, onlyOpen, onlyIfEmpty bool) {
 		for i := range list {
 			topic := &list[i]
+			if onlyOpen && topic.Status == core.HQTopicDone {
+				continue
+			}
 			for _, agent := range topic.agents {
 				id := agent.snap.Task.ID
+				if onlyIfEmpty && len(agentTopics[id]) > 0 {
+					continue
+				}
 				if seenTopicForAgent[id] == nil {
 					seenTopicForAgent[id] = make(map[string]bool)
 				}
@@ -395,24 +393,10 @@ func (m *Model) hqSideNodesForPanel(p chatSidePanel) []hqSideNode {
 			}
 		}
 	}
-	recordTopicLinks(p.topics)
-	recordTopicLinks(p.otherTopics)
-	for i := range p.recentDoneAll {
-		topic := &p.recentDoneAll[i]
-		for _, agent := range topic.agents {
-			id := agent.snap.Task.ID
-			// Only attach a done topic if the sub-agent has no open topic linked.
-			if len(agentTopics[id]) == 0 {
-				if seenTopicForAgent[id] == nil {
-					seenTopicForAgent[id] = make(map[string]bool)
-				}
-				if !seenTopicForAgent[id][topic.Slug] {
-					seenTopicForAgent[id][topic.Slug] = true
-					agentTopics[id] = append(agentTopics[id], topic)
-				}
-			}
-		}
-	}
+	recordTopicLinks(p.topics, true, false)
+	recordTopicLinks(p.otherTopics, true, false)
+	recordTopicLinks(p.topics, false, true)
+	recordTopicLinks(p.recentDoneAll, false, true)
 
 	// 1. TOPICS section (pure topic rows; no nested agent trees).
 	for i := range p.topics {
@@ -949,14 +933,6 @@ func (m *Model) openHQSideNode(rootID string, node hqSideNode) tea.Cmd {
 			return m.jumpToThreadTask(agent.snap.Task.ID)
 		}
 		m.openHQHistory(rootID, node.topic.Slug)
-	case hqNodeSharedAgents:
-		agents := make([]*hqSessionItem, 0, len(node.shared))
-		for _, ref := range node.shared {
-			agents = append(agents, ref.session)
-		}
-		if agent := urgentHQAgent(agents); agent != nil {
-			return m.jumpToThreadTask(agent.snap.Task.ID)
-		}
 	case hqNodeNative:
 		snap, ok := m.mgr.SnapshotMeta(m.activeTaskID)
 		if ok {

@@ -145,30 +145,6 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 			d.add(fmt.Sprintf("Sub-agents (%d): %s", len(names), strings.Join(names, " · ")), styleMuted)
 		}
 		d.add(it.Slug, styleDim)
-	case hqNodeSharedAgents:
-		d.title = "◈ SHARED SUB-AGENTS"
-		d.hint = "Click or press ↵ to open · 1–9 jumps directly"
-		if node.topic != nil {
-			d.add(node.topic.Title, styleBold)
-		}
-		for _, ref := range node.shared {
-			ag := ref.session
-			status := "idle"
-			switch {
-			case ag.blocked():
-				status = "needs you"
-			case ag.working:
-				status = "working"
-			case ag.unread:
-				status = "unread"
-			}
-			prefix := ""
-			if ref.number >= 1 && ref.number <= 9 {
-				prefix = fmt.Sprintf("[%d] ", ref.number)
-			}
-			meta := strings.TrimSpace(strings.Join([]string{status, string(ag.provider), ag.elapsed}, " · "))
-			d.add(prefix+ag.title+" — "+meta, styleText)
-		}
 	case hqNodeNative:
 		sub := *node.native
 		status := sub.Status
@@ -181,7 +157,7 @@ func hqNodeDetail(node hqSideNode, spin string) hqDetail {
 		d.add(sub.Type, styleMuted)
 	case hqNodeOtherTopics:
 		d.title, d.hint = "◈ OTHER TOPICS", "Click or press ↵ to toggle"
-		d.add("Open topics from this project.", styleMuted)
+		d.add("Older and other open topics in this project.", styleMuted)
 	case hqNodeHistory:
 		d.title, d.hint = "◈ HISTORY", "Click or press / to search"
 		if node.doneTopics > 0 {

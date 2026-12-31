@@ -261,8 +261,8 @@ func formatBucketBrief(b core.LocalUsageBucket) string {
 	return s
 }
 
-func renderUsageWindowRow(label string, w *core.UsageWindow, fallbackMsg, localBrief string, barW, width int, now time.Time) string {
-	lbl := padRightDisplay(truncateDisplay(label, 10), 9)
+func renderUsageWindowRow(label string, w *core.UsageWindow, fallbackMsg, localBrief string, lblW, barW, width int, now time.Time) string {
+	lbl := padRightDisplay(truncateDisplay(label, lblW), lblW)
 	row := "    " + styleMuted.Render(lbl) + " "
 
 	if w != nil {
@@ -371,8 +371,8 @@ func (m *Model) renderInlineUsagePanel(width int) []string {
 	leftW := width
 	rightW := width
 	if sideBySide {
-		leftW = min(90, max(78, width/2-2))
-		rightW = min(96, width-leftW-3)
+		leftW = min(94, max(78, width/2-1))
+		rightW = min(96, width-leftW-2)
 	}
 
 	barW := 14
@@ -453,12 +453,21 @@ func (m *Model) renderInlineUsagePanel(width int) []string {
 		}
 		fallbackWeekly := "—"
 
-		limitsLines = append(limitsLines, renderUsageWindowRow("5h", win5h, fallback5h, brief5h, barW, leftW, now))
-		limitsLines = append(limitsLines, renderUsageWindowRow("Weekly", winWeekly, fallbackWeekly, brief7d, barW, leftW, now))
+		lblW := 9
+		if leftW >= 92 {
+			for _, ew := range extraWins {
+				if w := lipgloss.Width(ew.Label); w > lblW {
+					lblW = min(12, w)
+				}
+			}
+		}
+
+		limitsLines = append(limitsLines, renderUsageWindowRow("5h", win5h, fallback5h, brief5h, lblW, barW, leftW, now))
+		limitsLines = append(limitsLines, renderUsageWindowRow("Weekly", winWeekly, fallbackWeekly, brief7d, lblW, barW, leftW, now))
 
 		for i := range extraWins {
 			ew := extraWins[i]
-			limitsLines = append(limitsLines, renderUsageWindowRow(ew.Label, &ew, "", "", barW, leftW, now))
+			limitsLines = append(limitsLines, renderUsageWindowRow(ew.Label, &ew, "", "", lblW, barW, leftW, now))
 		}
 	}
 
@@ -478,7 +487,7 @@ func (m *Model) renderInlineUsagePanel(width int) []string {
 		}
 		statsLines := renderPersonalTokenStatsPanel(stats, m.usageFilter, m.usageDirectOnly, rightW, rightBudget, now)
 		rows := max(len(limitsLines), len(statsLines))
-		sep := " " + styleDivider.Render("│") + " "
+		sep := " " + styleDivider.Render("│")
 		for i := 0; i < rows; i++ {
 			left := ""
 			if i < len(limitsLines) {
@@ -502,6 +511,10 @@ func (m *Model) renderInlineUsagePanel(width int) []string {
 			ruleW := max(12, width-4)
 			out = append(out, "  "+styleDivider.Render(strings.Repeat("─", ruleW)))
 			statsLines := renderPersonalTokenStatsPanel(stats, m.usageFilter, m.usageDirectOnly, width, statsBudget, now)
+			out = append(out, statsLines...)
+		} else if maxTotalRows-len(limitsLines)-1 >= 1 {
+			// Tight terminal (e.g. 80x24 with extra windows): omit divider to preserve a compact 1-line sparkline.
+			statsLines := renderPersonalTokenStatsPanel(stats, m.usageFilter, m.usageDirectOnly, width, 1, now)
 			out = append(out, statsLines...)
 		}
 	}
@@ -645,13 +658,13 @@ func compactBarTokens(n int64) string {
 	switch {
 	case n <= 0:
 		return ""
-	case n >= 10_000_000_000:
+	case n >= 9_950_000_000:
 		return fmt.Sprintf("%.0fB", float64(n)/1_000_000_000)
-	case n >= 1_000_000_000:
+	case n >= 999_500_000:
 		return fmt.Sprintf("%.1fB", float64(n)/1_000_000_000)
-	case n >= 10_000_000:
+	case n >= 9_950_000:
 		return fmt.Sprintf("%.0fM", float64(n)/1_000_000)
-	case n >= 1_000_000:
+	case n >= 999_500:
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	case n >= 1_000:
 		return fmt.Sprintf("%.0fk", float64(n)/1_000)
@@ -773,11 +786,29 @@ func renderStackedBarCell(row, barW, totalSteps int, segs [3]int) string {
 	return lipgloss.NewStyle().Foreground(harnessColor(best.h)).Render(glyph)
 }
 
+func usageDateSpanLabel(days []dailyTokenDay, loc *time.Location) string {
+	if len(days) == 0 {
+		return ""
+	}
+	first, err1 := time.ParseInLocation("2006-01-02", days[0].date, loc)
+	last, err2 := time.ParseInLocation("2006-01-02", days[len(days)-1].date, loc)
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	if first.Month() == last.Month() {
+		return fmt.Sprintf("%s %d–%d", first.Format("Jan"), first.Day(), last.Day())
+	}
+	return fmt.Sprintf("%s %d–%s %d", first.Format("Jan"), first.Day(), last.Format("Jan"), last.Day())
+}
+
 func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, directOnly bool, width, maxRows int, now time.Time) []string {
 	if maxRows <= 0 {
 		return nil
 	}
 	scopeParts := []string{fmt.Sprintf("%dd", len(st.days))}
+	if span := usageDateSpanLabel(st.days, now.Location()); span != "" {
+		scopeParts = append(scopeParts, span)
+	}
 	if filter != "" {
 		scopeParts = append(scopeParts, string(filter))
 	}
@@ -788,11 +819,17 @@ func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, d
 		"  " + styleDim.Render(strings.Join(scopeParts, " · "))
 
 	if st.sum14 == 0 {
-		out := []string{truncateDisplay(head, width)}
-		if maxRows >= 2 {
-			out = append(out, "    "+styleDim.Render(truncateDisplay("No local token activity recorded in the last 14 days.", max(10, width-5))))
+		emptyMsg := "No local token activity recorded in the last 14 days."
+		if filter != "" {
+			emptyMsg = fmt.Sprintf("No local %s token activity in the last 14 days (Tab to switch).", filter)
 		}
-		return out
+		if maxRows == 1 {
+			return []string{truncateDisplay(head+"  "+styleDim.Render("none"), width)}
+		}
+		return []string{
+			truncateDisplay(head, width),
+			"    " + styleDim.Render(truncateDisplay(emptyMsg, max(10, width-5))),
+		}
 	}
 
 	// Build KPI summary line (adapts cleanly to width).
@@ -853,8 +890,10 @@ func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, d
 		mix += fmt.Sprintf(" · $%.2f", st.totalCost)
 	}
 	legendLine := "  " + strings.Join(legParts, "  ")
+	mixInline := false
 	if mixStr := "  " + styleDim.Render("·  "+mix); lipgloss.Width(legendLine)+lipgloss.Width(mixStr) <= width-1 {
 		legendLine += mixStr
+		mixInline = true
 	}
 
 	// Compact sparkline fallback when vertical room or horizontal room is tight (e.g. 80x24).
@@ -890,6 +929,13 @@ func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, d
 			}
 			spark.WriteString(lipgloss.NewStyle().Foreground(harnessColor(dom)).Render(usageBlockLevels[lvl]))
 		}
+		if maxRows == 1 {
+			compact := "  " + styleRunBadge.Render("◔") + " " + styleDrawerTitle.Render("Personal Token Usage") +
+				"  " + spark.String() + "  " +
+				styleDim.Render("today ") + styleBold.Render(core.CompactTokens(st.today)) +
+				styleDim.Render(" · 14d ") + styleText.Render(core.CompactTokens(st.sum14))
+			return []string{truncateDisplay(compact, width)}
+		}
 		firstLbl := st.days[0].date[8:]
 		lastLbl := st.days[len(st.days)-1].date[8:]
 		sparkLine := "  " + spark.String() + " " + styleDim.Render(firstLbl+".."+lastLbl)
@@ -909,11 +955,15 @@ func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, d
 	step := barW + gap
 	showTopVals := step >= 5 && maxRows >= 9
 	showWeekdays := maxRows >= 11
+	showMixRow := !mixInline && maxRows >= 12
 	overhead := 4 // head + kpi + dates + legend
 	if showTopVals {
 		overhead++
 	}
 	if showWeekdays {
+		overhead++
+	}
+	if showMixRow {
 		overhead++
 	}
 	chartH := min(6, max(3, maxRows-overhead))
@@ -1023,5 +1073,8 @@ func renderPersonalTokenStatsPanel(st personalTokenStats, filter core.Harness, d
 	}
 
 	out = append(out, truncateDisplay(legendLine, width))
+	if showMixRow && len(out) < maxRows {
+		out = append(out, "  "+styleDim.Render(truncateDisplay(mix, max(10, width-3))))
+	}
 	return out
 }

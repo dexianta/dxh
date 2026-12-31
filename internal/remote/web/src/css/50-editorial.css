@@ -347,6 +347,7 @@ html[data-work-mode="1"] .hq-tabs button::before { width: 1.02em; height: 1.02em
 #hqMain .hq-row > :not(.hq-title) { padding-left: 23px; }
 #hqPanel .hq-row[aria-current="true"] { background: var(--surface-2); box-shadow: none; padding-inline: 8px; }
 .hq-topic-agents { margin: 4px 0 0; padding-left: 12px; }
+.hq-shared-agents { margin: 6px 0 0; padding-top: 0; border-top: 0; }
 #hqPanel .hq-topic-agents .hq-row:last-child { border-bottom: 0; padding-bottom: 0; }
 #hqPanel small, .hq-summary, #hq-work p { font-size: 12px; line-height: 1.55; }
 #hq-work p { padding: 0; }

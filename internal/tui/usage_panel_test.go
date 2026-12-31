@@ -150,3 +150,59 @@ func TestUsagePanelPersonalTokenChartLayoutsAndControls(t *testing.T) {
 		t.Fatal("expected direct (in+out) view totals to differ from total-with-cache view")
 	}
 }
+
+func TestUsagePanelCompactBarRoundingAndTight80x24(t *testing.T) {
+	if got := compactBarTokens(999_600_000); got != "1.0B" {
+		t.Fatalf("compactBarTokens(999.6M) = %q, want 1.0B", got)
+	}
+	if got := compactBarTokens(999_600); got != "1.0M" {
+		t.Fatalf("compactBarTokens(999.6k) = %q, want 1.0M", got)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	mgr, err := manager.New(st, "")
+	if err != nil {
+		t.Fatalf("manager.New: %v", err)
+	}
+	defer mgr.Close()
+
+	now := time.Now()
+	seeded := seedDailyUsage(now)
+	// Add extra windows (like Weekly Fable, 3P 5h, 3P Weekly) to stress tight 80x24 vertical budget.
+	cl := seeded[core.HarnessClaude]
+	cl.Windows = append(cl.Windows, core.UsageWindow{Label: "Weekly Fable", UsedPercent: 27, HasPercent: true})
+	seeded[core.HarnessClaude] = cl
+	ag := seeded[core.HarnessAgy]
+	ag.Windows = append(ag.Windows,
+		core.UsageWindow{Label: "3P 5h", UsedPercent: 0, HasPercent: true},
+		core.UsageWindow{Label: "3P Weekly", UsedPercent: 0, HasPercent: true},
+	)
+	seeded[core.HarnessAgy] = ag
+	for _, u := range seeded {
+		mgr.RecordProviderUsage(u)
+	}
+
+	m := newTestModel(mgr)
+	m.providerUsage = mgr.ProviderUsageSnapshot()
+	m.lastUsageRefresh = now
+	m.mode = modeUsage
+
+	// 80x24 must still render a compact Personal Token Usage sparkline line without overflowing.
+	m.width, m.height = 80, 24
+	tight := m.View()
+	assertLayoutFits(t, "usage-tight-80x24", tight, 80, 24)
+	if !strings.Contains(stripANSI(tight), "Personal Token Usage") {
+		t.Fatalf("expected Personal Token Usage even on 80x24 with extra windows:\n%s", stripANSI(tight))
+	}
+
+	// 190x40 side-by-side must display the token mix breakdown (in/out/cache) on its own line when legend is full.
+	m.width, m.height = 190, 40
+	wide := stripANSI(m.View())
+	if !strings.Contains(wide, "in ") || !strings.Contains(wide, "out ") || !strings.Contains(wide, "Weekly Fable") {
+		t.Fatalf("expected mix breakdown and full Weekly Fable label at 190x40:\n%s", wide)
+	}
+}

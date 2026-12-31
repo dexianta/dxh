@@ -978,6 +978,13 @@ func runUsage(args []string) error {
 			}
 		}
 
+		lblW := 9
+		for _, ew := range extras {
+			if len(ew.Label) > lblW {
+				lblW = len(ew.Label)
+			}
+		}
+
 		formatCLIWindow := func(label string, w *core.UsageWindow, fallback, activity string) {
 			if w != nil {
 				resetStr := ""
@@ -985,11 +992,16 @@ func runUsage(args []string) error {
 					if d := w.ResetsAt.Sub(now); d > 0 {
 						days := int(d / (24 * time.Hour))
 						hours := int((d % (24 * time.Hour)) / time.Hour)
-						if days > 0 {
+						mins := int((d % time.Hour) / time.Minute)
+						switch {
+						case days > 0:
 							resetStr = fmt.Sprintf("  resets in %dd %dh (%s)", days, hours, w.ResetsAt.Local().Format("Mon Jan 02 15:04"))
-						} else {
-							mins := int((d % time.Hour) / time.Minute)
+						case hours > 0 && mins > 0:
 							resetStr = fmt.Sprintf("  resets in %dh %dm", hours, mins)
+						case hours > 0:
+							resetStr = fmt.Sprintf("  resets in %dh", hours)
+						default:
+							resetStr = fmt.Sprintf("  resets in %dm", max(1, mins))
 						}
 					}
 				}
@@ -1005,9 +1017,9 @@ func runUsage(args []string) error {
 					remInt := int(math.Round(rem))
 					filled := min(16, max(0, int(math.Round(rem/100.0*16))))
 					bar := strings.Repeat("█", filled) + strings.Repeat("░", 16-filled)
-					fmt.Printf("  %-9s %s %3d%% left%s%s\n", label, bar, remInt, resetStr, actSuffix)
+					fmt.Printf("  %-*s %s %3d%% left%s%s\n", lblW, label, bar, remInt, resetStr, actSuffix)
 				} else {
-					fmt.Printf("  %-9s %s%s%s\n", label, w.Status, resetStr, actSuffix)
+					fmt.Printf("  %-*s %s%s%s\n", lblW, label, w.Status, resetStr, actSuffix)
 				}
 				return
 			}
@@ -1022,7 +1034,7 @@ func runUsage(args []string) error {
 			if line == "" {
 				line = "—"
 			}
-			fmt.Printf("  %-9s %s\n", label, line)
+			fmt.Printf("  %-*s %s\n", lblW, label, line)
 		}
 
 		tok5h := u.Local5h.InputTokens + u.Local5h.OutputTokens + u.Local5h.CacheTokens

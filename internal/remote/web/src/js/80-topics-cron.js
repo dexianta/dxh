@@ -680,17 +680,17 @@
     if (!isMain && Array.isArray(agentTopics)) {
       if (agentTopics.length > 0) {
         const extra = agentTopics.length > 1
-          ? ` <span class="hq-multi-topics" title="${esc(agentTopics.join(' · '))}">+${agentTopics.length - 1} ${agentTopics.length === 2 ? 'topic' : 'topics'}</span>`
+          ? `<span class="hq-multi-topics">+${agentTopics.length - 1} ${agentTopics.length === 2 ? 'topic' : 'topics'}</span>`
           : '';
-        topicBadge = `<span class="hq-agent-topic" title="${esc(agentTopics.join(' · '))}">◈ ${esc(agentTopics[0])}${extra}</span>`;
+        topicBadge = `<span class="hq-agent-topic" title="${esc(agentTopics.join(' · '))}"><span class="hq-agent-topic-name">${esc(agentTopics[0])}</span>${extra}</span>`;
       } else {
         topicBadge = `<span class="hq-agent-topic is-orphan">no topic</span>`;
       }
     }
+    const metaLine = `<span class="hq-sub-meta"><small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>${topicBadge}</span>`;
     return `<button type="button" class="hq-row hq-row-${style}" aria-current="${s.task_id === state.task.id}"${isMain ? ` aria-label="Back to ${esc(s.name || 'main')}"` : ''} data-hq="${esc(s.task_id)}">
       <span class="hq-title">${isMain ? '<span class="back-mark" aria-hidden="true"></span>' : ''}<strong>${esc(s.name || (isMain ? 'Main' : 'Sub-agent'))}</strong><small>${esc(relTime(s.hq_message_at || s.updated_at))}</small></span>
-      <small class="hq-status-line">${statusHtml}${s.harness ? ` · <span class="ag ${esc(s.harness)}">${esc(s.harness)}</span>` : ''}</small>
-      ${topicBadge}
+      ${metaLine}
       ${detail ? '<span class="hq-summary">' + esc(detail) + '</span>' : ''}</button>`;
   }
 
@@ -765,11 +765,11 @@
       allAgents.length ? hqPill(`${allAgents.length} ${allAgents.length === 1 ? 'sub-agent' : 'sub-agents'}`) : '',
       hqPill(relTime(topic.updated_at)),
     ].join('');
-    const sharedHTML = sharedAgents.length ? `<div class="hq-shared-agents"><span class="hq-shared-mark" aria-hidden="true">↪</span>${sharedAgents.map(s => {
+    const sharedHTML = sharedAgents.length ? `<div class="hq-shared-agents">${sharedAgents.map(s => {
       const st = isYourTurnSession(s) ? 'wait' : s.state === 'error' ? 'error' : isWorkingSession(s) ? 'live' : s.unread ? 'unread' : 'idle';
       const dot = st === 'live' ? statusIcon('running') : `<span class="hq-chip-dot hq-${st}" aria-hidden="true"></span>`;
       const cls = st === 'live' ? 'hq-shared-chip hq-live' : `hq-shared-chip hq-chip-${st}`;
-      return `<button type="button" class="${cls}" data-hq-ref="${esc(s.task_id)}" title="Open ${esc(s.name || 'sub-agent')} (shared across topics)">${dot}<span>${esc(s.name || 'Sub-agent')}</span></button>`;
+      return `<button type="button" class="${cls}" data-hq-ref="${esc(s.task_id)}" title="Open ${esc(s.name || 'sub-agent')}">${dot}<span>${esc(s.name || 'Sub-agent')}</span></button>`;
     }).join('')}</div>` : '';
     const topicCls = `hq-topic${working.length ? ' is-working' : ''}${unread ? ' has-unread' : ''}`;
     return `<section class="${topicCls}" data-topic="${esc(topic.slug)}" tabindex="-1"><div class="hq-topic-card">
@@ -963,8 +963,8 @@
     $('hqLive').textContent = live || '';
     $('hqLive').hidden = !live;
     $('hqAgents').setAttribute('aria-label', [workOn ? 'Open Topics, Notes and Cron' : 'Open Topics and Agents', countLabel, live ? `${live} working` : '', waitingLabel, state.cronJobs.length ? 'Cron' : ''].filter(Boolean).join(', '));
-    // Attribute each sub-agent to its linked topic(s) across visible topics, overflow open
-    // topics, and recent done topics (fallback if no open topic is linked).
+    // Attribute each sub-agent prioritizing open topics (visible open first, then overflow/other
+    // open topics) before falling back to done topics so an open topic always beats a done one.
     const agentTopicTitles = new Map();
     const recordLinks = (list, onlyIfEmpty = false) => {
       for (const topic of list) {
@@ -980,8 +980,9 @@
         }
       }
     };
-    recordLinks(topics);
+    recordLinks(visibleOpen);
     recordLinks(other);
+    recordLinks(visibleDone, true);
     recordLinks(doneTopics, true);
 
     const cards = topics.map(topic => {
@@ -995,7 +996,7 @@
       : '<p>No topics or sub-agents here. Add a topic with <code>/topics add &lt;slug&gt;</code>.</p>';
     const html = (cards ? `<h2 class="hq-kicker">Topics</h2>${cards}` : '') +
       otherTopics +
-      (subagentRows ? `<h2 class="hq-kicker">Sub-agents (${totalAgents})</h2>${subagentRows}` : '') +
+      (subagentRows ? `<h2 class="hq-kicker hq-kicker-agents">Sub-agents (${totalAgents})</h2>${subagentRows}` : '') +
       (!cards && !subagentRows && !otherTopics ? emptyMsg : '');
     if (html !== hqSignature) {
       const focus = document.activeElement?.dataset;
