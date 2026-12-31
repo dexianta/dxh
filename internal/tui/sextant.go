@@ -59,13 +59,13 @@ func sextantRune(bits uint8) rune {
 // BlockCells converts a frame of blocks into styled cells: 2×3 with dots, or half-blocks.
 func BlockCells(f *pixel.HDFrame, lightTheme bool) [][]string {
 	if f != nil && f.Fine {
-		return MixedCells(f)
+		return MixedCells(f, lightTheme)
 	}
 	return HalfBlockCellsThemed(f, lightTheme)
 }
 
 // MixedCells converts a mixed frame into a [rows][cols] grid of styled cells.
-func MixedCells(f *pixel.HDFrame) [][]string {
+func MixedCells(f *pixel.HDFrame, lightTheme bool) [][]string {
 	if f == nil || f.FullCols <= 0 || f.FullRows <= 0 {
 		return nil
 	}
@@ -93,7 +93,9 @@ func MixedCells(f *pixel.HDFrame) [][]string {
 				}
 			}
 			at := &cells[f.MinRow+r][f.MinCol+c]
-			if bits != 0 {
+			if bits != 0 && minContrast > 0 {
+				*at = contrastCell(buf[:0], px, bits, lightTheme)
+			} else if bits != 0 {
 				*at = sextantCell(buf[:0], px, bits)
 			} else if f.Dots != nil && f.Dots[i].Bits != 0 {
 				d := f.Dots[i]

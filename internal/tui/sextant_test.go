@@ -54,7 +54,7 @@ func TestMixedScenes(t *testing.T) {
 		}
 		f := mo.FrameHD(sc, cols, rows, m.spaceAnchorFor(2, rows-9), pixel.HDOptions{HalfBlock: true, Fine: true, CropTop: 2, CropBottom: rows - 9})
 		dots, blocks := 0, 0
-		for y, row := range MixedCells(f) {
+		for y, row := range MixedCells(f, false) {
 			for x, c := range row {
 				if c == "" {
 					continue
