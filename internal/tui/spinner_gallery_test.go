@@ -565,7 +565,7 @@ func TestNumberedRowsKeepTheirSpacing(t *testing.T) {
 			if got, want := row(it, 1, nil), "  [1] "+glyph+" title"; !strings.HasPrefix(got, want) {
 				t.Errorf("%s, %s: %q, want %q", style.ID, name, got, want)
 			}
-			if got, want := row(it, 2, &hqTopicItem{}), "  ├ [2] "+glyph+" title"; !strings.HasPrefix(got, want) {
+			if got, want := row(it, 2, &hqTopicItem{}), "  [2] "+glyph+" title"; !strings.HasPrefix(got, want) {
 				t.Errorf("%s, %s in a topic: %q, want %q", style.ID, name, got, want)
 			}
 		}

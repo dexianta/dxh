@@ -1261,9 +1261,9 @@ func TestChatEscDismissesFloatingBoxAndHoverBeforeLeavingChat(t *testing.T) {
 	addHQTestTopic(t, m, f.cwd, "release", "Release", core.HQTopicActive, f.blockedID, f.runningID, f.idleID, f.errorID)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 36})
 
-	// When every sub-agent belongs to a topic, no empty SUB-AGENTS heading should appear.
-	if plain := stripANSI(m.View()); strings.Contains(plain, "SUB-AGENTS (") {
-		t.Fatalf("all-nested sub-agents should not show an empty SUB-AGENTS heading:\n%s", plain)
+	// Sub-agents have a section of their own, also when every one of them belongs to a topic.
+	if plain := stripANSI(m.View()); !strings.Contains(plain, "SUB-AGENTS (4)") {
+		t.Fatalf("the topic's 4 sub-agents should be listed under SUB-AGENTS:\n%s", plain)
 	}
 
 	// Focusing the floating box (on Notes, Cron, or Topics & Agents' HISTORY card) and pressing Esc must blur to the composer without exiting Chat.
