@@ -1382,9 +1382,11 @@ func workModelOptions(cfg work.Config) []discover.ModelOption {
 	out := make([]discover.ModelOption, 0, len(specs))
 	for i, m := range specs {
 		out = append(out, discover.ModelOption{
-			ID:        m.ID,
-			Label:     m.Label,
-			IsDefault: i == 0,
+			ID:            m.ID,
+			Label:         m.Label,
+			DefaultEffort: m.ReasoningEffort,
+			Efforts:       append([]string(nil), m.Efforts...),
+			IsDefault:     i == 0,
 		})
 	}
 	return out

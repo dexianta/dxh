@@ -101,10 +101,12 @@ type LLMConfig struct {
 // ModelSpec lists an optional selectable model on the work server. Models are served by the
 // llm endpoint unless they name their own base_url, which then uses only its own api_key_env.
 type ModelSpec struct {
-	ID        string `json:"id"`
-	Label     string `json:"label,omitempty"`
-	BaseURL   string `json:"base_url,omitempty"`
-	APIKeyEnv string `json:"api_key_env,omitempty"`
+	ID              string   `json:"id"`
+	Label           string   `json:"label,omitempty"`
+	BaseURL         string   `json:"base_url,omitempty"`
+	APIKeyEnv       string   `json:"api_key_env,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Efforts         []string `json:"efforts,omitempty"`
 }
 
 // IntegrationConfig registers one server-wide CLI, HTTP, or pure-skill integration.
@@ -229,11 +231,26 @@ func (c *Config) ApplyDefaults() {
 	c.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(c.LLM.BaseURL), "/")
 	c.LLM.Model = strings.TrimSpace(c.LLM.Model)
 	c.LLM.APIKeyEnv = strings.TrimSpace(c.LLM.APIKeyEnv)
+	c.LLM.ReasoningEffort = strings.ToLower(strings.TrimSpace(c.LLM.ReasoningEffort))
 	for i := range c.Models {
 		m := &c.Models[i]
 		m.ID = strings.TrimSpace(m.ID)
 		m.BaseURL = strings.TrimRight(strings.TrimSpace(m.BaseURL), "/")
 		m.APIKeyEnv = strings.TrimSpace(m.APIKeyEnv)
+		m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+		if len(m.Efforts) > 0 {
+			seenEff := make(map[string]bool, len(m.Efforts))
+			clean := make([]string, 0, len(m.Efforts))
+			for _, raw := range m.Efforts {
+				e := strings.ToLower(strings.TrimSpace(raw))
+				if e == "" || seenEff[e] {
+					continue
+				}
+				seenEff[e] = true
+				clean = append(clean, e)
+			}
+			m.Efforts = clean
+		}
 	}
 	if c.LLM.MaxSteps <= 0 {
 		c.LLM.MaxSteps = DefaultMaxSteps
@@ -441,7 +458,18 @@ func (c Config) Validate() error {
 	if c.LLM.APIKeyEnv != "" && !envVarNameRe.MatchString(c.LLM.APIKeyEnv) {
 		return fmt.Errorf("llm.api_key_env must be a valid environment variable name, got %q", c.LLM.APIKeyEnv)
 	}
+	if !isValidReasoningEffort(c.LLM.ReasoningEffort) {
+		return fmt.Errorf("llm.reasoning_effort must be auto, none, minimal, low, medium, high, or xhigh (got %q)", c.LLM.ReasoningEffort)
+	}
 	for _, m := range c.Models {
+		if !isValidReasoningEffort(m.ReasoningEffort) {
+			return fmt.Errorf("model %q: unsupported reasoning_effort %q", m.ID, m.ReasoningEffort)
+		}
+		for _, e := range m.Efforts {
+			if e == "" || !isValidReasoningEffort(e) {
+				return fmt.Errorf("model %q: unsupported effort option %q", m.ID, e)
+			}
+		}
 		if m.BaseURL == "" {
 			if m.APIKeyEnv != "" {
 				return fmt.Errorf("model %q: api_key_env needs a base_url", m.ID)
@@ -861,14 +889,50 @@ func (c Config) endpointFor(model string) (string, string) {
 	return c.LLM.ChatCompletionsURL(), c.APIKey
 }
 
+// DefaultEffortFor returns the default reasoning effort configured for modelID,
+// falling back to llm.reasoning_effort.
+func (c Config) DefaultEffortFor(modelID string) string {
+	id := strings.TrimSpace(modelID)
+	for _, m := range c.Models {
+		if strings.TrimSpace(m.ID) == id && strings.TrimSpace(m.ReasoningEffort) != "" {
+			return strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(c.LLM.ReasoningEffort))
+}
+
 // SelectableModels returns the configured model choices, always including LLM.Model first.
 func (c Config) SelectableModels() []ModelSpec {
-	out := []ModelSpec{{ID: c.LLM.Model, Label: c.LLM.Model}}
+	resolveEfforts := func(defaultEff string, configured []string) []string {
+		if len(configured) > 0 {
+			return append([]string(nil), configured...)
+		}
+		if defaultEff == ReasoningEffortAuto {
+			return append([]string(nil), defaultAutoEfforts...)
+		}
+		return nil
+	}
+	defEff := c.DefaultEffortFor(c.LLM.Model)
+	out := []ModelSpec{{
+		ID:              c.LLM.Model,
+		Label:           c.LLM.Model,
+		ReasoningEffort: defEff,
+		Efforts:         resolveEfforts(defEff, nil),
+	}}
 	seen := map[string]bool{c.LLM.Model: true}
 	for _, m := range c.Models {
 		id := strings.TrimSpace(m.ID)
-		if id == c.LLM.Model && strings.TrimSpace(m.Label) != "" {
-			out[0].Label = strings.TrimSpace(m.Label)
+		if id == c.LLM.Model {
+			if strings.TrimSpace(m.Label) != "" {
+				out[0].Label = strings.TrimSpace(m.Label)
+			}
+			eff := strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+			if eff == "" {
+				eff = strings.ToLower(strings.TrimSpace(c.LLM.ReasoningEffort))
+			}
+			out[0].ReasoningEffort = eff
+			out[0].Efforts = resolveEfforts(eff, m.Efforts)
+			continue
 		}
 		if id == "" || seen[id] {
 			continue
@@ -878,7 +942,16 @@ func (c Config) SelectableModels() []ModelSpec {
 		if lbl == "" {
 			lbl = id
 		}
-		out = append(out, ModelSpec{ID: id, Label: lbl})
+		eff := strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+		if eff == "" {
+			eff = strings.ToLower(strings.TrimSpace(c.LLM.ReasoningEffort))
+		}
+		out = append(out, ModelSpec{
+			ID:              id,
+			Label:           lbl,
+			ReasoningEffort: eff,
+			Efforts:         resolveEfforts(eff, m.Efforts),
+		})
 	}
 	return out
 }

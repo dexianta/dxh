@@ -103,6 +103,7 @@ print(len(items), record["units"]+opts["offset"],record["token"])`)
 		`dxh.run_cli("catalog", ["delete"])`, `dxh.run_cli("catalog", ["export"])`,
 		`dxh.run_cli("catalog", ["unknown"])`, `dxh.read_file("../outside")`,
 		`dxh.write_file("oops","x")`, `_dxh_read("write_file",'{"path":"oops","content":"x"}')`,
+		`_dxh_host_read("write_file",'{"path":"oops","content":"x"}')`,
 		`_dxh_read("python", "{}")`, `_dxh_read("commit_changes","{}")`,
 	} {
 		if out, err := runPython(t, a, turn, code); err == nil || out != "" || strings.Contains(err.Error(), "montygo: external function") {
@@ -212,9 +213,10 @@ func TestPythonSDKCapsAndDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := new(turnResults)
-	out, err := runPython(t, a, turn, "print('first')\nfor i in range(9):\n    dxh.read_file('notes.txt')")
-	if err == nil || !strings.Contains(err.Error(), "read limit") || out != "" || turn.sdkCalls != maxScriptReads {
-		t.Fatalf("script cap %.120s / %v / %d", out, err, turn.sdkCalls)
+	script := fmt.Sprintf("print('first')\nfor i in range(%d):\n    dxh.read_file('notes.txt')", maxScriptReads+1)
+	out, err := runPython(t, a, turn, script)
+	if err == nil || !strings.Contains(err.Error(), "read limit") || !strings.Contains(err.Error(), "Completed reads") || !strings.Contains(err.Error(), "Printed output before error:\nfirst") || out != "" || turn.sdkCalls != maxScriptReads {
+		t.Fatalf("script cap %.200s / %v / %d", out, err, turn.sdkCalls)
 	}
 	turn.sdkCalls = maxSDKReadsPerTurn
 	if _, err := runPython(t, a, turn, `dxh.read_file("notes.txt")`); err == nil || !strings.Contains(err.Error(), "turn") {
@@ -222,5 +224,136 @@ func TestPythonSDKCapsAndDiagnostics(t *testing.T) {
 	}
 	if _, err := runPython(t, a, turn, "x = 0\nprint(2 / x)"); err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Fatal(err)
+	}
+}
+
+func TestPythonSDKMontyShimsAndHints(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	if _, err := a.fs.WriteFile("rows.json", `[{"k":"a","v":1},{"k":"b","v":9007199254740993}]`); err != nil {
+		t.Fatal(err)
+	}
+	turn := new(turnResults)
+	// Pre-imported json with default=str, next() on generator expr, help("dxh.<method>"),
+	// and shadowing json without breaking host calls or return serialization.
+	out, err := runPython(t, a, turn, `help("dxh.read_file")
+rows = dxh.read_file("rows.json")
+found = next((r for r in rows if r["k"] == "b"), None)
+missing = next((r for r in rows if r["k"] == "z"), "fallback")
+encoded = json.dumps({"tag": {1}, "id": found["v"]}, default=str)
+print(found["v"], missing, encoded)
+return {"ok": True, "id": found["v"]}`)
+	if err != nil {
+		t.Fatalf("shim script failed: %v", err)
+	}
+	for _, want := range []string{"dxh.read_file(", "9007199254740993 fallback", `"id": 9007199254740993`, "Python result_id=e_"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in output:\n%s", want, out)
+		}
+	}
+
+	// Shadowing `json` locally must not break host SDK calls or return serialization.
+	shadowOut, err := runPython(t, a, new(turnResults), `json = "shadowed"
+again = dxh.read_file("rows.json")
+return {"n": len(again), "v": json}`)
+	if err != nil || !strings.Contains(shadowOut, `"n": 2`) || !strings.Contains(shadowOut, `"shadowed"`) {
+		t.Fatalf("shadowed json broke host bridge: out=%q err=%v", shadowOut, err)
+	}
+
+	// Empty generator without default raises StopIteration cleanly.
+	if _, err := runPython(t, a, new(turnResults), `next(x for x in [] if x)`); err == nil || !strings.Contains(err.Error(), "StopIteration") {
+		t.Fatalf("expected StopIteration, got %v", err)
+	}
+	// % formatting error appends f-string hint.
+	if _, err := runPython(t, a, new(turnResults), `print("%s" % "hi")`); err == nil || !strings.Contains(err.Error(), "f-strings") {
+		t.Fatalf("expected f-string hint, got %v", err)
+	}
+	// Explicit `import json` with default= appends omit-import hint.
+	if _, err := runPython(t, a, new(turnResults), "import json\nprint(json.dumps({'a': 1}, default=str))"); err == nil || !strings.Contains(err.Error(), "omit 'import json'") {
+		t.Fatalf("expected default= hint, got %v", err)
+	}
+}
+
+func TestPythonSDKRecoverableErrorsAndTryExcept(t *testing.T) {
+	a := nativeAgent(t, "http://127.0.0.1:8080")
+	if _, err := a.fs.WriteFile("ok.json", `{"n":42}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. try/except catches recoverable read errors (e.g. missing file) cleanly.
+	turn := new(turnResults)
+	out, err := runPython(t, a, turn, `data = dxh.read_file("ok.json")
+try:
+    extra = dxh.read_file("does-not-exist.json")
+except RuntimeError as exc:
+    extra = {"fallback": True, "err": str(exc)}
+print(data["n"], extra["fallback"])`)
+	if err != nil || !strings.Contains(out, "42 True") {
+		t.Fatalf("try/except recovery failed: out=%q err=%v", out, err)
+	}
+
+	// 2. Uncaught read error preserves prior completed receipts and bounded stdout.
+	turn2 := new(turnResults)
+	out2, err2 := runPython(t, a, turn2, `first = dxh.read_file("ok.json")
+print("saw_n=", first["n"])
+dxh.read_file("missing.json")`)
+	if err2 == nil || out2 != "" {
+		t.Fatalf("expected uncaught read error, got out=%q err=%v", out2, err2)
+	}
+	msg := err2.Error()
+	if !strings.Contains(msg, "Printed output before error:\nsaw_n= 42") || !strings.Contains(msg, "Completed reads (reuse with dxh.result):") {
+		t.Fatalf("expected preserved stdout and receipts on read error, got:\n%s", msg)
+	}
+	rid := resultID(msg)
+	if rid == "" {
+		t.Fatalf("missing result_id in error:\n%s", msg)
+	}
+	reloaded, err := runPython(t, a, turn2, fmt.Sprintf(`print(dxh.result(%q)["n"])`, rid))
+	if err != nil || reloaded != "42" {
+		t.Fatalf("expected reload of preserved receipt %s, got out=%q err=%v", rid, reloaded, err)
+	}
+
+	// 3. try/except loop hammering host reads terminates cleanly via MaxSuspensions.
+	_, errLoop := runPython(t, a, new(turnResults), `for _ in range(100):
+    try:
+        dxh.read_file("missing.json")
+    except Exception:
+        pass`)
+	if errLoop == nil || !strings.Contains(errLoop.Error(), "host-call limit") {
+		t.Fatalf("expected suspension limit on catch loop, got %v", errLoop)
+	}
+}
+
+func TestPythonSDKPermissionDenialNotCatchable(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[1,2]`)
+	}))
+	defer api.Close()
+	ig := IntegrationConfig{Name: "inv", Type: "http", BaseURL: api.URL,
+		Endpoints: []HTTPEndpointConfig{{Name: "list", Path: "/list"}}}
+	a := nativeAgent(t, "http://127.0.0.1:8080", ig)
+	a.SetPermissionMode(core.PermAsk)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case ev := <-a.Events():
+				if ev.Type == core.EventInputRequest {
+					_ = a.Respond(ctx, core.InputDecision{RequestID: ev.InputReq.ID, Action: "deny"})
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	out, err := new(turnResults).calculate(ctx, a, "p", `try:
+    dxh.call_http("inv", "list")
+    print("unexpected")
+except Exception:
+    print("swallowed")`, "")
+	if err == nil || !strings.Contains(err.Error(), "denied") || out != "" {
+		t.Fatalf("permission denial must abort fatally even inside try/except: out=%q err=%v", out, err)
 	}
 }

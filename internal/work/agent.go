@@ -25,6 +25,10 @@ import (
 	"github.com/dexianta/dxh/internal/store"
 )
 
+// errUserDenied marks explicit user denial of a permission prompt so Python
+// scripts cannot swallow denials in try/except blocks.
+var errUserDenied = errors.New("user denied")
+
 // Agent is the built-in in-process LLM agent loop for `dxh work` (works with any
 // OpenAI-compatible provider). It implements adapter.Adapter, adapter.MultimodalAdapter,
 // and adapter.ConfigurableAdapter without spawning any external coding-agent CLI harness.
@@ -152,9 +156,9 @@ func (a *Agent) initSession(sessionID string, opts adapter.StartOptions) error {
 	if model == "" || !a.cfg.IsAllowedModel(model) {
 		model = a.cfg.LLM.Model
 	}
-	effort := strings.TrimSpace(opts.Effort)
+	effort := strings.ToLower(strings.TrimSpace(opts.Effort))
 	if effort == "" {
-		effort = a.cfg.LLM.ReasoningEffort
+		effort = a.cfg.DefaultEffortFor(model)
 	}
 	permMode := opts.Permissions.DefaultMode
 	if permMode == "" {
@@ -219,11 +223,18 @@ func (a *Agent) SetModelEffort(_ context.Context, model, effort string) error {
 	if m != "" && !a.cfg.IsAllowedModel(m) {
 		return fmt.Errorf("model %q is not enabled on this Work server", m)
 	}
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if !isValidReasoningEffort(e) {
+		return fmt.Errorf("unsupported reasoning effort %q", effort)
+	}
 	a.mu.Lock()
 	if m != "" {
 		a.model = m
+		if e == "" {
+			e = a.cfg.DefaultEffortFor(m)
+		}
 	}
-	a.effort = strings.TrimSpace(effort)
+	a.effort = e
 	sid, curModel, curEffort := a.sessionID, a.model, a.effort
 	a.mu.Unlock()
 	a.emit(core.Event{Type: core.EventSessionReady, SessionID: sid, Model: curModel, Effort: curEffort})
@@ -612,6 +623,8 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 	messages = append(messages, chatMessage{Role: "user", Content: buildUserContent(text, atts)})
 
 	var results turnResults
+	var autoReason *autoReasoningState
+	stripEffort := false
 	maxSteps := a.cfg.LLM.MaxSteps
 	if maxSteps <= 0 {
 		maxSteps = DefaultMaxSteps
@@ -621,8 +634,19 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 		if ctx.Err() != nil {
 			return ""
 		}
+		a.mu.Lock()
+		stepModel, stepEffort := a.model, a.effort
+		a.mu.Unlock()
+		wireEffort := stepEffort
+		if strings.EqualFold(stepEffort, ReasoningEffortAuto) {
+			if autoReason == nil {
+				endpoint, _ := a.cfg.endpointFor(stepModel)
+				autoReason = newAutoReasoning(endpoint, len(atts) > 0)
+			}
+			wireEffort = autoReason.current()
+		}
 		reqMsgs := trimMessagesForContext(messages, a.cfg.LLM.ContextWindow)
-		res, err := a.streamCompletion(ctx, reqMsgs, tools)
+		res, err := a.streamCompletion(ctx, reqMsgs, tools, stepModel, wireEffort, &stripEffort)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ""
@@ -658,6 +682,7 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 			return ""
 		}
 
+		roundOutcomes := make([]toolStepOutcome, 0, len(res.ToolCalls))
 		for idx, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
 				// Persist interrupted tool markers for any remaining tool calls so resume stays valid.
@@ -680,6 +705,11 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 				callID = fmt.Sprintf("call_%d", a.reqSeq.Add(1))
 			}
 			output, toolErr := a.executeToolCall(ctx, &results, callID, tc.Function.Name, tc.Function.Arguments)
+			roundOutcomes = append(roundOutcomes, toolStepOutcome{
+				name:   tc.Function.Name,
+				args:   tc.Function.Arguments,
+				failed: toolErr != nil,
+			})
 			if toolErr != nil {
 				output = "Error: " + toolErr.Error()
 			}
@@ -699,6 +729,9 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 				Name:       tc.Function.Name,
 			})
 		}
+		if autoReason != nil {
+			autoReason.observeRound(roundOutcomes)
+		}
 	}
 
 	return fmt.Sprintf("Reached the %d-step safety limit for one turn. Send a follow-up to continue.", maxSteps)
@@ -710,63 +743,73 @@ type completionResult struct {
 	ToolCalls []openAIToolCall
 }
 
-func (a *Agent) streamCompletion(ctx context.Context, messages []chatMessage, tools []map[string]any) (completionResult, error) {
-	a.mu.Lock()
-	model := a.model
-	effort := a.effort
-	a.mu.Unlock()
-
-	payload := map[string]any{
-		"model":    model,
-		"messages": messages,
-		"stream":   true,
-	}
-	if len(tools) > 0 {
-		payload["tools"] = tools
-		payload["tool_choice"] = "auto"
-	}
-	if effort != "" {
-		payload["reasoning_effort"] = effort
-	}
-	if a.cfg.LLM.MaxTokens > 0 {
-		payload["max_tokens"] = a.cfg.LLM.MaxTokens
-	}
-
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return completionResult{}, err
-	}
+func (a *Agent) streamCompletion(ctx context.Context, messages []chatMessage, tools []map[string]any, model, effort string, stripEffort *bool) (completionResult, error) {
 	endpoint, apiKey := a.cfg.endpointFor(model)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return completionResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream, application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return completionResult{}, fmt.Errorf("LLM request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		msg := strings.TrimSpace(string(errBody))
-		if msg == "" {
-			msg = resp.Status
+	for attempt := 0; attempt < 2; attempt++ {
+		payload := map[string]any{
+			"model":    model,
+			"messages": messages,
+			"stream":   true,
 		}
-		return completionResult{}, fmt.Errorf("LLM API error (%d): %s", resp.StatusCode, msg)
-	}
+		if len(tools) > 0 {
+			payload["tools"] = tools
+			payload["tool_choice"] = "auto"
+		}
+		sentEffort := false
+		if effort != "" && (stripEffort == nil || !*stripEffort) {
+			payload["reasoning_effort"] = effort
+			sentEffort = true
+		}
+		if a.cfg.LLM.MaxTokens > 0 {
+			payload["max_tokens"] = a.cfg.LLM.MaxTokens
+		}
 
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") {
-		return a.parseJSONCompletion(resp.Body)
+		bodyBytes, err := json.Marshal(payload)
+		if err != nil {
+			return completionResult{}, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return completionResult{}, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream, application/json")
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+
+		resp, err := a.httpClient.Do(req)
+		if err != nil {
+			return completionResult{}, fmt.Errorf("LLM request failed: %w", err)
+		}
+
+		if resp.StatusCode >= 400 {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if attempt == 0 && rejectedReasoningEffort(resp.StatusCode, errBody, sentEffort) {
+				if stripEffort != nil {
+					*stripEffort = true
+				}
+				continue
+			}
+			msg := strings.TrimSpace(string(errBody))
+			if msg == "" {
+				msg = resp.Status
+			}
+			return completionResult{}, fmt.Errorf("LLM API error (%d): %s", resp.StatusCode, msg)
+		}
+
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		var res completionResult
+		if strings.Contains(ct, "application/json") {
+			res, err = a.parseJSONCompletion(resp.Body)
+		} else {
+			res, err = a.parseSSECompletion(ctx, resp.Body)
+		}
+		_ = resp.Body.Close()
+		return res, err
 	}
-	return a.parseSSECompletion(ctx, resp.Body)
+	return completionResult{}, errors.New("LLM request failed")
 }
 
 func (a *Agent) parseJSONCompletion(r io.Reader) (completionResult, error) {
@@ -805,58 +848,72 @@ func RunBackgroundPrompt(ctx context.Context, cfg Config, prompt string) (string
 	if strings.TrimSpace(cfg.LLM.BaseURL) == "" || strings.TrimSpace(cfg.LLM.Model) == "" {
 		return "", "", errors.New("work LLM is not configured")
 	}
-	payload := map[string]any{
-		"model": cfg.LLM.Model,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
-		"stream": false,
-	}
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return "", "", err
-	}
 	timeout := time.Duration(cfg.LLM.TimeoutSeconds) * time.Second
 	if timeout <= 0 || timeout > 60*time.Second {
 		timeout = 45 * time.Second
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.LLM.ChatCompletionsURL(), bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", "", err
+	client := &http.Client{Timeout: timeout}
+	effort := resolveSingleShotEffort(cfg.DefaultEffortFor(cfg.LLM.Model))
+
+	for attempt := 0; attempt < 2; attempt++ {
+		payload := map[string]any{
+			"model": cfg.LLM.Model,
+			"messages": []map[string]string{
+				{"role": "user", "content": prompt},
+			},
+			"stream": false,
+		}
+		sentEffort := false
+		if effort != "" && attempt == 0 {
+			payload["reasoning_effort"] = effort
+			sentEffort = true
+		}
+		bodyBytes, err := json.Marshal(payload)
+		if err != nil {
+			return "", "", err
+		}
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.LLM.ChatCompletionsURL(), bytes.NewReader(bodyBytes))
+		if err != nil {
+			return "", "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if cfg.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", "", err
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return "", "", err
+		}
+		if resp.StatusCode >= 400 {
+			if attempt == 0 && rejectedReasoningEffort(resp.StatusCode, raw, sentEffort) {
+				continue
+			}
+			return "", "", fmt.Errorf("work LLM error (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		var decoded struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return "", "", fmt.Errorf("decode work LLM response: %w", err)
+		}
+		if len(decoded.Choices) == 0 {
+			return "", "", errors.New("work LLM returned no choices")
+		}
+		return decoded.Choices[0].Message.Content, cfg.LLM.Model, nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return "", "", err
-	}
-	if resp.StatusCode >= 400 {
-		return "", "", fmt.Errorf("work LLM error (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var decoded struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return "", "", fmt.Errorf("decode work LLM response: %w", err)
-	}
-	if len(decoded.Choices) == 0 {
-		return "", "", errors.New("work LLM returned no choices")
-	}
-	return decoded.Choices[0].Message.Content, cfg.LLM.Model, nil
+	return "", "", errors.New("work LLM request failed")
 }
 
 func (a *Agent) parseSSECompletion(ctx context.Context, r io.Reader) (completionResult, error) {
@@ -1197,7 +1254,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			}
 			if !ok {
 				emitTool("write_file", args.Path, core.ToolFailed)
-				return "", errors.New("user denied writing file")
+				return "", fmt.Errorf("%w writing file", errUserDenied)
 			}
 		}
 		emitTool("write_file", args.Path, core.ToolRunning)
@@ -1225,7 +1282,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			}
 			if !ok {
 				emitTool("edit_file", args.Path, core.ToolFailed)
-				return "", errors.New("user denied editing file")
+				return "", fmt.Errorf("%w editing file", errUserDenied)
 			}
 		}
 		emitTool("edit_file", args.Path, core.ToolRunning)
@@ -1288,7 +1345,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			}
 			if !ok {
 				emitTool(ig.Label, info, core.ToolFailed)
-				return "", errors.New("user denied this integration action")
+				return "", fmt.Errorf("%w this integration action", errUserDenied)
 			}
 		}
 		emitTool(ig.Label, info, core.ToolRunning)
@@ -1359,7 +1416,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			}
 			if !ok {
 				emitTool(ig.Label, ep.Name, core.ToolFailed)
-				return "", errors.New("user denied this integration request")
+				return "", fmt.Errorf("%w this integration request", errUserDenied)
 			}
 		}
 		emitTool(ig.Label, ep.Name, core.ToolRunning)

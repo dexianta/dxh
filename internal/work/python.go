@@ -22,11 +22,23 @@ var sharedMontyRunner = sync.OnceValues(montygo.New)
 var pythonSlots = make(chan struct{}, 8)
 
 const (
-	maxScriptReads       = 8
-	maxSDKReadsPerTurn   = 24
+	maxScriptReads       = 16
+	maxSDKReadsPerTurn   = 48
 	maxPythonMemoryBytes = 96 << 20
 	maxPythonDuration    = 10 * time.Second
+	maxPythonWallTimeout = 120 * time.Second
+	maxPythonSuspensions = 64
+	maxErrorPrintPreview = 2048
 )
+
+// fatalPythonReadError marks host errors that must abort the Monty VM immediately
+// rather than being surfaced as catchable Python RuntimeErrors.
+type fatalPythonReadError struct {
+	err error
+}
+
+func (e fatalPythonReadError) Error() string { return e.err.Error() }
+func (e fatalPythonReadError) Unwrap() error { return e.err }
 
 type pythonRun struct {
 	agent          *Agent
@@ -42,23 +54,27 @@ type pythonRun struct {
 
 // All host calls, including a direct invocation of the internal bridge, pass
 // through the same gate. Only the host chooses a result ID.
+// Host results are returned to Monty in a [true, value] envelope (or [false, err]
+// for recoverable errors) so Monty decodes JSON once in Rust (preserving 64-bit
+// integers without double-allocating multi-megabyte strings) and Python try/except
+// works cleanly without colliding with valid payloads.
 func (s *pythonRun) read(ctx context.Context, call *montygo.FunctionCall) (any, error) {
 	name, _ := call.Args["name"].(string)
 	raw, _ := call.Args["args_json"].(string)
 	if !s.tools.allows(name) {
-		return nil, errors.New("only available read-only dxh methods can be called from Python")
+		return nil, fatalPythonReadError{err: errors.New("only available read-only dxh methods can be called from Python")}
 	}
 	if len(raw) > 16<<10 || !strings.HasPrefix(raw, "{") || !json.Valid([]byte(raw)) {
 		return nil, errors.New("invalid or oversized SDK arguments")
 	}
 	if s.gen != s.agent.reg.CatalogGeneration() {
-		return nil, errors.New("integration catalog changed. Retry with the updated configuration")
+		return nil, fatalPythonReadError{err: errors.New("integration catalog changed. Retry with the updated configuration")}
 	}
 	if s.calls >= maxScriptReads {
-		return nil, errors.New("Python read limit reached for this script")
+		return nil, fmt.Errorf("Python read limit reached for this script (max %d); earlier reads in this script were kept — continue in the next script", maxScriptReads)
 	}
 	if s.turn.sdkCalls >= maxSDKReadsPerTurn {
-		return nil, errors.New("Python read limit reached for this turn")
+		return nil, fmt.Errorf("Python read limit reached for this turn (max %d)", maxSDKReadsPerTurn)
 	}
 	s.calls++
 	s.turn.sdkCalls++
@@ -81,6 +97,9 @@ func (s *pythonRun) read(ctx context.Context, call *montygo.FunctionCall) (any, 
 	id := fmt.Sprintf("%s.read%d", s.callID, s.turn.sdkCalls)
 	out, err := s.agent.invokeTool(ctx, s.turn, id, name, raw, s)
 	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, errUserDenied) {
+			return nil, fatalPythonReadError{err: fmt.Errorf("dxh.%s: %w", name, err)}
+		}
 		return nil, fmt.Errorf("dxh.%s: %w", name, err)
 	}
 	if err := validateRead(out, false); err != nil {
@@ -112,23 +131,35 @@ func (t *turnResults) calculate(ctx context.Context, a *Agent, callID, code, lab
 	s.session, s.scope = a.resultScope()
 	t.bindThreadCache(a.cfg.SessionsRoot(), s.session, s.scope)
 	header := s.tools.header()
-	program := header + "    " + strings.ReplaceAll(code, "\n", "\n    ") + "\n_json.dumps(_work())"
-	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	program := header + "    " + strings.ReplaceAll(code, "\n", "\n    ") + "\n_raw_dumps(_work())"
+	runCtx, cancel := context.WithTimeout(ctx, maxPythonWallTimeout)
 	defer cancel()
 	var printed limitedBuf
 	printed.limit = 16 << 10
-	var hostErr error
+	var fatalErr error
 	read := func(ctx context.Context, c *montygo.FunctionCall) (any, error) {
-		var value any
-		value, hostErr = s.read(ctx, c)
-		return value, hostErr
+		val, err := s.read(ctx, c)
+		if err == nil {
+			return []any{true, val}, nil
+		}
+		var fatal fatalPythonReadError
+		if ctx.Err() != nil || errors.As(err, &fatal) || errors.Is(err, errUserDenied) {
+			fatalErr = err
+			return nil, err
+		}
+		return []any{false, err.Error()}, nil
 	}
 	value, err := runner.Execute(runCtx, program, nil,
-		montygo.WithExternalFunc(read, montygo.Func("_dxh_read", "name", "args_json")),
-		montygo.WithLimits(montygo.Limits{MaxDuration: maxPythonDuration, MaxMemoryBytes: maxPythonMemoryBytes, MaxRecursionDepth: 100}),
+		montygo.WithExternalFunc(read, montygo.Func("_dxh_host_read", "name", "args_json")),
+		montygo.WithLimits(montygo.Limits{
+			MaxDuration:       maxPythonDuration,
+			MaxMemoryBytes:    maxPythonMemoryBytes,
+			MaxRecursionDepth: 100,
+			MaxSuspensions:    maxPythonSuspensions,
+		}),
 		montygo.WithOsCallFunc(func(_ context.Context, _ *montygo.OsCall) (any, error) {
-			hostErr = errors.New("Python cannot access the operating system")
-			return nil, hostErr
+			fatalErr = fatalPythonReadError{err: errors.New("Python cannot access the operating system")}
+			return nil, fatalErr
 		}),
 		montygo.WithPrintFunc(func(text string) {
 			if !printed.truncated {
@@ -138,33 +169,54 @@ func (t *turnResults) calculate(ctx context.Context, a *Agent, callID, code, lab
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if hostErr != nil {
-		return "", hostErr
+	receipts := strings.Join(s.receipts, "\n")
+	printedLine := strings.TrimRight(strings.ToValidUTF8(printed.String(), ""), "\n")
+	// A Python mistake, recoverable read error, or wall-clock timeout after
+	// successful reads should not force re-fetching. Preserve completed read IDs
+	// and a bounded preview of printed observations, never a partial return.
+	fail := func(problem error) (string, error) {
+		var parts []string
+		parts = append(parts, problem.Error())
+		if printedLine != "" {
+			preview, short := truncateTextPreview(printedLine, maxErrorPrintPreview)
+			if short {
+				preview += "\n…[printed output clipped]"
+			}
+			parts = append(parts, "Printed output before error:\n"+preview)
+		}
+		if receipts != "" {
+			parts = append(parts, "Completed reads (reuse with dxh.result):\n"+receipts)
+		}
+		if len(parts) == 1 {
+			return "", problem
+		}
+		return "", errors.New(strings.Join(parts, "\n"))
+	}
+	if runCtx.Err() != nil {
+		return fail(fmt.Errorf("Python and its reads exceeded %d seconds. Request fewer results", int(maxPythonWallTimeout.Seconds())))
+	}
+	if fatalErr != nil {
+		var fatal fatalPythonReadError
+		if errors.As(fatalErr, &fatal) {
+			return "", fatal.err
+		}
+		return "", fatalErr
 	}
 	if sid, scope := a.resultScope(); sid != s.session || scope != s.scope || s.gen != a.reg.CatalogGeneration() {
 		return "", errors.New("integration catalog changed during this script. Read the data again")
-	}
-	receipts := strings.Join(s.receipts, "\n")
-	// A Python mistake after a successful read should not force another
-	// request. Give the model the IDs, but never a partial calculation.
-	fail := func(problem error) (string, error) {
-		if receipts == "" {
-			return "", problem
-		}
-		return "", fmt.Errorf("%w\nCompleted reads (reuse with dxh.result):\n%s", problem, receipts)
-	}
-	if runCtx.Err() != nil {
-		return fail(errors.New("Python and its reads exceeded 45 seconds. Request fewer results"))
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "TimeoutError: time limit exceeded") {
 			return fail(errors.New("Python computation exceeded its time budget. Reduce iterations or input size"))
 		}
+		if strings.Contains(err.Error(), "host suspensions") || strings.Contains(err.Error(), "suspension limit") || strings.Contains(err.Error(), "MaxSuspensions") {
+			return fail(fmt.Errorf("Python exceeded the %d host-call limit for one script. Break the work into smaller steps", maxPythonSuspensions))
+		}
 		return fail(scriptError(err.Error(), header, code))
 	}
 	out := receipts
-	if line := strings.TrimRight(strings.ToValidUTF8(printed.String(), ""), "\n"); line != "" {
-		out += "\n" + line
+	if printedLine != "" {
+		out += "\n" + printedLine
 	}
 	if printed.truncated {
 		out += "\n[Printed output clipped at 16 KiB. Reads and the return value are unaffected.]"
@@ -207,6 +259,11 @@ func scriptError(msg, header, code string) error {
 	})
 	if past && !inBody && strings.Contains(msg, "SyntaxError:") {
 		return fmt.Errorf("SyntaxError: incomplete input at line %d", last)
+	}
+	if strings.Contains(msg, "JSONEncoder.__init__() got an unexpected keyword argument 'default'") {
+		msg += " (json is pre-imported with default= support; omit 'import json' or omit default=)"
+	} else if strings.Contains(msg, "unsupported operand type(s) for %: 'str'") {
+		msg += " (Monty Python does not support % string formatting; use f-strings)"
 	}
 	msg, _ = truncateTextPreview(msg, 2048)
 	return errors.New(msg)
