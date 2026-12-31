@@ -344,9 +344,10 @@ const massifStep = .6
 
 // massif draws a mountain's summit in clean faces: snow in the moonlight, blue rock in the gullies
 // and on the side away from it, sinking into the dark at its foot.
-func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint32) {
+func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint32, paper bool) {
 	tall := q.h * h
 	py := base - tall
+	far := math.Round(clampF((1-clear)*.75, 0, .6)*8) / 8 // the haze, in steps too
 	for X := max(v.lo, int(x-q.left*h)); X <= min(v.p.c.w-1, int(x+q.right*h)); X++ {
 		dx, wide := float64(X)+.5-x, q.right*h
 		if dx < 0 {
@@ -369,9 +370,9 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 			a := dx / (math.Max(0, down) + .067*h) * 1.32 * tall / wide
 			n := chrNoise(a*7+chrNoise2(dx/h*7.5+90, down/h*7.5+9, salt+5)*2.4+60, salt+7)
 			// How far into the dark: the ridges stay clear of it longest, and its edge drifts.
-			sunk := depth*1.08 + 1.1*(1-clear) + .24*(chrNoise2(dx/h*3.2+20, down/h*6, salt+9)-.5) - .16*(n-.5)
+			sunk := depth*1.08 + 1.1*(1-clear) + .16*(chrNoise2(dx/h*3.2+20, down/h*6, salt+9)-.5) - .14*(n-.5)
 			// Its foot is lost in the snow in the air, in long thin drifts.
-			if depth+(1-clear)+.2*(chrNoise2(dx/h*2.6+60, down/h*26, salt+11)-.5) > .84 {
+			if depth+(1-clear)+.2*(chrNoise2(dx/h*2.6+60, down/h*26, salt+11)-.5) > .7 {
 				f.dark(X, Y)
 				continue
 			}
@@ -391,29 +392,38 @@ func (f *flatArt) massif(v country, q peak, x, h, base, clear float64, salt uint
 			for i < len(ends) && sunk > ends[i] {
 				i++
 			}
-			c := ramp[i]
-			if y-y0 < 1.7 && sunk < .55 { // the skyline catches the light
-				c = nightRock[4]
-				if dx < edge {
-					c = nightSnow[4]
-				}
+			rim := y-y0 < 1.7 && sunk < .6 // the skyline catches the light
+			if i == len(ends) && paper { // the terminal is light: there's no night to sink into
+				i--
+			} else if i == len(ends) && !rim {
+				f.dark(X, Y)
+				continue
 			}
-			f.dot(X, Y, c.mix(hexc(0x20263f), clampF((1-clear)*.75, 0, .6)))
+			c := nightRock[4]
+			switch {
+			case rim && dx < edge:
+				c = nightSnow[4]
+			case rim && sunk > .4:
+				c = nightRock[3]
+			case !rim:
+				c = ramp[i]
+			}
+			f.dot(X, Y, c.mix(hexc(0x20263f), far))
 		}
 	}
 }
 
-// Each part of a mountain sinks into the night in clean steps: its colours, and how deep each goes;
-// the last goes to the foot.
+// Each part of a mountain sinks into the night in clean steps: its colours, and how deep each goes.
+// Below the last it is the night: most of the side away from the moon, and all of the foot.
 var (
 	massifSnow      = []frgb{nightSnow[3], nightSnow[2], nightSnow[1], nightSnow[0], nightRock[1], nightRock[0]}
-	massifSnowEnds  = []float64{.17, .38, .57, .73, .86}
+	massifSnowEnds  = []float64{.15, .31, .46, .6, .7, .8}
 	massifGully     = []frgb{nightRock[3], nightRock[2], nightRock[1], nightRock[0]}
-	massifGullyEnds = []float64{.46, .64, .78}
+	massifGullyEnds = []float64{.24, .42, .55, .68}
 	massifRidge     = []frgb{nightRock[2], nightRock[1], nightRock[0]}
-	massifRidgeEnds = []float64{.5, .72}
-	massifShade     = []frgb{nightRock[1], nightRock[0]}
-	massifShadeEnds = []float64{.56}
+	massifRidgeEnds = []float64{.24, .44, .62}
+	massifShade     = []frgb{nightRock[0]}
+	massifShadeEnds = []float64{.4}
 )
 
 func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt HDOptions) {
@@ -442,7 +452,7 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 	for _, m := range far.sightings() {
 		m.x = math.Round(m.x)
 		for n, q := range land.shape(m.i) {
-			f.massif(land, q, m.x+q.x*m.h, m.h, m.base, m.clear, land.salt+30+uint32(wrapMod(m.i, 4096)*8+n))
+			f.massif(land, q, m.x+q.x*m.h, m.h, m.base, m.clear, land.salt+30+uint32(wrapMod(m.i, 4096)*8+n), opt.LightTheme)
 		}
 	}
 	clear(dc.ink)
@@ -474,6 +484,9 @@ func drawFlatTrain(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, opt 
 		on := ride(v.jolted(q.s0, trainLen, uint32(61-i)))
 		if i == 1 {
 			f.wheels(v, []float64{2.3, 4.1, 12.4, 14.2})
+			clear(dc.ink)
+			on.drawPantograph()
+			f.dotsBefore(dc)
 		}
 		f.drawRoof(on, q)
 		f.drawSide(on, q)
