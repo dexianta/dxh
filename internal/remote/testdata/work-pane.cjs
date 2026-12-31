@@ -248,6 +248,18 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.click('#btnDrawerSchedules');
     assert.ok(await el('#hq-cron').isVisible(), 'schedules bring the panel back');
 
+    // Personal MEMORY.md editor opens beside chat, saves, and persists across close/reopen.
+    await page.click('#btnDrawerMemory');
+    await page.waitForFunction(() => { const el = document.getElementById('workMemoryText'); return el && !el.disabled; });
+    await page.fill('#workMemoryText', '- Default project: Q2-Ops\n- Style: concise tables');
+    await page.click('#btnWorkMemorySave');
+    await page.waitForFunction(() => document.getElementById('workMemoryStatus')?.textContent === 'Saved');
+    await shot('memory');
+    await page.click('#btnCloseWorkMemory');
+    await page.click('#btnDrawerMemory');
+    await page.waitForFunction(() => { const el = document.getElementById('workMemoryText'); return el && !el.disabled && el.value.includes('Q2-Ops'); });
+    assert.equal(await page.inputValue('#workMemoryText'), '- Default project: Q2-Ops\n- Style: concise tables');
+
     // From wide to narrow with the pane open: the same pane as a full page.
     await page.click('#btnHeaderFiles');
     await row('ops.md').waitFor();

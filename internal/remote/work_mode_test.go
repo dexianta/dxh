@@ -149,6 +149,12 @@ func setupWorkTestStack(t *testing.T, llmHandler http.HandlerFunc, edit ...func(
 		WorkCreateProject: func(name string) (string, error) {
 			return work.EnsureProjectPath(cfg.ProjectsRoot(), name)
 		},
+		WorkGetMemory: func(_ context.Context) (string, error) {
+			return reg.ReadMemory()
+		},
+		WorkSaveMemory: func(_ context.Context, content string) error {
+			return reg.SaveMemory(content)
+		},
 		WorkModels: models,
 		WorkMode: func() *WorkModeView {
 			statuses := reg.Statuses()

@@ -103,6 +103,8 @@ type AgentConfig struct {
 	WorkAdminDetectSkill       func(ctx context.Context, setupScript string) (integrationJSON json.RawMessage, source, summary, output string, err error)
 	WorkAdminDiscoverMCP       func(ctx context.Context, rawURL, authHeader, authEnv string) (integrationJSON json.RawMessage, note string, err error)
 	WorkAdminDeleteIntegration func(ctx context.Context, name string) error
+	WorkGetMemory              func(ctx context.Context) (string, error)
+	WorkSaveMemory             func(ctx context.Context, content string) error
 	WorkModels                 []discover.ModelOption
 }
 
@@ -2040,6 +2042,47 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 			})
 		})
 
+	case "work_get_memory":
+		if a.cfg.WorkGetMemory == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "personal memory is not available on this server", "", "")
+			return
+		}
+		reqID := msg.ReqID
+		a.spawn(func() {
+			content, err := a.cfg.WorkGetMemory(a.ctx)
+			if err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:   "action_result",
+				ReqID:  reqID,
+				OK:     true,
+				Memory: content,
+			})
+		})
+
+	case "work_save_memory":
+		if a.cfg.WorkSaveMemory == nil {
+			a.sendActionResult(clientID, msg.ReqID, false, "personal memory is not available on this server", "", "")
+			return
+		}
+		content := msg.Memory
+		reqID := msg.ReqID
+		a.spawn(func() {
+			if err := a.cfg.WorkSaveMemory(a.ctx, content); err != nil {
+				a.sendActionResult(clientID, reqID, false, err.Error(), "", "")
+				return
+			}
+			a.sendToClient(clientID, ClientEnvelope{
+				Type:    "action_result",
+				ReqID:   reqID,
+				OK:      true,
+				Memory:  content,
+				Message: "Saved MEMORY.md",
+			})
+		})
+
 	case "work_admin_delete_integration":
 		if a.cfg.WorkAdminDeleteIntegration == nil {
 			a.sendActionResult(clientID, msg.ReqID, false, "admin access required", "", "")
@@ -3581,6 +3624,7 @@ func isAllowedWorkWSAction(action string) bool {
 		"hq", "select_task", "send_prompt", "respond_input", "cancel_turn", "send_queued_now", "cancel_queued",
 		"save_note", "save_draft", "update_note", "quick_park", "load_parked", "delete_parked",
 		"create_project", "work_connect_integration", "work_oauth_complete", "work_disconnect_integration",
+		"work_get_memory", "work_save_memory",
 		"work_admin_save_integration", "work_admin_detect_skill", "work_admin_discover_mcp", "work_admin_delete_integration",
 		"create_task", "set_permission", "set_model", "rename_task", "kill_task",
 		"mark_seen", "dismiss_question", "mark_unread", "toggle_folder_archive", "toggle_folder_pin",

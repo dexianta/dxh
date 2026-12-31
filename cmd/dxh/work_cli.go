@@ -1345,6 +1345,12 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 		WorkDisconnectIntegration: func(ctx context.Context, name string) error {
 			return reg.DisconnectIntegration(ctx, name)
 		},
+		WorkGetMemory: func(_ context.Context) (string, error) {
+			return reg.ReadMemory()
+		},
+		WorkSaveMemory: func(_ context.Context, content string) error {
+			return reg.SaveMemory(content)
+		},
 		WorkModels: models,
 		WorkMode: func() *remote.WorkModeView {
 			var mgr *work.AdminManager

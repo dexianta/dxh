@@ -381,6 +381,9 @@ func (a *Agent) buildSystemPrompt() string {
 		b.WriteString(s)
 		b.WriteString("\n\n")
 	}
+	if memSec := a.reg.MemoryPromptSection(); memSec != "" {
+		b.WriteString(memSec)
+	}
 	if extra != "" {
 		b.WriteString(extra)
 		b.WriteByte('\n')
@@ -1135,7 +1138,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 	a.mu.Unlock()
 	if script == nil {
 		switch name {
-		case "list_files", "search_files", "read_file", "read_skill", "web_search", "result", "results":
+		case "list_files", "search_files", "read_file", "read_memory", "read_skill", "web_search", "result", "results":
 			return "", fmt.Errorf("read with dxh.%s inside python", name)
 		}
 	} else if !script.tools.allows(name) {
@@ -1198,6 +1201,47 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			return "", err
 		}
 		emitTool("list_files", info, core.ToolCompleted)
+		return out, nil
+
+	case "read_memory":
+		emitTool("read_memory", "MEMORY.md", core.ToolRunning)
+		out, err := a.reg.ReadMemory()
+		if err != nil {
+			emitTool("read_memory", "MEMORY.md", core.ToolFailed)
+			return "", err
+		}
+		emitTool("read_memory", "MEMORY.md", core.ToolCompleted)
+		return out, nil
+
+	case "update_memory":
+		var args struct {
+			Mode    string `json:"mode"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(argsText), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments for update_memory: %v", err)
+		}
+		mode := strings.ToLower(strings.TrimSpace(args.Mode))
+		if mode == "" {
+			mode = "append"
+		}
+		if permMode == core.PermAsk {
+			ok, err := a.requestApproval(ctx, "update_memory", "Update personal memory (MEMORY.md)?", fmt.Sprintf("mode=%s\n%s", mode, truncateRunesEllipsis(strings.TrimSpace(args.Content), 320)), false)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				emitTool("update_memory", "MEMORY.md", core.ToolFailed)
+				return "", fmt.Errorf("%w updating personal memory", errUserDenied)
+			}
+		}
+		emitTool("update_memory", "MEMORY.md", core.ToolRunning)
+		out, err := a.reg.UpdateMemory(mode, args.Content)
+		if err != nil {
+			emitTool("update_memory", "MEMORY.md", core.ToolFailed)
+			return "", err
+		}
+		emitTool("update_memory", "MEMORY.md", core.ToolCompleted)
 		return out, nil
 
 	case "read_file":
@@ -1602,6 +1646,10 @@ func (a *Agent) toolSchemas() []map[string]any {
 			"old_text": map[string]any{"type": "string", "description": "Exact existing text to replace."},
 			"new_text": map[string]any{"type": "string", "description": "Replacement text."},
 		}, []string{"path", "old_text", "new_text"}),
+		fnTool("update_memory", "Update the user's personal MEMORY.md file that persists across all their chats. Use mode='append' to record a lasting preference, role, or default when the user asks you to remember something. Use mode='replace' to edit or remove outdated entries after reading dxh.read_memory().", map[string]any{
+			"mode":    map[string]any{"type": "string", "enum": []string{"append", "replace"}, "description": "Whether to append a concise entry or replace the full MEMORY.md file."},
+			"content": map[string]any{"type": "string", "description": "Markdown text to append or write to MEMORY.md."},
+		}, []string{"mode", "content"}),
 		fnTool("update_steps", "Update the visible checklist of steps for a multi-step task.", map[string]any{
 			"steps": map[string]any{
 				"type": "array",

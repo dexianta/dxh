@@ -225,6 +225,7 @@ type ClientEnvelope struct {
 	MCPURL           string          `json:"mcp_url,omitempty"`
 	AuthHeader       string          `json:"auth_header,omitempty"`
 	AuthEnv          string          `json:"auth_env,omitempty"`
+	Memory           string          `json:"memory,omitempty"`
 
 	// Action result fields (host -> client).
 	OK         bool     `json:"ok,omitempty"`

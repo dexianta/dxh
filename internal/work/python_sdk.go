@@ -22,6 +22,7 @@ func (r *Registry) workTools() workTools {
 		{"list_files", `path="", max_depth=3`, `{"path":path,"max_depth":max_depth}`, "dict with entries [{path,is_dir,size}] and truncated"},
 		{"search_files", `query, path=""`, `{"query":query,"path":path}`, "dict with matches [{path,line,text}] and truncated. Searches small text files"},
 		{"read_file", "path, start_line=0, end_line=0", `{"path":path,"start_line":start_line,"end_line":end_line}`, "JSON value or text. Optional 1-based inclusive line range returns numbered text"},
+		{"read_memory", "", "{}", "the user's personal MEMORY.md text"},
 		{"result", "id", `{"id":id}`, "the original value by result_id (r_ cached in this thread, e_ saved in this chat)"},
 		{"results", "", "{}", "list of saved Python returns [{id,label,bytes,created_at}], newest first"},
 	}}

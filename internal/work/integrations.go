@@ -84,6 +84,7 @@ type Registry struct {
 	pending              map[string]*pendingDeviceAuth
 	oauthPending         map[string]*pendingOAuthState
 	oauthRefreshMu       sync.Mutex
+	memoryMu             sync.Mutex
 	mcpSessions          map[string]*mcpSessionState
 	mcpReqSeq            atomic.Int64
 	closeCtx             context.Context

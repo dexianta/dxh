@@ -130,6 +130,7 @@
     workPane.hidden = !view;
     workPane.dataset.view = view;
     $('workToolsDialog').hidden = view !== 'skills';
+    if ($('workMemoryDialog')) $('workMemoryDialog').hidden = view !== 'memory';
     workPaneCwd = state.task?.cwd || '';
     workPaneTask = state.task?.id || '';
     workPaneTurn = workTurnMark() || workPaneTurn;
@@ -1970,6 +1971,156 @@
     // Show what's there now, not what was there last time.
     if (seen && state.fileReqId) fileIndex(true);
   }
+
+  const workMemoryState = {
+    savedText: '',
+    loading: false,
+    saving: false,
+    dirty: false,
+    error: '',
+  };
+
+  function updateWorkMemoryUI() {
+    const ta = $('workMemoryText');
+    const saveBtn = $('btnWorkMemorySave');
+    const statusEl = $('workMemoryStatus');
+    const sizeEl = $('workMemorySize');
+    if (!ta) return;
+    const text = ta.value || '';
+    const bytes = new TextEncoder().encode(text).length;
+    const over = bytes > 32 * 1024;
+    workMemoryState.dirty = text !== workMemoryState.savedText;
+    ta.disabled = workMemoryState.loading;
+    if (sizeEl) {
+      sizeEl.textContent = `${(bytes / 1024).toFixed(bytes >= 1024 ? 1 : 2)} / 32 KB`;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = workMemoryState.loading || workMemoryState.saving || !workMemoryState.dirty || over;
+      saveBtn.textContent = workMemoryState.saving ? 'Saving…' : 'Save';
+    }
+    if (statusEl) {
+      statusEl.className = 'work-memory-status';
+      if (workMemoryState.loading) statusEl.textContent = 'Loading…';
+      else if (workMemoryState.saving) statusEl.textContent = 'Saving…';
+      else if (over) {
+        statusEl.className = 'work-memory-status err';
+        statusEl.textContent = 'Exceeds 32 KB limit';
+      } else if (workMemoryState.error) {
+        statusEl.className = 'work-memory-status err';
+        statusEl.textContent = workMemoryState.error;
+      } else if (workMemoryState.dirty) {
+        statusEl.textContent = 'Unsaved changes';
+      } else {
+        statusEl.className = 'work-memory-status ok';
+        statusEl.textContent = text.trim() ? 'Saved' : 'Empty';
+      }
+    }
+  }
+
+  function openWorkMemory() {
+    if (!isWorkMode()) return;
+    closeOverlays();
+    showWorkPane('memory');
+    workMemoryState.loading = true;
+    workMemoryState.error = '';
+    updateWorkMemoryUI();
+    if (!hqWide.matches) workPane.querySelector('#workMemoryDialog [data-pane-close]')?.focus({ preventScroll: true });
+    if (!state.connected || !state.hostOnline) {
+      workMemoryState.loading = false;
+      workMemoryState.error = 'Server offline';
+      updateWorkMemoryUI();
+      return;
+    }
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workMemoryState.loading = false;
+        workMemoryState.error = 'Timed out loading MEMORY.md';
+        updateWorkMemoryUI();
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_get_memory', timer });
+    if (!sendWS({ type: 'work_get_memory', req_id: reqId })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workMemoryState.loading = false;
+      workMemoryState.error = 'Not connected';
+      updateWorkMemoryUI();
+    }
+  }
+
+  function handleWorkGetMemoryResult(msg) {
+    workMemoryState.loading = false;
+    const ta = $('workMemoryText');
+    if (!msg.ok) {
+      workMemoryState.error = msg.error || 'Could not load MEMORY.md';
+      updateWorkMemoryUI();
+      return;
+    }
+    workMemoryState.savedText = String(msg.memory || '');
+    workMemoryState.error = '';
+    if (ta) {
+      ta.disabled = false;
+      ta.value = workMemoryState.savedText;
+    }
+    updateWorkMemoryUI();
+  }
+
+  function saveWorkMemory() {
+    if (workMemoryState.saving || workMemoryState.loading) return;
+    const ta = $('workMemoryText');
+    if (!ta) return;
+    if (!state.connected || !state.hostOnline) {
+      workMemoryState.error = 'Server offline';
+      updateWorkMemoryUI();
+      return;
+    }
+    const content = ta.value || '';
+    workMemoryState.saving = true;
+    workMemoryState.error = '';
+    updateWorkMemoryUI();
+    const reqId = nextReqId();
+    const timer = setTimeout(() => {
+      if (state.bgActionReqIds.delete(reqId)) {
+        workMemoryState.saving = false;
+        workMemoryState.error = 'Timed out saving MEMORY.md';
+        updateWorkMemoryUI();
+      }
+    }, 10000);
+    state.bgActionReqIds.set(reqId, { kind: 'work_save_memory', timer });
+    if (!sendWS({ type: 'work_save_memory', req_id: reqId, memory: content })) {
+      clearTimeout(timer);
+      state.bgActionReqIds.delete(reqId);
+      workMemoryState.saving = false;
+      workMemoryState.error = 'Not connected';
+      updateWorkMemoryUI();
+    }
+  }
+
+  function handleWorkSaveMemoryResult(msg) {
+    workMemoryState.saving = false;
+    if (!msg.ok) {
+      workMemoryState.error = msg.error || 'Could not save MEMORY.md';
+      updateWorkMemoryUI();
+      return;
+    }
+    workMemoryState.savedText = String(msg.memory ?? ($('workMemoryText')?.value || ''));
+    workMemoryState.error = '';
+    updateWorkMemoryUI();
+    showToast('Saved MEMORY.md');
+  }
+
+  $('btnDrawerMemory')?.addEventListener('click', openWorkMemory);
+  $('btnMemoryTop')?.addEventListener('click', openWorkMemory);
+  $('btnCloseWorkMemory')?.addEventListener('click', closeWorkPane);
+  $('btnWorkMemorySave')?.addEventListener('click', saveWorkMemory);
+  $('workMemoryText')?.addEventListener('input', updateWorkMemoryUI);
+  $('workMemoryText')?.addEventListener('keydown', ev => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
+      ev.preventDefault();
+      if (!$('btnWorkMemorySave')?.disabled) saveWorkMemory();
+    }
+  });
 
   $('btnHeaderTools')?.addEventListener('click', () => { if (workPaneView() === 'skills') closeWorkPane(); else openWorkSkills(); });
   $('btnHeaderFiles')?.addEventListener('click', () => { if (workPaneView() === 'files') closeWorkPane(); else openWorkFiles(); });
