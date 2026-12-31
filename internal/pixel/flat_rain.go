@@ -294,9 +294,14 @@ func (f *flatArt) wetStreet(st ambientState, x, y, s float64, shade func(x, y fl
 		if float64(Y) >= f.bot {
 			break
 		}
-		beat := int(f.secs*3 + 2*fireHash(row, 1, salt))
-		half := 1 + 4*fireHash(row, beat, salt)
-		off := math.Round(3 * (fireHash(row, beat, salt+1) - .5))
-		f.run(x-half+off, x+half+off, Y, trainGold[max(1, 3-row/2)])
+		// Uneven strips, thinner towards us; now and then one stirs by a pixel.
+		strip := [...][2]float64{{-4, 8}, {-1, 4}, {-5, 9}, {-2, 3}, {-1, 6}, {-2, 2}}[row%6]
+		x0, x1 := x+strip[0], x+strip[0]+strip[1]
+		if stir := fireHash(row, int(f.secs*1.2+9*fireHash(row, 1, salt)), salt+2); stir < .25 {
+			x0++
+		} else if stir > .8 {
+			x1++
+		}
+		f.run(x0, x1, Y, trainGold[max(1, 3-row/2)])
 	}
 }
