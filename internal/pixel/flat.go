@@ -366,6 +366,8 @@ func init() {
 		SceneSheep:     drawFlatSheep,
 		SceneSparrows:  drawFlatSparrows,
 		SceneDucks:     drawFlatDucks,
+		SceneClaw:      drawFlatClaw,
+		SceneDiner:     drawFlatDiner,
 	}
 }
 

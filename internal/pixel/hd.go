@@ -1056,6 +1056,10 @@ func (mo *Motion) drawGenericHD(dst *RGBACanvas, scene Scene, cols, rows int, an
 		mo.wire.draw(dc, an, st)
 	case SceneDucks:
 		mo.ducks.draw(dc, an, st)
+	case SceneClaw:
+		mo.claw.draw(dc, an, st)
+	case SceneDiner:
+		mo.diner.draw(dc, an, st)
 	default:
 		mo.hole.draw(dc, an, mo.state(SceneHole), mo.Tick)
 	}

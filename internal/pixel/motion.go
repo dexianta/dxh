@@ -36,6 +36,8 @@ type Motion struct {
 	fold    sheepFold    // the sheep and their dog (sheep.go)
 	wire    sparrowWire  // the sparrows, and the wire they sit on (sparrows.go)
 	ducks   duckPond     // the ducks, their oats and their wakes (ducks.go)
+	claw    clawGame     // the claw machine (claw.go)
+	diner   dinerNight   // the diner: who has had coffee, and the traffic (diner.go)
 	held    triviaHeld   // the last event note, kept up long enough to read (trivia.go)
 }
 
@@ -80,6 +82,10 @@ func (mo *Motion) Send(scene Scene, active bool) {
 		mo.wire.send(mo.Seed)
 	case SceneDucks:
 		mo.ducks.send(mo.Seed)
+	case SceneClaw:
+		mo.claw.send(mo.Seed, mo.Day)
+	case SceneDiner:
+		mo.diner.send(mo.Seed)
 	}
 	if b := mo.bio.of(scene); b != nil {
 		b.send(mo.state(scene), mo.Tick)
@@ -127,7 +133,7 @@ func (mo *Motion) Advance(scene Scene, active bool, ticks float64) {
 	}
 }
 
-// liven moves the animals on by secs, livelier the faster you type.
+// liven moves the animals and the machines on by secs, livelier the faster you type.
 func (mo *Motion) liven(scene Scene, secs float64) {
 	typing := clampF(mo.TypedEase/MaxVel*2, 0, 1)
 	switch scene {
@@ -139,6 +145,10 @@ func (mo *Motion) liven(scene Scene, secs float64) {
 		mo.wire.advance(secs, typing, mo.Seed)
 	case SceneDucks:
 		mo.ducks.advance(secs, typing, mo.Seed)
+	case SceneClaw:
+		mo.claw.advance(secs, mo.Seed, mo.Day)
+	case SceneDiner:
+		mo.diner.advance(secs, typing, mo.Seed)
 	}
 }
 
@@ -195,6 +205,8 @@ func (mo *Motion) Reset() {
 	mo.fold = sheepFold{}
 	mo.wire = sparrowWire{}
 	mo.ducks = duckPond{}
+	mo.claw = clawGame{}
+	mo.diner = dinerNight{}
 	mo.Sends = 0
 }
 
@@ -301,6 +313,10 @@ func (mo *Motion) Frame(scene Scene, cols, rows int, an Anchor, blips []Blip) ([
 		mo.wire.draw(c, an, st)
 	case SceneDucks:
 		mo.ducks.draw(c, an, st)
+	case SceneClaw:
+		mo.claw.draw(c, an, st)
+	case SceneDiner:
+		mo.diner.draw(c, an, st)
 	default:
 		mo.hole.draw(c, an, mo.state(SceneHole), mo.Tick)
 	}
@@ -380,6 +396,10 @@ func (mo *Motion) Readout(scene Scene, blips []Blip) string {
 		return mo.wire.readout()
 	case SceneDucks:
 		return mo.ducks.readout(st)
+	case SceneClaw:
+		return mo.claw.readout()
+	case SceneDiner:
+		return mo.diner.readout()
 	}
 	return ""
 }

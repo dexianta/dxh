@@ -31,6 +31,8 @@ const (
 	SceneSheep     Scene = "sheep"     // a few sheep grazing on a hillside at night, and the dog that minds them; Enter: a whistle, and it gathers them
 	SceneSparrows  Scene = "sparrows"  // a row of sparrows on a long wire at night; Enter: a clap, and they burst off and come back
 	SceneDucks     Scene = "ducks"     // ducks and ducklings paddling about on dark water; Enter: a handful of oats
+	SceneClaw      Scene = "claw"      // a claw machine full of soft toys on a dark street, a cat watching it; Enter: a play
+	SceneDiner     Scene = "diner"     // a corner diner late at night, after Hopper; Enter: the man in white pours a coffee
 )
 
 // DefaultScene is the scene shown when no saved scene is set (or a retired one was saved).
@@ -56,6 +58,8 @@ var sceneOrder = []Scene{
 	SceneSheep,
 	SceneSparrows,
 	SceneDucks,
+	SceneClaw,
+	SceneDiner,
 }
 
 // Alias maps a /pixel argument (or a persisted value) to a scene.
@@ -93,6 +97,10 @@ func Alias(raw string) (Scene, bool) {
 		return SceneSparrows, true
 	case "ducks", "duck", "ducklings", "duckling", "mallard", "mallards":
 		return SceneDucks, true
+	case "claw", "claw-machine", "clawmachine", "crane", "crane-game", "ufo-catcher", "arcade", "toys":
+		return SceneClaw, true
+	case "diner", "hopper", "hoppers", "nighthawks", "coffee", "cafe":
+		return SceneDiner, true
 	case "jupiter", "jove", "great-red-spot", "red-spot":
 		return SceneJupiter, true
 	case "abyss", "deep", "deepsea", "deep-sea", "jellyfish", "jelly", "jellies", "ocean", "sea", "plankton", "bioluminescence", "atolla", "midnight":
@@ -132,7 +140,7 @@ func Title(s Scene) string {
 	switch s {
 	case SceneHole:
 		return "event horizon"
-	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss, SceneJupiter, SceneChickens, SceneSheep, SceneSparrows, SceneDucks:
+	case SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss, SceneJupiter, SceneChickens, SceneSheep, SceneSparrows, SceneDucks, SceneClaw, SceneDiner:
 		return string(s)
 	default:
 		return Title(DefaultScene)
@@ -142,7 +150,7 @@ func Title(s Scene) string {
 // Drifts reports scenes that keep a slow idle motion when you stop typing.
 func Drifts(s Scene) bool {
 	switch s {
-	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss, SceneJupiter, SceneChickens, SceneSheep, SceneSparrows, SceneDucks:
+	case SceneHole, SceneEmbers, SceneIcefish, ScenePond, SceneShore, SceneAurora, SceneRain, SceneFireflies, SceneSnow, SceneVending, SceneTrain, SceneSteam, SceneAbyss, SceneJupiter, SceneChickens, SceneSheep, SceneSparrows, SceneDucks, SceneClaw, SceneDiner:
 		return true
 	}
 	return false
@@ -196,6 +204,10 @@ func Toast(s Scene) string {
 		return "✦ sparrows · typing stirs the wire · Enter: a clap, and off they fly"
 	case SceneDucks:
 		return "✦ ducks · typing drops them the odd oat · Enter: a handful, and they race for it"
+	case SceneClaw:
+		return "✦ claw · new toys each day · typing brings the petals down · Enter: a play, and the cat is watching"
+	case SceneDiner:
+		return "✦ diner · late, after Hopper · typing brings a car by · Enter: a coffee"
 	}
 	if t, ok := bioToast(s); ok {
 		return t

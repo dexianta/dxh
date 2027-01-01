@@ -303,6 +303,8 @@ var slashCommands = []slashCommand{
 			{Value: "sheep", Desc: "Sheep grazing on a hillside at night, and their dog — typing sends it round them; Enter: it gathers them"},
 			{Value: "sparrows", Desc: "Sparrows on a wire at night — typing stirs the wire; Enter: a clap, and off they fly"},
 			{Value: "ducks", Desc: "Ducks and ducklings on dark water — typing drops them an oat; Enter: a handful"},
+			{Value: "claw", Desc: "A claw machine full of soft toys, new ones each day, and a cat watching — typing brings petals down; Enter: a play"},
+			{Value: "diner", Desc: "A corner diner late at night, after Hopper — typing brings a car by; Enter: a coffee"},
 			{Value: "color", Desc: "Full colour palette (default)"},
 			{Value: "mono", Desc: "Minimal greys with only your harness colour"},
 			{Value: "trivia", Desc: "Show or hide notes on what the scene is showing"},
