@@ -46,6 +46,10 @@ const cacheMaxAge = 2 * time.Second
 // arguments, so a window that reads many sessions would otherwise keep them all.
 const maxLastAnswers = 2000
 
+// The live and offline maps share payloads. Bound retained key and payload
+// bytes too, since even a handful of artifact reads can be large.
+const maxAnswerBytes = 32 << 20
+
 // listMaxAge is cacheMaxAge for the session list, which is read whole when it expires: with a
 // few hundred sessions that is a couple of hundred KB.
 const listMaxAge = 10 * time.Second
@@ -84,6 +88,7 @@ var commandMethods = func() map[string]bool {
 const refreshRetryBackoff = 2 * time.Second
 
 type lastCacheAnswer struct {
+	bytes    int
 	results  []json.RawMessage
 	gen      uint64 // per-domain gen (or rc.seq for domTask) when the read was sent
 	cmdEpoch uint64 // scoped command epoch when the read was sent
@@ -234,7 +239,8 @@ type readCache struct {
 	epochSettings uint64
 	epochUsage    uint64
 
-	offline           bool                       // cut off from the server: reads answer from what was last seen
+	offline           bool // cut off from the server: reads answer from what was last seen
+	answerBytes       int
 	last              map[string]lastCacheAnswer // every read's last answer, for offline + SWR
 	refreshing        map[string]*refreshFlight  // in-flight background SWR/warm refresh -> flight
 	refreshRetryAfter map[string]time.Time       // backoff after a failed background SWR refresh
@@ -580,18 +586,28 @@ func (rc *readCache) putAt(key, taskID string, results []json.RawMessage, sentGe
 	if rc.connGen != sentConnGen {
 		return false, false // obsolete completion from a previous connection
 	}
-	if prev, ok := rc.last[key]; !ok || prev.connGen != sentConnGen || sentGen >= prev.gen {
-		if len(rc.last) >= maxLastAnswers {
-			n := 0
-			for k := range rc.last { // forget a tenth, at random
-				delete(rc.last, k)
-				if n++; n >= maxLastAnswers/10 {
-					break
-				}
+	if prev, ok := rc.last[key]; ok && prev.connGen == sentConnGen && prev.gen > sentGen {
+		return false, true
+	}
+	size := len(key)
+	for _, raw := range results {
+		size += cap(raw)
+	}
+	rc.forgetAnswerLocked(key)
+	if size > maxAnswerBytes {
+		return false, false
+	}
+	if len(rc.last) >= maxLastAnswers || rc.answerBytes+size > maxAnswerBytes {
+		// Evict in batches to amortize map scans under sustained churn.
+		for k := range rc.last {
+			rc.forgetAnswerLocked(k)
+			if len(rc.last) <= maxLastAnswers*9/10 && rc.answerBytes+size <= maxAnswerBytes {
+				break
 			}
 		}
-		rc.last[key] = lastCacheAnswer{results: results, gen: sentGen, cmdEpoch: sentEpoch, connGen: sentConnGen}
 	}
+	rc.last[key] = lastCacheAnswer{bytes: size, results: results, gen: sentGen, cmdEpoch: sentEpoch, connGen: sentConnGen}
+	rc.answerBytes += size
 	dom := domainForKey(key, taskID)
 	if dom == domTask {
 		if rc.changedSince(taskID, sentGen) {
@@ -602,6 +618,12 @@ func (rc *readCache) putAt(key, taskID string, results []json.RawMessage, sentGe
 	}
 	rc.entries[key] = &cacheEntry{results: results, taskID: taskID, domain: dom, at: time.Now()}
 	return true, false
+}
+
+func (rc *readCache) forgetAnswerLocked(key string) {
+	rc.answerBytes -= rc.last[key].bytes
+	delete(rc.last, key)
+	delete(rc.entries, key)
 }
 
 // goOffline makes reads answer from what the window last saw, until clear: the connection

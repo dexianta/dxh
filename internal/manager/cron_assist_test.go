@@ -103,3 +103,39 @@ func TestCronAssistWirePrompt(t *testing.T) {
 		t.Fatalf("ordinary prompt should pass through unchanged, got %q", wire3)
 	}
 }
+
+func TestQueuedCronAssistUsesWirePromptForFallback(t *testing.T) {
+	w := newCronWorld(t)
+	task, err := w.mgr.CreateTask("queued", core.HarnessClaude, w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.mgr.SendPrompt(task.ID, "first"); err != nil {
+		t.Fatal(err)
+	}
+	ad := w.prompted(1)
+	line := "/cron check open PRs every morning"
+	if err := w.mgr.SendPrompt(task.ID, line); err != nil {
+		t.Fatal(err)
+	}
+	w.mgr.mu.Lock()
+	mt := w.mgr.tasks[task.ID]
+	mt.modelFallbackTried = true
+	mt.pendingHandoff = "brief"
+	mt.task.PendingHandoff = "brief"
+	w.mgr.mu.Unlock()
+	ad.emit(core.Event{Type: core.EventTurnDone})
+	w.prompted(2)
+	w.mu.Lock()
+	wire := w.got[1]
+	w.mu.Unlock()
+	snap, _ := w.mgr.Snapshot(task.ID)
+	if snap.LastUser != line || !strings.HasPrefix(wire, "brief") || !strings.Contains(wire, "DXH /cron assistant") {
+		t.Fatalf("display %q, wire %q", snap.LastUser, wire)
+	}
+	w.mgr.mu.RLock()
+	defer w.mgr.mu.RUnlock()
+	if mt.lastSentPrompt.text != wire || mt.modelFallbackTried || mt.pendingHandoff != "" || mt.task.PendingHandoff != "" {
+		t.Fatal("queued dispatch did not reset fallback and consume handoff")
+	}
+}

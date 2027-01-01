@@ -484,3 +484,15 @@ func TestCronInput(t *testing.T) {
 		t.Fatal("turned on a deleted job")
 	}
 }
+
+func TestCronIndependentIntervals(t *testing.T) {
+	w := newCronWorld(t)
+	job := w.create(w.input("every 5m; every 7m"))
+	for _, pair := range [][2]time.Duration{{0, 5}, {5, 7}, {7, 10}, {10, 14}, {34, 35}, {35, 40}} {
+		next, err := nextCronRun(job, job.CreatedAt.Add(pair[0]*time.Minute))
+		if err != nil || !next.Equal(job.CreatedAt.Add(pair[1]*time.Minute)) {
+			t.Fatalf("after %dm got %v, %v, want %dm", pair[0], next.Sub(job.CreatedAt), err, pair[1])
+		}
+		job.NextRunAt = next
+	}
+}

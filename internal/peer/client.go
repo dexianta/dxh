@@ -44,33 +44,53 @@ func NewClientWithRelayDialer(fn RelayDialFunc) *Client {
 	return cl
 }
 
-// Info pings GET /api/peer/info on p.
-func (c *Client) Info(ctx context.Context, p store.PeerRecord) (InfoResponse, error) {
-	var resp InfoResponse
-	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/info")
+// doJSON uses GET for a nil request and POST for a JSON body. Pairing
+// uses an invite instead of a peer token, and bundles stream separately.
+func (c *Client) doJSON(ctx context.Context, p store.PeerRecord, path string, body, out any, limit int64, label string) error {
+	reqURL, hc, cleanup, err := c.prepareRequest(p, path)
 	if err != nil {
-		return resp, err
+		return err
 	}
 	defer cleanup()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	method := http.MethodGet
+	var payload io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		method = http.MethodPost
+		payload = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, payload)
 	if err != nil {
-		return resp, err
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if p.OutboundToken != "" {
 		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
 	}
-	httpResp, err := hc.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
-		return resp, err
+		return err
 	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
-		return resp, readPeerError(httpResp)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return readPeerError(resp)
 	}
-	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 1<<20)).Decode(&resp); err != nil {
-		return resp, fmt.Errorf("decode peer info: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
+		return fmt.Errorf("decode %s: %w", label, err)
 	}
-	return resp, nil
+	return nil
+}
+
+// Info pings GET /api/peer/info on p.
+func (c *Client) Info(ctx context.Context, p store.PeerRecord) (InfoResponse, error) {
+	var resp InfoResponse
+	err := c.doJSON(ctx, p, "/api/peer/info", nil, &resp, 1<<20, "peer info")
+	return resp, err
 }
 
 // Pair exchanges a one-time InviteURI for a long-lived per-peer credential via POST /api/peer/pair.
@@ -108,35 +128,8 @@ func (c *Client) Pair(ctx context.Context, inv InviteURI, reqBody PairRequest) (
 // ResolveRepo queries POST /api/peer/resolve-repo on p.
 func (c *Client) ResolveRepo(ctx context.Context, p store.PeerRecord, body ResolveRepoRequest) (ResolveRepoResponse, error) {
 	var resp ResolveRepoResponse
-	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/resolve-repo")
-	if err != nil {
-		return resp, err
-	}
-	defer cleanup()
-	bodyBytes, err := json.Marshal(body)
-	if err != nil {
-		return resp, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return resp, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if p.OutboundToken != "" {
-		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	}
-	httpResp, err := hc.Do(req)
-	if err != nil {
-		return resp, err
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
-		return resp, readPeerError(httpResp)
-	}
-	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 1<<20)).Decode(&resp); err != nil {
-		return resp, fmt.Errorf("decode resolve-repo response: %w", err)
-	}
-	return resp, nil
+	err := c.doJSON(ctx, p, "/api/peer/resolve-repo", body, &resp, 1<<20, "resolve-repo response")
+	return resp, err
 }
 
 // SendFork streams metadata + optional git bundle file to POST /api/peer/fork.
@@ -214,62 +207,19 @@ func (c *Client) SendFork(ctx context.Context, p store.PeerRecord, b core.ForkBu
 // peer has no record of forkID (HTTP 404).
 func (c *Client) ForkStatus(ctx context.Context, p store.PeerRecord, forkID string) (ForkStatusResponse, bool, error) {
 	var resp ForkStatusResponse
-	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/fork?fork_id="+url.QueryEscape(strings.TrimSpace(forkID)))
-	if err != nil {
-		return resp, false, err
-	}
-	defer cleanup()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return resp, false, err
-	}
-	if p.OutboundToken != "" {
-		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	}
-	httpResp, err := hc.Do(req)
-	if err != nil {
-		return resp, false, err
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode == http.StatusNotFound {
+	err := c.doJSON(ctx, p, "/api/peer/fork?fork_id="+url.QueryEscape(strings.TrimSpace(forkID)), nil, &resp, 1<<20, "fork status response")
+	var httpErr *peerHTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
 		return resp, false, nil
 	}
-	if httpResp.StatusCode != http.StatusOK {
-		return resp, false, readPeerError(httpResp)
-	}
-	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 1<<20)).Decode(&resp); err != nil {
-		return resp, false, fmt.Errorf("decode fork status response: %w", err)
-	}
-	return resp, true, nil
+	return resp, err == nil, err
 }
 
 // ListTasks fetches summaries of tasks forked by us onto p.
 func (c *Client) ListTasks(ctx context.Context, p store.PeerRecord) (TasksResponse, error) {
 	var resp TasksResponse
-	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/tasks")
-	if err != nil {
-		return resp, err
-	}
-	defer cleanup()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return resp, err
-	}
-	if p.OutboundToken != "" {
-		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	}
-	httpResp, err := hc.Do(req)
-	if err != nil {
-		return resp, err
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
-		return resp, readPeerError(httpResp)
-	}
-	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 2<<20)).Decode(&resp); err != nil {
-		return resp, fmt.Errorf("decode peer tasks: %w", err)
-	}
-	return resp, nil
+	err := c.doJSON(ctx, p, "/api/peer/tasks", nil, &resp, 2<<20, "peer tasks")
+	return resp, err
 }
 
 // ExportDelta downloads a git delta bundle for taskID into a private temp file (caller must remove).
@@ -324,35 +274,8 @@ func (c *Client) ExportDelta(ctx context.Context, p store.PeerRecord, taskID, si
 // Update asks peer p to run its verified GitHub Release self-updater and reload cleanly.
 func (c *Client) Update(ctx context.Context, p store.PeerRecord, body UpdatePeerRequest) (UpdatePeerResponse, error) {
 	var resp UpdatePeerResponse
-	reqURL, hc, cleanup, err := c.prepareRequest(p, "/api/peer/update")
-	if err != nil {
-		return resp, err
-	}
-	defer cleanup()
-	bodyBytes, err := json.Marshal(body)
-	if err != nil {
-		return resp, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return resp, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if p.OutboundToken != "" {
-		req.Header.Set("Authorization", "Bearer "+p.OutboundToken)
-	}
-	httpResp, err := hc.Do(req)
-	if err != nil {
-		return resp, err
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
-		return resp, readPeerError(httpResp)
-	}
-	if err := json.NewDecoder(io.LimitReader(httpResp.Body, 1<<20)).Decode(&resp); err != nil {
-		return resp, fmt.Errorf("decode peer update response: %w", err)
-	}
-	return resp, nil
+	err := c.doJSON(ctx, p, "/api/peer/update", body, &resp, 1<<20, "peer update response")
+	return resp, err
 }
 
 type peerHTTPError struct {

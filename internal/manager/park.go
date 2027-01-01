@@ -23,7 +23,6 @@ type pendingParkRequest struct {
 	sourceNativeID string
 	sourceTitle    string
 	timelineLen    int
-	startedAt      time.Time
 }
 
 // DefaultParkedDir returns ~/.dxh/parked where self-contained parked Markdown briefs are saved.
@@ -97,7 +96,6 @@ func (m *Manager) ParkTask(taskID, topic string) error {
 		sourceNativeID: mt.nativeID,
 		sourceTitle:    mt.task.Name,
 		timelineLen:    len(mt.timeline),
-		startedAt:      time.Now(),
 	}
 	mt.pendingPark = req
 	m.mu.Unlock()
@@ -121,12 +119,12 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 		return core.ParkedItem{}, fmt.Errorf("note text is required")
 	}
 
-	now := time.Now()
-	req := &pendingParkRequest{
-		topic:     text,
-		startedAt: now,
-	}
+	title, raw := noteTitleAndContent(text)
+	return m.saveBrief(taskID, "note", text, title, raw)
+}
 
+func (m *Manager) saveBrief(taskID, kind, text, title, raw string) (core.ParkedItem, error) {
+	req := &pendingParkRequest{topic: text}
 	m.mu.RLock()
 	if mt, ok := m.tasks[taskID]; ok {
 		req.cwd = mt.task.Cwd
@@ -141,22 +139,34 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 		req.branch = currentGitBranch(req.cwd)
 	}
 
-	title, raw := noteTitleAndContent(text)
-
 	m.mu.Lock()
-	filePath := m.writeNoteMarkdownFileLocked(req.cwd, title, req, raw, now)
+	item, err := m.saveBriefLocked(req, kind, title, raw, time.Now())
+	m.mu.Unlock()
+	if err == nil {
+		m.notify(item.ID, "parked")
+	}
+	return item, err
+}
+
+// Publish only after SQLite accepts the brief. Serialize with DeleteParked
+// so a delayed capture cannot recreate a deleted row.
+func (m *Manager) saveBriefLocked(req *pendingParkRequest, kind, title, raw string, now time.Time) (core.ParkedItem, error) {
+	prefix, write := "pk", m.writeParkedMarkdownFileLocked
+	if kind == "note" {
+		prefix, write = "nt", m.writeNoteMarkdownFileLocked
+	}
 	item := core.ParkedItem{
-		ID:             newID("nt"),
-		Kind:           "note",
+		ID:             newID(prefix),
+		Kind:           kind,
 		Title:          title,
-		Note:           text,
+		Note:           req.topic,
 		Cwd:            req.cwd,
 		Branch:         req.branch,
 		SourceHarness:  req.sourceHarness,
 		SourceTaskID:   req.sourceTaskID,
 		SourceNativeID: req.sourceNativeID,
 		SourceTitle:    req.sourceTitle,
-		FilePath:       filePath,
+		FilePath:       write(req.cwd, title, req, raw, now),
 		Content:        raw,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -165,15 +175,12 @@ func (m *Manager) SaveNote(taskID, text string) (core.ParkedItem, error) {
 		m.parked = make(map[string]core.ParkedItem)
 	}
 	if err := m.store.SaveParkedItem(item); err != nil {
-		m.mu.Unlock()
 		if item.FilePath != "" {
 			_ = os.Remove(item.FilePath)
 		}
 		return core.ParkedItem{}, err
 	}
 	m.parked[item.ID] = item
-	m.mu.Unlock()
-	m.notify(item.ID, "parked")
 	return item, nil
 }
 
@@ -247,60 +254,9 @@ func (m *Manager) QuickPark(taskID, topic string) (core.ParkedItem, error) {
 		return core.ParkedItem{}, fmt.Errorf("topic is required")
 	}
 
-	now := time.Now()
-	req := &pendingParkRequest{
-		topic:     topic,
-		startedAt: now,
-	}
-
-	m.mu.RLock()
-	if mt, ok := m.tasks[taskID]; ok {
-		req.cwd = mt.task.Cwd
-		req.sourceHarness = mt.task.ActiveHarness
-		req.sourceTaskID = mt.task.ID
-		req.sourceNativeID = mt.nativeID
-		req.sourceTitle = mt.task.Name
-	}
-	m.mu.RUnlock()
-
-	if req.cwd != "" {
-		req.branch = currentGitBranch(req.cwd)
-	}
-
 	title := core.OneLine(topic, 90)
-	var body strings.Builder
-	fmt.Fprintf(&body, "# %s\n\n## Goal & Context\n%s\n\n## Next Steps\n- Pick up and discuss this parked topic.\n", title, topic)
-	raw := body.String()
-
-	m.mu.Lock()
-	filePath := m.writeParkedMarkdownFileLocked(req.cwd, title, req, raw, now)
-	item := core.ParkedItem{
-		ID:             newID("pk"),
-		Kind:           "park",
-		Title:          title,
-		Note:           topic,
-		Cwd:            req.cwd,
-		Branch:         req.branch,
-		SourceHarness:  req.sourceHarness,
-		SourceTaskID:   req.sourceTaskID,
-		SourceNativeID: req.sourceNativeID,
-		SourceTitle:    req.sourceTitle,
-		FilePath:       filePath,
-		Content:        raw,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-	if m.parked == nil {
-		m.parked = make(map[string]core.ParkedItem)
-	}
-	m.parked[item.ID] = item
-	m.mu.Unlock()
-
-	if err := m.store.SaveParkedItem(item); err != nil {
-		return core.ParkedItem{}, err
-	}
-	m.notify(item.ID, "parked")
-	return item, nil
+	raw := fmt.Sprintf("# %s\n\n## Goal & Context\n%s\n\n## Next Steps\n- Pick up and discuss this parked topic.\n", title, topic)
+	return m.saveBrief(taskID, "park", topic, title, raw)
 }
 
 // LoadParkedIntoTask attaches a parked discussion brief onto an existing task's
@@ -311,25 +267,35 @@ func (m *Manager) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, 
 		return core.ParkedItem{}, fmt.Errorf("parked discussion not found: %s", parkedID)
 	}
 
-	handoff := buildParkedHandoff(item)
-	now := time.Now()
 	notice := fmt.Sprintf("📌 Picked up parked discussion %q", item.Title)
 	if item.SourceHarness != "" {
 		notice += fmt.Sprintf(" (from %s)", item.SourceHarness)
 	}
 	notice += " — send your message to discuss."
+	_, err := m.attachParked(taskID, item, notice)
+	if err != nil {
+		return core.ParkedItem{}, err
+	}
+	return item, nil
+}
+
+func (m *Manager) attachParked(taskID string, item core.ParkedItem, notice string) (core.Task, error) {
+	handoff := buildParkedHandoff(item)
+	now := time.Now()
 
 	m.mu.Lock()
 	mt, exists := m.tasks[taskID]
 	if !exists {
 		m.mu.Unlock()
-		return core.ParkedItem{}, fmt.Errorf("task not found: %s", taskID)
+		return core.Task{}, fmt.Errorf("task not found: %s", taskID)
 	}
 	if strings.TrimSpace(mt.pendingHandoff) != "" {
 		mt.pendingHandoff = strings.TrimSpace(mt.pendingHandoff) + "\n\n" + handoff
 	} else {
 		mt.pendingHandoff = handoff
 	}
+	mt.task.PendingHandoff = mt.pendingHandoff
+	task := mt.task
 	harness := mt.task.ActiveHarness
 	runID := mt.task.ActiveRunID
 	mt.appendTimelineLocked(TimelineItem{
@@ -346,11 +312,10 @@ func (m *Manager) LoadParkedIntoTask(taskID, parkedID string) (core.ParkedItem, 
 		Text:      notice,
 		Timestamp: now,
 	}
-	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(noteEv) })
+	m.enqueuePersist(func() { m.saveLatestTask(task); _, _ = m.store.AppendEvent(noteEv) })
 	m.mu.Unlock()
-
 	m.notify(taskID, "task")
-	return item, nil
+	return task, nil
 }
 
 // finalizePendingParkLocked captures the completed assistant reply into a parked Markdown
@@ -390,35 +355,13 @@ func (m *Manager) finalizePendingParkLocked(mt *managedTask, now time.Time) *cor
 		title = "Parked discussion"
 	}
 
-	id := newID("pk")
-	filePath := m.writeParkedMarkdownFileLocked(req.cwd, title, req, raw, now)
-
-	item := core.ParkedItem{
-		ID:             id,
-		Title:          core.OneLine(title, 90),
-		Note:           req.topic,
-		Cwd:            req.cwd,
-		Branch:         req.branch,
-		SourceHarness:  req.sourceHarness,
-		SourceTaskID:   req.sourceTaskID,
-		SourceNativeID: req.sourceNativeID,
-		SourceTitle:    req.sourceTitle,
-		FilePath:       filePath,
-		Content:        raw,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+	item, err := m.saveBriefLocked(req, "park", core.OneLine(title, 90), raw, now)
+	if err != nil {
+		core.LogWarn("park failed", "task", mt.task.ID, "err", err)
+		mt.appendTimelineLocked(TimelineItem{Kind: "system", Harness: mt.task.ActiveHarness, Text: "Could not save parked discussion: " + err.Error(), Timestamp: now})
+		return nil
 	}
-	if m.parked == nil {
-		m.parked = make(map[string]core.ParkedItem)
-	}
-	m.parked[item.ID] = item
-	pCopy := item
-	m.enqueuePersist(func() {
-		if m.store != nil {
-			_ = m.store.SaveParkedItem(pCopy)
-		}
-	})
-
+	filePath := item.FilePath
 	loc := ""
 	if filePath != "" {
 		loc = " (" + shortHomePath(filePath) + ")"
@@ -539,15 +482,13 @@ func (m *Manager) GetParked(query string) (core.ParkedItem, bool) {
 // DeleteParked deletes a parked discussion from SQLite and removes its saved .md file if present.
 func (m *Manager) DeleteParked(id string) error {
 	m.mu.Lock()
-	item, ok := m.parked[id]
-	if ok {
-		delete(m.parked, id)
-	}
-	m.mu.Unlock()
-
 	if err := m.store.DeleteParkedItem(id); err != nil {
+		m.mu.Unlock()
 		return err
 	}
+	item, ok := m.parked[id]
+	delete(m.parked, id)
+	m.mu.Unlock()
 	if ok && item.FilePath != "" {
 		_ = os.Remove(item.FilePath)
 	}
@@ -575,37 +516,13 @@ func (m *Manager) CreateTaskFromParked(parkedID, name string, harness core.Harne
 		return core.Task{}, err
 	}
 
-	handoff := buildParkedHandoff(item)
-	now := time.Now()
 	notice := fmt.Sprintf("📌 Loaded parked discussion %q", item.Title)
 	if item.SourceHarness != "" {
 		notice += fmt.Sprintf(" (from %s)", item.SourceHarness)
 	}
 	notice += " — send your direction to continue."
 
-	noteEv := core.Event{
-		TaskID:    task.ID,
-		RunID:     task.ActiveRunID,
-		Harness:   harness,
-		Type:      core.EventSystemNote,
-		Text:      notice,
-		Timestamp: now,
-	}
-	m.mu.Lock()
-	if mt, exists := m.tasks[task.ID]; exists {
-		mt.pendingHandoff = handoff
-		mt.appendTimelineLocked(TimelineItem{
-			Kind:      "system",
-			Harness:   harness,
-			Text:      notice,
-			Timestamp: now,
-		})
-	}
-	m.enqueuePersist(func() { _, _ = m.store.AppendEvent(noteEv) })
-	m.mu.Unlock()
-
-	m.notify(task.ID, "task")
-	return task, nil
+	return m.attachParked(task.ID, item, notice)
 }
 
 func buildParkedHandoff(item core.ParkedItem) string {

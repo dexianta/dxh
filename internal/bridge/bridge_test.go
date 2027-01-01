@@ -379,8 +379,12 @@ func TestBridgeReadArchivedHQ(t *testing.T) {
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
 		return &echoAdapter{h: h, events: make(chan core.Event, 16)}, nil
 	})
-	root, err := hq.Open(mgr, t.TempDir(), func() []core.Harness { return []core.Harness{core.HarnessCodex} })
+	task, err := mgr.CreateTask("HQ", core.HarnessCodex, t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	root := task.ID
+	if err := mgr.SaveSetting(core.HQRootPrefix+root, "1"); err != nil {
 		t.Fatal(err)
 	}
 	client := NewClientWithHTTP(&http.Client{Transport: handlerRoundTripper{h: NewHandler(mgr)}})

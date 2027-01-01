@@ -3144,18 +3144,11 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			model := mt.task.Model
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
-			displayText := formatUserDisplayText(qp.text, qp.attachments)
-			steerWire := m.cronAssistWireLocked(mt, qp.text)
-			if h := mt.pendingHandoff; h != "" {
-				mt.pendingHandoff = ""
-				mt.task.PendingHandoff = ""
-				steerWire = h + "\n\n---\nUser request:\n" + steerWire
-			}
+			steerWire, userEv := m.preparePromptLocked(mt, qp, now)
 			mt.clearInterrupt()
 			mt.dispatchingQueued = true
 			mt.dispatchingQueuedAt = now
 			mt.queuePaused = false
-			mt.lastSentPrompt = queuedPrompt{text: steerWire, attachments: qp.attachments, shown: qp.shown}
 			mt.task.State = core.StateRunning
 			mt.task.AttentionNote = ""
 			mt.task.UpdatedAt = now
@@ -3166,38 +3159,9 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			mt.lastActivity = "Thinking..."
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
-			m.beginDeliveryLocked(mt, qp.delivery)
-			attsCopy := append([]core.Attachment(nil), qp.attachments...)
-			if !qp.shown {
-				mt.appendTimelineLocked(TimelineItem{
-					Kind:        "user",
-					Harness:     harness,
-					Text:        displayText,
-					Attachments: attsCopy,
-					Timestamp:   now,
-				})
-			}
-			userEv := core.Event{
-				TaskID:      taskID,
-				RunID:       runID,
-				Harness:     harness,
-				Type:        core.EventUserMessage,
-				Text:        displayText,
-				Attachments: attsCopy,
-				Timestamp:   now,
-			}
-			tCopy := mt.task
 			m.writeStatusFileLocked()
+			m.persistPrompt(mt.task, qp, userEv)
 			m.mu.Unlock()
-
-			shownAlready := qp.shown
-			m.enqueuePersist(func() {
-				m.saveLatestTask(tCopy)
-				if !shownAlready {
-					_, _ = m.store.AppendEvent(userEv)
-					m.rememberUserAttachments(taskID, qp.text, attsCopy, now)
-				}
-			})
 			m.notify(taskID, "event")
 
 			go func() {
@@ -3502,6 +3466,40 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	return m.sendPromptIf(taskID, text, attachments, force, shown, delivery, fresh, nil)
 }
 
+// preparePromptLocked records the visible request separately from the exact
+// wire prompt needed for fallback. Busy retries already carry the wire text.
+func (m *Manager) preparePromptLocked(mt *managedTask, q queuedPrompt, now time.Time) (string, core.Event) {
+	wire := q.text
+	if !q.shown {
+		wire = m.firstTopicsPromptLocked(mt, m.cronAssistWireLocked(mt, wire))
+		mt.modelFallbackTried = false
+	}
+	if h := mt.pendingHandoff; h != "" {
+		wire = h + "\n\n---\nUser request:\n" + wire
+		mt.pendingHandoff = ""
+		mt.task.PendingHandoff = ""
+	}
+	mt.lastSentPrompt = queuedPrompt{text: wire, attachments: q.attachments}
+	m.beginDeliveryLocked(mt, q.delivery)
+	if q.shown {
+		return wire, core.Event{}
+	}
+	ev := core.Event{TaskID: mt.task.ID, RunID: mt.task.ActiveRunID, Harness: mt.task.ActiveHarness, Type: core.EventUserMessage,
+		Text: formatUserDisplayText(q.text, q.attachments), Attachments: append([]core.Attachment(nil), q.attachments...), Timestamp: now}
+	mt.appendTimelineLocked(TimelineItem{Kind: "user", Harness: ev.Harness, Text: ev.Text, Attachments: ev.Attachments, Timestamp: now})
+	return wire, ev
+}
+
+func (m *Manager) persistPrompt(task core.Task, q queuedPrompt, ev core.Event) {
+	m.enqueuePersist(func() {
+		m.saveLatestTask(task)
+		if !q.shown {
+			_, _ = m.store.AppendEvent(ev)
+			m.rememberUserAttachments(task.ID, q.text, ev.Attachments, ev.Timestamp)
+		}
+	})
+}
+
 // sendPromptIf is sendPrompt with a last word: once nothing else refuses the prompt, admit is
 // called with m.mu held, and its error refuses it. Nothing comes between admit and the turn.
 func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachment, force, shown bool, delivery *agentDelivery, fresh bool, admit func(*managedTask) error) error {
@@ -3574,10 +3572,9 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 		return nil
 	}
 
-	wirePrompt := m.cronAssistWireLocked(mt, text)
-	if !shown {
-		wirePrompt = m.firstTopicsPromptLocked(mt, wirePrompt)
-	}
+	now := time.Now()
+	qp := queuedPrompt{text: text, attachments: attsCopy, shown: shown, delivery: delivery}
+	wirePrompt, userEv := m.preparePromptLocked(mt, qp, now)
 
 	if mt.relaunchWhenQuiet && mt.liveAdapter != nil && mt.task.State != core.StateRunning && !hasBackgroundWorkLocked(mt) {
 		// Apply model/permission changes that were deferred while background work ran.
@@ -3587,7 +3584,6 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 		go func(a adapter.Adapter) { _ = a.Close() }(stale)
 	}
 
-	now := time.Now()
 	harness := mt.task.ActiveHarness
 	runID := mt.task.ActiveRunID
 	cwd := mt.task.Cwd
@@ -3595,10 +3591,6 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 	effort := mt.task.Effort
 	nativeID := mt.nativeID
 	ad := mt.liveAdapter
-	handoff := mt.pendingHandoff
-	mt.pendingHandoff = ""
-	mt.task.PendingHandoff = ""
-
 	mt.externalActive = false
 	mt.interruptingForQueue = false
 	mt.interruptRequestedAt = time.Time{}
@@ -3634,53 +3626,11 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 	mt.streamTextIdx = -1
 	mt.streamThinkIdx = -1
 
-	displayText := formatUserDisplayText(text, attsCopy)
-	m.beginDeliveryLocked(mt, delivery)
-	userEv := core.Event{
-		TaskID:      taskID,
-		RunID:       runID,
-		Harness:     harness,
-		Type:        core.EventUserMessage,
-		Text:        displayText,
-		Attachments: attsCopy,
-		Timestamp:   now,
-	}
-	if !shown {
-		mt.appendTimelineLocked(TimelineItem{
-			Kind:        "user",
-			Harness:     harness,
-			Text:        displayText,
-			Attachments: attsCopy,
-			Timestamp:   now,
-		})
-	}
-	t := mt.task
 	m.writeStatusFileLocked()
-	// Queued under m.mu so the prompt lands in history after everything the previous turn
-	// already queued, and before the reply the dispatch below will produce.
-	m.enqueuePersist(func() {
-		m.saveLatestTask(t)
-		if !shown {
-			_, _ = m.store.AppendEvent(userEv)
-			m.rememberUserAttachments(taskID, text, attsCopy, now)
-		}
-	})
+	// Queue before dispatch so the reply cannot land ahead of the prompt.
+	m.persistPrompt(mt.task, qp, userEv)
 	m.mu.Unlock()
-
 	m.notify(taskID, "event")
-
-	if handoff != "" {
-		wirePrompt = handoff + "\n\n---\nUser request:\n" + wirePrompt
-	}
-
-	m.mu.Lock()
-	if cur, ok := m.tasks[taskID]; ok {
-		cur.lastSentPrompt = queuedPrompt{text: wirePrompt, attachments: attsCopy}
-		if !shown {
-			cur.modelFallbackTried = false
-		}
-	}
-	m.mu.Unlock()
 
 	go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy, launchCtx, launchGen)
 	return nil
@@ -4700,7 +4650,6 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				mt.dispatchingQueued = true
 				mt.dispatchingQueuedAt = time.Now()
 				mt.runningSince = time.Now()
-				mt.lastSentPrompt = *nextQueued
 				mt.task.State = core.StateRunning
 				mt.lastActivity = "Thinking..."
 				mt.latestThought = ""
@@ -4806,44 +4755,15 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 			persistNow = true
 
 			if nextQueued != nil {
-				qNow := time.Now()
-				qDisplay := formatUserDisplayText(nextQueued.text, nextQueued.attachments)
-				m.beginDeliveryLocked(mt, nextQueued.delivery)
-				qAtts := append([]core.Attachment(nil), nextQueued.attachments...)
-				if !nextQueued.shown {
-					mt.appendTimelineLocked(TimelineItem{
-						Kind:        "user",
-						Harness:     harness,
-						Text:        qDisplay,
-						Attachments: qAtts,
-						Timestamp:   qNow,
-					})
-				}
-				qUserEv := core.Event{
-					TaskID:      taskID,
-					RunID:       runID,
-					Harness:     harness,
-					Type:        core.EventUserMessage,
-					Text:        qDisplay,
-					Attachments: qAtts,
-					Timestamp:   qNow,
-				}
+				qp := *nextQueued
+				qWire, qUserEv := m.preparePromptLocked(mt, qp, time.Now())
+				// persistPrompt saves the task after the preceding turn event.
+				taskToSave = nil
+				qTask := mt.task
 				qCwd := mt.task.Cwd
 				qModel := mt.task.Model
 				qEffort := mt.task.Effort
 				qNativeID := mt.nativeID
-				qp := *nextQueued
-				qWire := qp.text
-				var clearedHandoffTask *core.Task
-				if h := mt.pendingHandoff; h != "" {
-					// A /fork, /compact or parked-brief handoff applies to whichever prompt goes next,
-					// queued or not.
-					mt.pendingHandoff = ""
-					mt.task.PendingHandoff = ""
-					tc := mt.task
-					clearedHandoffTask = &tc
-					qWire = h + "\n\n---\nUser request:\n" + qp.text
-				}
 				qAd := ad
 				var staleAd adapter.Adapter
 				var qLaunchCtx context.Context
@@ -4857,18 +4777,8 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 					qLaunchCtx, qLaunchGen = mt.beginLaunchLocked()
 					mt.relaunchWhenQuiet = false
 				}
-				qShown := nextQueued.shown
 				queuedDispatch = func() {
-					if clearedHandoffTask != nil {
-						tc := *clearedHandoffTask
-						m.enqueuePersist(func() { m.saveLatestTask(tc) })
-					}
-					if !qShown {
-						m.enqueuePersist(func() {
-							_, _ = m.store.AppendEvent(qUserEv)
-							m.rememberUserAttachments(taskID, qp.text, qAtts, qNow)
-						})
-					}
+					m.persistPrompt(qTask, qp, qUserEv)
 					if staleAd != nil {
 						go func(a adapter.Adapter) { _ = a.Close() }(staleAd)
 					}
@@ -5347,7 +5257,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 				if cur, ok := m.tasks[taskID]; ok && cur.task.ActiveRunID == runID {
 					cur.streamTextIdx = -1
 					cur.streamThinkIdx = -1
-					cur.timeline = append(cur.timeline, TimelineItem{
+					cur.appendTimelineLocked(TimelineItem{
 						Kind:      "system",
 						Harness:   harness,
 						Text:      note,
@@ -5539,13 +5449,23 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 	return nil
 }
 
+func (mt *managedTask) rebuildToolIndexLocked() {
+	mt.toolIndex = make(map[string]int)
+	for i, it := range mt.timeline {
+		if it.Tool != nil && it.Tool.ID != "" && !it.Earlier {
+			mt.toolIndex[it.Tool.ID] = i
+		}
+	}
+}
+
 // dropTimelineUser removes the latest user item with exactly this text and time: an answer
 // shown at once whose delivery then failed.
 func (mt *managedTask) dropTimelineUser(text string, at time.Time) {
 	for i := len(mt.timeline) - 1; i >= 0; i-- {
 		it := mt.timeline[i]
 		if it.Kind == "user" && it.Text == text && it.Timestamp.Equal(at) {
-			mt.timeline = append(mt.timeline[:i], mt.timeline[i+1:]...)
+			mt.timeline = slices.Delete(mt.timeline, i, i+1)
+			mt.rebuildToolIndexLocked()
 			shift := func(idx int) int {
 				switch {
 				case idx == i:
@@ -5969,12 +5889,7 @@ func (m *Manager) TrimTimelineWindow(taskID string) bool {
 	kept := make([]TimelineItem, n-cutIdx)
 	copy(kept, mt.timeline[cutIdx:])
 	mt.timeline = kept
-	mt.toolIndex = make(map[string]int)
-	for i, it := range kept {
-		if it.Tool != nil && it.Tool.ID != "" && !it.Earlier {
-			mt.toolIndex[it.Tool.ID] = i
-		}
-	}
+	mt.rebuildToolIndexLocked()
 	mt.cachedLastMsg = latestTimelineMessageTime(kept)
 	mt.storeHasMore = true
 	if mt.nativeID != "" {
@@ -6064,13 +5979,12 @@ type activeChildStats struct {
 }
 
 func (m *Manager) childrenByParentLocked() map[string][]*managedTask {
-	var byParent map[string][]*managedTask
+	// A nil index means the caller requested a single snapshot. An empty
+	// catalog of children must still be reusable across all rows.
+	byParent := make(map[string][]*managedTask)
 	for _, mt := range m.tasks {
 		if mt.task.Archived || mt.task.ParentTaskID == "" {
 			continue
-		}
-		if byParent == nil {
-			byParent = make(map[string][]*managedTask)
 		}
 		byParent[mt.task.ParentTaskID] = append(byParent[mt.task.ParentTaskID], mt)
 	}
