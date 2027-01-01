@@ -439,8 +439,9 @@ func (t *shellTerm) privateMode(p int, on bool) {
 		} else if !on && t.alt != nil {
 			t.alt = nil
 			t.altSwitches++
+			top := t.screenTop()
 			t.curX = min(max(0, t.mainSaveX), t.cols-1)
-			t.curY = max(0, t.mainSaveY)
+			t.curY = min(max(top, t.mainSaveY), top+t.rows-1)
 			t.cursorHidden = t.mainCursorHidden
 			t.ensureLine(t.curY)
 		}

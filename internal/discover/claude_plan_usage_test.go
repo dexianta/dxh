@@ -112,4 +112,22 @@ sleep 30
 	if elapsed > 3*time.Second {
 		t.Fatalf("probe waited %v on SIGTERM-ignoring child (want <= ~500ms WaitDelay)", elapsed)
 	}
+
+	// Also verify caller cancellation unblocks promptly when a silent child ignores SIGTERM.
+	silentScript := `#!/bin/sh
+trap '' TERM
+sleep 30
+`
+	if err := os.WriteFile(bin, []byte(silentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	if _, err := runClaudeControlProbe(ctx, "get_usage"); err == nil {
+		t.Fatal("expected cancellation error on silent child")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancelled probe hung %v on silent SIGTERM-ignoring child", elapsed)
+	}
 }

@@ -145,15 +145,19 @@ func TestShellTermHandlesHugeCSIParamsAndNarrowAltExit(t *testing.T) {
 	term.Write([]byte("abcd\r\x1b[999999999@\x1b[999999999S\x1b[999999999T\x1b[999999999L\x1b[999999999M\x1b[999999999X"))
 	term.Write([]byte("\x1b[" + strings.Repeat("9", 1024) + "A"))
 
-	// Narrowing resize while in alt screen must clamp restored main cursor coordinates.
-	wide := newShellTerm(40, 5)
-	wide.Write([]byte(strings.Repeat("x", 35)))
+	// Narrowing and height-shrinking resize while in alt screen must clamp restored main cursor
+	// into the visible screen [screenTop, screenTop+rows-1] so CSI 6 n stays >= 1.
+	wide := newShellTerm(40, 8)
+	wide.Write([]byte("r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\x1b[2;35H"))
 	wide.Write([]byte("\x1b[?1049h"))
-	wide.Resize(12, 4)
+	wide.Resize(12, 3)
 	wide.Write([]byte("\x1b[?1049l"))
 	wide.Write([]byte("\x1b[6n"))
-	if wide.curX >= wide.cols || wide.curX < 0 || wide.curY < 0 {
-		t.Fatalf("restored cursor out of bounds after narrow alt exit: (%d,%d) in %dx%d", wide.curX, wide.curY, wide.cols, wide.rows)
+	if wide.curX >= wide.cols || wide.curX < 0 || wide.curY < wide.screenTop() || wide.curY >= wide.screenTop()+wide.rows {
+		t.Fatalf("restored cursor out of visible screen after alt exit: (%d,%d) top=%d in %dx%d", wide.curX, wide.curY, wide.screenTop(), wide.cols, wide.rows)
+	}
+	if rep := string(wide.TakeReplies()); !strings.HasPrefix(rep, "\x1b[1;") {
+		t.Fatalf("expected positive row in DSR reply after shrinking alt exit, got %q", rep)
 	}
 
 	// CSI 3 J and ESC 8 must never leave curY negative or panic in View.

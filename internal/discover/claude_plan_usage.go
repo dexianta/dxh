@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/dexianta/dxh/internal/core"
@@ -86,7 +85,6 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 		"--setting-sources", "", "--strict-mcp-config",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 	cmd.Dir = os.TempDir()
-	cmd.Cancel = func() error { return signalProcessGroup(cmd, syscall.SIGTERM) }
 	cmd.WaitDelay = 500 * time.Millisecond
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -99,11 +97,11 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	done := make(chan struct{})
 	defer func() {
+		close(done)
 		_ = stdin.Close()
-		_ = signalProcessGroup(cmd, syscall.SIGTERM)
-		// Cancel ctx before Wait so WaitDelay bounds teardown even when the probe
-		// returns early and a child process ignores SIGTERM or holds pipes open.
+		_ = killProcessGroup(cmd)
 		cancel()
 		_ = cmd.Wait()
 	}()
@@ -112,10 +110,38 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 	if _, err := stdin.Write(append(req, '\n')); err != nil {
 		return nil, err
 	}
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
+	type scanRes struct {
+		line []byte
+		ok   bool
+	}
+	lines := make(chan scanRes)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			cp := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lines <- scanRes{line: cp, ok: true}:
+			case <-done:
+				return
+			}
+		}
+	}()
+	for {
+		var line []byte
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res, ok := <-lines:
+			if !ok || !res.ok {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return nil, fmt.Errorf("claude %s: no response", subtype)
+			}
+			line = res.line
+		}
 		if !strings.Contains(string(line), `"control_response"`) {
 			continue
 		}
@@ -136,10 +162,6 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 		}
 		return env.Response.Response, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return nil, fmt.Errorf("claude %s: no response", subtype)
 }
 
 // parseClaudePlanUsage turns a get_usage response into windows: 5h, Weekly, Weekly Opus /

@@ -418,7 +418,19 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 	c.mu.Lock()
 	for _, j := range jobs {
 		prev := c.files[j.path]
-		if prev == j.base || prev == nil || prev.info == nil || j.entry.info == nil || !os.SameFile(prev.info, j.entry.info) || j.entry.complete >= prev.complete {
+		accept := prev == j.base || prev == nil
+		if !accept {
+			if prev.info != nil && j.entry.info != nil && !os.SameFile(prev.info, j.entry.info) {
+				// File was replaced during concurrent scans: only publish if our entry matches
+				// the inode currently on disk.
+				if cur, err := os.Stat(j.path); err == nil && os.SameFile(cur, j.entry.info) {
+					accept = true
+				}
+			} else if j.entry.complete >= prev.complete {
+				accept = true
+			}
+		}
+		if accept {
 			c.files[j.path] = j.entry
 		}
 	}
@@ -572,22 +584,20 @@ func (f *usageFile) scanFrom(path string, info os.FileInfo, now, firstDay time.T
 		return
 	}
 	br := bufio.NewReaderSize(fh, 256*1024)
+	observed := f.complete
 	for {
 		line, err := br.ReadBytes('\n')
-		if len(line) > 0 && line[len(line)-1] == '\n' {
-			f.complete += int64(len(line))
-			usageBytesParsed.Add(int64(len(line)))
-			parse(line, f, info.ModTime(), now, firstDay, cutoff7d)
+		if len(line) > 0 {
+			observed += int64(len(line))
+			if line[len(line)-1] == '\n' {
+				f.complete += int64(len(line))
+				usageBytesParsed.Add(int64(len(line)))
+				parse(line, f, info.ModTime(), now, firstDay, cutoff7d)
+			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	if st, err := fh.Stat(); err == nil {
-		f.info = st
-		f.modUnix = st.ModTime().UnixNano()
-		f.size = max(st.Size(), f.complete)
-	} else {
-		f.size = max(info.Size(), f.complete)
-	}
+	f.size = observed
 }
