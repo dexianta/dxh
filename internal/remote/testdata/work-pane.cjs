@@ -279,17 +279,10 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     assert.equal(await page.inputValue('#cronSchedule'), '0 9 * * 1-5');
     await page.click('#cronCancel');
 
-    // Personal MEMORY.md editor opens beside chat, saves, and persists across close/reopen.
-    await page.click('#btnDrawerMemory');
-    await page.waitForFunction(() => { const el = document.getElementById('workMemoryText'); return el && !el.disabled; });
-    await page.fill('#workMemoryText', '- Default project: Q2-Ops\n- Style: concise tables');
-    await page.click('#btnWorkMemorySave');
-    await page.waitForFunction(() => document.getElementById('workMemoryStatus')?.textContent === 'Saved');
-    await shot('memory');
-    await page.click('#btnCloseWorkMemory');
-    await page.click('#btnDrawerMemory');
-    await page.waitForFunction(() => { const el = document.getElementById('workMemoryText'); return el && !el.disabled && el.value.includes('Q2-Ops'); });
-    assert.equal(await page.inputValue('#workMemoryText'), '- Default project: Q2-Ops\n- Style: concise tables');
+    // Personal memory stays behind the scenes (no user-facing MEMORY.md file button or editor).
+    assert.equal(await el('#btnDrawerMemory').count(), 0, 'no drawer Memory file button');
+    assert.equal(await el('#btnMemoryTop').count(), 0, 'no header Memory file button');
+    assert.equal(await el('#workMemoryDialog').count(), 0, 'no Memory file editor dialog');
 
     // From wide to narrow with the pane open: the same pane as a full page.
     await page.click('#btnHeaderFiles');

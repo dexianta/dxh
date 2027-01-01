@@ -2086,7 +2086,7 @@ func (a *Agent) handleClientFrame(clientID string, raw json.RawMessage, direct b
 				ReqID:   reqID,
 				OK:      true,
 				Memory:  content,
-				Message: "Saved MEMORY.md",
+				Message: "Saved personal memory",
 			})
 		})
 

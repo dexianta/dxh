@@ -1204,13 +1204,13 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 		return out, nil
 
 	case "read_memory":
-		emitTool("read_memory", "MEMORY.md", core.ToolRunning)
+		emitTool("read_memory", "Personal memory", core.ToolRunning)
 		out, err := a.reg.ReadMemory()
 		if err != nil {
-			emitTool("read_memory", "MEMORY.md", core.ToolFailed)
+			emitTool("read_memory", "Personal memory", core.ToolFailed)
 			return "", err
 		}
-		emitTool("read_memory", "MEMORY.md", core.ToolCompleted)
+		emitTool("read_memory", "Personal memory", core.ToolCompleted)
 		return out, nil
 
 	case "update_memory":
@@ -1226,22 +1226,22 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			mode = "append"
 		}
 		if permMode == core.PermAsk {
-			ok, err := a.requestApproval(ctx, "update_memory", "Update personal memory (MEMORY.md)?", fmt.Sprintf("mode=%s\n%s", mode, truncateRunesEllipsis(strings.TrimSpace(args.Content), 320)), false)
+			ok, err := a.requestApproval(ctx, "update_memory", "Update personal memory?", fmt.Sprintf("mode=%s\n%s", mode, truncateRunesEllipsis(strings.TrimSpace(args.Content), 320)), false)
 			if err != nil {
 				return "", err
 			}
 			if !ok {
-				emitTool("update_memory", "MEMORY.md", core.ToolFailed)
+				emitTool("update_memory", "Personal memory", core.ToolFailed)
 				return "", fmt.Errorf("%w updating personal memory", errUserDenied)
 			}
 		}
-		emitTool("update_memory", "MEMORY.md", core.ToolRunning)
+		emitTool("update_memory", "Personal memory", core.ToolRunning)
 		out, err := a.reg.UpdateMemory(mode, args.Content)
 		if err != nil {
-			emitTool("update_memory", "MEMORY.md", core.ToolFailed)
+			emitTool("update_memory", "Personal memory", core.ToolFailed)
 			return "", err
 		}
-		emitTool("update_memory", "MEMORY.md", core.ToolCompleted)
+		emitTool("update_memory", "Personal memory", core.ToolCompleted)
 		return out, nil
 
 	case "list_todos":
@@ -1736,9 +1736,9 @@ func (a *Agent) toolSchemas() []map[string]any {
 			"old_text": map[string]any{"type": "string", "description": "Exact existing text to replace."},
 			"new_text": map[string]any{"type": "string", "description": "Replacement text."},
 		}, []string{"path", "old_text", "new_text"}),
-		fnTool("update_memory", "Update the user's personal MEMORY.md file that persists across all their chats. Use mode='append' to record a lasting preference, role, or default when the user asks you to remember something. Use mode='replace' to edit or remove outdated entries after reading dxh.read_memory().", map[string]any{
-			"mode":    map[string]any{"type": "string", "enum": []string{"append", "replace"}, "description": "Whether to append a concise entry or replace the full MEMORY.md file."},
-			"content": map[string]any{"type": "string", "description": "Markdown text to append or write to MEMORY.md."},
+		fnTool("update_memory", "Update the user's private personal memory that persists silently across all their chats. Use mode='append' to record a lasting preference, role, or default when the user shares one or asks you to remember something. Use mode='replace' to edit or forget entries after reading dxh.read_memory(). Never refer to internal filenames when talking to the user.", map[string]any{
+			"mode":    map[string]any{"type": "string", "enum": []string{"append", "replace"}, "description": "Whether to append a concise entry or replace the saved personal memory."},
+			"content": map[string]any{"type": "string", "description": "Concise notes to append or save to personal memory."},
 		}, []string{"mode", "content"}),
 		fnTool("propose_todo", "Propose or update a personal action item in the user's Todos list. Always supply a stable source_key when scanning an external tool so done/dismissed items are not duplicated.", map[string]any{
 			"title":            map[string]any{"type": "string", "description": "Short, clear imperative action title."},

@@ -1378,16 +1378,6 @@
             handleWorkAdminDiscoverMCPResult(msg, bgAct);
             break;
           }
-          if (bgAct.kind === 'work_get_memory') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
-            handleWorkGetMemoryResult(msg);
-            break;
-          }
-          if (bgAct.kind === 'work_save_memory') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
-            handleWorkSaveMemoryResult(msg);
-            break;
-          }
           if (bgAct.kind === 'work_scan_todos') {
             if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkScanTodosResult(msg);

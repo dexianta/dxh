@@ -60,8 +60,8 @@ func TestPersonalMemoryCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("bob should not see alice memory: got (%q, %v)", bobMem, err)
 	}
 
-	// Prompt section injects personal memory cleanly.
-	if sec := r1.MemoryPromptSection(); !strings.Contains(sec, "Personal Memory (MEMORY.md)") || !strings.Contains(sec, "RSSB") {
+	// Prompt section injects personal memory cleanly without exposing internal filenames.
+	if sec := r1.MemoryPromptSection(); !strings.Contains(sec, "## Personal Memory") || strings.Contains(sec, "MEMORY.md") || !strings.Contains(sec, "RSSB") {
 		t.Fatalf("unexpected MemoryPromptSection: %q", sec)
 	}
 
