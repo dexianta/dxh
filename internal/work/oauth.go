@@ -258,12 +258,11 @@ func (r *Registry) oauthConfigReady(ig IntegrationConfig) (bool, string) {
 // StartOAuth begins a per-user OAuth 2.0 / OAuth 2.1 Authorization Code (+ PKCE) flow
 // for an HTTP or remote MCP integration.
 func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OAuthStartResult, error) {
-	snap := r.cat.Load()
-	var ig IntegrationConfig
-	var ok bool
-	if snap != nil {
-		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
-	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	r.mu.Lock()
+	ig, ok := r.cat.Load().byName[name]
+	startGen := r.gen[name]
+	r.mu.Unlock()
 	if !ok {
 		return OAuthStartResult{}, fmt.Errorf("unknown integration %q", name)
 	}
@@ -379,6 +378,10 @@ func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OA
 
 	expiresAt := time.Now().Add(10 * time.Minute)
 	r.mu.Lock()
+	if r.gen[ig.Name] != startGen || r.closeCtx.Err() != nil {
+		r.mu.Unlock()
+		return OAuthStartResult{}, errors.New("OAuth sign-in was cancelled or superseded")
+	}
 	r.gen[ig.Name]++
 	gen := r.gen[ig.Name]
 	if r.oauthPending == nil {
@@ -565,10 +568,14 @@ func (r *Registry) CompleteOAuth(ctx context.Context, name, code, state string) 
 	}
 
 	r.mu.Lock()
-	stillCurrent := r.gen[targetName] == pend.gen
+	stillCurrent := r.gen[targetName] == pend.gen && r.closeCtx.Err() == nil
 	var saveErr error
 	if stillCurrent {
 		saveErr = r.saveUserOAuthToken(targetName, saved)
+		if saveErr == nil {
+			r.gen[targetName]++ // invalidate any refresh of the previous credentials
+			delete(r.mcpSessions, targetName)
+		}
 	}
 	r.mu.Unlock()
 	if !stillCurrent {
@@ -749,22 +756,29 @@ func (r *Registry) saveUserOAuthToken(name string, tok savedOAuthToken) error {
 	return writeRootFileAtomic(root, fname, payload, 0o600)
 }
 
-func (r *Registry) removeUserOAuthToken(name string) {
-	name = strings.ToLower(strings.TrimSpace(name))
+func (r *Registry) removeUserOAuthToken(name string) error {
 	if !integrationNameRe.MatchString(name) || r.cfg.DataDir == "" {
-		return
+		return nil
 	}
 	root, err := os.OpenRoot(r.cfg.UserOAuthDir())
 	if err != nil {
-		return
+		return err
 	}
 	defer root.Close()
-	_ = root.Remove(name + ".json")
+	return root.Remove(name + ".json")
 }
 
 // oauthAccessToken returns a valid per-user Bearer token for ig, refreshing automatically
 // when close to expiry (or when forceRefresh is true after a 401).
 func (r *Registry) oauthAccessToken(ctx context.Context, ig IntegrationConfig, forceRefresh bool) (string, []string, error) {
+	r.mu.Lock()
+	gen := r.gen[ig.Name]
+	current, exists := r.cat.Load().byName[ig.Name]
+	closed := r.closeCtx.Err() != nil
+	r.mu.Unlock()
+	if closed || !exists || !sameAuthConfig(ig, current) {
+		return "", nil, errors.New("OAuth configuration changed or registry closed")
+	}
 	tok, ok := r.readUserOAuthToken(ig.Name)
 	if !ok {
 		return "", nil, fmt.Errorf("%s is not connected yet — open Skills and click Connect %s", ig.Label, ig.Label)
@@ -772,22 +786,33 @@ func (r *Registry) oauthAccessToken(ctx context.Context, ig IntegrationConfig, f
 	needsRefresh := forceRefresh || (tok.ExpiresAt > 0 && time.Now().Add(60*time.Second).Unix() >= tok.ExpiresAt)
 	if needsRefresh && tok.RefreshToken != "" && isHTTPSOrLoopbackURL(tok.TokenURL) {
 		r.oauthRefreshMu.Lock()
-		// Re-read after acquiring lock in case another goroutine already refreshed.
-		cur, ok2 := r.readUserOAuthToken(ig.Name)
-		if ok2 && !forceRefresh && (cur.ExpiresAt == 0 || time.Now().Add(60*time.Second).Unix() < cur.ExpiresAt) {
-			r.oauthRefreshMu.Unlock()
-			tok = cur
-		} else {
-			if ok2 {
-				tok = cur
+		defer r.oauthRefreshMu.Unlock()
+		// Another refresh, reconnect or disconnect may have won while waiting.
+		cur, ok := r.readUserOAuthToken(ig.Name)
+		r.mu.Lock()
+		valid := r.gen[ig.Name] == gen && r.closeCtx.Err() == nil
+		r.mu.Unlock()
+		if !ok || !valid {
+			return "", nil, errors.New("OAuth credentials changed")
+		}
+		if cur == tok {
+			refreshed, err := r.refreshOAuthTokenLocked(ctx, ig, cur)
+			r.mu.Lock()
+			if r.gen[ig.Name] != gen || r.closeCtx.Err() != nil {
+				r.mu.Unlock()
+				return "", nil, errors.New("OAuth credentials changed")
 			}
-			refreshed, rerr := r.refreshOAuthTokenLocked(ctx, ig, tok)
-			r.oauthRefreshMu.Unlock()
-			if rerr == nil {
+			if err == nil {
+				err = r.saveUserOAuthToken(ig.Name, refreshed)
+			}
+			r.mu.Unlock()
+			if err == nil {
 				tok = refreshed
 			} else if forceRefresh || (tok.ExpiresAt > 0 && time.Now().Unix() >= tok.ExpiresAt) {
-				return "", nil, fmt.Errorf("%s sign-in expired — open Skills and reconnect %s (%v)", ig.Label, ig.Label, rerr)
+				return "", nil, fmt.Errorf("%s sign-in expired — open Skills and reconnect %s (%v)", ig.Label, ig.Label, err)
 			}
+		} else {
+			tok = cur
 		}
 	} else if forceRefresh {
 		return "", nil, fmt.Errorf("%s authorization expired — open Skills and reconnect %s", ig.Label, ig.Label)
@@ -883,33 +908,27 @@ func (r *Registry) refreshOAuthTokenLocked(ctx context.Context, ig IntegrationCo
 	if expSec := lookupDotInt64(parsed, "expires_in"); expSec > 0 {
 		updated.ExpiresAt = time.Now().Add(time.Duration(expSec) * time.Second).Unix()
 	}
-	if err := r.saveUserOAuthToken(ig.Name, updated); err != nil {
-		return cur, err
-	}
 	return updated, nil
 }
 
-func (r *Registry) disconnectOAuth(ctx context.Context, ig IntegrationConfig) {
-	if tok, ok := r.readUserOAuthToken(ig.Name); ok {
-		revokeURL := tok.RevokeURL
-		if revokeURL == "" && ig.OAuth != nil {
-			revokeURL = ig.OAuth.RevokeURL
-		}
-		if isHTTPSOrLoopbackURL(revokeURL) && tok.AccessToken != "" {
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			form := url.Values{}
-			form.Set("token", tok.AccessToken)
-			if req, err := http.NewRequestWithContext(rctx, http.MethodPost, revokeURL, strings.NewReader(form.Encode())); err == nil {
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				if resp, err := r.noRedirectHTTPClient.Do(req); err == nil {
-					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-					resp.Body.Close()
-				}
+func (r *Registry) revokeOAuth(ctx context.Context, ig IntegrationConfig, tok savedOAuthToken) {
+	revokeURL := tok.RevokeURL
+	if revokeURL == "" && ig.OAuth != nil {
+		revokeURL = ig.OAuth.RevokeURL
+	}
+	if isHTTPSOrLoopbackURL(revokeURL) && tok.AccessToken != "" {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		form := url.Values{}
+		form.Set("token", tok.AccessToken)
+		if req, err := http.NewRequestWithContext(rctx, http.MethodPost, revokeURL, strings.NewReader(form.Encode())); err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if resp, err := r.noRedirectHTTPClient.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
 			}
 		}
 	}
-	r.removeUserOAuthToken(ig.Name)
 }
 
 var wwwAuthResourceMetaRe = regexp.MustCompile(`(?i)resource_metadata="([^"]+)"`)

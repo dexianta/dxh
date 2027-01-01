@@ -241,44 +241,30 @@ func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []Integ
 		snapCfg.SkillsDirs = append([]string(nil), skillsDirs...)
 	}
 	next := buildCatalogSnapshot(r.catGen.Add(1), snapCfg)
-	prev := r.cat.Swap(next)
-
-	// Cancel in-flight auth flows and stale MCP sessions for removed/changed integrations.
+	// Publish under the same lock as the auth generations. Discovery, code
+	// exchange and refresh can all be in flight without a pending entry.
 	r.mu.Lock()
-	for name, p := range r.pending {
-		nextIg, ok := next.byName[name]
-		var prevIg IntegrationConfig
-		if prev != nil {
-			prevIg = prev.byName[name]
+	prev := r.cat.Swap(next)
+	for name, old := range prev.byName {
+		ig, ok := next.byName[name]
+		if ok && sameAuthConfig(old, ig) {
+			continue
 		}
-		if !ok || nextIg.Type != "cli" || nextIg.DeviceAuth == nil || !deviceAuthEqual(prevIg.DeviceAuth, nextIg.DeviceAuth) {
-			r.gen[name]++
+		r.gen[name]++
+		if p := r.pending[name]; p != nil {
 			p.cancel()
 			delete(r.pending, name)
 		}
-	}
-	for name := range r.oauthPending {
-		nextIg, ok := next.byName[name]
-		var prevIg IntegrationConfig
-		if prev != nil {
-			prevIg = prev.byName[name]
-		}
-		if !ok || !r.integrationUsesOAuth(nextIg) || !oauthEqual(prevIg.OAuth, nextIg.OAuth) || prevIg.MCPURL != nextIg.MCPURL {
-			r.gen[name]++
-			delete(r.oauthPending, name)
-		}
-	}
-	for name := range r.mcpSessions {
-		nextIg, ok := next.byName[name]
-		var prevIg IntegrationConfig
-		if prev != nil {
-			prevIg = prev.byName[name]
-		}
-		if !ok || nextIg.Type != "mcp" || prevIg.MCPURL != nextIg.MCPURL || prevIg.MCPAuth != nextIg.MCPAuth || !oauthEqual(prevIg.OAuth, nextIg.OAuth) {
-			delete(r.mcpSessions, name)
-		}
+		delete(r.oauthPending, name)
+		delete(r.mcpSessions, name)
 	}
 	r.mu.Unlock()
+}
+
+func sameAuthConfig(a, b IntegrationConfig) bool {
+	return a.Type == b.Type && a.BaseURL == b.BaseURL && a.MCPURL == b.MCPURL &&
+		a.MCPAuth == b.MCPAuth && a.AuthHeader == b.AuthHeader && a.AuthEnv == b.AuthEnv &&
+		deviceAuthEqual(a.DeviceAuth, b.DeviceAuth) && oauthEqual(a.OAuth, b.OAuth)
 }
 
 // Close cancels any in-flight device-auth polling goroutines cleanly.
@@ -286,7 +272,9 @@ func (r *Registry) Close() {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
 	r.closeCancel()
+	r.mu.Unlock()
 	r.wg.Wait()
 }
 
@@ -1029,6 +1017,10 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 		return DeviceAuthSession{}, fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
 	r.mu.Lock()
+	if r.closeCtx.Err() != nil || snap != r.cat.Load() {
+		r.mu.Unlock()
+		return DeviceAuthSession{}, errors.New("sign-in was cancelled")
+	}
 	r.gen[ig.Name]++
 	gen := r.gen[ig.Name]
 	if prev := r.pending[ig.Name]; prev != nil {
@@ -1119,15 +1111,14 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 	}
 
 	r.mu.Lock()
-	if r.gen[ig.Name] != gen {
+	if r.gen[ig.Name] != gen || pollCtx.Err() != nil {
 		r.mu.Unlock()
 		pollCancel()
 		return DeviceAuthSession{}, errors.New("sign-in was cancelled")
 	}
 	r.pending[ig.Name] = entry
-	r.mu.Unlock()
-
 	r.wg.Add(1)
+	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
 		defer pollCancel()
@@ -1202,7 +1193,7 @@ func (r *Registry) StartDeviceAuth(ctx context.Context, name string, onChange fu
 						if email != "" {
 							// Guard against concurrent DisconnectIntegration invalidating this generation.
 							r.mu.Lock()
-							stillCurrent := r.gen[ig.Name] == gen
+							stillCurrent := r.gen[ig.Name] == gen && pollCtx.Err() == nil
 							var saveErr error
 							if stillCurrent {
 								saveErr = r.saveUserDeviceConfig(ig, da.ServerURL, tok, email)
@@ -1280,28 +1271,29 @@ func (r *Registry) fetchDeviceUserEmail(ctx context.Context, da *DeviceAuthConfi
 // DisconnectIntegration cancels any pending sign-in, runs optional server-side logout, and
 // deletes this user's local credential file for the named integration.
 func (r *Registry) DisconnectIntegration(ctx context.Context, name string) error {
-	snap := r.cat.Load()
-	var ig IntegrationConfig
-	var ok bool
-	if snap != nil {
-		ig, ok = snap.byName[strings.ToLower(strings.TrimSpace(name))]
-	}
+	r.mu.Lock()
+	ig, ok := r.cat.Load().byName[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
+		r.mu.Unlock()
 		return fmt.Errorf("unknown integration %q", name)
 	}
 	if r.integrationUsesOAuth(ig) {
-		r.mu.Lock()
 		r.gen[ig.Name]++
 		delete(r.oauthPending, ig.Name)
 		delete(r.mcpSessions, ig.Name)
+		tok, _ := r.readUserOAuthToken(ig.Name)
+		err := r.removeUserOAuthToken(ig.Name)
 		r.mu.Unlock()
-		r.disconnectOAuth(ctx, ig)
-		return nil
+		r.revokeOAuth(ctx, ig, tok)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	if ig.Type != "cli" || ig.DeviceAuth == nil {
+		r.mu.Unlock()
 		return fmt.Errorf("integration %q does not support per-user sign-in", name)
 	}
-	r.mu.Lock()
 	r.gen[ig.Name]++
 	gen := r.gen[ig.Name]
 	if prev := r.pending[ig.Name]; prev != nil {
