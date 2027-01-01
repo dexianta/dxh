@@ -507,14 +507,6 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqStrip button:active { opacity: 0.78; transform: scale(.97); }
 .hq-head button, #hq-work button { min-height: 44px; cursor: pointer; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 14px; }
 #hqAgents { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
-.hq-lead { display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 1; }
-.hq-lead .px-status.running { color: var(--green); }
-.hq-lead-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
-  animation: hq-dot-breathe 1.8s ease-in-out infinite;
-}
 #hqLive {
   color: var(--green); font-weight: 650;
   background: linear-gradient(90deg, var(--green) 0%, var(--bright) 48%, var(--green) 100%);
@@ -532,7 +524,6 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 #hqUnread:not([hidden]) ~ #hqWaiting:not([hidden])::before {
   content: '· '; color: var(--muted); font-weight: 500;
 }
-.hq-chev { opacity: .72; font-size: 11px; }
 #hqBack {
   flex: none; color: var(--text);
   border-right: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
@@ -617,7 +608,7 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   #hqStrip[data-state="live"]::after,
-  .hq-lead-dot, .hq-unread-dot, #hqLive, #hqUnread,
+  .hq-unread-dot, #hqLive, #hqUnread,
   #hqDialog[open], .hq-shimmer,
   .hq-topic.is-working .hq-topic-status .hq-status-glyph {
     animation: none !important;
@@ -640,7 +631,6 @@ html.kb-open .drawer.searching #machineFilters { display: none; }
   margin: 0 8px 8px; padding-top: 6px;
   border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
 }
-.hq-shared-mark { font-size: 12px; color: var(--muted); flex: none; }
 #hq-work .hq-shared-chip {
   display: inline-flex; align-items: center; gap: 5px;
   min-height: 28px; max-width: 100%; padding: 2px 9px;

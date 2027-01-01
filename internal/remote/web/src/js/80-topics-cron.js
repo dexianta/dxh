@@ -157,18 +157,27 @@
     $('cronForm').reset();
   }
 
+  function clearCronRequests() {
+    for (const fn of cronRequests.values()) {
+      if (fn?.timer) clearTimeout(fn.timer);
+    }
+    cronRequests.clear();
+  }
+
   function cronRequest(type, fields, done) {
     const req_id = nextReqId();
     const timer = setTimeout(() => {
       cronRequests.get(req_id)?.({error: 'Host did not respond. Check the job before retrying.'});
     }, type === 'cron_draft' ? 3000 : 12000);
-    cronRequests.set(req_id, msg => {
+    const finish = msg => {
       clearTimeout(timer);
       cronRequests.delete(req_id);
       done(msg);
-    });
+    };
+    finish.timer = timer;
+    cronRequests.set(req_id, finish);
     if (state.netOffline || !state.connected || !state.hostOnline || !sendWS({type, req_id, ...fields})) {
-      cronRequests.get(req_id)({error: 'Host offline'});
+      finish({error: 'Host offline'});
     }
   }
 

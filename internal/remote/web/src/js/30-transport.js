@@ -290,6 +290,36 @@
     return true;
   }
 
+  function clearBgActions() {
+    for (const act of state.bgActionReqIds.values()) {
+      if (act?.timer) clearTimeout(act.timer);
+      if (act?.popup && !act.popup.closed) {
+        try { act.popup.close(); } catch (_) {}
+      }
+    }
+    state.bgActionReqIds.clear();
+  }
+
+  function sendBgAction(payload, { kind, timeoutMs = 0, meta = null, onTimeout = null, onSendFail = null } = {}) {
+    const reqId = nextReqId();
+    const entry = { kind, ...(meta || {}) };
+    if (timeoutMs > 0) {
+      entry.timer = setTimeout(() => {
+        if (state.bgActionReqIds.delete(reqId)) {
+          onTimeout?.(entry);
+        }
+      }, timeoutMs);
+    }
+    state.bgActionReqIds.set(reqId, entry);
+    if (!sendWS({ ...payload, req_id: reqId })) {
+      if (entry.timer) clearTimeout(entry.timer);
+      state.bgActionReqIds.delete(reqId);
+      onSendFail?.(entry);
+      return false;
+    }
+    return true;
+  }
+
   let directProbeWS = null;
   let directProbeTimer = null;
 
@@ -399,10 +429,6 @@
     if (elConnect && elConnect.classList.contains('open')) {
       renderSavedHosts();
     }
-  }
-
-  function updateRouteUI() {
-    updateHostUI();
   }
 
   let hostProbeSeq = 0;
@@ -614,8 +640,10 @@
     state.hqTopics = [];
     hqRequests.clear();
     state.cronJobs = [];
-    cronRequests.clear();
+    clearCronRequests();
     resetCron();
+    clearBgActions();
+    releaseDecision('');
     $('cronNotice').hidden = true;
     fileIndexes.clear();
     hqHidden.clear();
@@ -1312,8 +1340,8 @@
         const bgAct = msg.req_id ? state.bgActionReqIds.get(msg.req_id) : null;
         if (bgAct) {
           state.bgActionReqIds.delete(msg.req_id);
+          if (bgAct.timer) clearTimeout(bgAct.timer);
           if (bgAct.kind === 'create_project') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             const saveBtn = $('btnWorkNewProjSave');
             if (saveBtn) saveBtn.disabled = false;
             if (msg.ok) {
@@ -1332,7 +1360,6 @@
             break;
           }
           if (bgAct.kind === 'quick_work_task') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             const quickBtn = $('btnWorkQuickTask');
             if (quickBtn) quickBtn.disabled = false;
             if (msg.ok) {
@@ -1344,17 +1371,14 @@
             break;
           }
           if (bgAct.kind === 'work_connect_integration') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkConnectResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_oauth_complete') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkOAuthCompleteResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_disconnect_integration') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             if (!msg.ok) {
               renderWorkToolsDialog();
               showToast('Error: ' + (msg.error || 'Could not disconnect'));
@@ -1364,42 +1388,34 @@
             break;
           }
           if (bgAct.kind === 'work_admin_save_integration') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminSaveResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_admin_detect_skill') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDetectResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_admin_discover_mcp') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDiscoverMCPResult(msg, bgAct);
             break;
           }
           if (bgAct.kind === 'work_scan_todos') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkScanTodosResult(msg);
             break;
           }
           if (bgAct.kind === 'work_create_todo') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkCreateTodoResult(msg);
             break;
           }
           if (bgAct.kind === 'work_update_todo') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkUpdateTodoResult(msg);
             break;
           }
           if (bgAct.kind === 'work_do_todo') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkDoTodoResult(msg);
             break;
           }
           if (bgAct.kind === 'work_admin_delete_integration') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             handleWorkAdminDeleteResult(msg, bgAct);
             break;
           }
@@ -1440,7 +1456,6 @@
             break;
           }
           if (bgAct.kind === 'reload_server') {
-            if (bgAct.timer) clearTimeout(bgAct.timer);
             if (msg.ok && msg.server_busy) {
               openServerRestartSheet({
                 source: 'reload',

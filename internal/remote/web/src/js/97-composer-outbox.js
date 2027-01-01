@@ -1208,9 +1208,7 @@
             showToast('Host is offline');
             return;
           }
-          const reqId = nextReqId();
-          state.bgActionReqIds.set(reqId, { kind: 'update_host' });
-          sendWS({ type: 'update_host', req_id: reqId, text: arg });
+          sendBgAction({ type: 'update_host', text: arg }, { kind: 'update_host' });
           showToast(arg.toLowerCase() === 'check' ? 'Checking for host updates…' : 'Updating dxh on host…');
           return;
         }
@@ -1220,14 +1218,12 @@
             reloadPWAApp();
             return;
           }
-          const reqId = nextReqId();
-          const timer = setTimeout(() => {
-            if (state.bgActionReqIds.delete(reqId)) {
-              reloadPWAApp();
-            }
-          }, 2500);
-          state.bgActionReqIds.set(reqId, { kind: 'reload_server', timer });
-          sendWS({ type: 'restart_server', req_id: reqId, action: 'prompt' });
+          sendBgAction({ type: 'restart_server', action: 'prompt' }, {
+            kind: 'reload_server',
+            timeoutMs: 2500,
+            onTimeout: () => reloadPWAApp(),
+            onSendFail: () => reloadPWAApp(),
+          });
           showToast('Checking host server…');
           return;
         }

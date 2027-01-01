@@ -527,13 +527,6 @@
   line-height: 1.45;
   color: var(--muted);
 }
-.work-detail-guides {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
 
 .work-dot {
   width: 8px;
@@ -581,10 +574,6 @@
   transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .work-auth-link:active { transform: scale(0.97); }
-.work-btn-disconnect {
-  margin-left: auto;
-  color: var(--muted);
-}
 .gw-gsi {
   display: flex;
   justify-content: center;
@@ -687,22 +676,6 @@
 .work-status-pill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--muted); }
 .work-status-pill.ready { color: var(--green); }
 .work-status-pill.warn { color: var(--amber); }
-.work-type-pill {
-  margin-left: auto;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
-  color: var(--muted);
-  background: var(--surface-2);
-  flex-shrink: 0;
-}
-.work-tool-status {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--green);
-}
-.work-tool-status.warn { color: var(--amber); }
 .work-tool-caps summary {
   font-size: 12px;
   font-weight: 500;
@@ -904,28 +877,6 @@
   color: var(--muted);
   min-height: 15px;
 }
-.work-preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.work-preset-chip {
-  appearance: none;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text);
-  padding: 5px 11px;
-  min-height: 30px;
-  font: 500 12px/1 var(--sans);
-  cursor: pointer;
-  transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 120ms var(--ease-out);
-}
-.work-preset-chip:hover {
-  border-color: var(--accent);
-  color: var(--bright);
-}
-.work-preset-chip:active { transform: scale(0.97); }
 .work-oauth-cb-bar {
   display: flex;
   align-items: center;
@@ -1447,7 +1398,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
   .work-admin-field input[type="number"],
   .work-admin-field input[type="password"],
   .work-admin-field textarea { font-size: 16px; min-height: 44px; }
-  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add, .work-admin-add { min-height: 40px; }
+  .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-admin-add { min-height: 40px; }
   .work-tool-row { min-height: 52px; padding-block: 11px; }
   .work-action-pill { min-height: 36px; padding: 6px 12px; font-size: 12.5px; }
   .work-auto-bulk .work-tool-link-btn { min-height: 36px; }
