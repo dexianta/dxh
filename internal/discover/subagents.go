@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -427,9 +428,10 @@ func readTailLines(path string, maxBytes int64, maxLines int) [][]byte {
 	if _, err := f.Seek(start, 0); err != nil {
 		return nil
 	}
-	buf := make([]byte, st.Size()-start)
-	n, _ := f.Read(buf)
-	buf = buf[:n]
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil && len(buf) == 0 {
+		return nil
+	}
 	if start > 0 {
 		// Discard partial first line when seeking into the middle of the file.
 		if nl := strings.IndexByte(string(buf), '\n'); nl >= 0 {

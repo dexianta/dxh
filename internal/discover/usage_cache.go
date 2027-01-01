@@ -231,6 +231,14 @@ func (c *usageCache) loadFromDiskLocked() {
 		if _, exists := c.files[p]; exists {
 			continue
 		}
+		var seenOrder []string
+		if len(df.SeenMsgs) > 0 {
+			seenOrder = make([]string, 0, len(df.SeenMsgs))
+			for id := range df.SeenMsgs {
+				seenOrder = append(seenOrder, id)
+			}
+			sort.Strings(seenOrder)
+		}
 		f := &usageFile{
 			modUnix:        df.ModUnix,
 			size:           df.Size,
@@ -239,6 +247,7 @@ func (c *usageCache) loadFromDiskLocked() {
 			recs:           df.Recs,
 			daily:          df.Daily,
 			seenMsgs:       df.SeenMsgs,
+			seenOrder:      seenOrder,
 			codexPrev:      df.CodexPrev,
 			hasCodexPrev:   df.HasCodexPrev,
 			lastRateLimits: df.LastRateLimits,
@@ -257,12 +266,36 @@ func saveUsageCacheDisk(diskKey string, snap usageCacheDisk) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o700)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, path)
+	tmp, err := os.CreateTemp(dir, ".usage-scan-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return
+	}
+	cleanup = false
 }
 
 type usageCollectResult struct {
@@ -292,6 +325,7 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 	type scanJob struct {
 		path  string
 		info  os.FileInfo
+		base  *usageFile
 		entry *usageFile
 	}
 	var jobs []scanJob
@@ -339,12 +373,12 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 		}
 
 		if needsReset {
-			jobs = append(jobs, scanJob{path: p, info: info, entry: &usageFile{info: info, modUnix: info.ModTime().UnixNano()}})
+			jobs = append(jobs, scanJob{path: p, info: info, base: f, entry: &usageFile{info: info, modUnix: info.ModTime().UnixNano()}})
 		} else if needsScan {
 			cp := f.cloneForScan()
 			cp.info = info
 			cp.modUnix = info.ModTime().UnixNano()
-			jobs = append(jobs, scanJob{path: p, info: info, entry: cp})
+			jobs = append(jobs, scanJob{path: p, info: info, base: f, entry: cp})
 		}
 	}
 	c.mu.Unlock()
@@ -383,7 +417,10 @@ func (c *usageCache) collect(paths map[string]os.FileInfo, now time.Time, parse 
 
 	c.mu.Lock()
 	for _, j := range jobs {
-		c.files[j.path] = j.entry
+		prev := c.files[j.path]
+		if prev == j.base || prev == nil || prev.info == nil || j.entry.info == nil || !os.SameFile(prev.info, j.entry.info) || j.entry.complete >= prev.complete {
+			c.files[j.path] = j.entry
+		}
 	}
 
 	// Sort paths deterministically for aggregation and pick latest rate_limits by mtime.
@@ -546,5 +583,11 @@ func (f *usageFile) scanFrom(path string, info os.FileInfo, now, firstDay time.T
 			break
 		}
 	}
-	f.size = info.Size()
+	if st, err := fh.Stat(); err == nil {
+		f.info = st
+		f.modUnix = st.ModTime().UnixNano()
+		f.size = max(st.Size(), f.complete)
+	} else {
+		f.size = max(info.Size(), f.complete)
+	}
 }

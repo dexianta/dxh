@@ -87,6 +87,7 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 	cmd.Dir = os.TempDir()
 	cmd.Cancel = func() error { return signalProcessGroup(cmd, syscall.SIGTERM) }
+	cmd.WaitDelay = 500 * time.Millisecond
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -100,7 +101,10 @@ func runClaudeControlProbe(ctx context.Context, subtype string) (json.RawMessage
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = signalProcessGroup(cmd, syscall.SIGTERM)
+		// Cancel ctx before Wait so WaitDelay bounds teardown even when the probe
+		// returns early and a child process ignores SIGTERM or holds pipes open.
+		cancel()
 		_ = cmd.Wait()
 	}()
 	reqID := "dxh-" + subtype

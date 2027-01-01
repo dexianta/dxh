@@ -2,6 +2,9 @@ package discover
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -77,5 +80,36 @@ func TestMergeKeepsPercentForStatusOnlyUpdate(t *testing.T) {
 	next := MergeUsageWindows(measured, []core.UsageWindow{{Label: "Weekly", WindowMins: 10080, Status: "allowed", ResetsAt: resets.Add(7 * 24 * time.Hour)}}, now)
 	if next[0].HasPercent {
 		t.Fatalf("a new window period must not inherit the old percentage: %+v", next)
+	}
+}
+
+func TestRunClaudeControlProbeBoundsStubbornChildOnReturn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix signal semantics")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := `#!/bin/sh
+trap '' TERM
+read _line
+printf '{"type":"control_response","response":{"subtype":"success","request_id":"dxh-get_usage","response":{"subscription_type":"max","rate_limits_available":false}}}\n'
+sleep 30
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	raw, err := runClaudeControlProbe(context.Background(), "get_usage")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("probe failed: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("expected non-empty response")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("probe waited %v on SIGTERM-ignoring child (want <= ~500ms WaitDelay)", elapsed)
 	}
 }

@@ -646,11 +646,7 @@ func parseClaudeUsageLine(line []byte, f *usageFile, fileMod, now, firstDay time
 	}
 	ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
 	if err != nil {
-		if rec.Type == "cost-state" {
-			ts = fileMod
-		} else {
-			ts = now
-		}
+		ts = fileMod
 	}
 	if rec.Type == "cost-state" {
 		f.recordCost(ts, rec.TotalCostUSD, firstDay)
