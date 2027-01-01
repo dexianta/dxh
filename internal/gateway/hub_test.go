@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 	"github.com/dexianta/dxh/internal/remote"
 	"github.com/dexianta/dxh/internal/store"
@@ -343,4 +344,80 @@ func TestOutOfBandRevocationOnRequest(t *testing.T) {
 	}
 	p.Sync()
 	kicked(t, conn)
+}
+
+func TestHostWriterDepartureOrder(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%t", revoke), func(t *testing.T) {
+			p := setup(t, Config{})
+			cookie := p.signIn(alice)
+			raw, err := p.store.EnrollSharedToken("Laptop", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := p.store.joinShared(raw, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			host, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(p.url, "http")+"/ws/host", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.HostSecret}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer host.CloseNow()
+			if err := wsjson.Write(ctx, host, remote.HostEnvelope{Type: "register", Protocol: remote.ProtocolVersion, MultiUserWork: true, Harnesses: []core.Harness{core.HarnessWork}}); err != nil {
+				t.Fatal(err)
+			}
+			readType(t, host, "registered")
+			client := p.dial(cookie, e.HostID, p.url, 101)
+			var joined remote.HostEnvelope
+			if err := wsjson.Read(ctx, host, &joined); err != nil || joined.Type != "client_joined" {
+				t.Fatal(joined, err)
+			}
+
+			// Block the real writer after a marker, before it can select either queue.
+			resume := make(chan struct{})
+			p.mu.Lock()
+			h := p.online[e.HostID]
+			c := h.clients[joined.ClientID]
+			h.sendWithHook([]byte(`{"type":"marker"}`), func() {
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+			})
+			p.mu.Unlock()
+			readType(t, host, "marker")
+			const cmd = `{"type":"command","text":"hello"}`
+			if err := client.Write(ctx, websocket.MessageText, []byte(cmd)); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return len(h.out) == 1 })
+			first, second := "relay", "client_left"
+			if revoke {
+				if err := p.RevokeSession(c.sid); err != nil {
+					t.Fatal(err)
+				}
+				first, second = second, first
+			} else {
+				client.CloseNow()
+			}
+			waitFor(t, func() bool {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return h.clients[joined.ClientID] == nil
+			})
+			close(resume)
+			for _, want := range []string{first, second} {
+				var got remote.HostEnvelope
+				if err := wsjson.Read(ctx, host, &got); err != nil || got.Type != want || got.ClientID != joined.ClientID {
+					t.Fatalf("want %s, got %+v (%v)", want, got, err)
+				}
+				if got.Type == "relay" && string(got.Payload) != cmd {
+					t.Fatalf("unexpected payload %s", got.Payload)
+				}
+			}
+		})
+	}
 }
