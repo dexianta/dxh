@@ -34,6 +34,7 @@ type liveShell struct {
 	mu        sync.Mutex
 	result    shellRunResult
 	cancelled bool
+	reaped    bool
 	closed    bool
 
 	// While /term has the screen, output also goes straight to the real terminal.
@@ -173,6 +174,9 @@ func (ls *liveShell) writeLoop() {
 
 func (ls *liveShell) waitLoop(readDone chan struct{}) {
 	err := ls.cmd.Wait()
+	ls.mu.Lock()
+	ls.reaped = true
+	ls.mu.Unlock()
 	// Let the reader drain what the program printed last. A background child still
 	// holding the terminal would keep it open forever, so don't wait long for it.
 	select {
@@ -288,13 +292,14 @@ func (ls *liveShell) send(b []byte) bool {
 // stop kills the command and everything it started (its session's process group).
 func (ls *liveShell) stop() {
 	ls.mu.Lock()
-	if ls.closed {
+	if ls.closed || ls.reaped {
 		ls.mu.Unlock()
 		return
 	}
 	ls.cancelled = true
+	p := ls.cmd.Process
 	ls.mu.Unlock()
-	if p := ls.cmd.Process; p != nil {
+	if p != nil {
 		_ = syscall.Kill(-p.Pid, syscall.SIGKILL)
 		_ = p.Kill()
 	}
@@ -304,13 +309,13 @@ func (ls *liveShell) stop() {
 // it passes on to its jobs (each in its own process group), then SIGKILL if it lingers.
 func (ls *liveShell) hangup() {
 	ls.mu.Lock()
-	if ls.closed {
+	if ls.closed || ls.reaped {
 		ls.mu.Unlock()
 		return
 	}
 	ls.cancelled = true
-	ls.mu.Unlock()
 	p := ls.cmd.Process
+	ls.mu.Unlock()
 	if p == nil {
 		return
 	}
@@ -319,6 +324,12 @@ func (ls *liveShell) hangup() {
 		select {
 		case <-ls.done:
 		case <-time.After(2 * time.Second):
+			ls.mu.Lock()
+			reaped := ls.reaped
+			ls.mu.Unlock()
+			if reaped {
+				return
+			}
 			_ = syscall.Kill(-p.Pid, syscall.SIGKILL)
 			_ = p.Kill()
 		}
@@ -328,9 +339,8 @@ func (ls *liveShell) hangup() {
 // resize changes the terminal size; the kernel tells the program (SIGWINCH).
 func (ls *liveShell) resize(cols, rows int) {
 	ls.mu.Lock()
-	closed := ls.closed
-	ls.mu.Unlock()
-	if closed {
+	defer ls.mu.Unlock()
+	if ls.closed {
 		return
 	}
 	ls.term.Resize(cols, rows)

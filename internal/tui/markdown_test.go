@@ -240,3 +240,22 @@ func TestInlineCodeFilePathsClickable(t *testing.T) {
 		t.Fatalf("expected web URL unchanged, got %q", got)
 	}
 }
+
+func TestOpenLinkTargetRejectsFlagInjectionAndInvalidSchemes(t *testing.T) {
+	for _, bad := range []string{"-a://foo", "--flag://bar", "123://baz", "://empty"} {
+		if hasValidURLScheme(bad) {
+			t.Errorf("hasValidURLScheme(%q) = true, want false", bad)
+		}
+		if _, err := openLinkTarget(bad); err == nil {
+			t.Errorf("openLinkTarget(%q) unexpectedly succeeded", bad)
+		}
+	}
+	for _, good := range []string{"https://example.com", "vscode://file/tmp/a", "x-man-page://ls", "obsidian+open://vault"} {
+		if !hasValidURLScheme(good) {
+			t.Errorf("hasValidURLScheme(%q) = false, want true", good)
+		}
+	}
+	if _, err := openLinkTarget("https://example.com/\x1b]0;pwn\x07"); err == nil {
+		t.Error("openLinkTarget should reject control characters")
+	}
+}

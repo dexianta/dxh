@@ -831,7 +831,7 @@ func (m *Model) renderInlineDockPanel(width int) []string {
 		}
 		if bt.LogPath != "" {
 			logLabel := filepath.Base(bt.LogPath)
-			logURL := sanitizeOSC8URL("file://" + bt.LogPath)
+			logURL := sanitizeOSC8URL(fileURIForAbsPath(bt.LogPath))
 			if logURL != "" {
 				metaParts = append(metaParts, "\x1b]8;;"+logURL+"\x1b\\"+styleLink.Render(logLabel)+"\x1b]8;;\x1b\\")
 			} else {

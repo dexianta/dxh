@@ -1147,7 +1147,7 @@ func resolveClickedLinkFast(rawURL, cwd string) (resolved string, needsWalk bool
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:") {
 		return rawURL, false
 	}
-	if strings.Contains(low, "://") && !strings.HasPrefix(low, "file://") {
+	if hasValidURLScheme(low) && !strings.HasPrefix(low, "file://") {
 		return rawURL, false // any other scheme (vscode://, obsidian://, slack://): the opener's job
 	}
 	p := rawURL
@@ -1239,20 +1239,47 @@ func resolveClickedLink(rawURL, cwd string) string {
 // openLink opens a clicked link; tests swap it out.
 var openLink = openLinkTarget
 
+// hasValidURLScheme reports whether s starts with an RFC 3986 scheme followed by "://".
+func hasValidURLScheme(s string) bool {
+	idx := strings.Index(s, "://")
+	if idx <= 0 {
+		return false
+	}
+	for i := 0; i < idx; i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+		} else if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func openLinkTarget(rawURL string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", nil
 	}
+	for _, r := range rawURL {
+		if r < 0x20 || r == 0x7f {
+			return rawURL, fmt.Errorf("invalid link")
+		}
+	}
 	target := rawURL
 	label := rawURL
 	isLocal := false
-	if strings.HasPrefix(rawURL, "file://") {
+	low := strings.ToLower(rawURL)
+	if strings.HasPrefix(low, "file://") {
 		isLocal = true
 		if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
 			target = u.Path
 		} else {
-			target = strings.TrimPrefix(rawURL, "file://")
+			target = rawURL[len("file://"):]
 		}
 		target = reInlineLineSuffix.ReplaceAllString(target, "")
 		label = filepath.Base(target)
@@ -1260,7 +1287,7 @@ func openLinkTarget(rawURL string) (string, error) {
 		isLocal = true
 		target = reInlineLineSuffix.ReplaceAllString(rawURL, "")
 		label = filepath.Base(target)
-	} else if !strings.Contains(rawURL, "://") && !strings.HasPrefix(strings.ToLower(rawURL), "mailto:") {
+	} else if !hasValidURLScheme(low) && !strings.HasPrefix(low, "mailto:") {
 		isLocal = true
 		target = reInlineLineSuffix.ReplaceAllString(rawURL, "")
 		label = filepath.Base(target)
@@ -1269,6 +1296,11 @@ func openLinkTarget(rawURL string) (string, error) {
 		if _, err := os.Stat(target); err != nil {
 			return label, fmt.Errorf("file not found: %s", target)
 		}
+		if strings.HasPrefix(target, "-") {
+			target = "." + string(filepath.Separator) + target
+		}
+	} else if strings.HasPrefix(target, "-") {
+		return label, fmt.Errorf("invalid link")
 	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

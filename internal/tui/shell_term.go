@@ -245,8 +245,8 @@ func (t *shellTerm) escByte(b byte) {
 	case '7':
 		t.savedX, t.savedY = t.curX, t.curY-t.screenTop()
 	case '8':
-		t.curX = min(t.savedX, t.cols-1)
-		t.curY = t.screenTop() + min(t.savedY, t.rows-1)
+		t.curX = min(max(0, t.savedX), t.cols-1)
+		t.curY = t.screenTop() + min(max(0, t.savedY), t.rows-1)
 		t.ensureLine(t.curY)
 		t.wrapNext = false
 	case 'D':
@@ -264,7 +264,9 @@ func (t *shellTerm) escByte(b byte) {
 func (t *shellTerm) csiByte(b byte) {
 	switch {
 	case b >= '0' && b <= '9' || b == ';' || b == ':':
-		t.params = append(t.params, b)
+		if len(t.params) < 256 {
+			t.params = append(t.params, b)
+		}
 	case b == '?' || b == '>' || b == '<' || b == '=':
 		t.private = b
 	case b >= 0x20 && b <= 0x2f:
@@ -365,23 +367,26 @@ func (t *shellTerm) csi(final byte) {
 	case 'X':
 		t.ensureLine(t.curY)
 		line := (*t.buf())[t.curY]
-		for x := t.curX; x < t.curX+param(ps, 0, 1) && x < len(line); x++ {
+		n := min(param(ps, 0, 1), t.cols)
+		for x := t.curX; x < t.curX+n && x < len(line); x++ {
 			line[x] = shellCell{s: t.pen}
 		}
 	case 'P':
-		t.deleteChars(param(ps, 0, 1))
+		t.deleteChars(min(param(ps, 0, 1), t.cols))
 	case '@':
-		t.insertChars(param(ps, 0, 1))
+		t.insertChars(min(param(ps, 0, 1), t.cols))
 	case 'L':
-		t.insertLines(param(ps, 0, 1))
+		t.insertLines(min(param(ps, 0, 1), t.rows))
 	case 'M':
-		t.deleteLines(param(ps, 0, 1))
+		t.deleteLines(min(param(ps, 0, 1), t.rows))
 	case 'S':
-		for i := 0; i < param(ps, 0, 1); i++ {
+		n := min(param(ps, 0, 1), t.rows)
+		for i := 0; i < n; i++ {
 			t.scrollUp()
 		}
 	case 'T':
-		for i := 0; i < param(ps, 0, 1); i++ {
+		n := min(param(ps, 0, 1), t.rows)
+		for i := 0; i < n; i++ {
 			t.scrollDown()
 		}
 	case 'm':
@@ -434,7 +439,9 @@ func (t *shellTerm) privateMode(p int, on bool) {
 		} else if !on && t.alt != nil {
 			t.alt = nil
 			t.altSwitches++
-			t.curX, t.curY, t.cursorHidden = t.mainSaveX, t.mainSaveY, t.mainCursorHidden
+			t.curX = min(max(0, t.mainSaveX), t.cols-1)
+			t.curY = max(0, t.mainSaveY)
+			t.cursorHidden = t.mainCursorHidden
 			t.ensureLine(t.curY)
 		}
 		t.scrollTop, t.scrollBot = 0, t.rows-1
@@ -584,6 +591,10 @@ func (t *shellTerm) deleteChars(n int) {
 }
 
 func (t *shellTerm) insertChars(n int) {
+	if n <= 0 {
+		return
+	}
+	n = min(n, t.cols)
 	t.ensureLine(t.curY)
 	b := t.buf()
 	line := (*b)[t.curY]
@@ -652,7 +663,7 @@ func (t *shellTerm) eraseDisplay(mode int) {
 		}
 	case 3:
 		if t.alt == nil {
-			cur := t.curY - top
+			cur := min(max(0, t.curY-top), t.rows-1)
 			t.lines = make([][]shellCell, t.rows)
 			t.dropped = 0
 			t.curY = cur
@@ -820,6 +831,9 @@ func (t *shellTerm) View(cols, maxRows int, scrollBack *int, cursor bool) shellT
 		end = t.lastUsedLine()
 		if showCursor {
 			end = max(end, t.curY)
+		}
+		if end >= len(buf) {
+			end = len(buf) - 1
 		}
 	}
 	total := end + 1

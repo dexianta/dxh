@@ -138,3 +138,26 @@ func TestShellTermAlternateScreenDrawsInPlace(t *testing.T) {
 		t.Fatalf("expected the main screen back, got %q", v.Rows)
 	}
 }
+
+func TestShellTermHandlesHugeCSIParamsAndNarrowAltExit(t *testing.T) {
+	// Huge CSI parameters must not OOM or spin under lock.
+	term := newShellTerm(20, 4)
+	term.Write([]byte("abcd\r\x1b[999999999@\x1b[999999999S\x1b[999999999T\x1b[999999999L\x1b[999999999M\x1b[999999999X"))
+	term.Write([]byte("\x1b[" + strings.Repeat("9", 1024) + "A"))
+
+	// Narrowing resize while in alt screen must clamp restored main cursor coordinates.
+	wide := newShellTerm(40, 5)
+	wide.Write([]byte(strings.Repeat("x", 35)))
+	wide.Write([]byte("\x1b[?1049h"))
+	wide.Resize(12, 4)
+	wide.Write([]byte("\x1b[?1049l"))
+	wide.Write([]byte("\x1b[6n"))
+	if wide.curX >= wide.cols || wide.curX < 0 || wide.curY < 0 {
+		t.Fatalf("restored cursor out of bounds after narrow alt exit: (%d,%d) in %dx%d", wide.curX, wide.curY, wide.cols, wide.rows)
+	}
+
+	// CSI 3 J and ESC 8 must never leave curY negative or panic in View.
+	wide.Write([]byte("\x1b[3J\x1b8"))
+	sb := 0
+	_ = wide.View(12, 4, &sb, true)
+}
