@@ -8,13 +8,15 @@ import (
 )
 
 // TestChickensEatTheCorn: for five minutes, with a handful every one, the birds stay in the yard,
-// seldom stand in each other, and clear each handful soon; and every so often he crows.
+// seldom stand in each other, and clear each handful soon, however small the yard is; and every so
+// often he crows.
 func TestChickensEatTheCorn(t *testing.T) {
 	over, pairs, crows := 0, 0, 0
 	for seed := range uint32(12) {
 		q := &henYard{}
 		q.begin(seed)
-		q.fit([]float64{yardHalf, 56}[seed%2], yardNear)
+		size := [][2]float64{{yardHalf, yardNear}, {56, yardNear}, {66, 25}, {37, yardNear}, {45, 18}, {30, 15}}[seed%6]
+		q.fit(size[0], size[1])
 		for k := range 6000 { // twentieths of a second
 			if k%1200 == 100 {
 				q.send(seed)
@@ -96,5 +98,30 @@ func TestChickensCaption(t *testing.T) {
 	mo.yard.birds[1].do(birdStands, 1) // (in case he's crowing)
 	if got := mo.Readout(SceneChickens, nil); got != "fed once" {
 		t.Fatalf("with the corn gone: %q", got)
+	}
+}
+
+// TestChickensStayAsTheMessageBoxGrows: the yard getting shallower and deeper again, as it does when
+// the message box grows or a menu opens, moves nobody out and loses no corn.
+func TestChickensStayAsTheMessageBoxGrows(t *testing.T) {
+	for _, half := range []float64{30, 49, 52, 69, 72, yardHalf} {
+		q := &henYard{}
+		q.begin(5)
+		q.fit(half, yardNear)
+		q.send(5)
+		q.advance(1.2, 0, 5)
+		birds, grain := slices.Clone(q.birds), len(q.grain)
+		for near := yardNear; near >= 15; near -= 3 {
+			q.fit(half, near)
+		}
+		q.fit(half, yardNear)
+		if len(q.birds) != len(birds) || len(q.grain) != grain || grain == 0 {
+			t.Fatalf("half %.0f: %d birds and %d grains, and %d and %d after", half, len(birds), grain, len(q.birds), len(q.grain))
+		}
+		for i := range birds {
+			if b, o := &q.birds[i], &birds[i]; math.Abs(b.x-o.x) > 1e-6 || math.Abs(b.y-o.y) > 1e-6 {
+				t.Fatalf("half %.0f: bird %d was at (%.1f, %.1f), and is at (%.1f, %.1f)", half, i, o.x, o.y, b.x, b.y)
+			}
+		}
 	}
 }

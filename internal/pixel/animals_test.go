@@ -286,3 +286,42 @@ func TestAnimalCaptions(t *testing.T) {
 		}
 	}
 }
+
+// TestTheyEatAfterAResize: whatever size the window is made while there's food about, the chickens
+// and the ducks can get at all of it, and the chickens spread out again once they've room.
+func TestTheyEatAfterAResize(t *testing.T) {
+	sizes := [][2]float64{{96, 36}, {40, 25}, {70, 46}, {30, 15}, {24, 40}, {96, 15}, {8, 4}, {0, 0}, {96, 36}}
+	crowds := 0
+	for seed := range uint32(60) {
+		var q henYard
+		var p duckPond
+		run := func(secs, typing float64) {
+			for range int(secs * 20) {
+				q.advance(.05, typing, seed)
+				p.advance(.05, typing, seed)
+			}
+		}
+		run(1, 0)
+		for k, s := range sizes {
+			q.send(seed)
+			p.send(seed)
+			run(2+float64(seed%4)/2, 1)
+			q.fit(s[0], s[1])
+			p.fit(s[0], 200, s[1])
+			run(25, 0)
+			if len(q.grain)+len(p.oats) > 0 {
+				t.Fatalf("seed %d: made %v, %d grains and %d oats are left 25 s later", seed, sizes[:k+1], len(q.grain), len(p.oats))
+			}
+		}
+		lo, hi := math.Inf(1), math.Inf(-1)
+		for i := range q.birds {
+			lo, hi = min(lo, q.birds[i].x), max(hi, q.birds[i].x)
+		}
+		if len(q.birds) != len(yardCoats) || !(hi-lo > 75) {
+			crowds++
+		}
+	}
+	if crowds > 6 {
+		t.Errorf("back in a wide yard, the birds are still crowded together %d times in 60", crowds)
+	}
+}

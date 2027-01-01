@@ -5,8 +5,8 @@ import (
 	"strconv"
 )
 
-// /pixel chickens: four hens and a rooster in a fenced yard at night. They stroll, peck, scratch at
-// the dirt and look about, each minding its own business. Typing drops them the odd grain; Enter
+// /pixel chickens: four hens (fewer in a small window) and a rooster in a fenced yard at night. They
+// stroll, peck, scratch at the dirt and look about, each minding its own business. Typing drops them the odd grain; Enter
 // throws them a handful of corn, from beside the text where you sit, and they all come running.
 //
 // The yard is a small simulation, in the pixels of the mixed drawing (flat_chickens.go): x from its
@@ -84,14 +84,38 @@ type henYard struct {
 
 func (q *henYard) rnd() float64 { q.n++; return hash01(q.n, q.salt) }
 
-// begin puts the birds in the yard and lets them settle, so it opens on them already about.
+// yardCoats are the birds' coats, 3 the rooster's. The last of them stay away from a small yard.
+var yardCoats = [...]int{0, 3, 1, 2, 1}
+
+// yardFlock is how many birds have room to keep out of each other's way in a yard half wide either
+// way. Its depth doesn't count: that changes as the message box grows, and they'd come and go.
+func yardFlock(half float64) int {
+	switch {
+	case half < 50:
+		return 3
+	case half < 70:
+		return 4
+	}
+	return len(yardCoats)
+}
+
+// begin puts the birds in the yard.
 func (q *henYard) begin(seed uint32) {
 	if q.on {
 		return
 	}
-	*q = henYard{on: true, half: yardHalf, near: yardNear, salt: varyMix(seed, 9400)}
-	for i, coat := range [...]int{0, 3, 1, 2, 1} {
-		b := yardBird{coat: coat, rooster: coat == 3, face: 1, x: q.half * (float64(.42*float64(i)) - .84), y: yardFar + float64((q.near-yardFar)*math.Mod(.2+float64(.62*float64(i)), 1))}
+	*q = henYard{on: true, salt: varyMix(seed, 9400)}
+	q.settle(yardHalf, yardNear)
+}
+
+// settle has as many birds as there's room for, spread over the yard, and lets them be for a while,
+// so it opens on them already about.
+func (q *henYard) settle(half, near float64) {
+	q.half, q.near = half, near
+	q.birds, q.grain = nil, nil
+	n := yardFlock(half)
+	for i, coat := range yardCoats[:n] {
+		b := yardBird{coat: coat, rooster: coat == 3, face: 1, x: float64(half * (float64(1.68*float64(i))/float64(n-1) - .84)), y: yardFar + float64((near-yardFar)*math.Mod(.2+float64(.62*float64(i)), 1))}
 		b.tx, b.ty, b.left = b.x, b.y, q.rnd()
 		q.birds = append(q.birds, b)
 	}
@@ -100,9 +124,15 @@ func (q *henYard) begin(seed uint32) {
 	}
 }
 
-// fit makes the yard as big as there's room for, everything in it moving over in proportion.
+// fit makes the yard as big as there's room for, everything in it moving over in proportion, or has
+// more or fewer birds in it.
 func (q *henYard) fit(half, near float64) {
+	half, near = max(20, half), max(yardFar+6, near)
 	if half == q.half && near == q.near {
+		return
+	}
+	if yardFlock(half) != len(q.birds) {
+		q.settle(half, near)
 		return
 	}
 	kx, ky := half/q.half, (near-yardFar)/(q.near-yardFar)
@@ -123,7 +153,9 @@ func (q *henYard) fit(half, near float64) {
 	q.half, q.near = half, near
 }
 
-func snapBird(x, y float64) (px, py float64) { return 2 * math.Round(x/2), 3 * math.Round(y/3) }
+func snapBird(x, y float64) (px, py float64) {
+	return float64(2 * math.Round(x/2)), float64(3 * math.Round(y/3))
+}
 
 // advance moves the yard on by secs, corn falling as fast as you type (typing: 0..1).
 func (q *henYard) advance(secs, typing float64, seed uint32) {
@@ -140,7 +172,7 @@ func (q *henYard) advance(secs, typing float64, seed uint32) {
 // send is the handful of corn. They look up, and the first to understand runs first.
 func (q *henYard) send(seed uint32) {
 	q.begin(seed)
-	q.toss(yardHandful, -6, (yardFar+q.near)/2, q.half*.52, 13)
+	q.toss(yardHandful, -6, q.half*.52, .48)
 	q.fed = 1e-3
 	for i := range q.birds {
 		b := &q.birds[i]
@@ -152,14 +184,16 @@ func (q *henYard) send(seed uint32) {
 	}
 }
 
-// toss throws n grains to land about (x, y).
-func (q *henYard) toss(n int, x, y, w, h float64) {
+// toss throws n grains to land about x, up to w either side and over deep of the yard each way from
+// its middle: never where a bird can't go, or it would stand there wanting it for good.
+func (q *henYard) toss(n int, x, w, deep float64) {
+	y, h := (yardFar+q.near)/2, float64(deep*(q.near-yardFar))
 	for range min(n, yardMost-len(q.grain)) {
 		sn, cs := math.Sincos(q.rnd() * 2 * math.Pi)
 		r := math.Sqrt(q.rnd())
 		g := corn{x0: -q.half - 40 - float64(8*q.rnd()), y0: q.near - 20 - float64(6*q.rnd()), fly: .75 + float64(.35*q.rnd()), high: 30 + float64(16*q.rnd()), id: q.ids}
-		g.x = clampF(x+float64(w*r*cs), -q.half-4, q.half+4)
-		g.y = clampF(y+float64(h*r*sn), yardFar-3, q.near+1)
+		g.x = clampF(x+float64(w*r*cs), -q.half, q.half)
+		g.y = clampF(y+float64(h*r*sn), yardFar, q.near)
 		q.ids++
 		q.grain = append(q.grain, g)
 	}
@@ -181,7 +215,7 @@ func apart(dx, dy float64) float64 { return math.Hypot(dx, 2.2*dy) }
 func (q *henYard) spot(i int) (x, y float64) {
 	best := math.Inf(-1)
 	for range 6 {
-		a := q.half * (2*q.rnd() - 1) * (.55 + float64(.45*q.rnd()))
+		a := float64(q.half * (float64(2*q.rnd()) - 1) * (.55 + float64(.45*q.rnd())))
 		b := yardFar + float64((q.near-yardFar)*q.rnd())
 		room := 60.0
 		for j := range q.birds {
@@ -189,7 +223,7 @@ func (q *henYard) spot(i int) (x, y float64) {
 				room = min(room, apart(a-o.tx, b-o.ty), apart(a-o.x, b-o.y))
 			}
 		}
-		if room -= .25 * math.Hypot(a-q.birds[i].x, b-q.birds[i].y); room > best {
+		if room -= float64(.25 * math.Hypot(a-q.birds[i].x, b-q.birds[i].y)); room > best {
 			best, x, y = room, a, b
 		}
 	}
@@ -237,7 +271,7 @@ func (q *henYard) eat(id int) {
 func (q *henYard) step(dt, typing float64) {
 	for q.feed += float64(dt * 1.3 * typing); q.feed >= 1; q.feed-- {
 		if len(q.grain) < 10 {
-			q.toss(1, -q.half*.1, (yardFar+q.near)/2, q.half*.48, 12)
+			q.toss(1, -q.half*.1, q.half*.48, .44)
 		}
 	}
 	down := false
@@ -292,7 +326,10 @@ func (q *henYard) move(i int, dt float64, down bool, taken map[int]bool) {
 		if math.Abs(g.x-b.x) < b.reach() {
 			side = b.face
 		}
-		b.tx, b.ty, fast = g.x-side*b.reach(), g.y, 40
+		if math.Abs(g.x-float64(side*b.reach())) > q.half { // it can't stand there
+			side = -side
+		}
+		b.tx, b.ty, fast = g.x-float64(side*b.reach()), g.y, 40
 		if b.doing != birdWalks {
 			b.do(birdWalks, 0)
 		}
@@ -319,17 +356,17 @@ func (q *henYard) move(i int, dt float64, down bool, taken map[int]bool) {
 		b.face, b.turned = -b.face, 0
 	}
 	s := min(b.speed*dt, d) / d
-	mx, my := dx*s, dy*s
+	mx, my := float64(dx*s), float64(dy*s)
 	// One that finds another in front goes round it, and gives up if it can't.
 	for j := range q.birds {
 		o := &q.birds[j]
-		ex, ey := b.x-o.x, 2.4*(b.y-o.y)
+		ex, ey := b.x-o.x, float64(2.4*(b.y-o.y))
 		if j != i && math.Hypot(ex, ey) < 32 && ex*dx < 0 && (b.grain == 0 || d > 9) {
 			way := 1.0
 			if ey < 0 || ey == 0 && i < j {
 				way = -1
 			}
-			mx, my = mx*.35, my+float64(way*b.speed*dt*.5)
+			mx, my = float64(mx*.35), my+float64(way*b.speed*dt*.5)
 			b.stuck += dt
 			break
 		}
@@ -474,7 +511,7 @@ func (q *henYard) readout(st ambientState) string {
 // middle, the foot of the fence (on a cell's edge: a cell is down high), and how wide it is either
 // way.
 func yardPlace(lo, hi, top, bot, down float64) (cx, foot, half float64) {
-	cx = 2 * math.Round((lo+float64(.53*(hi-lo)))/2)
+	cx = float64(2 * math.Round((lo+float64(.53*(hi-lo)))/2))
 	foot = top + float64(down*math.Round((bot-top)*.76/down))
 	return cx, foot, math.Min(yardHalf, .40*(hi-lo))
 }
@@ -512,7 +549,7 @@ func (q *henYard) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 	lo, hi := math.Max(0, an.cx-an.r), math.Min(float64(c.w), an.cx+an.r)
 	top, bot := float64(d.top), float64(d.bot)
 	cx, foot, half := yardPlace(lo, hi, top, bot, 4)
-	q.fit(half, clampF((bot-foot)*.75-3, yardFar+6, yardNear))
+	q.fit(half, clampF(float64((bot-foot)*.75)-3, yardFar+6, yardNear))
 	down := func(y float64) int { return int(foot + math.Floor(y*4/3)) }
 
 	for y := int(foot); y < int(bot); y++ {
