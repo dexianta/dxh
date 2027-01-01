@@ -427,3 +427,25 @@ func TestEnvWithReloadReplacesAndSetsVars(t *testing.T) {
 		t.Fatalf("expected unrelated env vars preserved, got %+v", values)
 	}
 }
+
+func TestSafeUpdateHTTPClientRejectsInsecureRedirectAndStripsAuth(t *testing.T) {
+	c := safeUpdateHTTPClient(&http.Client{})
+
+	// HTTPS -> plain HTTP non-loopback redirect must be rejected.
+	originReq, _ := http.NewRequest(http.MethodGet, "https://github.com/dexianta/dxh/releases/latest", nil)
+	originReq.Header.Set("Authorization", "Bearer secret-token")
+	badHop, _ := http.NewRequest(http.MethodGet, "http://evil.example.com/dxh.tar.gz", nil)
+	if err := c.CheckRedirect(badHop, []*http.Request{originReq}); err == nil {
+		t.Fatal("expected CheckRedirect to reject non-loopback http:// downgrade")
+	}
+
+	// Cross-host HTTPS redirect is allowed, and Authorization must be stripped.
+	goodHop, _ := http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/dxh.tar.gz", nil)
+	goodHop.Header.Set("Authorization", "Bearer secret-token")
+	if err := c.CheckRedirect(goodHop, []*http.Request{originReq}); err != nil {
+		t.Fatalf("expected HTTPS cross-host redirect allowed, got %v", err)
+	}
+	if got := goodHop.Header.Get("Authorization"); got != "" {
+		t.Fatalf("Authorization header leaked across hosts: %q", got)
+	}
+}

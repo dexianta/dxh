@@ -805,7 +805,7 @@ func runDiscover(args []string) error {
 				title = string([]rune(title)[:41]) + "…"
 			}
 			fmt.Printf(" %s %-7s %-11s %-4s %-42s  %-12s  %s\n",
-				mark, s.Harness, s.Status, age, title, sid, shortDir(s.Cwd))
+				mark, s.Harness, s.Status, age, title, sid, shortHomeDir(s.Cwd))
 		}
 	}
 

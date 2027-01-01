@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -154,6 +155,11 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		return fmt.Errorf("%s: %w", envServerIdle, err)
 	}
 	var ready *os.File // told once the server serves (server_spawn.go)
+	defer func() {
+		if ready != nil {
+			_ = ready.Close()
+		}
+	}()
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--spawned":
@@ -231,22 +237,25 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	// A peer or phone update replaces the binary on disk: run it once the work in flight is
 	// done, and not before the caller has its answer (an idle server would otherwise close the
 	// link the answer goes out on). A phone can also force an immediate restart when busy.
-	var control *serverControl
+	var controlPtr atomic.Pointer[serverControl]
 	update := func(ctx context.Context, checkOnly bool, version string) (host.UpdateOutcome, error) {
 		out, err := hostUpdate(ctx, checkOnly, version)
-		if err == nil && out.Updated && control != nil {
-			time.AfterFunc(peerReplyGrace, func() { control.whenIdle(leaveRestart, "dxh "+out.LatestVersion) })
+		if err == nil && out.Updated {
+			if c := controlPtr.Load(); c != nil {
+				time.AfterFunc(peerReplyGrace, func() { c.whenIdle(leaveRestart, "dxh "+out.LatestVersion) })
+			}
 		}
 		return out, err
 	}
 	restartServer := func(now bool) error {
-		if control == nil {
+		c := controlPtr.Load()
+		if c == nil {
 			return fmt.Errorf("server control not ready")
 		}
 		if now {
-			time.AfterFunc(peerReplyGrace, func() { control.restartNow() })
+			time.AfterFunc(peerReplyGrace, func() { c.restartNow() })
 		} else {
-			time.AfterFunc(peerReplyGrace, func() { control.whenIdle(leaveRestart, "the dxh on disk") })
+			time.AfterFunc(peerReplyGrace, func() { c.whenIdle(leaveRestart, "the dxh on disk") })
 		}
 		return nil
 	}
@@ -264,32 +273,17 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	if h.BridgeNotice != "" {
 		logger.Print(h.BridgeNotice)
 	}
-	h.StartOwnerWork()
-	if h.StartNetwork() {
-		logger.Print("phone link resumed")
-	}
-	h.ResumePausedWork(func(resumed, waiting int, err error) {
-		line := fmt.Sprintf("picked back up paused work in %s", countNoun(resumed, "session"))
-		if waiting > 0 {
-			line += fmt.Sprintf(" (%d still waiting)", waiting)
-		}
-		if err != nil {
-			line += ": " + err.Error()
-		}
-		logger.Print(line)
-	})
 
 	sock := serverSocketPath(dbPath)
 	ln, err := backend.ListenUnix(sock)
 	if err != nil {
 		return err
 	}
-	control = newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
+	control := newServerControl(h, nil, dbPath, idleAfter, logger.Printf)
 	bringOver := func(name string) {
 		logger.Printf("%s is free now: restarting once idle to bring it over", name)
 		control.whenIdle(leaveRestart, "dxh "+core.Version+" to bring over "+name)
 	}
-	go waiting.watch(scopedRecheck, control.quit, bringOver)
 	srv := backend.NewServer(backend.ServerOptions{
 		DxhVersion: core.Version,
 		Control:    control.handle,
@@ -314,6 +308,25 @@ func runSessionServer(args []string, stderr io.Writer) error {
 		Logf: logger.Printf,
 	})
 	control.srv = srv
+	controlPtr.Store(control)
+
+	// Start owner/network goroutines only after control and control.srv are published so
+	// remote update/restart callbacks can never race with serverControl initialization.
+	h.StartOwnerWork()
+	if h.StartNetwork() {
+		logger.Print("phone link resumed")
+	}
+	h.ResumePausedWork(func(resumed, waiting int, err error) {
+		line := fmt.Sprintf("picked back up paused work in %s", countNoun(resumed, "session"))
+		if waiting > 0 {
+			line += fmt.Sprintf(" (%d still waiting)", waiting)
+		}
+		if err != nil {
+			line += ": " + err.Error()
+		}
+		logger.Print(line)
+	})
+	go waiting.watch(scopedRecheck, control.quit, bringOver)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	how := ""
@@ -327,6 +340,7 @@ func runSessionServer(args []string, stderr io.Writer) error {
 	if ready != nil {
 		_, _ = ready.Write([]byte{1})
 		_ = ready.Close()
+		ready = nil
 	}
 
 	stopIdle := make(chan struct{})

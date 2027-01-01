@@ -372,13 +372,16 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 	if ev.Status != nil {
 		pid = ev.Status.PID
 	}
-	wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if cmd == backend.ControlStop {
 		// Done only once it has gone: the database lock is free, so `stop && dxh` works.
 		for processAlive(pid) {
 			select {
 			case <-wait.Done():
+				if ctx.Err() != nil {
+					return fmt.Errorf("interrupted while waiting for the dxh server (pid %d) to stop", pid)
+				}
 				return fmt.Errorf("the dxh server (pid %d) said it would stop but is still running", pid)
 			case <-time.After(50 * time.Millisecond):
 			}
@@ -394,6 +397,9 @@ func runServerControl(cmd string, args []string, stdout, stderr io.Writer) error
 		}
 		select {
 		case <-wait.Done():
+			if ctx.Err() != nil {
+				return fmt.Errorf("interrupted while waiting for the dxh server to come back")
+			}
 			return fmt.Errorf("the dxh server didn't come back after restarting; see %s (a window starts one)", shortHomeDir(serverLogPath(dbPath)))
 		case <-time.After(100 * time.Millisecond):
 		}

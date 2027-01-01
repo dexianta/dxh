@@ -620,7 +620,7 @@ func fetchGitHubRelease(ctx context.Context, cfg updateConfig) (ghRelease, error
 		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
 	}
 
-	resp, err := cfg.HTTPClient.Do(req)
+	resp, err := safeUpdateHTTPClient(cfg.HTTPClient).Do(req)
 	if err != nil {
 		return ghRelease{}, fmt.Errorf("fetch release metadata: %w", err)
 	}
@@ -676,6 +676,30 @@ func findAssetURL(assets []ghAsset, name string) string {
 	return ""
 }
 
+// safeUpdateHTTPClient returns a shallow copy of client that validates every redirect hop
+// with validateUpdateURL (preventing HTTPS -> HTTP downgrades) and drops Authorization across
+// different hosts.
+func safeUpdateHTTPClient(base *http.Client) *http.Client {
+	cp := *base
+	prevCheck := base.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := validateUpdateURL(req.URL.String()); err != nil {
+			return err
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+		if prevCheck != nil {
+			return prevCheck(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cp
+}
+
 func downloadBytes(ctx context.Context, client *http.Client, rawURL, authToken string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -686,7 +710,7 @@ func downloadBytes(ctx context.Context, client *http.Client, rawURL, authToken s
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := safeUpdateHTTPClient(client).Do(req)
 	if err != nil {
 		return nil, err
 	}
