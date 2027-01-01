@@ -166,7 +166,11 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 
 	top, err := runGitReadOnly(ctx, cwd, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return pf, nil // not a git repo
+		// Only Git's explicit non-repository diagnostic permits a shared fork.
+		if strings.HasPrefix(err.Error(), "fatal: not a git repository (or any of the parent directories)") || strings.HasPrefix(err.Error(), "fatal: not a git repository (or any parent up to mount point") {
+			return pf, nil
+		}
+		return pf, err
 	}
 	pf.IsGitRepo = true
 	pf.WorktreeTop = filepath.Clean(top)
@@ -186,6 +190,22 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 	if head, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--verify", "HEAD^{commit}"); err == nil && head != "" {
 		pf.HasCommits = true
 		pf.BaseCommit = head
+	} else {
+		// An unborn HEAD must be symbolic and its target must be absent.
+		ref, refErr := runGitReadOnly(ctx, top, "symbolic-ref", "-q", "HEAD")
+		if refErr != nil || !strings.HasPrefix(ref, "refs/heads/") {
+			return pf, fmt.Errorf("cannot resolve HEAD: %w", err)
+		}
+		cmd := exec.CommandContext(ctx, "git", "-C", top, "show-ref", "--verify", "--quiet", ref)
+		cmd.Env = NoPromptEnv(nil)
+		prepareGitCmd(cmd)
+		var exit *exec.ExitError
+		if check := cmd.Run(); !errors.As(check, &exit) || exit.ExitCode() != 1 {
+			if ctx.Err() != nil {
+				return pf, ctx.Err()
+			}
+			return pf, fmt.Errorf("cannot resolve HEAD: %w", err)
+		}
 	}
 	if br, err := runGitReadOnly(ctx, pf.WorktreeTop, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && br != "" && br != "HEAD" {
 		pf.Branch = br
@@ -212,12 +232,16 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 	}
 
 	// Check tracked modifications without touching the index.
-	if statusOut, err := runGitReadOnly(ctx, pf.WorktreeTop, "status", "--porcelain", "--untracked-files=no"); err == nil && strings.TrimSpace(statusOut) != "" {
+	if statusOut, err := runGitReadOnly(ctx, pf.WorktreeTop, "status", "--porcelain", "--untracked-files=no"); err != nil {
+		return pf, err
+	} else if strings.TrimSpace(statusOut) != "" {
 		pf.DirtyTracked = true
 	}
 
 	// Scan untracked non-ignored files for size & secret warnings.
-	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err == nil && len(rawUntracked) > 0 {
+	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err != nil {
+		return pf, err
+	} else if len(rawUntracked) > 0 {
 		for _, part := range bytes.Split(rawUntracked, []byte{0}) {
 			rel := string(part)
 			if rel == "" {
@@ -244,7 +268,7 @@ func PreflightFork(ctx context.Context, cwd string) (ForkPreflight, error) {
 	if len(pf.SecretFiles) > 0 {
 		pf.Warnings = append(pf.Warnings, fmt.Sprintf("%d untracked file(s) look like local secrets (%s)", len(pf.SecretFiles), strings.Join(pf.SecretFiles[:min(3, len(pf.SecretFiles))], ", ")))
 	}
-	return pf, nil
+	return pf, ctx.Err()
 }
 
 // SnapshotRepoState captures HEAD plus Git-visible working-tree changes into a synthetic WIP commit
@@ -335,7 +359,9 @@ func SnapshotRepoState(ctx context.Context, cwd string, opts SnapshotOptions) (G
 	}
 
 	// Stage untracked non-ignored files, skipping oversized files unless explicitly included.
-	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err == nil && len(rawUntracked) > 0 {
+	if rawUntracked, err := runGitReadOnlyRaw(ctx, pf.WorktreeTop, "ls-files", "--others", "--exclude-standard", "-z"); err != nil {
+		return snap, err
+	} else if len(rawUntracked) > 0 {
 		var toAdd []string
 		for _, part := range bytes.Split(rawUntracked, []byte{0}) {
 			rel := string(part)
@@ -444,6 +470,9 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 	if err != nil {
 		return res, err
 	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	sourceName, sourceCwd, sourceHarness := fp.sourceName, fp.sourceCwd, fp.sourceHarness
 	sourceTimeline, sourceTaskID := fp.sourceTimeline, fp.sourceTaskID
 	name, customNamed := fp.name, fp.customNamed
@@ -464,6 +493,9 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 				ReusedInPlace:    true,
 			}
 			if prompt := strings.TrimSpace(req.Prompt); prompt != "" {
+				if err := ctx.Err(); err != nil {
+					return res, err
+				}
 				if err := m.SendPrompt(switched.ID, prompt); err != nil {
 					return res, fmt.Errorf("switched empty session (%s) but initial prompt failed: %w", switched.ID, err)
 				}
@@ -617,7 +649,11 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := m.store.CreateTaskAndRun(task, run); err != nil {
+	err = ctx.Err()
+	if err == nil {
+		err = m.store.CreateTaskAndRun(task, run)
+	}
+	if err != nil {
 		if usedWorktree && res.WorktreePath != "" {
 			RemoveWorktreeAndBranch(snap.MainRepoRoot, res.WorktreePath, res.Branch)
 		}
@@ -666,6 +702,9 @@ func (m *Manager) ForkTask(ctx context.Context, req ForkRequest) (ForkResult, er
 	res.Task = task
 
 	if prompt := strings.TrimSpace(req.Prompt); prompt != "" {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
 		if err := m.SendPrompt(task.ID, prompt); err != nil {
 			return res, fmt.Errorf("fork created (%s) but initial prompt failed: %w", task.ID, err)
 		}
@@ -2132,12 +2171,15 @@ func runGitReadOnlyRaw(ctx context.Context, dir string, args ...string) ([]byte,
 func runGitReadOnlyRawEnv(ctx context.Context, dir string, extraEnv []string, args ...string) ([]byte, error) {
 	full := append([]string{"--no-optional-locks", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(NoPromptEnv(nil), extraEnv...)
+	cmd.Env = append(append(NoPromptEnv(nil), extraEnv...), "LC_ALL=C")
 	prepareGitCmd(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, gitError(&stderr, err)
 	}
 	return stdout.Bytes(), nil
