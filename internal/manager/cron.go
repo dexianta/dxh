@@ -149,7 +149,13 @@ func nextCronRun(job core.CronJob, now time.Time) (time.Time, error) {
 		}
 		return next.UTC(), nil
 	}
-	next, ok := s.Next(now, loc)
+	// A composite schedule has only one stored next run for all its parts.
+	// Keep each interval aligned to creation, including after a restart.
+	anchor := job.CreatedAt
+	if s.Interval() > 0 {
+		anchor = now // a new or re-enabled standalone interval starts now
+	}
+	next, ok := s.NextFrom(now, anchor, loc)
 	if !ok {
 		return time.Time{}, errCronNoNext
 	}

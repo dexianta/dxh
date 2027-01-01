@@ -241,3 +241,19 @@ func TestDescribe(t *testing.T) {
 		t.Errorf("Describe = %q", got)
 	}
 }
+
+func TestIntervalSurvivesWallClockRun(t *testing.T) {
+	s, err := Parse("every 7m; 5 9 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)
+	after := start
+	for _, minutes := range []time.Duration{5, 7, 14} {
+		got, ok := s.NextFrom(after, start, time.UTC)
+		if !ok || !got.Equal(start.Add(minutes*time.Minute)) {
+			t.Fatalf("got %v, want +%dm", got, minutes)
+		}
+		after = got
+	}
+}
