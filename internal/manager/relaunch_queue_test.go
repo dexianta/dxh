@@ -109,3 +109,59 @@ func TestQueuedPromptCarriesPendingHandoff(t *testing.T) {
 		t.Fatalf("queued prompt should carry the pending handoff, got %q", got)
 	}
 }
+
+func TestHandoffSurvivesFailedDispatchAndBusyRetry(t *testing.T) {
+	m := newTestManagerForMessaging(t)
+	task, err := m.CreateTask("brief", core.HarnessClaude, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetAdapterFactory(func(core.Harness) (adapter.Adapter, error) { return nil, adapter.ErrHarnessNotInstalled })
+	m.mu.Lock()
+	mt := m.tasks[task.ID]
+	mt.pendingHandoff, mt.task.PendingHandoff = "brief", "brief"
+	m.mu.Unlock()
+	if err := m.SendPrompt(task.ID, "work"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { s, _ := m.Snapshot(task.ID); return s.Task.State == core.StateError })
+	done := make(chan struct{})
+	m.enqueuePersist(func() { close(done) })
+	<-done
+	tasks, err := m.store.ListTasks(false)
+	if err != nil || len(tasks) != 1 || tasks[0].PendingHandoff != "brief" {
+		t.Fatalf("lost durable brief: %v %v", tasks, err)
+	}
+	m.mu.Lock()
+	wire, _ := m.preparePromptLocked(mt, queuedPrompt{text: mt.lastSentPrompt.text, shown: true}, time.Now())
+	token := mt.dispatchLocked()
+	mt.pendingHandoff += " and more"
+	mt.task.PendingHandoff = mt.pendingHandoff
+	m.mu.Unlock()
+	if strings.Count(wire, "brief") != 1 {
+		t.Fatal(wire)
+	}
+	m.promptTaken(task.ID, task.ActiveRunID, wire, token)
+	s, _ := m.Snapshot(task.ID)
+	if s.Task.PendingHandoff != " and more" {
+		t.Fatal(s.Task.PendingHandoff)
+	}
+}
+
+func TestSupersededDispatchCannotChangeLiveTurn(t *testing.T) {
+	r := newRelaunchRig(t)
+	m := r.mgr
+	m.mu.Lock()
+	mt := m.tasks[r.taskID]
+	run := mt.task.ActiveRunID
+	old := mt.dispatchLocked()
+	mt.dispatchGen++
+	mt.queuedPrompts = []queuedPrompt{{text: "next"}}
+	m.mu.Unlock()
+	m.recordAdapterError(r.taskID, run, core.HarnessClaude, old, "late error")
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if mt.queuePaused || mt.task.State != core.StateRunning || mt.liveAdapter != old.ad {
+		t.Fatal("old dispatch changed current turn")
+	}
+}

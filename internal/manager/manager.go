@@ -176,6 +176,8 @@ type managedTask struct {
 	queuedPrompts     []queuedPrompt
 	queuePaused       bool
 	lastSentPrompt    queuedPrompt
+	dispatchGen       uint64
+	dispatchHandoff   string
 	// modelFallbackTried: this prompt already fell back from a model the harness refused
 	// (see modelFallbackLocked); reset by the next prompt the user sends.
 	modelFallbackTried   bool
@@ -3145,6 +3147,7 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 			effort := mt.task.Effort
 			nativeID := mt.nativeID
 			steerWire, userEv := m.preparePromptLocked(mt, qp, now)
+			dispatch := mt.dispatchLocked()
 			mt.clearInterrupt()
 			mt.dispatchingQueued = true
 			mt.dispatchingQueuedAt = now
@@ -3169,12 +3172,12 @@ func (m *Manager) sendQueuedNowLocked(mt *managedTask) error {
 				err := steerer.SteerPrompt(ctx, steerWire, qp.attachments)
 				cancel()
 				if err == nil {
-					m.promptTaken(taskID, steerWire)
+					m.promptTaken(taskID, runID, steerWire, dispatch)
 					return
 				}
 				// Broken pipe / dead adapter: fall back to dispatchPrompt's reconnect flow
 				// (user message is already in timeline, so pass ad to trigger transparent reconnect).
-				m.dispatchPrompt(taskID, runID, harness, cwd, model, effort, nativeID, ad, steerWire, qp.attachments)
+				m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, steerWire, qp.attachments, nil, dispatch)
 			}()
 			return nil
 		}
@@ -3466,6 +3469,23 @@ func (m *Manager) sendPrompt(taskID, text string, attachments []core.Attachment,
 	return m.sendPromptIf(taskID, text, attachments, force, shown, delivery, fresh, nil)
 }
 
+const handoffSeparator = "\n\n---\nUser request:\n"
+
+// dispatchToken is captured under m.mu before handing work to a goroutine.
+// Reconnect replaces the adapter and launch generation within the same dispatch.
+type dispatchToken struct {
+	gen, launch uint64
+	ad          adapter.Adapter
+	handoff     string
+}
+
+func (mt *managedTask) dispatchLocked() dispatchToken {
+	return dispatchToken{mt.dispatchGen, mt.launchGen, mt.liveAdapter, mt.dispatchHandoff}
+}
+func (d dispatchToken) current(mt *managedTask, runID string) bool {
+	return mt != nil && mt.task.ActiveRunID == runID && mt.launchGen == d.launch && mt.dispatchGen == d.gen && mt.liveAdapter == d.ad
+}
+
 // preparePromptLocked records the visible request separately from the exact
 // wire prompt needed for fallback. Busy retries already carry the wire text.
 func (m *Manager) preparePromptLocked(mt *managedTask, q queuedPrompt, now time.Time) (string, core.Event) {
@@ -3474,10 +3494,16 @@ func (m *Manager) preparePromptLocked(mt *managedTask, q queuedPrompt, now time.
 		wire = m.firstTopicsPromptLocked(mt, m.cronAssistWireLocked(mt, wire))
 		mt.modelFallbackTried = false
 	}
-	if h := mt.pendingHandoff; h != "" {
-		wire = h + "\n\n---\nUser request:\n" + wire
-		mt.pendingHandoff = ""
-		mt.task.PendingHandoff = ""
+	// Keep the durable brief until the harness accepts this dispatch. Busy
+	// and model retries already contain the previous wire prefix.
+	mt.dispatchGen++
+	h := mt.pendingHandoff
+	if q.shown && mt.dispatchHandoff != "" && strings.HasPrefix(h, mt.dispatchHandoff) {
+		wire = strings.Replace(wire, mt.dispatchHandoff+handoffSeparator, "", 1)
+	}
+	mt.dispatchHandoff = h
+	if h != "" {
+		wire = h + handoffSeparator + wire
 	}
 	mt.lastSentPrompt = queuedPrompt{text: wire, attachments: q.attachments}
 	m.beginDeliveryLocked(mt, q.delivery)
@@ -3611,10 +3637,10 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 		mt.clearPending()
 	}
 	var launchCtx context.Context
-	var launchGen uint64
 	if ad == nil {
-		launchCtx, launchGen = mt.beginLaunchLocked()
+		launchCtx, _ = mt.beginLaunchLocked()
 	}
+	dispatch := mt.dispatchLocked()
 	mt.task.State = core.StateRunning
 	mt.task.AttentionNote = ""
 	mt.task.UpdatedAt = now
@@ -3632,7 +3658,7 @@ func (m *Manager) sendPromptIf(taskID, text string, attachments []core.Attachmen
 	m.mu.Unlock()
 	m.notify(taskID, "event")
 
-	go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, ad, wirePrompt, attsCopy, launchCtx, launchGen)
+	go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, wirePrompt, attsCopy, launchCtx, dispatch)
 	return nil
 }
 
@@ -4009,12 +4035,9 @@ func (m *Manager) startOrResumeAdapter(ctx context.Context, taskID, runID string
 	return ad, handoffPrefix, nil
 }
 
-func (m *Manager) dispatchPrompt(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment) {
-	m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, ad, prompt, attachments, nil, 0)
-}
-
-func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, ad adapter.Adapter, prompt string, attachments []core.Attachment, launchCtx context.Context, launchGen uint64) {
+func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Harness, cwd, model, effort, nativeID string, prompt string, attachments []core.Attachment, launchCtx context.Context, d dispatchToken) {
 	defer core.CrashOnPanic("manager.dispatchPrompt")
+	ad := d.ad
 
 	var err error
 	if ad == nil {
@@ -4024,11 +4047,11 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 		}
 		startCtx, startCancel := context.WithTimeout(baseCtx, 45*time.Second)
 		var handoffPrefix string
-		ad, handoffPrefix, err = m.startOrResumeAdapter(startCtx, taskID, runID, launchGen, harness, cwd, model, effort, nativeID)
+		ad, handoffPrefix, err = m.startOrResumeAdapter(startCtx, taskID, runID, d.launch, harness, cwd, model, effort, nativeID)
 		startCancel()
 		if err != nil {
 			if !errors.Is(err, errRunSuperseded) {
-				m.recordAdapterError(taskID, runID, harness, adapterErrorText(harness, err))
+				m.recordAdapterError(taskID, runID, harness, d, adapterErrorText(harness, err))
 			}
 			return
 		}
@@ -4040,11 +4063,13 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 		if handoffPrefix != "" {
 			prompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
 		}
-	} else {
+		d.ad = ad
+	}
+	{
 		// Guard against sending onto a superseded or detached adapter (e.g. concurrent CompactTask/Cancel).
 		m.mu.RLock()
 		mt, ok := m.tasks[taskID]
-		stillActive := ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad
+		stillActive := ok && d.current(mt, runID)
 		m.mu.RUnlock()
 		if !stillActive {
 			return
@@ -4055,12 +4080,12 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 	err = sendAdapterPrompt(promptCtx, ad, prompt, attachments)
 	promptCancel()
 	if err == nil {
-		m.promptTaken(taskID, prompt)
+		m.promptTaken(taskID, runID, prompt, d)
 		return
 	}
 	if isModelRefusal(err.Error(), model) {
 		// The harness refused the model, not a dead pipe: reconnecting can't help.
-		m.recordAdapterError(taskID, runID, harness, err.Error())
+		m.recordAdapterError(taskID, runID, harness, d, err.Error())
 		return
 	}
 	if errors.Is(err, adapter.ErrTurnBusy) {
@@ -4068,7 +4093,7 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 		// the front of the queue (it's already in the timeline) rather than reconnecting,
 		// which would kill the running turn.
 		m.mu.Lock()
-		if mt, ok := m.tasks[taskID]; ok && mt.task.ActiveRunID == runID && mt.liveAdapter == ad {
+		if mt, ok := m.tasks[taskID]; ok && d.current(mt, runID) {
 			i, d := dispatchingDeliveryLocked(mt, prompt)
 			if d != nil { // answered by its own turn, not by the running one
 				mt.activeDeliveries = slices.Delete(mt.activeDeliveries, i, i+1)
@@ -4085,7 +4110,7 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 	if !isDeadAdapterError(err) {
 		// Non-transport errors (e.g. invalid request, auth, timeout) should surface without
 		// killing a live adapter that may have active background work or state.
-		m.recordAdapterError(taskID, runID, harness, err.Error())
+		m.recordAdapterError(taskID, runID, harness, d, err.Error())
 		return
 	}
 
@@ -4094,12 +4119,13 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 	// and retry sending once before surfacing an error.
 	m.mu.Lock()
 	mt, ok := m.tasks[taskID]
-	if !ok || mt.task.ActiveRunID != runID || mt.liveAdapter != ad {
+	if !ok || !d.current(mt, runID) {
 		m.mu.Unlock()
 		return
 	}
 	mt.liveAdapter = nil
 	reconnBaseCtx, reconnGen := mt.beginLaunchLocked()
+	d.launch, d.ad = reconnGen, nil
 	mt.lastActivity = "Reconnecting..."
 	curNativeID := mt.nativeID
 	curCwd := mt.task.Cwd
@@ -4116,7 +4142,7 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 		if m.isLaunchSuperseded(taskID, runID, reconnGen) {
 			return
 		}
-		m.recordAdapterError(taskID, runID, harness, err.Error())
+		m.recordAdapterError(taskID, runID, harness, d, err.Error())
 		return
 	}
 
@@ -4124,13 +4150,14 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 	if startErr != nil {
 		if !errors.Is(startErr, errRunSuperseded) {
 			if errors.Is(startErr, adapter.ErrHarnessNotInstalled) {
-				m.recordAdapterError(taskID, runID, harness, adapterErrorText(harness, startErr))
+				m.recordAdapterError(taskID, runID, harness, d, adapterErrorText(harness, startErr))
 			} else {
-				m.recordAdapterError(taskID, runID, harness, fmt.Sprintf("reconnect after %v: %v", err, startErr))
+				m.recordAdapterError(taskID, runID, harness, d, fmt.Sprintf("reconnect after %v: %v", err, startErr))
 			}
 		}
 		return
 	}
+	d.ad = freshAd
 	retryPrompt := prompt
 	if handoffPrefix != "" {
 		retryPrompt = handoffPrefix + "\n\n---\nUser request:\n" + prompt
@@ -4139,18 +4166,10 @@ func (m *Manager) dispatchPromptWithLaunch(taskID, runID string, harness core.Ha
 	retryErr := sendAdapterPrompt(retryCtx, freshAd, retryPrompt, attachments)
 	retryCancel()
 	if retryErr != nil {
-		m.mu.RLock()
-		stillCurrent := false
-		if cur, ok := m.tasks[taskID]; ok && cur.liveAdapter == freshAd {
-			stillCurrent = true
-		}
-		m.mu.RUnlock()
-		if stillCurrent {
-			m.recordAdapterError(taskID, runID, harness, retryErr.Error())
-		}
+		m.recordAdapterError(taskID, runID, harness, d, retryErr.Error())
 		return
 	}
-	m.promptTaken(taskID, retryPrompt)
+	m.promptTaken(taskID, runID, retryPrompt, d)
 }
 
 // pumpEventHook runs inside the pump's locked section for every event; tests only.
@@ -4764,25 +4783,25 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 				qModel := mt.task.Model
 				qEffort := mt.task.Effort
 				qNativeID := mt.nativeID
-				qAd := ad
+
 				var staleAd adapter.Adapter
 				var qLaunchCtx context.Context
-				var qLaunchGen uint64
+
 				if mt.relaunchWhenQuiet && !hasBackgroundWorkLocked(mt) {
 					// A model/permission change is waiting for a quiet moment: this is it.
 					// Send the queued prompt on a fresh process with the new flags.
 					staleAd = ad
-					qAd = nil
 					mt.liveAdapter = nil
-					qLaunchCtx, qLaunchGen = mt.beginLaunchLocked()
+					qLaunchCtx, _ = mt.beginLaunchLocked()
 					mt.relaunchWhenQuiet = false
 				}
+				dispatch := mt.dispatchLocked()
 				queuedDispatch = func() {
 					m.persistPrompt(qTask, qp, qUserEv)
 					if staleAd != nil {
 						go func(a adapter.Adapter) { _ = a.Close() }(staleAd)
 					}
-					go m.dispatchPromptWithLaunch(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, qAd, qWire, qp.attachments, qLaunchCtx, qLaunchGen)
+					go m.dispatchPromptWithLaunch(taskID, runID, harness, qCwd, qModel, qEffort, qNativeID, qWire, qp.attachments, qLaunchCtx, dispatch)
 				}
 			}
 
@@ -5032,48 +5051,47 @@ func (m *Manager) pumpEvents(taskID, runID string, harness core.Harness, ad adap
 	}
 }
 
-func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness, msg string) {
+func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness, d dispatchToken, msg string) {
 	now := time.Now()
-	var taskToSave *core.Task
+
 	var sideCommit *sideParentCommit
 	m.mu.Lock()
-	mt, ok := m.tasks[taskID]
-	if ok {
-		mt.clearLaunchLocked()
-		mt.dispatchingQueued = false
-		mt.dispatchingQueuedAt = time.Time{}
-		mt.interruptingForQueue = false
-		mt.interruptRequestedAt = time.Time{}
-		mt.cancelRequestedAt = time.Time{}
-		mt.runningSince = time.Time{}
-		mt.task.State = core.StateError
-		mt.task.AttentionNote = core.OneLine(msg, 48)
-		mt.task.UpdatedAt = now
-		if len(mt.queuedPrompts) > 0 {
-			mt.queuePaused = true
-			mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
-		} else {
-			mt.lastActivity = "Error · " + core.OneLine(msg, 48)
-		}
-		mt.appendTimelineLocked(TimelineItem{
-			Kind:      "error",
-			Harness:   harness,
-			Text:      msg,
-			Timestamp: now,
-		})
-		if mt.task.ParentTaskID != "" {
-			sideCommit = m.completeSideSubagentLocked(mt, "error", msg, now)
-		}
-		m.writeStatusFileLocked()
-		tCopy := mt.task
-		taskToSave = &tCopy
+	mt := m.tasks[taskID]
+	if !d.current(mt, runID) {
+		m.mu.Unlock()
+		return
 	}
-	var fb *modelFallback
-	if ok {
-		fb = m.modelFallbackLocked(mt, msg)
-		if !mt.fallingBack {
-			m.settleTurnLocked(mt, failedWith(msg))
-		}
+	mt.clearLaunchLocked()
+	mt.dispatchingQueued = false
+	mt.dispatchingQueuedAt = time.Time{}
+	mt.interruptingForQueue = false
+	mt.interruptRequestedAt = time.Time{}
+	mt.cancelRequestedAt = time.Time{}
+	mt.runningSince = time.Time{}
+	mt.task.State = core.StateError
+	mt.task.AttentionNote = core.OneLine(msg, 48)
+	mt.task.UpdatedAt = now
+	if len(mt.queuedPrompts) > 0 {
+		mt.queuePaused = true
+		mt.lastActivity = fmt.Sprintf("Error · %d queued (paused)", len(mt.queuedPrompts))
+	} else {
+		mt.lastActivity = "Error · " + core.OneLine(msg, 48)
+	}
+	mt.appendTimelineLocked(TimelineItem{
+		Kind:      "error",
+		Harness:   harness,
+		Text:      msg,
+		Timestamp: now,
+	})
+	if mt.task.ParentTaskID != "" {
+		sideCommit = m.completeSideSubagentLocked(mt, "error", msg, now)
+	}
+	m.writeStatusFileLocked()
+	tCopy := mt.task
+
+	fb := m.modelFallbackLocked(mt, msg)
+	if !mt.fallingBack {
+		m.settleTurnLocked(mt, failedWith(msg))
 	}
 	m.mu.Unlock()
 
@@ -5086,9 +5104,7 @@ func (m *Manager) recordAdapterError(taskID, runID string, harness core.Harness,
 		Timestamp: now,
 	}
 	m.enqueuePersist(func() {
-		if taskToSave != nil {
-			m.saveLatestTask(*taskToSave)
-		}
+		m.saveLatestTask(tCopy)
 		_, _ = m.store.AppendEvent(errEv)
 	})
 	m.flushSideParentCommit(sideCommit)
@@ -5222,6 +5238,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 			mt.lastLocalTurnAt = now
 			mt.runningSince = now
 			stopLaunchCtx, stopLaunchGen := mt.beginLaunchLocked()
+			d := mt.dispatchLocked()
 			mt.lastActivity = "Stopping background session " + conflict.bgID + "…"
 			m.writeStatusFileLocked()
 			tCopy := mt.task
@@ -5240,7 +5257,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 					return
 				}
 				if err != nil {
-					m.recordAdapterError(taskID, runID, harness, err.Error())
+					m.recordAdapterError(taskID, runID, harness, d, err.Error())
 					return
 				}
 				noteNow := time.Now()
@@ -5254,7 +5271,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 					Timestamp: noteNow,
 				}
 				m.mu.Lock()
-				if cur, ok := m.tasks[taskID]; ok && cur.task.ActiveRunID == runID {
+				if cur := m.tasks[taskID]; d.current(cur, runID) {
 					cur.streamTextIdx = -1
 					cur.streamThinkIdx = -1
 					cur.appendTimelineLocked(TimelineItem{
@@ -5264,13 +5281,16 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 						Timestamp: noteNow,
 					})
 					cur.lastActivity = "Resuming Claude session…"
+				} else {
+					m.mu.Unlock()
+					return
 				}
 				m.mu.Unlock()
 				m.enqueuePersist(func() {
 					_, _ = m.store.AppendEvent(noteEv)
 				})
 				m.notify(taskID, "event")
-				m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments, stopLaunchCtx, stopLaunchGen)
+				m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, conflict.prompt, conflict.attachments, stopLaunchCtx, d)
 			}()
 			return nil
 
@@ -5290,7 +5310,8 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 			mt.task.UpdatedAt = now
 			mt.lastLocalTurnAt = now
 			mt.runningSince = now
-			forkLaunchCtx, forkLaunchGen := mt.beginLaunchLocked()
+			forkLaunchCtx, _ := mt.beginLaunchLocked()
+			d := mt.dispatchLocked()
 			mt.lastActivity = "Forking Claude session…"
 			mt.streamTextIdx = -1
 			mt.streamThinkIdx = -1
@@ -5309,7 +5330,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 				_, _ = m.store.AppendEvent(noteEv)
 			})
 			m.notify(taskID, "event")
-			go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, nil, conflict.prompt, conflict.attachments, forkLaunchCtx, forkLaunchGen)
+			go m.dispatchPromptWithLaunch(taskID, runID, harness, cwd, model, effort, nativeID, conflict.prompt, conflict.attachments, forkLaunchCtx, d)
 			return nil
 
 		default: // cancel

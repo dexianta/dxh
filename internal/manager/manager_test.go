@@ -2174,6 +2174,7 @@ func TestStaleAdapterDispatchIgnoredAfterCompact(t *testing.T) {
 	mgr.mu.Lock()
 	mgr.tasks[task.ID].liveAdapter = oldAd
 	oldRunID := mgr.tasks[task.ID].task.ActiveRunID
+	oldDispatch := mgr.tasks[task.ID].dispatchLocked()
 	mgr.mu.Unlock()
 
 	if err := mgr.CompactTask(task.ID, ""); err != nil {
@@ -2181,7 +2182,7 @@ func TestStaleAdapterDispatchIgnoredAfterCompact(t *testing.T) {
 	}
 
 	// Simulate a queued goroutine that captured oldRunID + oldAd racing with CompactTask.
-	mgr.dispatchPrompt(task.ID, oldRunID, core.HarnessAgy, task.Cwd, "", "", "", oldAd, "stale prompt", nil)
+	mgr.dispatchPromptWithLaunch(task.ID, oldRunID, core.HarnessAgy, task.Cwd, "", "", "", "stale prompt", nil, nil, oldDispatch)
 
 	mu.Lock()
 	got := oldPrompts
