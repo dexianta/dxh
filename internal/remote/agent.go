@@ -844,6 +844,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 	defer connCancel()
 
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
+	sendQ.cancelOnOverflow = connCancel
 	revokeCh := make(chan struct{}, 1)
 	revokeResult := make(chan HostEnvelope, 1)
 	a.connMu.Lock()

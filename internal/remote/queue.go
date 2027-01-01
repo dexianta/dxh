@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"sync"
@@ -20,6 +21,10 @@ type queueItem struct {
 // and total buffered bytes. Items with a non-empty replaceableKey (e.g. task_update snapshots)
 // coalesce in-place (latest-state-wins) so slow mobile clients never pile up stale frames.
 type boundedQueue struct {
+	// Set before publishing a connection's queue. Losing an ordered frame
+	// invalidates that stream, so stop both reader and writer for resync.
+	cancelOnOverflow context.CancelFunc
+
 	mu        sync.Mutex
 	items     []queueItem
 	curBytes  int
@@ -58,7 +63,7 @@ func (q *boundedQueue) Notify() <-chan struct{} {
 // Push enqueues data. If replaceableKey is non-empty and an item with the same key is already
 // queued, it is replaced in-place (latest-state-wins). If adding data would exceed maxFrames
 // or maxBytes, oldest replaceable items are evicted first; if it still doesn't fit, Push
-// returns false without enqueuing.
+// returns false. Connection queues also disconnect on nonreplaceable failure.
 func (q *boundedQueue) Push(data []byte, replaceableKey string) bool {
 	return q.push(data, replaceableKey, false)
 }
@@ -70,13 +75,16 @@ func (q *boundedQueue) PushUrgent(data []byte) bool {
 }
 
 func (q *boundedQueue) push(data []byte, replaceableKey string, urgent bool) bool {
-	if q == nil || len(data) == 0 {
+	if q == nil {
 		return false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed || len(data) > q.maxBytes {
+	if q.closed {
 		return false
+	}
+	if len(data) == 0 || len(data) > q.maxBytes {
+		return q.rejectLocked(replaceableKey)
 	}
 	if replaceableKey != "" {
 		for i := range q.items {
@@ -107,7 +115,7 @@ func (q *boundedQueue) push(data []byte, replaceableKey string, urgent bool) boo
 			}
 		}
 		if !evicted {
-			return false
+			return q.rejectLocked(replaceableKey)
 		}
 	}
 	at := len(q.items)
@@ -120,13 +128,23 @@ func (q *boundedQueue) push(data []byte, replaceableKey string, urgent bool) boo
 	return true
 }
 
+func (q *boundedQueue) rejectLocked(key string) bool {
+	if key == "" && q.cancelOnOverflow != nil {
+		q.closeLocked()
+		q.cancelOnOverflow()
+	}
+	return false
+}
+
 func (q *boundedQueue) PushJSON(v any, replaceableKey string) bool {
 	if q == nil {
 		return false
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
-		return false
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.rejectLocked(replaceableKey)
 	}
 	return q.Push(b, replaceableKey)
 }
@@ -169,9 +187,13 @@ func (q *boundedQueue) Close() {
 		return
 	}
 	q.mu.Lock()
+	q.closeLocked()
+	q.mu.Unlock()
+}
+
+func (q *boundedQueue) closeLocked() {
 	q.closed = true
 	q.items = nil
 	q.curBytes = 0
-	q.mu.Unlock()
 	q.signal()
 }
