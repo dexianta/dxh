@@ -964,24 +964,6 @@ func parseAgyUsageLine(line []byte, f *usageFile, fileMod, _, firstDay time.Time
 	f.record(ts, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, true, cutoff7d, firstDay)
 }
 
-func readFileTail(path string, size, maxBytes int64) []byte {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	if size > maxBytes {
-		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
-			return nil
-		}
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
-	if err != nil {
-		return nil
-	}
-	return b
-}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {

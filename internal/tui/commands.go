@@ -51,15 +51,6 @@ var windowCommands = map[string]func(*Model, string){
 	},
 }
 
-func withWindowCommands(commands []slashCommand) []slashCommand {
-	for _, cmd := range slashCommands {
-		if windowCommands[cmd.Name] != nil {
-			commands = append(commands, cmd)
-		}
-	}
-	return commands
-}
-
 var slashCommands = []slashCommand{
 	{
 		Name:    "new",
