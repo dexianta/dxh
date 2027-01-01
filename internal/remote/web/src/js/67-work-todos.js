@@ -12,6 +12,8 @@
     workTodoState.creating = false;
     workTodoState.busyIds.clear();
     if ($('todoAddSave')) $('todoAddSave').disabled = false;
+    if ($('todoAddInput')) $('todoAddInput').value = '';
+    if ($('todoAddForm')) $('todoAddForm').hidden = true;
   }
 
   function workTodosList() {
@@ -261,4 +263,3 @@
       matched: true,
     });
   });
-

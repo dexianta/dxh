@@ -259,7 +259,11 @@ func (f *cronForm) checkSchedule(now time.Time) (string, error) {
 	if err != nil {
 		return text, nil // checkTimezone's to report
 	}
-	next, ok := s.Next(now, loc)
+	anchor := now
+	if f.editing() && s.Interval() == 0 && !f.base.CreatedAt.IsZero() {
+		anchor = f.base.CreatedAt
+	}
+	next, ok := s.NextFrom(now, anchor, loc)
 	switch {
 	case ok:
 		return text + " · next " + next.In(loc).Format("Mon Jan 2 15:04"), nil

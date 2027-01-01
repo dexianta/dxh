@@ -445,6 +445,20 @@ func TestCronFormPreviewsInTheTypedTimezone(t *testing.T) {
 	}
 }
 
+func TestCronFormEditPreviewAnchorsCompositeIntervals(t *testing.T) {
+	created := time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)
+	now := created.Add(5 * time.Minute)
+	form := cronForm{
+		base: core.CronJob{ID: "job-1", Schedule: "every 5m; every 7m", Timezone: "UTC", CreatedAt: created},
+		when: newLineField("every 5m; every 7m"),
+		zone: newLineField("UTC"),
+	}
+	got, err := form.checkSchedule(now)
+	if err != nil || !strings.HasSuffix(got, "next Tue Mar 10 09:07") {
+		t.Fatalf("composite edit preview = %q, err=%v (want next Tue Mar 10 09:07)", got, err)
+	}
+}
+
 func TestCronDraftShowsWhatItUnderstoodAtEverySize(t *testing.T) {
 	f, _ := newCronFixture(t)
 	m := f.m

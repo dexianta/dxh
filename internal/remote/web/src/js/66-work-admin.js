@@ -1436,4 +1436,3 @@
       showToast('Error: ' + (msg.error || 'Could not remove skill'));
     }
   }
-

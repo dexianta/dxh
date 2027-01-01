@@ -298,10 +298,36 @@
 
   const handledWorkOAuthStates = new Set();
   let activeWorkOAuthName = '';
+  let activeWorkOAuthHost = '';
+  let activeWorkOAuthState = '';
   let activeWorkOAuthPopup = null;
 
   function workOAuthRedirectURI() {
     return location.origin + '/oauth/callback';
+  }
+
+  function extractOAuthStateParam(authURL) {
+    try {
+      return new URL(String(authURL || '')).searchParams.get('state') || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function resetWorkOAuthState(dropPending = false) {
+    if (activeWorkOAuthPopup && !activeWorkOAuthPopup.closed) {
+      try { activeWorkOAuthPopup.close(); } catch (_) {}
+    }
+    if (dropPending && activeWorkOAuthState) {
+      handledWorkOAuthStates.add(activeWorkOAuthState);
+    }
+    activeWorkOAuthPopup = null;
+    activeWorkOAuthName = '';
+    activeWorkOAuthHost = '';
+    activeWorkOAuthState = '';
+    if (dropPending) {
+      pendingWorkOAuthCallback = null;
+    }
   }
 
   function isStandaloneMobileOAuth() {
@@ -319,9 +345,11 @@
       return;
     }
     if (msg.auth_type === 'oauth' && msg.message) {
-      activeWorkOAuthName = msg.name || bgAct?.name || '';
-      activeWorkOAuthPopup = popup;
       const authURL = String(msg.message);
+      activeWorkOAuthName = msg.name || bgAct?.name || '';
+      activeWorkOAuthHost = tunnelId || '';
+      activeWorkOAuthState = extractOAuthStateParam(authURL);
+      activeWorkOAuthPopup = popup;
       if (popup && !popup.closed) {
         try {
           popup.location.href = authURL;
@@ -346,15 +374,22 @@
     if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
   }
 
-  function receiveWorkOAuthCallback(payload) {
+  function receiveWorkOAuthCallback(payload, opts) {
     if (!payload || typeof payload !== 'object') return;
     const code = String(payload.code || '').trim();
     const oauthState = String(payload.state || '').trim();
     const err = String(payload.error || '').trim();
     const errDesc = String(payload.error_description || '').trim();
+    const fromFragment = Boolean(opts?.fromFragment || payload._fromFragment);
     const dedupeKey = oauthState || (err + ':' + code);
     if (dedupeKey && handledWorkOAuthStates.has(dedupeKey)) return;
-    if (dedupeKey) handledWorkOAuthStates.add(dedupeKey);
+
+    if (fromFragment) {
+      if (payload.host && tunnelId && payload.host !== tunnelId) return;
+    } else {
+      if (!activeWorkOAuthHost || activeWorkOAuthHost !== (tunnelId || '')) return;
+      if (activeWorkOAuthState && oauthState && oauthState !== activeWorkOAuthState) return;
+    }
 
     if (activeWorkOAuthPopup && !activeWorkOAuthPopup.closed) {
       try { activeWorkOAuthPopup.close(); } catch (_) {}
@@ -362,26 +397,44 @@
     activeWorkOAuthPopup = null;
 
     if (err) {
+      if (dedupeKey) handledWorkOAuthStates.add(dedupeKey);
+      activeWorkOAuthName = '';
+      activeWorkOAuthHost = '';
+      activeWorkOAuthState = '';
       renderWorkToolsDialog();
       showToast('Sign-in cancelled: ' + (errDesc || err));
       return;
     }
     if (!code || !oauthState) return;
+    const targetName = String(payload.name || activeWorkOAuthName || '');
+    const targetHost = String(payload.host || activeWorkOAuthHost || tunnelId || '');
     if (!isWorkMode() || !state.connected || !state.hostOnline) {
-      pendingWorkOAuthCallback = { code, state: oauthState, error: '', error_description: '' };
+      pendingWorkOAuthCallback = {
+        code,
+        state: oauthState,
+        name: targetName,
+        host: targetHost,
+        _fromFragment: fromFragment,
+        error: '',
+        error_description: '',
+      };
       return;
     }
-    submitWorkOAuthComplete(activeWorkOAuthName, code, oauthState);
+    submitWorkOAuthComplete(targetName, code, oauthState, dedupeKey, targetHost, fromFragment);
   }
 
   function flushPendingWorkOAuthCallback() {
     const cb = pendingWorkOAuthCallback;
     if (!cb) return;
+    if (cb.host && tunnelId && cb.host !== tunnelId) {
+      pendingWorkOAuthCallback = null;
+      return;
+    }
     pendingWorkOAuthCallback = null;
-    receiveWorkOAuthCallback(cb);
+    receiveWorkOAuthCallback(cb, { fromFragment: !cb.host || Boolean(cb._fromFragment) });
   }
 
-  function submitWorkOAuthComplete(name, code, oauthState) {
+  function submitWorkOAuthComplete(name, code, oauthState, dedupeKey, targetHost, fromFragment) {
     const sent = sendBgAction(
       { type: 'work_oauth_complete', name: name || '', oauth_code: code, oauth_state: oauthState },
       {
@@ -393,16 +446,29 @@
           showToast('Timed out completing sign-in — try again');
         },
         onSendFail: () => {
-          pendingWorkOAuthCallback = { code, state: oauthState, error: '', error_description: '' };
+          pendingWorkOAuthCallback = {
+            code,
+            state: oauthState,
+            name: name || '',
+            host: targetHost || '',
+            _fromFragment: Boolean(fromFragment),
+            error: '',
+            error_description: '',
+          };
           showToast('Reconnecting to finish sign-in…');
         },
       },
     );
-    if (sent) showToast('Completing sign-in…');
+    if (sent) {
+      if (dedupeKey) handledWorkOAuthStates.add(dedupeKey);
+      showToast('Completing sign-in…');
+    }
   }
 
   function handleWorkOAuthCompleteResult(msg) {
     activeWorkOAuthName = '';
+    activeWorkOAuthHost = '';
+    activeWorkOAuthState = '';
     if (msg.ok) {
       renderWorkToolsDialog();
       showToast(msg.message || 'Connected');

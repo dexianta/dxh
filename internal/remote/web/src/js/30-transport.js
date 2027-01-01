@@ -615,6 +615,7 @@
       stashDraft();
       state.manualUnreadTaskId = '';
       state.lastSentSeenKey = '';
+      resetWorkOAuthState(true);
     }
     forceDropSocket(state.ws, { quiet: true });
     relayOrigin = nextRelay;
@@ -643,7 +644,6 @@
     clearCronRequests();
     resetCron();
     clearBgActions();
-    releaseDecision('');
     $('cronNotice').hidden = true;
     fileIndexes.clear();
     hqHidden.clear();

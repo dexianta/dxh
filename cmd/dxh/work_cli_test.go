@@ -1628,6 +1628,17 @@ func TestBuildWorkRuntimeRejectsInvalidServerTokenAndClosesRegistry(t *testing.T
 			BaseURL: "http://127.0.0.1:1/v1",
 			Model:   "test-model",
 		},
+		Integrations: []work.IntegrationConfig{
+			{
+				Name:    "stub",
+				Label:   "Stub",
+				Type:    "cli",
+				Command: "sh",
+				DeviceAuth: &work.DeviceAuthConfig{
+					ServerURL: "https://auth.example.com",
+				},
+			},
+		},
 	}
 	cfg.ApplyDefaults()
 	reg := work.NewRegistry(cfg)
@@ -1639,6 +1650,11 @@ func TestBuildWorkRuntimeRejectsInvalidServerTokenAndClosesRegistry(t *testing.T
 	if !strings.Contains(err.Error(), "dxgh_") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// Calling Close again must be idempotent after buildWorkRuntimeWithAdmin cleaned up reg.
+	// Observable proof that buildWorkRuntimeWithAdmin closed reg on failure:
+	// StartDeviceAuth must reject immediately because reg's closeCtx is cancelled.
+	if _, serr := reg.StartDeviceAuth(context.Background(), "stub", nil); serr == nil || !strings.Contains(serr.Error(), "cancelled") {
+		t.Fatalf("expected closed registry to cancel StartDeviceAuth, got %v", serr)
+	}
+	// Calling Close again must remain idempotent.
 	reg.Close()
 }
