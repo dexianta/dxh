@@ -5347,7 +5347,7 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 				if cur, ok := m.tasks[taskID]; ok && cur.task.ActiveRunID == runID {
 					cur.streamTextIdx = -1
 					cur.streamThinkIdx = -1
-					cur.timeline = append(cur.timeline, TimelineItem{
+					cur.appendTimelineLocked(TimelineItem{
 						Kind:      "system",
 						Harness:   harness,
 						Text:      note,
@@ -5539,13 +5539,23 @@ func (m *Manager) RespondInputWithCeiling(taskID string, decision core.InputDeci
 	return nil
 }
 
+func (mt *managedTask) rebuildToolIndexLocked() {
+	mt.toolIndex = make(map[string]int)
+	for i, it := range mt.timeline {
+		if it.Tool != nil && it.Tool.ID != "" && !it.Earlier {
+			mt.toolIndex[it.Tool.ID] = i
+		}
+	}
+}
+
 // dropTimelineUser removes the latest user item with exactly this text and time: an answer
 // shown at once whose delivery then failed.
 func (mt *managedTask) dropTimelineUser(text string, at time.Time) {
 	for i := len(mt.timeline) - 1; i >= 0; i-- {
 		it := mt.timeline[i]
 		if it.Kind == "user" && it.Text == text && it.Timestamp.Equal(at) {
-			mt.timeline = append(mt.timeline[:i], mt.timeline[i+1:]...)
+			mt.timeline = slices.Delete(mt.timeline, i, i+1)
+			mt.rebuildToolIndexLocked()
 			shift := func(idx int) int {
 				switch {
 				case idx == i:
@@ -5969,12 +5979,7 @@ func (m *Manager) TrimTimelineWindow(taskID string) bool {
 	kept := make([]TimelineItem, n-cutIdx)
 	copy(kept, mt.timeline[cutIdx:])
 	mt.timeline = kept
-	mt.toolIndex = make(map[string]int)
-	for i, it := range kept {
-		if it.Tool != nil && it.Tool.ID != "" && !it.Earlier {
-			mt.toolIndex[it.Tool.ID] = i
-		}
-	}
+	mt.rebuildToolIndexLocked()
 	mt.cachedLastMsg = latestTimelineMessageTime(kept)
 	mt.storeHasMore = true
 	if mt.nativeID != "" {
@@ -6064,13 +6069,12 @@ type activeChildStats struct {
 }
 
 func (m *Manager) childrenByParentLocked() map[string][]*managedTask {
-	var byParent map[string][]*managedTask
+	// A nil index means the caller requested a single snapshot. An empty
+	// catalog of children must still be reusable across all rows.
+	byParent := make(map[string][]*managedTask)
 	for _, mt := range m.tasks {
 		if mt.task.Archived || mt.task.ParentTaskID == "" {
 			continue
-		}
-		if byParent == nil {
-			byParent = make(map[string][]*managedTask)
 		}
 		byParent[mt.task.ParentTaskID] = append(byParent[mt.task.ParentTaskID], mt)
 	}
