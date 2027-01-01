@@ -232,7 +232,9 @@
   }
   .work-pane-chat { display: block; min-height: 44px; }
   #workPane :is(#btnCloseFile, #btnCloseWorkTools, #btnFileFull) { display: none; }
-  #workPane .file-sheet:not(.pane-list) .work-pane-chat, #workPane .admin-editing .work-pane-chat { display: none; }
+  #workPane .file-sheet:not(.pane-list) .work-pane-chat,
+  #workPane .admin-editing .work-pane-chat,
+  #workPane .skill-detail .work-pane-chat { display: none; }
 }
 :is(#btnHeaderFiles, #btnHeaderTools)[aria-pressed="true"] { color: var(--accent); position: relative; }
 :is(#btnHeaderFiles, #btnHeaderTools)[aria-pressed="true"]::before {
@@ -287,11 +289,35 @@
 @media (max-width: 767px) { #workPane .fv-row { padding-block: 12px; } }
 
 .work-tools-head-left { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; }
-.work-tools-head-left > div { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.work-tools-head-titles { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+#workToolsDialog.skill-detail .work-tools-head-titles {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .work-admin-back, .work-tools-head h2 { flex: none; white-space: nowrap; }
 .work-tools-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-tools-head-right { display: flex; align-items: center; gap: 14px; flex: none; }
-.work-admin-add { border: 0; background: none; color: var(--accent); font: 500 12.5px var(--sans); min-height: 34px; padding: 0; cursor: pointer; }
+.work-admin-add {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 500 12.5px var(--sans);
+  min-height: 34px;
+  padding: 0;
+  cursor: pointer;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.work-admin-add:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .work-admin-add:hover { opacity: .82; }
+}
 .work-admin-back {
   appearance: none;
   border: 0;
@@ -335,16 +361,180 @@
   flex-direction: column;
   min-width: 0;
 }
-.work-tool-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 0 12px; border-bottom: 1px solid var(--border); min-width: 0; }
-.work-tool-foot { display: flex; align-items: flex-start; gap: 14px; }
-.work-tool-foot > .work-tool-caps { flex: 1; min-width: 0; }
-.work-tool-foot > .work-tool-link-btn { margin-left: auto; }
-.work-tool-top {
+.work-tools-group > .hq-kicker {
+  padding: 12px 0 6px;
+}
+.work-tool-row {
+  appearance: none;
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 11px;
+  min-height: 48px;
+  padding: 10px 3px 10px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out);
+}
+.work-tool-row:active { transform: scale(0.99); }
+.work-tool-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.work-tool-row .work-tool-name {
+  transition: color 140ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .work-tool-row:hover .work-tool-name {
+    color: var(--accent);
+  }
+  .work-tool-row:hover .work-tool-icon {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
+  .work-tool-row:hover .work-tool-chev {
+    color: var(--accent);
+    opacity: 1;
+    transform: translateX(2px);
+  }
+}
+.work-tool-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--surface-2);
+  color: var(--bright);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: border-color 140ms var(--ease-out);
+}
+.work-tool-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.work-tool-icon.lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+.work-tool-icon.lg svg {
+  width: 21px;
+  height: 21px;
+}
+.work-tool-icon.tone-microset { color: #8b7cf6; }
+.work-tool-icon.tone-vaca { color: var(--amber); }
+.work-tool-icon.tone-web { color: var(--accent); }
+.work-tool-icon.tone-gcal { color: #4f8ef7; }
+.work-tool-icon.tone-gmail { color: #e5534b; }
+.work-tool-icon.tone-gdrive { color: #3fb950; }
+.work-tool-icon.tone-slack { color: #b37feb; }
+.work-tool-icon.tone-linear { color: #7c8cf8; }
+.work-tool-icon.tone-guide { color: var(--cmd); }
+.work-tool-icon.tone-mcp { color: var(--accent); }
+.work-tool-icon.tone-http { color: var(--accent); }
+.work-tool-chev {
+  flex: none;
+  color: var(--muted);
+  opacity: .55;
+  display: block;
+  transition: transform 160ms var(--ease-out), color 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.work-tool-row .work-tool-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.work-tool-row .work-status-pill {
+  font-size: 11.5px;
+  gap: 5px;
+}
+
+/* Click-in skill detail view inside #workToolsBody. */
+.work-tool-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 0 12px;
   min-width: 0;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .work-tool-detail.is-entering {
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+}
+.work-detail-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.work-detail-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.work-detail-hero-text .work-tool-name {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+.work-detail-hero-text .work-status-pill {
+  margin-left: 0;
+  font-size: 12px;
+}
+.work-detail-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.work-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.work-detail-kicker {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.work-detail-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.work-detail-guides {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .work-dot {
   width: 8px;
   height: 8px;
@@ -428,12 +618,6 @@
 .work-tools-filter { width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: 400 13px/1.3 var(--sans); outline: 0; }
 .work-tools-filter:focus { border-color: var(--accent); }
 .work-tools-filter::placeholder { color: var(--muted); }
-.work-tool-head-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
 .work-tool-name {
   font-size: 14px;
   font-weight: 700;
@@ -469,8 +653,12 @@
   cursor: pointer;
   flex-shrink: 0;
   border-radius: 6px;
+  transition: color 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
-.work-tool-link-btn:not(:disabled):hover { color: var(--bright); }
+.work-tool-link-btn:not(:disabled):active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .work-tool-link-btn:not(:disabled):hover { color: var(--bright); }
+}
 .work-tool-link-btn:disabled {
   opacity: .38;
   cursor: default;
@@ -515,12 +703,6 @@
   color: var(--green);
 }
 .work-tool-status.warn { color: var(--amber); }
-.work-tool-desc {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text);
-  line-height: 1.5;
-}
 .work-tool-caps summary {
   font-size: 12px;
   font-weight: 500;
@@ -1266,6 +1448,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
   .work-admin-field input[type="password"],
   .work-admin-field textarea { font-size: 16px; min-height: 44px; }
   .work-tools-tab, .work-tool-link-btn, .work-tool-caps summary, .work-proj-add, .work-admin-add { min-height: 40px; }
+  .work-tool-row { min-height: 52px; padding-block: 11px; }
   .work-action-pill { min-height: 36px; padding: 6px 12px; font-size: 12.5px; }
   .work-auto-bulk .work-tool-link-btn { min-height: 36px; }
 }

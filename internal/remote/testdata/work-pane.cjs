@@ -144,15 +144,26 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.locator('#fileViewerBody', {hasText: 'Quarterly report'}).waitFor();
     await noPopup('chat link');
 
-    // Skills replace files; a half-written edit survives a look at the files.
+    // Skills replace files: compact list with icons, click in for details; half-written edit survives a look at files.
     await page.click('#btnHeaderTools');
-    await page.locator('.work-tool-name', {hasText: 'Markfile'}).waitFor();
+    await page.locator('.work-tool-row .work-tool-name', {hasText: 'Markfile'}).waitFor();
     assert.ok(!(await el('#fileSheet').isVisible()));
     await noPopup('skills');
-    assert.strictEqual(await page.locator('#workToolsBody', {hasText: 'Remove'}).count(), 0, 'Remove is not on the card');
+    assert.ok(await page.locator('.work-tool-row .work-tool-icon svg').first().isVisible(), 'skill icon rendered on list row');
+    assert.strictEqual(await page.locator('#workToolsBody .work-detail-desc').count(), 0, 'list view omits descriptions');
+    assert.strictEqual(await page.locator('#workToolsBody', {hasText: 'Disconnect'}).count(), 0, 'Disconnect hidden in list view');
+    assert.strictEqual(await page.locator('#workToolsBody', {hasText: 'Remove'}).count(), 0, 'Remove is not on the list');
     await shot('skills');
+    await page.locator('.work-tool-row', {hasText: 'Markfile'}).click();
+    await page.locator('#workToolsBody .work-detail-desc').waitFor();
+    assert.strictEqual(await el('#btnWorkAdminBack').innerText(), '← Skills');
+    assert.ok(await page.locator('#workToolsBody', {hasText: 'someone@example.com'}).isVisible(), 'account shown in detail view');
+    assert.ok(await el('#btnWorkDetailEdit').isVisible(), 'admin Edit button shown in detail view');
     await page.locator('.work-tool-caps summary').click();
     assert.ok(await page.locator('.work-chip', {hasText: 'search'}).isVisible());
+    await shot('skill-detail');
+    await page.click('#btnWorkAdminBack');
+    await page.locator('.work-tool-row .work-tool-name', {hasText: 'Markfile'}).waitFor();
     await page.click('#btnWorkAdminAdd');
     // Default Add view opens the Integrations catalog (Google Calendar, Gmail, Google Drive, Slack).
     assert.ok(await el('[data-catalog-pick="google-calendar"]').isVisible(), 'Google Calendar listed in catalog');
@@ -204,6 +215,7 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.click('[data-admin-tpl="http"]');
     assert.ok(await el('#waAutoActions').isHidden());
     await page.click('#btnWorkAdminCancel');
+    await page.locator('.work-tool-row', {hasText: 'Markfile'}).click();
     await page.click('[data-admin-edit]');
     // Edit view opens Automatic actions by default and keeps Advanced JSON collapsed.
     assert.ok(await autoAction('create').isVisible(), 'edit opens automatic actions by default');
@@ -239,7 +251,9 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     await page.click('#btnHeaderTools');
     assert.strictEqual(await page.inputValue('#waJson'), '{"name":"half');
     await page.click('#btnWorkAdminBack');
-    await page.locator('.work-tool-name', {hasText: 'Markfile'}).waitFor();
+    await page.locator('.work-tool-detail .work-tool-name', {hasText: 'Markfile'}).waitFor();
+    await page.click('#btnWorkAdminBack');
+    await page.locator('.work-tool-row .work-tool-name', {hasText: 'Markfile'}).waitFor();
     await page.click('#btnHeaderFiles');
     await row('report.md').first().waitFor();
 
@@ -304,14 +318,22 @@ const shots = process.env.DXH_WORK_SHOT_DIR;
     assert.ok(await el('#promptInput').isVisible() && !(await el('#workPane').isVisible()));
     await page.click('#btnHeaderActions');
     await page.click('#btnToolsTop');
-    await page.locator('.work-tool-name', {hasText: 'Markfile'}).waitFor();
+    await page.locator('.work-tool-row .work-tool-name', {hasText: 'Markfile'}).waitFor();
     await noPopup('phone skills');
     await shot('phone-skills');
+    await page.locator('.work-tool-row', {hasText: 'Markfile'}).click();
+    await page.locator('#workToolsBody .work-detail-desc').waitFor();
+    assert.strictEqual(await el('#btnWorkAdminBack').innerText(), '← Skills');
+    assert.ok(!(await page.locator('#workToolsDialog [data-pane-close]').isVisible()), 'phone detail uses ← Skills, not ← Chat');
+    await shot('phone-skill-detail');
     await page.click('[data-admin-edit]');
     await autoAction('create').check();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'actions fit phone');
     await shot('phone-skill-actions');
     await page.click('#btnWorkAdminBack');
+    await page.locator('.work-tool-detail .work-tool-name', {hasText: 'Markfile'}).waitFor();
+    await page.click('#btnWorkAdminBack');
+    await page.locator('.work-tool-row .work-tool-name', {hasText: 'Markfile'}).waitFor();
     await page.locator('#workToolsDialog [data-pane-close]').click();
     assert.ok(!(await el('#workPane').isVisible()));
 

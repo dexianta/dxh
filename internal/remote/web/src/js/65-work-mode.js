@@ -253,6 +253,8 @@
       closeWorkPane();
       if (elFileSheet.parentNode === workPane) document.body.append(elFileSheet);
       resetWorkAdminEditor();
+      workDetailItem = null;
+      workDetailLastKey = '';
       if ($('workToolsBody')) $('workToolsBody').innerHTML = '';
       if ($('workToolsAdmin')) $('workToolsAdmin').innerHTML = '';
     }
@@ -438,6 +440,8 @@
 
   let workToolsTab = 'all';
   let workToolsQuery = '';
+  let workDetailItem = null; // { kind: 'integration' | 'skill', name: string }
+  let workDetailLastKey = '';
 
   const workAdminState = {
     mode: 'list', // 'list' | 'edit'
@@ -892,6 +896,116 @@
     { title: 'Team Chat', provider: 'slack', items: ['slack'] },
   ];
 
+  const WORK_CHEVRON_SVG = '<svg class="work-tool-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+
+  const WORK_SKILL_ICONS = {
+    markfile: {
+      tone: 'mono',
+      svg: '<svg viewBox="76 76 360 360" fill="currentColor" aria-hidden="true"><path d="M104 112h60l84 76q8 8 16 0l72-72v68q0 16 16 16h64v192q0 8-8 8h-80q-8 0-8-8V284l-56 52q-8 8-16 0l-56-52v108q0 8-8 8h-80q-8 0-8-8V120q0-8 8-8Z M352 112l64 72h-56q-8 0-8-8Z"/></svg>',
+    },
+    microset: {
+      tone: 'microset',
+      svg: '<svg viewBox="-8 -8 181 181" fill="currentColor" aria-hidden="true"><path d="M82.82 104.39C95.54 104.39 105.85 94.08 105.85 81.36C105.85 68.64 95.54 58.33 82.82 58.33C70.1 58.33 59.79 68.64 59.79 81.36C59.79 94.08 70.1 104.39 82.82 104.39Z"/><path d="M22.61 25.76C35.74 11.9 53.26 3.03 72.2 .65C91.14 -1.74 110.32 2.52 126.47 12.69C132 16.18 133.66 23.49 130.18 29.03C126.69 34.56 119.38 36.22 113.85 32.73C102.33 25.48 88.66 22.45 75.16 24.14C61.66 25.84 49.16 32.17 39.81 42.05C30.45 51.93 24.8 64.74 23.83 78.32C22.87 91.89 26.63 105.38 34.5 116.48C42.36 127.59 53.83 135.63 66.95 139.22C80.07 142.82 94.04 141.76 106.47 136.21C118.89 130.67 129.01 120.99 135.1 108.82C141.19 96.65 142.87 82.74 139.85 69.47C138.41 63.1 142.4 56.75 148.78 55.3C155.16 53.85 161.5 57.85 162.95 64.23C167.18 82.84 164.82 102.34 156.28 119.41C147.74 136.48 133.55 150.06 116.12 157.84C98.69 165.62 79.1 167.11 60.69 162.07C42.28 157.02 26.19 145.75 15.16 130.17C4.14 114.59 -1.15 95.67 .21 76.63C1.57 57.59 9.48 39.61 22.61 25.76Z"/></svg>',
+    },
+    vaca: {
+      tone: 'vaca',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>',
+    },
+    'web-search': {
+      tone: 'web',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18"/></svg>',
+    },
+    'google-calendar': { tone: 'gcal', svg: WORK_OAUTH_PRESETS['google-calendar'].icon },
+    gmail: { tone: 'gmail', svg: WORK_OAUTH_PRESETS.gmail.icon },
+    'google-drive': { tone: 'gdrive', svg: WORK_OAUTH_PRESETS['google-drive'].icon },
+    slack: { tone: 'slack', svg: WORK_OAUTH_PRESETS.slack.icon },
+    linear: {
+      tone: 'linear',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.5 14.5 9.5 18.5M4.5 10.5 13.5 19.5"/></svg>',
+    },
+    notion: {
+      tone: 'mono',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M9 16V8l6 8V8"/></svg>',
+    },
+    github: {
+      tone: 'mono',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-12 5.5"/></svg>',
+    },
+    atlassian: {
+      tone: 'gcal',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3.5 19h5.2L12 12.2 15.3 19h5.2L12 3Z"/></svg>',
+    },
+    sentry: {
+      tone: 'slack',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 10v4M12 17h.01"/></svg>',
+    },
+    stripe: {
+      tone: 'microset',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M7 15h4"/></svg>',
+    },
+    figma: {
+      tone: 'gmail',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h3v6H9a3 3 0 0 1 0-6ZM12 3h3a3 3 0 0 1 0 6h-3V3ZM9 9h3v6H9a3 3 0 0 1 0-6ZM12 12a3 3 0 1 1 6 0 3 3 0 0 1-6 0ZM9 15h3v3a3 3 0 1 1-3-3Z"/></svg>',
+    },
+    database: {
+      tone: 'microset',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/></svg>',
+    },
+    sheet: {
+      tone: 'gdrive',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M3 15h18M9 4v16"/></svg>',
+    },
+    guide: {
+      tone: 'guide',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>',
+    },
+    mcp: {
+      tone: 'mcp',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z"/></svg>',
+    },
+    http: {
+      tone: 'http',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+    },
+    cli: {
+      tone: 'mono',
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>',
+    },
+  };
+
+  function resolveWorkSkillIcon(item, kind) {
+    const key = String(item?.name || '').trim().toLowerCase().replace(/_/g, '-');
+    if (WORK_SKILL_ICONS[key]) return WORK_SKILL_ICONS[key];
+    const hay = `${key} ${String(item?.label || '').toLowerCase()}`;
+    if (/\bmarkfile\b/.test(hay)) return WORK_SKILL_ICONS.markfile;
+    if (/\bmicroset\b/.test(hay)) return WORK_SKILL_ICONS.microset;
+    if (/\bvaca\b|time.?off|vacation|\bpto\b/.test(hay)) return WORK_SKILL_ICONS.vaca;
+    if (/web.?search|\bsearch\b/.test(hay)) return WORK_SKILL_ICONS['web-search'];
+    if (/calendar|\bgcal\b/.test(hay)) return WORK_SKILL_ICONS['google-calendar'];
+    if (/\bgmail\b|\bmail\b|email/.test(hay)) return WORK_SKILL_ICONS.gmail;
+    if (/\bdrive\b|gdrive/.test(hay)) return WORK_SKILL_ICONS['google-drive'];
+    if (/\bslack\b/.test(hay)) return WORK_SKILL_ICONS.slack;
+    if (/\blinear\b/.test(hay)) return WORK_SKILL_ICONS.linear;
+    if (/\bnotion\b/.test(hay)) return WORK_SKILL_ICONS.notion;
+    if (/\bgithub\b/.test(hay)) return WORK_SKILL_ICONS.github;
+    if (/atlassian|\bjira\b|confluence/.test(hay)) return WORK_SKILL_ICONS.atlassian;
+    if (/\bsentry\b/.test(hay)) return WORK_SKILL_ICONS.sentry;
+    if (/\bstripe\b/.test(hay)) return WORK_SKILL_ICONS.stripe;
+    if (/\bfigma\b/.test(hay)) return WORK_SKILL_ICONS.figma;
+    if (/postgres|mysql|duckdb|bigquery|snowflake|\bsql\b|database/.test(hay)) return WORK_SKILL_ICONS.database;
+    if (/sheet|excel|\bcsv\b|airtable/.test(hay)) return WORK_SKILL_ICONS.sheet;
+    if (kind === 'skill' || item?.type === 'skill') return WORK_SKILL_ICONS.guide;
+    if (item?.type === 'mcp') return WORK_SKILL_ICONS.mcp;
+    if (item?.type === 'http') return WORK_SKILL_ICONS.http;
+    return WORK_SKILL_ICONS.cli;
+  }
+
+  function workSkillIconHTML(item, kind, sizeClass = '') {
+    const ic = resolveWorkSkillIcon(item, kind);
+    const cls = `work-tool-icon tone-${ic.tone}${sizeClass ? ' ' + sizeClass : ''}`;
+    return `<span class="${cls}" aria-hidden="true">${ic.svg}</span>`;
+  }
+
   const WORK_SKILL_AGENT_PROMPT = [
     'Generate a DXH Work skill JSON config (and optional bash setup script) for <TOOL_NAME>.',
     'Required top-level fields:',
@@ -1105,14 +1219,23 @@
     const subEl = $('workToolsSub');
     const backBtn = $('btnWorkAdminBack');
     const addBtn = $('btnWorkAdminAdd');
+    const editHeadBtn = $('btnWorkDetailEdit');
     const barEl = $('workToolsBar');
     const bodyEl = $('workToolsBody');
     const wrapEl = $('workToolsAdmin');
     if (!wrapEl) return;
 
+    dlg?.classList.remove('skill-detail');
     dlg?.classList.add('admin-editing');
-    if (backBtn) backBtn.hidden = false;
+    if (backBtn) {
+      backBtn.hidden = false;
+      backBtn.textContent = '← Back';
+    }
     if (addBtn) addBtn.hidden = true;
+    if (editHeadBtn) {
+      editHeadBtn.hidden = true;
+      delete editHeadBtn.dataset.adminEdit;
+    }
     if (barEl) barEl.hidden = true;
     if (bodyEl) bodyEl.hidden = true;
     wrapEl.hidden = false;
@@ -1883,7 +2006,12 @@
   function handleWorkAdminDeleteResult(msg, bgAct) {
     resetWorkRemoveButton();
     if (msg.ok) {
+      const delKey = String(bgAct?.name || '').toLowerCase();
       if (workAdminState.editingName === bgAct?.name) resetWorkAdminEditor();
+      if (workDetailItem && workDetailItem.kind === 'integration' && workDetailItem.name === delKey) {
+        workDetailItem = null;
+        workDetailLastKey = '';
+      }
       workAdminState.banner = { ok: true, text: msg.message || `Removed ${bgAct?.name || 'skill'}.` };
       renderWorkToolsDialog();
       showToast(msg.message || 'Removed skill');
@@ -1891,6 +2019,110 @@
       renderWorkToolsDialog();
       showToast('Error: ' + (msg.error || 'Could not remove skill'));
     }
+  }
+
+  function wireWorkToolAuthButtons(container) {
+    container.querySelectorAll('[data-tool-connect]').forEach(btn => {
+      btn.onclick = () => {
+        const name = btn.dataset.toolConnect || '';
+        const authType = btn.dataset.toolAuthType || '';
+        if (!name || !state.connected || !state.hostOnline) {
+          showToast('Server offline — cannot start sign-in');
+          return;
+        }
+        // Open popup synchronously inside user click gesture for OAuth on desktop browsers
+        // so Safari/Firefox never block it after the WebSocket round-trip.
+        let popup = null;
+        if (authType === 'oauth' && !isStandaloneMobileOAuth()) {
+          try { popup = window.open('about:blank', 'dxh_work_oauth', 'popup,width=560,height=720'); } catch (_) {}
+        }
+        btn.disabled = true;
+        btn.textContent = 'Starting sign-in…';
+        const reqId = nextReqId();
+        const timer = setTimeout(() => {
+          if (state.bgActionReqIds.delete(reqId)) {
+            if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
+            renderWorkToolsDialog();
+            showToast('Timed out starting sign-in — try again');
+          }
+        }, 12000);
+        state.bgActionReqIds.set(reqId, { kind: 'work_connect_integration', name, popup, timer });
+        if (!sendWS({
+          type: 'work_connect_integration',
+          req_id: reqId,
+          name,
+          redirect_uri: workOAuthRedirectURI(),
+        })) {
+          clearTimeout(timer);
+          state.bgActionReqIds.delete(reqId);
+          if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
+          renderWorkToolsDialog();
+          showToast('Not connected to server');
+        }
+      };
+    });
+    const sendDisconnect = (btn, name) => {
+      if (!name || !state.connected || !state.hostOnline) {
+        showToast('Server offline');
+        return;
+      }
+      btn.disabled = true;
+      const reqId = nextReqId();
+      const timer = setTimeout(() => {
+        if (state.bgActionReqIds.delete(reqId)) {
+          renderWorkToolsDialog();
+          showToast('Timed out disconnecting — try again');
+        }
+      }, 12000);
+      state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
+      if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
+        clearTimeout(timer);
+        state.bgActionReqIds.delete(reqId);
+        renderWorkToolsDialog();
+        showToast('Not connected to server');
+      }
+    };
+    container.querySelectorAll('[data-tool-cancel-auth]').forEach(btn => {
+      btn.onclick = () => sendDisconnect(btn, btn.dataset.toolCancelAuth || '');
+    });
+    container.querySelectorAll('[data-tool-disconnect]').forEach(btn => {
+      btn.onclick = () => {
+        const name = btn.dataset.toolDisconnect || '';
+        // Two-tap inline confirmation prevents accidental disconnects without native alert modals.
+        if (btn.dataset.confirming !== '1') {
+          btn.dataset.confirming = '1';
+          btn.textContent = 'Confirm disconnect';
+          btn.classList.add('confirming');
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirming === '1') {
+              delete btn.dataset.confirming;
+              btn.textContent = 'Disconnect';
+              btn.classList.remove('confirming');
+            }
+          }, 4500);
+          return;
+        }
+        sendDisconnect(btn, name);
+      };
+    });
+  }
+
+  function workIntegrationStatusMeta(ig) {
+    const needsAuth = !!ig.auth_supported && !ig.connected;
+    const pending = needsAuth && !!ig.auth_pending_url;
+    if (ig.ready && ig.auth_supported) {
+      if (ig.connected) {
+        return { dotClass: 'ready', pillClass: 'ready', listText: 'Connected', detailText: 'Connected', needsAuth, pending };
+      }
+      if (pending) {
+        return { dotClass: 'pending', pillClass: 'warn', listText: 'Pending', detailText: 'Waiting for approval', needsAuth, pending };
+      }
+      return { dotClass: 'warn', pillClass: 'warn', listText: 'Sign in', detailText: 'Sign in needed', needsAuth, pending };
+    }
+    if (ig.ready) {
+      return { dotClass: 'ready', pillClass: 'ready', listText: 'Available', detailText: 'Available', needsAuth, pending };
+    }
+    return { dotClass: 'warn', pillClass: 'warn', listText: 'Unavailable', detailText: 'Unavailable', needsAuth, pending };
   }
 
   function renderWorkToolsDialog() {
@@ -1904,23 +2136,22 @@
     const filterEl = $('workToolsFilter');
     const backBtn = $('btnWorkAdminBack');
     const addBtn = $('btnWorkAdminAdd');
+    const editHeadBtn = $('btnWorkDetailEdit');
     if (!body) return;
     if (!isWorkMode()) {
       body.innerHTML = '';
       if (wrapEl) { wrapEl.innerHTML = ''; wrapEl.hidden = true; }
       if (bar) bar.hidden = true;
+      if (editHeadBtn) { editHeadBtn.hidden = true; delete editHeadBtn.dataset.adminEdit; }
       return;
     }
     if (workAdminState.mode === 'edit') return;
 
     dlg?.classList.remove('admin-editing');
-    if (titleEl) titleEl.textContent = 'Skills';
-    if (backBtn) backBtn.hidden = true;
     if (wrapEl) wrapEl.hidden = true;
     body.hidden = false;
 
     const admin = isWorkAdmin();
-    if (addBtn) addBtn.hidden = !admin;
     const adminMap = admin ? workAdminRecordMap() : new Map();
 
     const integrations = Array.isArray(state.workMode.integrations) ? state.workMode.integrations : [];
@@ -1934,6 +2165,155 @@
         linkedSkillsByIntegration.get(key).push(sk);
       }
     }
+
+    const bannerHtml = workAdminState.banner
+      ? `<div class="work-admin-feedback ${workAdminState.banner.ok ? 'ok' : 'error'}">` +
+          `<div>${esc(workAdminState.banner.text)}</div>` +
+          (workAdminState.banner.output ? `<pre class="work-admin-output">${esc(workAdminState.banner.output)}</pre>` : '') +
+        `</div>`
+      : '';
+
+    // Detail view when user clicked into a skill or guide.
+    if (workDetailItem) {
+      const detailKey = `${workDetailItem.kind}:${workDetailItem.name}`;
+      const ig = workDetailItem.kind === 'integration'
+        ? integrations.find(item => String(item.name || '').toLowerCase() === workDetailItem.name)
+        : null;
+      const sk = workDetailItem.kind === 'skill'
+        ? standaloneSkills.find(item => String(item.name || '').toLowerCase() === workDetailItem.name)
+        : null;
+
+      if (!ig && !sk) {
+        workDetailItem = null;
+        workDetailLastKey = '';
+      } else {
+        const entering = workDetailLastKey !== detailKey;
+        const capsWereOpen = !entering && !!body.querySelector('.work-tool-caps[open]');
+        workDetailLastKey = detailKey;
+
+        dlg?.classList.add('skill-detail');
+        if (backBtn) {
+          backBtn.hidden = false;
+          backBtn.textContent = '← Skills';
+        }
+        if (addBtn) addBtn.hidden = true;
+        if (bar) bar.hidden = true;
+        if (sub) sub.textContent = '';
+
+        if (ig) {
+          const label = ig.label || ig.name;
+          if (titleEl) titleEl.textContent = label;
+          if (editHeadBtn) {
+            if (admin) {
+              const managed = adminMap.get(String(ig.name || '').toLowerCase())?.managed;
+              editHeadBtn.hidden = false;
+              editHeadBtn.dataset.adminEdit = ig.name;
+              editHeadBtn.title = managed ? 'Change this skill for everyone' : 'From the server’s config file';
+              editHeadBtn.onclick = () => openWorkAdminEditor(ig.name);
+            } else {
+              editHeadBtn.hidden = true;
+              delete editHeadBtn.dataset.adminEdit;
+              editHeadBtn.onclick = null;
+            }
+          }
+          const st = workIntegrationStatusMeta(ig);
+          const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
+          const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
+
+          let accountSection = '';
+          if (ig.ready && ig.auth_supported && ig.connected) {
+            accountSection = `<div class="work-detail-section">` +
+              `<span class="work-detail-kicker">Account</span>` +
+              `<div class="work-tool-acct-bar">` +
+                `<span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span>` +
+                `<button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}" data-tool-label="${esc(label)}">Disconnect</button>` +
+              `</div>` +
+            `</div>`;
+          } else if (st.pending) {
+            accountSection = `<div class="work-auth-box">` +
+              `<div class="work-auth-actions">` +
+                `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(label)} to approve ↗</a>` +
+                `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
+              `</div>` +
+            `</div>`;
+          } else if (ig.ready && st.needsAuth) {
+            accountSection = `<div class="work-tool-actions">` +
+              `<button type="button" class="opt-btn primary" data-tool-connect="${esc(ig.name)}" data-tool-auth-type="${esc(ig.auth_type || '')}">Connect ${esc(label)}</button>` +
+            `</div>`;
+          } else if (!ig.ready) {
+            accountSection = `<div class="work-detail-section">` +
+              `<div class="work-tool-setup">Needs setup by your administrator.${ig.status_note ? `<details class="work-tool-caps"><summary>Details</summary><code class="work-tool-tech">${esc(ig.status_note)}</code></details>` : ''}</div>` +
+            `</div>`;
+          }
+
+          let capsSection = '';
+          if (!st.needsAuth && (subs.length || linked.length)) {
+            if (subs.length) {
+              const capLabel = linked.length
+                ? `${subs.length} allowed action${subs.length === 1 ? '' : 's'} · ${linked.length === 1 ? 'guide' : linked.length + ' guides'} included`
+                : `${subs.length} allowed action${subs.length === 1 ? '' : 's'}`;
+              capsSection = `<div class="work-detail-section">` +
+                `<details class="work-tool-caps"${capsWereOpen ? ' open' : ''}><summary>${esc(capLabel)}</summary>` +
+                  `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
+                `</details>` +
+              `</div>`;
+            } else {
+              capsSection = `<div class="work-detail-section"><p class="work-detail-note">${linked.length === 1 ? 'Guide included.' : `${linked.length} guides included.`}</p></div>`;
+            }
+          }
+
+          body.innerHTML = bannerHtml +
+            `<div class="work-tool-detail${entering ? ' is-entering' : ''}">` +
+              `<div class="work-detail-hero">` +
+                workSkillIconHTML(ig, 'integration', 'lg') +
+                `<div class="work-detail-hero-text">` +
+                  `<span class="work-tool-name">${esc(label)}</span>` +
+                  `<span class="work-status-pill ${st.pillClass}"><span class="work-dot ${st.dotClass}" aria-hidden="true"></span>${esc(st.detailText)}</span>` +
+                `</div>` +
+              `</div>` +
+              (ig.description ? `<p class="work-detail-desc">${esc(ig.description)}</p>` : '') +
+              accountSection +
+              capsSection +
+            `</div>`;
+          wireWorkToolAuthButtons(body);
+        } else if (sk) {
+          if (titleEl) titleEl.textContent = sk.name;
+          if (editHeadBtn) {
+            editHeadBtn.hidden = true;
+            delete editHeadBtn.dataset.adminEdit;
+            editHeadBtn.onclick = null;
+          }
+          body.innerHTML = bannerHtml +
+            `<div class="work-tool-detail${entering ? ' is-entering' : ''}">` +
+              `<div class="work-detail-hero">` +
+                workSkillIconHTML(sk, 'skill', 'lg') +
+                `<div class="work-detail-hero-text">` +
+                  `<span class="work-tool-name">${esc(sk.name)}</span>` +
+                  `<span class="work-status-pill">Guide</span>` +
+                `</div>` +
+              `</div>` +
+              (sk.description ? `<p class="work-detail-desc">${esc(sk.description)}</p>` : '') +
+              `<div class="work-detail-section">` +
+                `<p class="work-detail-note">Used automatically by Assistant when relevant.</p>` +
+              `</div>` +
+            `</div>`;
+        }
+        return;
+      }
+    }
+
+    // Compact list view.
+    workDetailLastKey = '';
+    dlg?.classList.remove('skill-detail');
+    if (titleEl) titleEl.textContent = 'Skills';
+    if (backBtn) backBtn.hidden = true;
+    if (addBtn) addBtn.hidden = !admin;
+    if (editHeadBtn) {
+      editHeadBtn.hidden = true;
+      delete editHeadBtn.dataset.adminEdit;
+      editHeadBtn.onclick = null;
+    }
+
     if (sub) {
       const parts = [];
       if (integrations.length) {
@@ -1944,13 +2324,6 @@
       if (standaloneSkills.length) parts.push(`${standaloneSkills.length} ${standaloneSkills.length === 1 ? 'guide' : 'guides'}`);
       sub.textContent = parts.join(' · ') || 'No skills configured yet';
     }
-
-    const bannerHtml = workAdminState.banner
-      ? `<div class="work-admin-feedback ${workAdminState.banner.ok ? 'ok' : 'error'}">` +
-          `<div>${esc(workAdminState.banner.text)}</div>` +
-          (workAdminState.banner.output ? `<pre class="work-admin-output">${esc(workAdminState.banner.output)}</pre>` : '') +
-        `</div>`
-      : '';
 
     if (!integrations.length && !standaloneSkills.length) {
       if (bar) bar.hidden = true;
@@ -2016,173 +2389,43 @@
     if (filteredIntegrations.length) {
       html += `<div class="work-tools-group">` + (showTabs ? '<h2 class="hq-kicker">connections</h2>' : '');
       html += filteredIntegrations.map(({ ig }) => {
-        const subs = Array.isArray(ig.subcommands) ? ig.subcommands : [];
-        const linked = linkedSkillsByIntegration.get(String(ig.name || '').toLowerCase()) || [];
-        const needsAuth = !!ig.auth_supported && !ig.connected;
-        const pending = needsAuth && !!ig.auth_pending_url;
-        let dotClass = ig.ready ? 'ready' : 'warn';
-        let pillClass = ig.ready ? 'ready' : 'warn';
-        let pillText = ig.ready ? 'Available' : 'Unavailable';
-        let accountBar = '';
-        let setupNote = '';
-        if (ig.ready && ig.auth_supported) {
-          if (ig.connected) {
-            dotClass = 'ready';
-            pillClass = 'ready';
-            pillText = 'Connected';
-            accountBar = `<div class="work-tool-acct-bar"><span class="work-tool-acct">${esc(ig.account || 'Signed in')}</span><button type="button" class="work-tool-link-btn" data-tool-disconnect="${esc(ig.name)}" data-tool-label="${esc(ig.label || ig.name)}">Disconnect</button></div>`;
-          } else if (pending) {
-            dotClass = 'pending';
-            pillClass = 'warn';
-            pillText = 'Waiting for approval';
-          } else {
-            dotClass = 'warn';
-            pillClass = 'warn';
-            pillText = 'Sign in needed';
-          }
-        } else if (!ig.ready) {
-          setupNote = `<div class="work-tool-setup">Needs setup by your administrator.${ig.status_note ? `<details class="work-tool-caps"><summary>Details</summary><code class="work-tool-tech">${esc(ig.status_note)}</code></details>` : ''}</div>`;
-        }
-        const pendingBox = pending
-          ? `<div class="work-auth-box">` +
-              `<div class="work-auth-actions">` +
-                `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(ig.label || ig.name)} to approve ↗</a>` +
-                `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
-              `</div>` +
-            `</div>`
-          : '';
-        let actionsHtml = '';
-        if (ig.ready && needsAuth && !pending) {
-          actionsHtml = `<div class="work-tool-actions"><button type="button" class="opt-btn primary" data-tool-connect="${esc(ig.name)}" data-tool-auth-type="${esc(ig.auth_type || '')}">Connect ${esc(ig.label || ig.name)}</button></div>`;
-        }
-        const capLabel = linked.length
-          ? `${subs.length} allowed action${subs.length === 1 ? '' : 's'} · ${linked.length === 1 ? 'guide' : linked.length + ' guides'} included`
-          : `${subs.length} allowed action${subs.length === 1 ? '' : 's'}`;
-        const capsHtml = (!needsAuth && subs.length)
-          ? `<details class="work-tool-caps"><summary>${esc(capLabel)}</summary>` +
-              `<div class="work-tool-chips">${subs.map(s => `<span class="work-chip">${esc(s)}</span>`).join('')}</div>` +
-            `</details>`
-          : '';
-        const managed = adminMap.get(String(ig.name || '').toLowerCase())?.managed;
-        const editBtn = admin
-          ? `<button type="button" class="work-tool-link-btn" data-admin-edit="${esc(ig.name)}" title="${managed ? 'Change this skill for everyone' : 'From the server’s config file'}">Edit</button>`
-          : '';
-        const footHtml = capsHtml || editBtn ? `<div class="work-tool-foot">${capsHtml}${editBtn}</div>` : '';
-        return `<div class="work-tool-card">` +
-          `<div class="work-tool-top">` +
-            `<div class="work-tool-head-meta">` +
-              `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
-            `</div>` +
-            `<span class="work-status-pill ${pillClass}"><span class="work-dot ${dotClass}" aria-hidden="true"></span>${esc(pillText)}</span>` +
-          `</div>` +
-          (ig.description ? `<p class="work-tool-desc">${esc(ig.description)}</p>` : '') +
-          accountBar +
-          setupNote +
-          pendingBox +
-          actionsHtml +
-          footHtml +
-        `</div>`;
+        const key = String(ig.name || '').toLowerCase();
+        const st = workIntegrationStatusMeta(ig);
+        return `<button type="button" class="work-tool-row" data-tool-open="integration:${esc(key)}">` +
+          workSkillIconHTML(ig, 'integration') +
+          `<span class="work-tool-name">${esc(ig.label || ig.name)}</span>` +
+          `<span class="work-status-pill ${st.pillClass}"><span class="work-dot ${st.dotClass}" aria-hidden="true"></span>${esc(st.listText)}</span>` +
+          WORK_CHEVRON_SVG +
+        `</button>`;
       }).join('');
       html += `</div>`;
     }
     if (filteredSkills.length) {
       html += `<div class="work-tools-group"><h2 class="hq-kicker">guides</h2>`;
-      html += filteredSkills.map(({ sk }) =>
-        `<div class="work-tool-card">` +
-          `<div class="work-tool-top">` +
-            `<div class="work-tool-head-meta"><span class="work-tool-name">${esc(sk.name)}</span></div>` +
-          `</div>` +
-          (sk.description ? `<p class="work-tool-desc">${esc(sk.description)}</p>` : '') +
-        `</div>`
-      ).join('');
+      html += filteredSkills.map(({ sk }) => {
+        const key = String(sk.name || '').toLowerCase();
+        return `<button type="button" class="work-tool-row" data-tool-open="skill:${esc(key)}">` +
+          workSkillIconHTML(sk, 'skill') +
+          `<span class="work-tool-name">${esc(sk.name)}</span>` +
+          WORK_CHEVRON_SVG +
+        `</button>`;
+      }).join('');
       html += `</div>`;
     }
     body.innerHTML = html;
 
-    body.querySelectorAll('[data-admin-edit]').forEach(btn => {
-      btn.onclick = () => openWorkAdminEditor(btn.dataset.adminEdit || '');
-    });
-    body.querySelectorAll('[data-tool-connect]').forEach(btn => {
+    body.querySelectorAll('[data-tool-open]').forEach(btn => {
       btn.onclick = () => {
-        const name = btn.dataset.toolConnect || '';
-        const authType = btn.dataset.toolAuthType || '';
-        if (!name || !state.connected || !state.hostOnline) {
-          showToast('Server offline — cannot start sign-in');
-          return;
-        }
-        // Open popup synchronously inside user click gesture for OAuth on desktop browsers
-        // so Safari/Firefox never block it after the WebSocket round-trip.
-        let popup = null;
-        if (authType === 'oauth' && !isStandaloneMobileOAuth()) {
-          try { popup = window.open('about:blank', 'dxh_work_oauth', 'popup,width=560,height=720'); } catch (_) {}
-        }
-        btn.disabled = true;
-        btn.textContent = 'Starting sign-in…';
-        const reqId = nextReqId();
-        const timer = setTimeout(() => {
-          if (state.bgActionReqIds.delete(reqId)) {
-            if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
-            renderWorkToolsDialog();
-            showToast('Timed out starting sign-in — try again');
-          }
-        }, 12000);
-        state.bgActionReqIds.set(reqId, { kind: 'work_connect_integration', name, popup, timer });
-        if (!sendWS({
-          type: 'work_connect_integration',
-          req_id: reqId,
-          name,
-          redirect_uri: workOAuthRedirectURI(),
-        })) {
-          clearTimeout(timer);
-          state.bgActionReqIds.delete(reqId);
-          if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
-          renderWorkToolsDialog();
-          showToast('Not connected to server');
-        }
-      };
-    });
-    const sendDisconnect = (btn, name) => {
-      if (!name || !state.connected || !state.hostOnline) {
-        showToast('Server offline');
-        return;
-      }
-      btn.disabled = true;
-      const reqId = nextReqId();
-      const timer = setTimeout(() => {
-        if (state.bgActionReqIds.delete(reqId)) {
-          renderWorkToolsDialog();
-          showToast('Timed out disconnecting — try again');
-        }
-      }, 12000);
-      state.bgActionReqIds.set(reqId, { kind: 'work_disconnect_integration', name, timer });
-      if (!sendWS({ type: 'work_disconnect_integration', req_id: reqId, name })) {
-        clearTimeout(timer);
-        state.bgActionReqIds.delete(reqId);
+        const raw = btn.dataset.toolOpen || '';
+        const sep = raw.indexOf(':');
+        if (sep < 0) return;
+        const kind = raw.slice(0, sep);
+        const name = raw.slice(sep + 1);
+        if (!name) return;
+        workAdminState.banner = null;
+        workDetailItem = { kind, name };
         renderWorkToolsDialog();
-        showToast('Not connected to server');
-      }
-    };
-    body.querySelectorAll('[data-tool-cancel-auth]').forEach(btn => {
-      btn.onclick = () => sendDisconnect(btn, btn.dataset.toolCancelAuth || '');
-    });
-    body.querySelectorAll('[data-tool-disconnect]').forEach(btn => {
-      btn.onclick = () => {
-        const name = btn.dataset.toolDisconnect || '';
-        // Two-tap inline confirmation prevents accidental disconnects without native alert modals.
-        if (btn.dataset.confirming !== '1') {
-          btn.dataset.confirming = '1';
-          btn.textContent = 'Confirm disconnect';
-          btn.classList.add('confirming');
-          setTimeout(() => {
-            if (btn.isConnected && btn.dataset.confirming === '1') {
-              delete btn.dataset.confirming;
-              btn.textContent = 'Disconnect';
-              btn.classList.remove('confirming');
-            }
-          }, 4500);
-          return;
-        }
-        sendDisconnect(btn, name);
+        body.scrollTop = 0;
       };
     });
   }
@@ -2194,6 +2437,8 @@
     if (workAdminState.mode !== 'edit') {
       resetWorkAdminEditor();
       workAdminState.banner = null;
+      workDetailItem = null;
+      workDetailLastKey = '';
       workToolsTab = 'all';
       workToolsQuery = '';
       if ($('workToolsFilter')) $('workToolsFilter').value = '';
@@ -2205,8 +2450,20 @@
 
   $('btnWorkAdminAdd')?.addEventListener('click', () => openWorkAdminEditor(''));
   $('btnWorkAdminBack')?.addEventListener('click', () => {
-    resetWorkAdminEditor();
-    renderWorkToolsDialog();
+    if (workAdminState.mode === 'edit') {
+      resetWorkAdminEditor();
+      renderWorkToolsDialog();
+      return;
+    }
+    if (workDetailItem) {
+      const prevKey = `${workDetailItem.kind}:${workDetailItem.name}`;
+      workDetailItem = null;
+      workDetailLastKey = '';
+      workAdminState.banner = null;
+      renderWorkToolsDialog();
+      const target = $('workToolsBody')?.querySelector(`[data-tool-open="${CSS.escape(prevKey)}"]`);
+      target?.focus({ preventScroll: true });
+    }
   });
 
   $('workToolsFilter')?.addEventListener('input', ev => {

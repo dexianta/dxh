@@ -61,16 +61,25 @@ async function checkNoOverflow(page, label) {
     // Auto-titled from first user prompt!
     await page.locator('#sessTitle', { hasText: 'Quick note check' }).waitFor({ timeout: 10000 });
 
-    // Tools are built in: no per-chat enable button, and closing the dialog keeps the composer draft.
+    // Tools are built in: compact list with icons, click in for details, and closing keeps the composer draft.
     await page.fill('#promptInput', 'Draft line 1');
     await page.click('#btnHeaderTools');
     await page.waitForSelector('#workToolsDialog');
-    assert.ok(await page.locator('#workToolsBody .work-tool-name', { hasText: 'Markfile' }).isVisible(), 'Markfile in Tools dialog');
-    assert.ok(await page.locator('#workToolsBody .work-tool-name', { hasText: 'weekly-report' }).isVisible(), 'weekly-report in Tools dialog');
-    assert.ok((await page.locator('#workToolsBody').textContent()).includes('search'));
+    assert.ok(await page.locator('#workToolsBody .work-tool-row .work-tool-name', { hasText: 'Markfile' }).isVisible(), 'Markfile in Skills list');
+    assert.ok(await page.locator('#workToolsBody .work-tool-row .work-tool-name', { hasText: 'weekly-report' }).isVisible(), 'weekly-report in Skills list');
+    assert.ok(await page.locator('#workToolsBody .work-tool-row .work-tool-icon svg').first().isVisible(), 'Skill row renders an icon');
+    assert.strictEqual(await page.locator('#workToolsBody .work-detail-desc').count(), 0, 'Compact list hides descriptions');
     await page.screenshot({ path: path.join(shotDir, 'desktop-tools.png') });
+    await page.locator('#workToolsBody .work-tool-row', { hasText: 'Markfile' }).click();
+    await page.locator('#workToolsBody .work-detail-desc').waitFor();
+    assert.ok((await page.locator('#workToolsBody').textContent()).includes('search'));
+    await page.screenshot({ path: path.join(shotDir, 'desktop-tool-detail.png') });
     assert.strictEqual(await page.locator('#workToolsBody', { hasText: 'Use in this chat' }).count(), 0, 'No per-chat enable button');
-    assert.strictEqual(await page.locator('#workToolsBody [data-tool-new]').count(), 0, 'No New session button on tool/skill cards');
+    assert.strictEqual(await page.locator('#workToolsBody [data-tool-new]').count(), 0, 'No New session button on tool/skill details');
+    await page.click('#btnWorkAdminBack');
+    await page.locator('#workToolsBody .work-tool-row', { hasText: 'weekly-report' }).click();
+    await page.locator('#workToolsBody .work-detail-desc', { hasText: 'weekly briefs' }).waitFor();
+    await page.click('#btnWorkAdminBack');
     await page.click('#btnCloseWorkTools');
     assert.strictEqual(await page.locator('#promptInput').inputValue(), 'Draft line 1');
     await page.fill('#promptInput', '');
