@@ -8,13 +8,13 @@ import (
 // TestVendingCatVisits: now and then a cat comes, climbs up, stays and goes again, every move one a
 // cat could make, and it's never anywhere it couldn't be.
 func TestVendingCatVisits(t *testing.T) {
-	place := vcatPlace{ground: 180, roof: 142, x0: 100, x1: 134, hasBin: true, bin: 142, lid: 166, far: 200}
-	bare, low, none := place, place, place
-	bare.hasBin = false
+	street := vcatPlace{ground: 180, roof: 142, x0: 100, x1: 134, far: 200}
+	tree, low, none := street, street, street
+	tree.tree, tree.trunk = true, 148
 	low.low = true
-	none.low, none.hasBin = true, false
-	for name, g := range map[string]vcatPlace{"by the bin": place, "without a bin": bare, "no room on top": low} {
-		visits, up, cats := 0, 0, [3]int{}
+	none.low, none.tight = true, true
+	for name, g := range map[string]vcatPlace{"by the tree": tree, "on the bare street": street, "no room on top": low} {
+		visits, up, climbed, cats := 0, 0, 0, [3]int{}
 		const slots, seeds = 12, 12
 		for seed := range uint32(seeds) {
 			var was vcatNow
@@ -35,14 +35,20 @@ func TestVendingCatVisits(t *testing.T) {
 					t.Fatalf("%s: seed %d, %.2f s: from (%.1f, %.1f) to (%.1f, %.1f) in a twentieth of a second", at(), seed, float64(k)/20, was.x, was.y, c.x, c.y)
 				}
 				if ok {
-					if c.y > g.ground+1e-9 || c.y < g.roof-3.1 || g.low && c.y < g.lid-3.1 || c.body == nil {
+					if c.y > g.ground+1e-9 || c.y < g.roof-3.1 || g.low && c.y != g.ground || c.body == nil {
 						t.Fatalf("%s: seed %d, %.2f s: it's at (%.1f, %.1f)", at(), seed, float64(k)/20, c.x, c.y)
+					}
+					if c.body == &vcatClimb {
+						climbed++
+						if !g.tree || math.Abs(c.x-g.trunk) > 1 {
+							t.Fatalf("%s: seed %d, %.2f s: it climbs at %.1f, where there's nothing to climb", at(), seed, float64(k)/20, c.x)
+						}
 					}
 					if c.up {
 						up++
 						want, x0, x1 := g.roof, g.x0+5, g.x1-5
 						if g.low {
-							want, x0, x1 = g.lid, g.bin-1, g.bin+1
+							want, x0, x1 = g.ground, g.x1+8, g.far
 						}
 						if c.y != want || c.x < x0 || c.x > x1 || c.head == nil {
 							t.Fatalf("%s: seed %d, %.2f s: it sits at (%.1f, %.1f)", at(), seed, float64(k)/20, c.x, c.y)
@@ -57,6 +63,9 @@ func TestVendingCatVisits(t *testing.T) {
 		}
 		if secs := float64(up) / 20 / float64(visits); secs < 25 || secs > 45 {
 			t.Errorf("%s: it stays up %.0f s", name, secs)
+		}
+		if secs := float64(climbed) / 20 / float64(visits); g.tree && (secs < 1.5 || secs > 3) {
+			t.Errorf("%s: it climbs for %.1f s", name, secs)
 		}
 	}
 	for k := range 4000 {

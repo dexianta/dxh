@@ -207,7 +207,7 @@ func TestFlatVendingCompactAndDistinctWeathers(t *testing.T) {
 			}
 		}
 		solidW, solidH := maxC-minC+1, maxR-minR+1
-		// Rain/snow solid footprint is just the mini machine + tiny bin (<= 26 cols × 16 rows);
+		// Rain/snow solid footprint is just the mini machine (<= 26 cols × 16 rows);
 		// cherry blossom adds the tree over it (<= 50 cols × 30 rows).
 		maxW, maxH := 26, 16
 		if day == int(weatherBlossom) {

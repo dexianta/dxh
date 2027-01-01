@@ -2,8 +2,8 @@ package pixel
 
 import "math"
 
-// The cherry tree of /pixel vending, on blossom days: an old street tree beside the bin, its crown
-// arching over the machine. Everything is in pixels from the foot of the trunk, x to the right and
+// The cherry tree of /pixel vending, on blossom days: an old street tree beside the machine, its
+// crown arching over it. Everything is in pixels from the foot of the trunk, x to the right and
 // y down, at the tree's full size.
 
 // treePuff is a cushion of blossom: rx and ry across, back of the others if it's far.
@@ -35,21 +35,26 @@ var (
 const (
 	vendTreeRight = 37.0 // how far the crown reaches to the right
 	vendTreeTall  = 88.0
-	vendTreeGap   = 6 // from the bin to the middle of the trunk
+	vendTreeGap   = 14 // from the machine to the middle of the trunk
 )
 
-// drawFlatTree is the tree, smaller where there isn't the height for it and its right side drawn in
-// where there isn't the width.
+// vendTree is where the tree stands: the foot of its trunk, its size (0: there's no tree), and how
+// far its right side is drawn in.
+type vendTree struct{ x, y, size, in float64 }
+
+// plantFlatTree is a tree at (x, y), smaller where there isn't the height for it and its right side
+// drawn in where there isn't the width. Where there's hardly any there's none.
+func plantFlatTree(f *flatArt, x, y int) vendTree {
+	r := vendTree{x: float64(x), y: float64(y)}
+	size := clampF((r.y-f.top-2)/vendTreeTall, .6, 1)
+	if r.in = math.Min(1, (f.hi-1-r.x)/(vendTreeRight*size)); r.in >= .25 {
+		r.size = size
+	}
+	return r
+}
+
 func (v flatVendLayout) drawFlatTree(f *flatArt, st ambientState, t float64) {
-	fx, fy := float64(v.x1+v.side+vendTreeGap+4), float64(v.groundY-1)
-	if v.binW > 0 {
-		fx = float64(v.binX + v.binW + v.binSide + vendTreeGap)
-	}
-	size := clampF((fy-f.top-2)/vendTreeTall, .6, 1)
-	in := math.Min(1, (f.hi-1-fx)/(vendTreeRight*size))
-	if in < .25 {
-		return
-	}
+	fx, fy, size, in := v.tree.x, v.tree.y, v.tree.size, v.tree.in
 	at := func(x, y float64) (float64, float64) { // where a point of the tree is
 		if x > 0 {
 			x *= in

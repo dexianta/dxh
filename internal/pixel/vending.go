@@ -7,7 +7,7 @@ import (
 
 // /pixel vending — a red drinks machine alight on a quiet Japanese street at night: rows of
 // bottles and hot cans behind the glass, a card reader, a poster with a heart, the tray. A
-// utility pole and a bin keep it company where there's room.
+// utility pole keeps it company where there's room.
 //
 // The weather is the day's (street.go): rain and a wet reflection, snow lying on every ledge,
 // or cherry petals from a bough overhead. It never changes within a day. Typing thickens it.
@@ -15,14 +15,13 @@ import (
 //
 // Like rain, it's a pure function of the clock. Dots can't be scaled and stay crisp, and a cell
 // holds one colour, so everything sits on the cell grid at one size: a small terminal gets
-// fewer drinks, no poster, no pole and no bin rather than a shrunken machine.
+// fewer drinks, no poster and no pole rather than a shrunken machine.
 
 const (
 	vendSalt = 0x7E4D00
 	vendSecs = 3.0 // seconds per unit of drift (0.12 s a tick)
 
 	vendPoleRoom = 52 // dots the pole takes on the machine's left
-	vendBinRoom  = 32 // dots the bin takes on its right
 	vendSide     = 11 // the machine's side panel, receding
 )
 
@@ -88,7 +87,7 @@ type vendLayout struct {
 	n, rows        int  // drinks across, and shelves (the last is cans)
 	door           int  // the top of the door, under the case
 	poster         bool // whether the door is tall enough for the poster and the coin slot
-	pole, bin      int  // the pole's and the bin's left edges (0: no room)
+	pole           int  // the pole's left edge (0: no room)
 	lx, ly         float64
 }
 
@@ -117,10 +116,6 @@ func layVending(p *pen, an spaceAnchor) vendLayout {
 	}
 	w := 6*v.n + 20
 	need := w + vendSide
-	bin := float64(need+vendBinRoom) <= span
-	if bin {
-		need += vendBinRoom
-	}
 	left := lo + (span-float64(need))/2
 	v.x0 = roundInt(left) / 2 * 2
 	v.x1 = v.x0 + w - 1
@@ -129,9 +124,6 @@ func layVending(p *pen, an spaceAnchor) vendLayout {
 	v.y0 = max(p.top+4, p.bot-ground-h) / 4 * 4
 	v.y1 = v.y0 + h - 1
 	v.door = v.y0 + 24 + 16*(v.rows-1)
-	if bin {
-		v.bin = v.x1 + 14
-	}
 	v.lx, v.ly = float64(v.x0+v.x1)/2, float64(v.y0+38)
 	return v
 }
@@ -154,14 +146,8 @@ func drawVendingField(c *dotCanvas, an spaceAnchor, st ambientState) {
 	v.drawCabinet(p)
 	v.drawCase(p, st)
 	v.drawDoor(p, st)
-	if v.bin > 0 {
-		v.drawBin(p)
-	}
 	v.drawGround(p, an, wx, t)
 	ledge(p, wx, v.x0, v.x1+vendSide-1, v.y0-1, 5, st.mix(vendSalt+1))
-	if v.bin > 0 {
-		ledge(p, wx, v.bin, v.bin+19, v.y1-30, 4, st.mix(vendSalt+2))
-	}
 	if v.pole > 0 {
 		ledge(p, wx, v.pole-17, v.pole+21, v.y0-1, 2, st.mix(vendSalt+3))
 		ledge(p, wx, v.pole-13, v.pole+17, v.y0+8, 2, st.mix(vendSalt+4))
@@ -408,18 +394,6 @@ func (v vendLayout) drawDoor(p *pen, st ambientState) {
 	}
 }
 
-func (v vendLayout) drawBin(p *pen) {
-	x, y0, y1 := v.bin, v.y1-29, v.y1+2
-	p.blank(x, y0, x+19, y1)
-	p.box(x, y0, x+19, y1, inkNear, toneSteel.at(0.4))
-	for y := y0 + 2; y < y1; y++ { // the machine's light on its near side
-		if iceDither(x+1, y, 0.8, vendSalt+16) {
-			p.set(x+1, y, inkNear, matVendSideLit)
-		}
-	}
-	p.box(x+5, y0+5, x+14, y0+8, inkNear, toneSteel.at(0.75))
-}
-
 // drawGround: the wet street, the snow or the fallen petals, in the light of the machine.
 func (v vendLayout) drawGround(p *pen, an spaceAnchor, wx streetWeather, t float64) {
 	lo, hi := p.span(an)
@@ -597,13 +571,13 @@ func (v vendLayout) drawFall(p *pen, st ambientState, wx streetWeather, t float6
 	}
 }
 
-// covers reports whether the weather can't be seen at (x, y): behind the machine or the bin,
-// or down on the ground.
+// covers reports whether the weather can't be seen at (x, y): behind the machine, or down on
+// the ground.
 func (v vendLayout) covers(x, y int) bool {
 	if y >= v.y1+3 {
 		return true
 	}
-	return x >= v.x0 && x <= v.x1+vendSide && y >= v.y0 || v.bin > 0 && x >= v.bin && x <= v.bin+19 && y >= v.y1-29
+	return x >= v.x0 && x <= v.x1+vendSide && y >= v.y0
 }
 
 const vendingToast = "✦ vending · a night street, its weather new each day · typing thickens it · Enter: a bottle drops"

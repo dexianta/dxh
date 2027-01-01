@@ -3,10 +3,10 @@ package pixel
 import "math"
 
 // /pixel vending as a mixed scene: a small, cozy red Japanese drinks machine alight on a quiet
-// night street, drawn as flat 2×3 pixel art with 3D light from its own display case, plus a
-// petite companion recycling bin where there's room. Weather (rain, snow, or cherry blossom,
-// cycling once a day), stars, and the warm street light spill / wet reflection are delicate
-// braille dots so nothing ever draws a dark rectangle over the terminal background.
+// night street, drawn as flat 2×3 pixel art with 3D light from its own display case. Weather
+// (rain, snow, or cherry blossom, cycling once a day), stars, and the warm street light spill /
+// wet reflection are delicate braille dots so nothing ever draws a dark rectangle over the
+// terminal background.
 //
 // Typing thickens the weather. Enter runs a chase light along the COLD/HOT price rails, flashes
 // the chosen drink, and drops a tiny bottle or can into the lit pickup tray.
@@ -60,7 +60,7 @@ var (
 	fvHotLED   = hexc(0xff7246)
 	fvChaseLED = hexc(0xfff7c8)
 
-	// Control strip, poster, tray, and companion recycling bin.
+	// Control strip, poster and tray.
 	fvPanelDark = hexc(0x222838)
 	fvCardPad   = hexc(0x6cf2ca)
 	fvCardLED   = hexc(0xa8ffe6)
@@ -76,25 +76,13 @@ var (
 	fvTrayLip   = hexc(0x8c707c)
 	fvDigit     = hexc(0xffbe55)
 
-	fvBinRimLit = hexc(0xebb09e)
-	fvBinLeft   = hexc(0xc78984)
-	fvBinLeftLo = hexc(0x966770)
-	fvBinMid    = hexc(0x5e6b87)
-	fvBinRight  = hexc(0x434d68)
-	fvBinSide   = hexc(0x2b3248)
-	fvBinLidHi  = hexc(0x9eabc7)
-	fvBinHole   = hexc(0x181d2b)
-
 	// Snow & cherry blossom palettes for 2×3 solid details.
 	fvSnowHi   = hexc(0xf0f6ff)
 	fvSnowMid  = hexc(0xc4d5f2)
 	fvSnowLow  = hexc(0x7b91bf)
 	fvSnowWarm = hexc(0xffe7dc)
-	fvBark     = hexc(0x4d3a46)
-	fvBarkHi   = hexc(0x735663)
 	fvPetalHi  = hexc(0xffe0ec)
 	fvPetalMid = hexc(0xf498ba)
-	fvPetalLow = hexc(0xa85578)
 )
 
 type flatVendLayout struct {
@@ -102,9 +90,8 @@ type flatVendLayout struct {
 	side           int // receding right side depth
 	cols, rows     int // drinks across & shelves (last shelf is stubby cans)
 	compact        bool
-	binX, binW     int // companion recycling bin (binW == 0 if omitted)
-	binY0, binSide int
-	groundY        int     // street line right beneath the feet
+	groundY        int // street line right beneath the feet
+	tree           vendTree
 	lx, ly         float64 // center of the lit display case (our 3D lamp)
 }
 
@@ -127,13 +114,7 @@ func layFlatVending(f *flatArt, an spaceAnchor, tree bool) flatVendLayout {
 		w, h = 24, 24
 	}
 
-	// Add the cute companion recycling bin when there's comfortable room beside the machine.
-	hasBin := !v.compact && span >= float64(w+v.side+20)
 	totalW := w + v.side
-	if hasBin {
-		v.binW, v.binSide = 8, 2
-		totalW += 4 + v.binW + v.binSide
-	}
 
 	// Center horizontally in the open space beside prose; if floating cards sit on the right
 	// and the terminal is tall enough that the machine sits near them, nudge left of the cards.
@@ -150,13 +131,6 @@ func layFlatVending(f *flatArt, an spaceAnchor, tree bool) flatVendLayout {
 	if an.behind {
 		cx = hi - float64(totalW)/2 - 4
 	}
-	x0 := iround(cx - float64(totalW)/2)
-	if tree && hasBin {
-		// (Not so far that it starts to dissolve towards the prose.)
-		x0 = min(x0, max(iround(lo)+10, iround(hi-vendTreeRight)-totalW-vendTreeGap-1))
-	}
-	x0 = max(iround(lo)+1, min(iround(hi)-totalW-2, x0))
-
 	// Plant low in the chat band, leaving 12..18 fine pixels (~4..6 rows) for the glowing street reflection.
 	groundRoom := min(18, max(5, iround(band)-h-6))
 	if band < 32 {
@@ -166,13 +140,19 @@ func layFlatVending(f *flatArt, an spaceAnchor, tree bool) flatVendLayout {
 	y0 := max(iround(f.top)+2, y1-h+1)
 	y1 = y0 + h - 1
 
-	v.x0, v.x1 = x0, x0+w-1
 	v.y0, v.y1 = y0, y1
 	v.groundY = y1 + 3
-	if hasBin {
-		v.binX = v.x1 + v.side + 4
-		v.binY0 = v.groundY - 14
+
+	place := func(x int) int { return max(iround(lo)+1, min(iround(hi)-totalW-2, x)) }
+	x0 := place(iround(cx - float64(totalW)/2))
+	if tree && !v.compact && f.h() >= 52 {
+		// (Not so far that it starts to dissolve towards the prose.)
+		x := place(min(x0, max(iround(lo)+10, iround(hi-vendTreeRight)-totalW-vendTreeGap)))
+		if v.tree = plantFlatTree(f, x+totalW+vendTreeGap, v.groundY-1); v.tree.size > 0 {
+			x0 = x
+		}
 	}
+	v.x0, v.x1 = x0, x0+w-1
 	v.lx = float64(v.x0+12) + .5
 	v.ly = float64(v.y0+13) + .5
 	return v
@@ -199,19 +179,16 @@ func drawFlatVending(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ 
 	f.dots(dc)
 
 	// 1. The cherry tree on blossom days (flat_vending_tree.go), behind the falling petals.
-	if wx == weatherBlossom && !v.compact && f.h() >= 52 {
+	if v.tree.size > 0 {
 		v.drawFlatTree(f, st, t)
 	}
 
-	// 2. Solid 2×3 pixel art: cute miniature vending machine + optional tiny recycling bin.
+	// 2. Solid 2×3 pixel art: cute miniature vending machine.
 	v.drawFlatCabinet(f)
 	v.drawFlatCase(f, st)
 	v.drawFlatDoor(f, st, t)
-	if v.binW > 0 {
-		v.drawFlatBin(f)
-	}
 
-	// 3. Weather resting on the roof & bin lid (puffy snow pillow or fallen pink petals).
+	// 3. Weather resting on the roof (puffy snow pillow or fallen pink petals).
 	v.drawFlatLedge(f, wx, st)
 	v.drawFlatCat(f, wx, st) // (vending_cat.go)
 
@@ -590,65 +567,7 @@ func (v flatVendLayout) drawFlatDoor(f *flatArt, st ambientState, t float64) {
 	}
 }
 
-// drawFlatBin draws the petite companion Japanese bottle recycling bin beside the machine,
-// its near edge catching warm coral-cream light from the display window.
-func (v flatVendLayout) drawFlatBin(f *flatArt) {
-	x0, x1 := v.binX, v.binX+v.binW-1
-	y0, y1 := v.binY0, v.groundY-1
-
-	// Receding dark right side.
-	for s := 1; s <= v.binSide; s++ {
-		for y := y0 + s; y <= y1-s/2; y++ {
-			f.dot(x1+s, y, fvBinSide)
-		}
-	}
-	// Front body with warm lamp rim on its left edge and cool indigo shade on its right.
-	for y := y0; y <= y1; y++ {
-		for x := x0; x <= x1; x++ {
-			if y == y0 && (x == x0 || x == x1) {
-				continue // rounded lid corners
-			}
-			c := fvBinMid
-			switch {
-			case y == y0:
-				if x <= x0+2 {
-					c = fvBinRimLit
-				} else {
-					c = fvBinLidHi
-				}
-			case y == y0+1:
-				if x <= x0+1 {
-					c = fvBinRimLit
-				} else {
-					c = fvMetalMid
-				}
-			case x == x0:
-				if y < y0+9 {
-					c = fvBinRimLit
-				} else {
-					c = fvBinLeft
-				}
-			case x == x0+1:
-				if y < y0+8 {
-					c = fvBinLeft
-				} else {
-					c = fvBinLeftLo
-				}
-			case x == x1 || y == y1:
-				c = fvBinRight
-			}
-			f.dot(x, y, c)
-		}
-	}
-	// Cute clean 3×2 dark bottle-drop opening on the upper front of the bin.
-	for dy := 0; dy < 2; dy++ {
-		for dx := 0; dx < 3; dx++ {
-			f.dot(x0+2+dx, y0+3+dy, fvBinHole)
-		}
-	}
-}
-
-// drawFlatLedge adds a cute puffy snow pillow or settled pink sakura petals along the roofs.
+// drawFlatLedge adds a cute puffy snow pillow or settled pink sakura petals along the roof.
 func (v flatVendLayout) drawFlatLedge(f *flatArt, wx streetWeather, st ambientState) {
 	salt := st.mix(vendSalt + 60)
 	switch wx {
@@ -676,21 +595,8 @@ func (v flatVendLayout) drawFlatLedge(f *flatArt, wx streetWeather, st ambientSt
 				f.dot(x, baseY-k, c)
 			}
 		}
-		// Mini snow dollop on top of the recycling bin lid.
-		if v.binW > 0 {
-			for x := v.binX + 1; x <= v.binX+v.binW-2; x++ {
-				c := fvSnowHi
-				if x <= v.binX+2 {
-					c = fvSnowWarm
-				}
-				f.dot(x, v.binY0-1, c)
-				if x >= v.binX+2 && x <= v.binX+v.binW-3 {
-					f.dot(x, v.binY0-2, fvSnowHi)
-				}
-			}
-		}
 	case weatherBlossom:
-		// A few fallen sakura petals perched gently on the roof and bin lid.
+		// A few fallen sakura petals perched gently on the roof.
 		for x := v.x0 + 2; x <= v.x1-2; x += 2 {
 			if iceHash(x, v.y0, salt) > 0.64 {
 				f.dot(x, v.y0-1, fvPetalHi)
@@ -698,10 +604,6 @@ func (v flatVendLayout) drawFlatLedge(f *flatArt, wx streetWeather, st ambientSt
 					f.dot(x+1, v.y0-1, fvPetalMid)
 				}
 			}
-		}
-		if v.binW > 0 {
-			f.dot(v.binX+3, v.binY0-1, fvPetalHi)
-			f.dot(v.binX+4, v.binY0-1, fvPetalMid)
 		}
 	}
 }
@@ -774,7 +676,7 @@ func (v flatVendLayout) drawFlatGround(f *flatArt, wx streetWeather, st ambientS
 	// Quiet broken kerb strokes on either side of the machine on dry/rain/blossom nights.
 	if wx != weatherSnow {
 		for x := math.Floor(math.Max(f.lo+2, x0-30)); x < math.Min(f.hi-2, x1+36); x++ {
-			if (x < x0-3 || x > x1+float64(v.binW)+8) && chrNoise(x*0.09, salt+9) > 0.44 && iceHash(int(x), 3, salt+10) > 0.35 {
+			if (x < x0-3 || x > x1+8) && chrNoise(x*0.09, salt+9) > 0.44 && iceHash(int(x), 3, salt+10) > 0.35 {
 				f.mote(x, top, hexc(0x4c5470))
 			}
 		}

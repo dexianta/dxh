@@ -2,9 +2,10 @@ package pixel
 
 import "math"
 
-// /pixel vending's cat. Every few minutes one comes out of the dark, hops up by way of the bin and
-// springs onto the machine, where it's warm. It sits there a while, looks about, washes, as often as
-// not curls up, then stretches, climbs down and walks off. Enter has it look down to see who's buying.
+// /pixel vending's cat. Every few minutes one comes out of the dark, climbs the cherry tree if
+// there is one, and springs onto the machine, where it's warm. It sits there a while, looks about,
+// washes, as often as not curls up, then stretches, jumps down and walks off. Enter has it look down
+// to see who's buying.
 //
 // Like the rest of the scene it's a function of the clock: each vcatSlot seconds have at most one
 // visit, and the slot's hash says when, which cat, and what it does up there. The same visit is
@@ -16,16 +17,19 @@ const (
 	vcatChance = .8
 	vcatPace   = 18.0  // pixels a second, walking
 	vcatPull   = 195.0 // gravity, the machine being 1.83 m tall: a leap takes as long as a cat's
+	vcatClimbs = 16.0  // pixels a second, up the tree
 	vcatReach  = 88.0  // how far from the machine the dark begins
 )
 
-// vcatPlace is the ground it has to cover, y down: the roof from x0 to x1, and the bin if there is one.
+// vcatPlace is the ground it has to cover, y down: the roof from x0 to x1, and the tree's trunk if
+// there is one.
 type vcatPlace struct {
 	ground, roof, x0, x1 float64
-	hasBin               bool
-	bin, lid             float64
+	tree                 bool
+	trunk                float64
 	far                  float64 // where it comes from
-	low                  bool    // there's no room for it over the machine: it stays on the bin
+	low                  bool    // there's no room for it over the machine: it sits beside it
+	tight                bool    // nor beside it: it doesn't come
 }
 
 // vcatTall is how much room it needs over the machine.
@@ -38,7 +42,8 @@ type vcatNow struct {
 	x, y             float64
 	flip             bool // facing left
 	turn             bool // only its head is turned the other way
-	up               bool // it's settled on the machine
+	up               bool // it's settled
+	down             bool // it's on the ground, its tail not over an edge
 	which            int  // which cat it is
 }
 
@@ -56,7 +61,7 @@ func vcatAt(g vcatPlace, st ambientState) (c vcatNow, ok bool) {
 		start = 12 + float64(20*h(1)) // the first comes soon
 	}
 	t := sec - float64(slot*vcatSlot) - start // what's left of it, as the visit goes on
-	if t < 0 || g.low && !g.hasBin {
+	if t < 0 || g.low && g.tight {
 		return c, false
 	}
 	c.which = int(3 * h(2))
@@ -100,43 +105,55 @@ func vcatAt(g vcatPlace, st ambientState) (c vcatNow, ok bool) {
 		return true
 	}
 
+	climb := func(x, a, b float64) bool {
+		if !in((a - b) / vcatClimbs) {
+			return false
+		}
+		n := int(t * vcatClimbs / 3)
+		pose(&vcatClimb, x, a-float64(3*n), n%2 == 1)
+		return true
+	}
+
 	edge, foot := g.x1-8, g.x1+14
-	if g.hasBin {
-		foot = g.bin + 14
+	from := foot // where it goes up
+	if g.tree {
+		from = float64(2 * math.Round(g.trunk/2))
+		foot = from + 12
 	}
-	seat := float64(2 * math.Round((g.x0+8+float64((g.x1-g.x0-18)*h(3)))/2))
+	seat, base := float64(2*math.Round((g.x0+8+float64((g.x1-g.x0-18)*h(3)))/2)), g.roof
 	stay := 20 + float64(30*h(4))
-	if walk(g.far, foot, g.ground) || still(&vcatLow, .7, foot, g.ground, true) {
-		return c, true
-	}
-	if g.hasBin {
-		if leap(foot, g.ground, g.bin, g.lid) || still(&vcatPerch, 1.5+float64(1.5*h(5)), g.bin, g.lid, true) {
-			return c, true
-		}
-		foot = g.bin
-		if !g.low && in(.8) { // it makes ready
-			pose(&vcatPerch, g.bin+float64(wrapMod(int(t*9), 2)), g.lid, true)
-			return c, true
-		}
-		if !g.low && leap(g.bin, g.lid, edge, g.roof) {
-			return c, true
-		}
-	} else if leap(foot, g.ground, edge, g.roof) {
-		return c, true
-	}
-	base := g.roof
 	if g.low {
-		seat, base = float64(2*math.Round(g.bin/2)), g.lid
-	} else if still(&vcatLow, .25, edge, g.roof, true) || walk(edge, seat, g.roof) {
-		return c, true
+		seat, base = float64(2*math.Round(g.x1/2))+14, g.ground
+		if walk(g.far, seat, g.ground) {
+			return c, true
+		}
+	} else {
+		if walk(g.far, from, g.ground) || still(&vcatPerch, 1+float64(1.5*h(5)), from, g.ground, true) {
+			return c, true
+		}
+		if in(.8) { // it makes ready
+			pose(&vcatLow, from+float64(wrapMod(int(t*9), 2)), g.ground, true)
+			return c, true
+		}
+		top := g.ground
+		if g.tree {
+			top = g.roof + 6
+			if climb(from, g.ground, top) {
+				return c, true
+			}
+		}
+		if leap(from, top, edge, g.roof) || still(&vcatLow, .25, edge, g.roof, true) || walk(edge, seat, g.roof) {
+			return c, true
+		}
 	}
 	if in(stay) {
 		pose(&vcatSit, seat, base, false)
-		c.up, c.head, c.hy, c.tail = true, &vcatHead, -vcatHead.h, &vcatTail[int(1.5+float64(1.49*sinOf(t*1.3)))]
-		looksDown := vendRun(st) > .03 // at whoever's buying
-		if h(6) < .6 && t > .4*stay && t < stay-2 && !g.low {
+		c.up, c.down = true, g.low
+		c.head, c.hy, c.tail = &vcatHead, -vcatHead.h, &vcatTail[int(1.5+float64(1.49*sinOf(t*1.3)))]
+		buying := vendRun(st) > .03 // it looks to see who
+		if h(6) < .6 && t > .4*stay && t < stay-2 {
 			c.body, c.head, c.hx, c.hy, c.tail = &vcatLump, &vcatHeadShut, 8, 0, nil
-			if looksDown {
+			if buying {
 				c.head, c.hy = &vcatHead, -3
 			} else if sinOf(t*1.6) > 0 {
 				c.body = &vcatLumpUp
@@ -146,8 +163,10 @@ func vcatAt(g vcatPlace, st ambientState) (c vcatNow, ok bool) {
 		beat := int(t / 2.8)
 		do, late := h(10+beat), t-float64(2.8*float64(beat))
 		switch {
-		case looksDown:
-			c.head = &vcatHeadDown
+		case buying:
+			if !g.low {
+				c.head = &vcatHeadDown
+			}
 		case late < .15 && do < .7:
 			c.head = &vcatHeadShut
 		case do < .22:
@@ -162,24 +181,16 @@ func vcatAt(g vcatPlace, st ambientState) (c vcatNow, ok bool) {
 		}
 		return c, true
 	}
-	lidX, lidY := foot, g.ground
-	if g.hasBin {
-		lidX, lidY = g.bin, g.lid
-	}
-	if !g.low && (still(&vcatBow, 1.1, seat, g.roof, false) || walk(seat, edge, g.roof) || still(&vcatLow, .5, edge, g.roof, false) ||
-		leap(edge, g.roof, lidX, lidY)) {
+	if still(&vcatBow, 1.1, seat, base, false) {
 		return c, true
 	}
-	if g.hasBin {
-		foot = g.bin + 14
-		if still(&vcatPerch, .7, g.bin, g.lid, false) || leap(g.bin, g.lid, foot, g.ground) {
-			return c, true
-		}
-	}
-	if still(&vcatLow, .2, foot, g.ground, false) || walk(foot, g.far, g.ground) {
+	if g.low {
+		foot = seat
+	} else if walk(seat, edge, g.roof) || still(&vcatLow, .5, edge, g.roof, false) ||
+		leap(edge, g.roof, foot, g.ground) || still(&vcatLow, .2, foot, g.ground, false) {
 		return c, true
 	}
-	return c, false
+	return c, walk(foot, g.far, g.ground)
 }
 
 // each goes over its pixels, from its feet up and its middle out: x and y are theirs, b the letter.
@@ -211,7 +222,11 @@ func (c *vcatNow) each(cellH, row int, f func(x, y int, b byte)) {
 	if c.hx == 0 { // sitting: its head's up by a whole cell, its body below however tall that makes it
 		head := top + 2 + c.hy
 		head -= wrapMod(row+head, cellH)
-		part(c.tail, w-1, -3, -3)
+		if c.down {
+			part(c.tail, w-1, -c.tail.h, -c.tail.h)
+		} else {
+			part(c.tail, w-1, -3, -3)
+		}
 		part(c.body, -w, top, top)
 		part(c.head, -w, head, head)
 		return
@@ -241,14 +256,13 @@ var vcatCoats = [...]vcatCoat{
 func (v flatVendLayout) catPlace(f *flatArt, wx streetWeather) vcatPlace {
 	g := vcatPlace{
 		ground: float64(v.groundY), roof: float64(v.y0), x0: float64(v.x0), x1: float64(v.x1 + v.side),
-		hasBin: v.binW > 0, bin: float64(v.binX + v.binW/2), lid: float64(v.binY0),
+		tree: v.tree.size > 0, trunk: v.tree.x,
 	}
 	if wx == weatherSnow { // in the snow lying there, not under it
 		g.roof--
-		g.lid--
 	}
-	g.far = math.Max(math.Max(g.bin, g.x1)+20, math.Min(v.lx+vcatReach, f.hi+12))
-	g.low = g.roof-vcatTall < f.top
+	g.far = math.Max(math.Max(g.trunk, g.x1)+22, math.Min(v.lx+vcatReach, f.hi+12))
+	g.low, g.tight = g.roof-vcatTall < f.top, f.hi < g.x1+22
 	return g
 }
 
@@ -281,11 +295,10 @@ func (v vendLayout) drawCat(p *pen, an spaceAnchor, st ambientState) {
 	_, hi := p.span(an)
 	g := vcatPlace{
 		ground: float64(v.y1+3) / vcatDotH, roof: float64(v.y0) / vcatDotH, x0: float64(v.x0) / vcatDotW, x1: float64(v.x1+vendSide) / vcatDotW,
-		hasBin: v.bin > 0, bin: float64(v.bin+10) / vcatDotW, lid: float64(v.y1-29) / vcatDotH,
 	}
 	lx := v.lx / vcatDotW
-	g.far = math.Max(math.Max(g.bin, g.x1)+20, math.Min(lx+vcatReach, hi/vcatDotW+12))
-	g.low = (g.roof-vcatTall)*vcatDotH < float64(p.top)
+	g.far = math.Max(g.x1+22, math.Min(lx+vcatReach, hi/vcatDotW+12))
+	g.low, g.tight = (g.roof-vcatTall)*vcatDotH < float64(p.top), hi/vcatDotW < g.x1+22
 	c, ok := vcatAt(g, st)
 	if !ok {
 		return

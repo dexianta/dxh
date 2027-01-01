@@ -150,6 +150,25 @@ var (
 		".cccvwwwwwwvcccccc...",
 		"ww............ccccw..",
 		"................ww...")
+	vcatClimb = newSprite( // going up the tree, from behind (the other way round at every other reach)
+		"..c....c....",
+		"..cc..cc....",
+		"..cccccc.ww.",
+		"..ccddcc.cc.",
+		"...cccc.cc..",
+		"ww.hhcccc...",
+		".ccchccc....",
+		"...hhddc....",
+		"...hhccc....",
+		"...hhddc....",
+		"..hhcccccc..",
+		"..hccddcccw.",
+		".cccccccc...",
+		"wcc..cc.....",
+		"w....cc.....",
+		"....cc......",
+		"....cc......",
+		"....cw......")
 	vcatBow = newSprite( // a stretch: front down, back up
 		"w...................",
 		"cc..hhhh............",
