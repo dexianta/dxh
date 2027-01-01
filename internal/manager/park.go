@@ -620,8 +620,5 @@ func currentGitBranch(cwd string) string {
 }
 
 func shortHomePath(p string) string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(p, home) {
-		return "~" + strings.TrimPrefix(p, home)
-	}
-	return p
+	return core.ShortenHome(p)
 }
