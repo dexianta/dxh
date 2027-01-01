@@ -71,6 +71,7 @@ type AgyAdapter struct {
 	promptMu        sync.Mutex
 	promptGate      writeGate
 	promptGen       uint64
+	promptDone      <-chan struct{}
 	turnActive      bool // a session/prompt is in flight (guarded by promptMu)
 }
 
@@ -516,7 +517,12 @@ func (a *AgyAdapter) startSessionPrompt(ctx context.Context, peer *rpcPeer, sid 
 	a.promptGen++
 	a.turnActive = true
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-	go a.awaitSessionPrompt(a.promptGen, ch)
+	done := make(chan struct{})
+	a.promptDone = done
+	go func(gen uint64) {
+		defer close(done)
+		a.awaitSessionPrompt(gen, ch)
+	}(a.promptGen)
 	return nil
 }
 
@@ -1427,8 +1433,14 @@ func (a *AgyAdapter) onExit(err error) {
 			case <-time.After(agyStderrDrainTimeout):
 			}
 		}
-		// Runs before bus.Finish so the turn's failure is never dropped. Bumping promptGen
-		// makes the in-flight awaitSessionPrompt a no-op if it runs after us.
+		// The RPC read loop has already delivered the last response or closed
+		// the outstanding call. Let that waiter settle before classifying EOF.
+		a.promptMu.Lock()
+		done := a.promptDone
+		a.promptMu.Unlock()
+		if done != nil {
+			<-done
+		}
 		a.promptMu.Lock()
 		inTurn := a.turnActive
 		a.turnActive = false
