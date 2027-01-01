@@ -317,11 +317,10 @@ func (s *Store) SearchHQ(projectRoot, query string, limit int) ([]core.HQSearchH
 		return nil, err
 	}
 	defer tx.Rollback()
-	var hits []core.HQSearchHit
 	if fts := hqMatchQuery(query); fts != "" {
-		hits, err = searchHQMatches(tx, projectRoot, fts, limit, true)
-		if err != nil || len(hits) > 0 {
-			return hits, err
+		hits, err := searchHQMatches(tx, projectRoot, fts, limit, true)
+		if err == nil && len(hits) > 0 {
+			return hits, nil
 		}
 	}
 	literal := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(query)
@@ -345,10 +344,14 @@ func searchHQMatches(tx *sql.Tx, root, query string, limit int, fts bool) ([]cor
             row_number() OVER (PARTITION BY topic_slug,is_topic ORDER BY score,rid DESC) AS n
         FROM matches
     ), selected AS (
-        SELECT topic_slug,min(pos) AS first FROM ranked GROUP BY topic_slug ORDER BY first LIMIT ?
+        SELECT topic_slug,min(pos) AS first FROM ranked GROUP BY topic_slug
+        HAVING topic_slug='' OR EXISTS (
+            SELECT 1 FROM hq_topics t WHERE t.project_root=? AND t.slug=ranked.topic_slug
+        )
+        ORDER BY first LIMIT ?
     )
     SELECT topic_slug,is_topic,ref_id,n FROM selected JOIN ranked USING(topic_slug)
-    WHERE n<=? ORDER BY first,pos`, root, query, limit, hqSearchEntriesPerTopic+1)
+    WHERE n<=? ORDER BY first,pos`, root, query, root, limit, hqSearchEntriesPerTopic+1)
 	if err != nil {
 		return nil, err
 	}
