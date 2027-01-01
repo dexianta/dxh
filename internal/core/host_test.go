@@ -23,6 +23,23 @@ func TestExpandHome(t *testing.T) {
 	}
 }
 
+func TestShortenHome(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	for in, want := range map[string]string{
+		"":                       "",
+		"/home/me":               "~",
+		"/home/me/":              "~",
+		"/home/me/code/dxh":      filepath.Join("~", "code/dxh"),
+		"/home/me2/code/dxh":     "/home/me2/code/dxh",
+		"/home/me-work/project":  "/home/me-work/project",
+		"/other/path":            "/other/path",
+	} {
+		if got := ShortenHome(in); got != want {
+			t.Errorf("ShortenHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestIsTailscaleIP(t *testing.T) {
 	for ip, want := range map[string]bool{
 		"100.64.0.1": true, "100.127.255.254": true, "100.128.0.1": false,

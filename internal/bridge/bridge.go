@@ -579,7 +579,7 @@ func callBridgeTool(client *http.Client, token, name string, args json.RawMessag
 		}
 		query := make(url.Values)
 		for _, key := range queryKeys {
-			if value, ok := params[key]; ok {
+			if value, ok := params[key]; ok && value != nil {
 				query.Set(key, fmt.Sprint(value))
 			}
 		}

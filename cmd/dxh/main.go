@@ -771,21 +771,10 @@ func runDiscover(args []string) error {
 	if len(groups) == 0 {
 		fmt.Println("No sessions discovered.")
 	}
-	home, _ := os.UserHomeDir()
-	shortDir := func(p string) string {
-		if p == "" {
-			return "-"
-		}
-		if home != "" && strings.HasPrefix(p, home) {
-			return "~" + strings.TrimPrefix(p, home)
-		}
-		return p
-	}
-
 	for _, g := range groups {
 		label := g.Label
 		if groupKey == discover.GroupByFolder && label != "(no folder)" {
-			label = shortDir(label)
+			label = shortHomeDir(label)
 		}
 		fmt.Printf("\n=== %s (%d) ===\n", strings.ToUpper(label), len(g.Sessions))
 		for _, s := range g.Sessions {

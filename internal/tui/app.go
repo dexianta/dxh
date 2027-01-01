@@ -4960,13 +4960,7 @@ func harnessIndex(h core.Harness) int {
 }
 
 func shortenPath(p string) string {
-	if p == "" {
-		return ""
-	}
-	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home) {
-		return "~" + strings.TrimPrefix(p, home)
-	}
-	return filepath.Clean(p)
+	return core.ShortenHome(p)
 }
 
 // truncateLeft keeps the end of s within maxCols display cells, eliding the start with "…".

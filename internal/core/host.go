@@ -28,6 +28,32 @@ func ExpandHome(p string) string {
 	return filepath.Clean(p)
 }
 
+// ShortenHome replaces a leading home directory prefix with "~", only matching on an
+// exact or path-separator boundary so sibling paths like /Users/alice2 are left intact.
+func ShortenHome(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return clean
+	}
+	cleanHome := filepath.Clean(home)
+	if clean == cleanHome {
+		return "~"
+	}
+	sep := string(filepath.Separator)
+	prefix := cleanHome
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
+	}
+	if strings.HasPrefix(clean, prefix) {
+		return "~" + sep + strings.TrimPrefix(clean, prefix)
+	}
+	return clean
+}
+
 // RandomToken returns n random bytes as URL-safe base64, for secrets and identifiers.
 func RandomToken(n int) (string, error) {
 	b := make([]byte, n)

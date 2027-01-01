@@ -418,3 +418,22 @@ func TestBridgeReadArchivedHQ(t *testing.T) {
 		t.Fatal("archived session accepted a prompt")
 	}
 }
+
+func TestCallBridgeToolOmitsNullQueryParams(t *testing.T) {
+	var gotQuery string
+	rt := handlerRoundTripper{h: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})}
+	hc := &http.Client{Transport: rt}
+	out, isErr := callBridgeTool(hc, "", "dxh_hq_search", json.RawMessage(`{"q":"oauth","project":null,"limit":null}`))
+	if isErr {
+		t.Fatalf("unexpected error: %s", out)
+	}
+	if strings.Contains(gotQuery, "nil") || strings.Contains(gotQuery, "project=") || strings.Contains(gotQuery, "limit=") {
+		t.Fatalf("null JSON fields leaked into query string: %q", gotQuery)
+	}
+	if gotQuery != "q=oauth" {
+		t.Fatalf("got query %q, want %q", gotQuery, "q=oauth")
+	}
+}

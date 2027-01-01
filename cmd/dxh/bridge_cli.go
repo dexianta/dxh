@@ -63,11 +63,7 @@ func shortHomeDir(p string) string {
 	if p == "" {
 		return "-"
 	}
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" && strings.HasPrefix(p, home) {
-		return "~" + strings.TrimPrefix(p, home)
-	}
-	return p
+	return core.ShortenHome(p)
 }
 
 func runBridgeSessions(client *bridge.Client, args []string, out io.Writer) error {

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -18,30 +17,32 @@ const MaxFiles = 5000
 // ListFiles returns cwd's files as slash-separated paths relative to cwd: git's view of the
 // folder (tracked plus untracked, honouring .gitignore) or, outside git, a bounded walk.
 func ListFiles(cwd string) []string {
-	// 1. Fast path: git ls-files (automatically honors .gitignore and skips .git).
+	// 1. Fast path: git ls-files -z (honors .gitignore, skips .git, and avoids C-quoting
+	// non-ASCII paths or mangling filenames with spaces).
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard")
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err == nil {
-		raw := strings.Split(strings.TrimSpace(out.String()), "\n")
+		raw := bytes.Split(out.Bytes(), []byte{0})
 		files := make([]string, 0, min(len(raw), MaxFiles))
 		seen := make(map[string]bool, len(raw))
-		for _, line := range raw {
-			line = strings.TrimSpace(line)
-			if line == "" || seen[line] {
+		for _, entry := range raw {
+			if len(entry) == 0 {
+				continue
+			}
+			line := filepath.ToSlash(string(entry))
+			if seen[line] {
 				continue
 			}
 			seen[line] = true
-			files = append(files, filepath.ToSlash(line))
+			files = append(files, line)
 			if len(files) >= MaxFiles {
 				break
 			}
 		}
-		if len(files) > 0 {
-			return files
-		}
+		return files
 	}
 
 	// 2. Fallback: bounded WalkDir for non-git folders.
