@@ -213,6 +213,7 @@ func drawFlatVending(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ 
 
 	// 3. Weather resting on the roof & bin lid (puffy snow pillow or fallen pink petals).
 	v.drawFlatLedge(f, wx, st)
+	v.drawFlatCat(f, wx, st) // (vending_cat.go)
 
 	// 4. Warm street glow / wet reflections in delicate braille dots (fades into transparent night).
 	v.drawFlatGround(f, wx, st, t)

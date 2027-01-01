@@ -62,7 +62,7 @@ func (r tones) at(t float64) pixelMat {
 
 // streetMats is how many materials those scenes, the chickens and the other animals use
 // (TestStreetMaterialsAllUsed).
-const streetMats = 126 + 46 + 61
+const streetMats = 126 + 46 + 61 + 12
 
 var streetNext = matStreetBase
 

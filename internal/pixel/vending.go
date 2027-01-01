@@ -166,6 +166,7 @@ func drawVendingField(c *dotCanvas, an spaceAnchor, st ambientState) {
 		ledge(p, wx, v.pole-17, v.pole+21, v.y0-1, 2, st.mix(vendSalt+3))
 		ledge(p, wx, v.pole-13, v.pole+17, v.y0+8, 2, st.mix(vendSalt+4))
 	}
+	v.drawCat(p, an, st) // (vending_cat.go)
 	v.drawFall(p, st, wx, t)
 }
 
