@@ -382,7 +382,7 @@ func (g *clawGame) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return
 	}
 	g.begin(st.seed, st.day)
-	k, r, n := dotNight(c, an, st, clawFit)
+	k, r, n := dotNight(c, an, st, false, clawFit)
 	g.paint(k, r, st)
 	n.flush()
 	p := newPen(c, an)

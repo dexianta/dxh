@@ -8,14 +8,14 @@ package pixel
 
 const clawWide, clawTall = 44, 54
 
-func clawFit(float64) (w, tall int) { return clawWide, clawTall }
+func clawFit(_, _ float64) (w, tall int) { return clawWide, clawTall }
 
 func drawFlatClaw(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ HDOptions) {
 	if f.h() < nightLeast || f.w() < 24 {
 		return
 	}
 	mo.claw.begin(st.seed, st.day)
-	k, r := flatNight(mo, f, an, st, clawFit)
+	k, r := flatNight(mo, f, an, st, false, clawFit)
 	mo.claw.paint(k, r, st)
 	v := flatVendLayout{groundY: r.y, lx: float64(r.x + 16), ly: float64(r.y - 30)}
 	v.drawFlatFall(f, weatherBlossom, st, vendTime(st))
@@ -224,7 +224,7 @@ func (g *clawGame) paint(k nightArt, r nightRoom, st ambientState) {
 	k.box(2, -3, 5, -1, hexc(0x2a3444))
 	k.box(w-6, -3, w-3, -1, hexc(0x2a3444))
 
-	k.light(-48, 82, min(15, r.deep), hexc(0xffe6e4), hexc(0x66709c), func(x, y, d float64) float64 {
+	k.light(-48, 82, 0, min(15, r.deep), hexc(0xffe6e4), hexc(0x66709c), func(x, y, d float64) float64 {
 		off := (x - 17) / (27 * (1 + float64(.35*d)))
 		return float64(float64(mbExp(float64(-off*off*1.3))*(1-float64(.86*d))) * (.72 + float64(.5*chrNoise2(float64(x*.16), float64(y*.5), 77))))
 	})

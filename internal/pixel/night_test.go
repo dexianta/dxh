@@ -128,8 +128,8 @@ func TestDinerPoursEveryCoffee(t *testing.T) {
 				t.Fatalf("seed %d: Enter while he's at it started him over", seed)
 			}
 			for k := range 400 {
-				for _, p := range []*dinerPlan{&dinerWide, &dinerSmall} {
-					if x, _, _ := q.server(p, float64(k)); x < p.alone+10 || x > p.post+2 || x%2 != 0 {
+				for _, p := range dinerPlans {
+					if x, _, _ := q.server(p, float64(k)); x < p.alone+len(p.front.cast.head[0]) || x > p.stand+2 || x%2 != 0 {
 						t.Fatalf("seed %d: he's at %d", seed, x)
 					}
 				}
@@ -138,7 +138,7 @@ func TestDinerPoursEveryCoffee(t *testing.T) {
 			if q.on || q.poured != 2*i+2 {
 				t.Fatalf("seed %d: after %d Enters, %d coffees, still on: %v", seed, 2*i+2, q.poured, q.on)
 			}
-			if x, _, _ := q.server(&dinerWide, 0); x != dinerWide.post {
+			if x, _, _ := q.server(&dinerWide, 0); x != dinerWide.stand {
 				t.Errorf("seed %d: he ended up at %d", seed, x)
 			}
 		}
@@ -210,22 +210,97 @@ func TestNightScenesDrawOnlyLooks(t *testing.T) {
 	}
 }
 
+var dinerPlans = []*dinerPlan{&dinerLarge, &dinerMiddle, &dinerWide, &dinerNarrow, &dinerSmall}
+
+// TestDinerProportions: as in the painting, there's about as much window over the man's hat as there is
+// man, or more, and everyone's between the corner and the kitchen door, nobody on top of anybody.
+func TestDinerProportions(t *testing.T) {
+	for _, p := range dinerPlans {
+		g, cast := p.front, p.front.cast
+		him := len(cast.alone[0]) + len(cast.head)
+		hat := g.counter + 8 - him
+		if over := hat - g.glass(p.alone); over*100 < him*80 {
+			t.Errorf("%d wide: %d over his hat, and he's %d", p.w, over, him)
+		}
+		at := []int{p.tip, p.alone, p.cups[0]}
+		if p.man >= 0 {
+			at = append(at, p.man, p.woman, p.cups[1])
+		}
+		if at = append(append(at, p.stand), p.urns...); !slices.IsSorted(append(at, p.door, p.w-g.frame-g.doorW)) {
+			t.Errorf("%d wide: out of order: %v, %d", p.w, at, p.door)
+		}
+		for cup, to := range p.cups {
+			q := &dinerNight{on: true, cup: cup}
+			q.t = q.round().there + .01
+			if x, doing, _ := q.server(p, 0); x != to+cast.reach || doing != dinerPours {
+				t.Errorf("%d wide: he's at %d when he should be pouring at %d", p.w, x, to+cast.reach)
+			}
+		}
+		for _, art := range append([][]string{cast.man, cast.head, cast.bent, cast.stands, cast.urn, cast.pot, cast.woman[0], cast.woman[1]}, cast.alone[:]...) {
+			for _, row := range art {
+				for i := range len(row) {
+					if _, ok := dinerPal[row[i]]; !ok && row[i] != '.' {
+						t.Errorf("%d wide: no colour %q", p.w, row[i])
+					}
+				}
+			}
+		}
+		for x := range p.w {
+			if top := 3 - g.roof(x); top > p.tall {
+				t.Errorf("%d wide: at %d the roof is %d high, over %d", p.w, x, top, p.tall)
+			}
+			for _, e := range [][2]int{{g.roof(x), g.sign(x)}, {g.sign(x), g.glass(x)}, {g.glass(x), g.ceiling}, {g.sill(x) + 3, g.foot(x) + 1}} {
+				if e[1] == g.ceiling && x < g.lit {
+					continue
+				}
+				if e[1]-e[0] < 3 && e[1] != e[0] { // (or three colours would meet in a cell)
+					t.Errorf("%d wide: at %d, a band from %d to %d", p.w, x, e[0], e[1])
+				}
+			}
+		}
+	}
+}
+
 // TestNightScenesStandStill: a taller input box moves them up at most; which form they take and where
-// they are from left to right depend on the window's width alone.
+// they are from left to right depend on the window's size alone, and on whether there's height for a
+// high one at all.
 func TestNightScenesStandStill(t *testing.T) {
 	for _, hi := range []float64{267, 297, 317, 357, 397, 477, 591, 663} {
-		lo := min(hi-60, 241)
-		want := layNight(lo, hi, 6, 186, 92, false, dinerFit)
-		if beside := hi-92-lo >= 62; beside && float64(want.x+want.w) > hi-91 {
-			t.Errorf("room %v..%v: it's behind the note window: %+v", lo, hi, want)
-		}
-		if want.x%2 != 0 || want.y%3 != 0 || float64(want.x) < lo {
-			t.Errorf("room %v..%v: it's at (%d, %d), off the cells", lo, hi, want.x, want.y)
-		}
-		for bot := 186.0; bot > 60; bot -= 3 {
-			r := layNight(lo, hi, 6, bot, 92, false, dinerFit)
-			if r.x != want.x || r.w != want.w || r.y >= int(bot) || r.y%3 != 0 || r.deep < 3 {
-				t.Errorf("room %v..%v, bottom %v: %+v", lo, hi, bot, r)
+		lo := min(hi-64, 241)
+		for _, window := range []float64{0, 126, 144, 165, 180, 198, 210, 225, 270} {
+			lay := func(bot float64) nightRoom { return layNight(lo, hi, 6, bot, 92, window, false, dinerFit) }
+			full := 186.0
+			if window > 0 {
+				full = window - 15
+			}
+			want, low := lay(full), lay(90)
+			beside, under := hi-92-lo >= 62, window >= nightCards+nightNotes+54
+			if free := window - nightCards - nightNotes; under && free < 90 && hi-92-lo >= 142 {
+				if under = false; want.tall < dinerMiddle.tall { // (a high one fits beside them)
+					t.Errorf("room %v..%v, window %v: a low one, %+v", lo, hi, window, want)
+				}
+			}
+			switch {
+			case under && float64(want.x+want.w) < hi-21:
+				t.Errorf("room %v..%v, window %v: it isn't at the right: %+v", lo, hi, window, want)
+			case under && want.y-want.tall < 25*3: // (to a cell)
+				t.Errorf("room %v..%v, window %v: its roof is behind the cards: %+v", lo, hi, window, want)
+			case under && want.deep < nightNotes:
+				t.Errorf("room %v..%v, window %v: no room for the notes below it: %+v", lo, hi, window, want)
+			case beside && !under && float64(want.x+want.w) > hi-91:
+				t.Errorf("room %v..%v, window %v: it's behind the note window: %+v", lo, hi, window, want)
+			}
+			if want.x%2 != 0 || want.y%3 != 0 || float64(want.x) < lo || float64(want.x+want.w) > hi+2 {
+				t.Errorf("room %v..%v, window %v: it's at (%d, %d), off the cells", lo, hi, window, want.x, want.y)
+			}
+			for bot := full; bot > 60; bot -= 3 {
+				r, want := lay(bot), want
+				if bot-6 < 90 && !under {
+					want = low
+				}
+				if r.x != want.x || r.w != want.w || r.y >= int(bot) || r.y%3 != 0 || r.deep < 3 {
+					t.Errorf("room %v..%v, window %v, bottom %v: %+v, not %+v", lo, hi, window, bot, r, want)
+				}
 			}
 		}
 	}

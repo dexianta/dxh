@@ -14,47 +14,79 @@ import (
 
 const (
 	dinerSalt  = 0xD14E00
-	dinerWalks = 16.0 // pixels a second
+	dinerWalks = 16.0 // pixels a second, or more if it's far
 	dinerSteam = 13.0 // seconds a cup steams
 	dinerBeam  = 4.4  // seconds a car's lights take to cross
 )
 
-// dinerPlan is where everything is, in pixels from the left end. In a narrow window it's a smaller
-// place: one man at the counter, one behind it.
+// dinerPlan is where everything is, in pixels from the corner of the glass. The room is as high and
+// as empty as it is in the painting, where there's more window over the man's hat than there is man:
+// in a smaller window the people are smaller too, and in the narrowest the couple isn't in tonight.
 type dinerPlan struct {
-	w, back int // how wide it is, and where the yellow back wall begins
+	at      int // how far the corner is from the left end: the pavement goes round it
+	w, tall int
+	front   *dinerFront
+	back    int // where the yellow back wall begins
+	post    int // how wide the pillar before it is
+	tip     int // the near end of the counter
 	alone   int // the man on his own, his back to us
-	man     int // the couple, -1 if they aren't in tonight
+	man     int // the couple, -1 if they aren't in
 	woman   int
+	his     int    // that man's cup, which nobody fills: -1 for none
 	cups    [2]int // the lone man's, and hers
-	post    int    // where he stands when there's nothing to do: an arm's length from the urn
+	stand   int    // where he stands when there's nothing to do: an arm's length from the urn
 	urns    []int
 	door    int // to the kitchen, -1 for none
-	name    int // the sign
 	bars    []int
 	stools  []int
-	things  bool // the cups and boxes about the counter
+	napkins int // a box of them, and a spare cup: -1 for none
+	spare   int
 }
 
 var (
-	dinerWide = dinerPlan{w: 108, back: 66, alone: 31, man: 46, woman: 56, cups: [2]int{42, 64}, post: 68,
-		urns: []int{78, 86}, door: 94, name: 38, bars: []int{12, 76}, stools: []int{44, 56, 72, 86}, things: true}
-	dinerSmall = dinerPlan{w: 62, back: 36, alone: 17, man: -1, woman: -1, cups: [2]int{28, 28}, post: 38,
-		urns: []int{48}, door: -1, name: 17, bars: []int{10}, stools: []int{30, 42, 52}}
+	dinerLarge = dinerPlan{at: 24, w: 176, tall: 80, front: &dinerHigh, back: 130, post: 8, tip: 44, alone: 55, man: 94, woman: 104, his: 102, cups: [2]int{66, 112}, stand: 126,
+		urns: []int{140, 148}, door: 160, bars: []int{14, 150}, stools: []int{76, 92, 108, 124, 140, 160}, napkins: 144, spare: 158}
+	dinerMiddle = dinerPlan{at: 14, w: 126, tall: 77, front: &dinerHigh, back: 90, post: 8, tip: 28, alone: 37, man: 60, woman: 70, his: 68, cups: [2]int{48, 78}, stand: 84,
+		urns: []int{96, 104}, door: 112, bars: []int{14, 102}, stools: []int{54, 68, 82, 94, 110}, napkins: 98, spare: 110}
+	dinerWide = dinerPlan{at: 10, w: 106, tall: 54, front: &dinerLow, back: 78, post: 6, tip: 26, alone: 34, man: 54, woman: 62, his: -1, cups: [2]int{42, 70}, stand: 76,
+		urns: []int{84, 90}, door: 98, bars: []int{10, 94}, stools: []int{46, 56, 66, 76, 86, 98}, napkins: -1, spare: -1}
+	dinerNarrow = dinerPlan{at: 4, w: 78, tall: 52, front: &dinerLow, back: 58, post: 6, tip: 14, alone: 20, man: 36, woman: 44, his: -1, cups: [2]int{28, 52}, stand: 56,
+		urns: []int{64}, door: 70, bars: []int{10}, stools: []int{34, 44, 54, 64}, napkins: -1, spare: -1}
+	dinerSmall = dinerPlan{at: 2, w: 60, tall: 51, front: &dinerLow, back: 38, post: 6, tip: 14, alone: 20, man: -1, woman: -1, his: -1, cups: [2]int{28, 28}, stand: 38,
+		urns: []int{46}, door: 52, bars: []int{10}, stools: []int{34, 44}, napkins: -1, spare: -1}
 )
 
-const dinerTall = 58
-
-// planDiner is the one there's room for. (It goes by the width alone: a taller input box mustn't send
-// the couple home.)
-func planDiner(room float64) *dinerPlan {
-	if room < 110 {
-		return &dinerSmall
+// planDiner is the one there's room for. (Of the low ones it goes by the width alone: a taller input
+// box mustn't send the couple home.)
+func planDiner(room, band float64) *dinerPlan {
+	high := band >= 90
+	switch {
+	case high && room >= 204:
+		return &dinerLarge
+	case high && room >= 142:
+		return &dinerMiddle
+	case room >= 118:
+		return &dinerWide
+	case room >= 83:
+		return &dinerNarrow
 	}
-	return &dinerWide
+	return &dinerSmall
 }
 
-func dinerFit(room float64) (w, tall int) { return planDiner(room).w, dinerTall }
+func dinerFit(room, band float64) (w, tall int) {
+	p := planDiner(room, band)
+	return p.at + p.w, p.tall
+}
+
+// dinerOf is the one that's w wide.
+func dinerOf(w int) *dinerPlan {
+	for _, p := range [...]*dinerPlan{&dinerLarge, &dinerMiddle, &dinerWide, &dinerNarrow} {
+		if p.at+p.w == w {
+			return p
+		}
+	}
+	return &dinerSmall
+}
 
 // What the man in white is doing.
 const (
@@ -103,13 +135,16 @@ func (q *dinerNight) start() {
 	q.cup = q.poured % 2
 }
 
+// dinerWalk is how long it takes him to get to each cup.
+var dinerWalk = [2]float64{1.8, .25}
+
 // dinerRound are the times, in seconds, at which each part of a round ends.
 type dinerRound struct{ up, filled, there, poured, leaves, back float64 }
 
-// round is the one that's on. (It takes as long in the smaller place, or a change of window would
+// round is the one that's on. (It takes as long in the smaller places, or a change of window would
 // upset it.)
 func (q *dinerNight) round() (r dinerRound) {
-	walk := [...]float64{1.3, .25}[q.cup]
+	walk := dinerWalk[q.cup]
 	r.up = .35
 	r.filled = r.up + 1.3
 	r.there = r.filled + walk
@@ -156,17 +191,18 @@ func (q *dinerNight) server(p *dinerPlan, t float64) (x, doing, arm int) {
 	if !q.on {
 		switch beat := int(math.Floor(t / 9)); {
 		case q.t < 2.5:
-			return p.post, dinerStands, 0
+			return p.stand, dinerStands, 0
 		case hash01(beat, dinerSalt+1) < .5 || q.t < 9:
-			return p.post, dinerBends, 0
+			return p.stand, dinerBends, 0
 		case hash01(beat, dinerSalt+2) < .6:
-			return p.post, dinerWipes, int(math.Floor(t/.34)) & 1
+			return p.stand, dinerWipes, int(math.Floor(t/.34)) & 1
 		}
-		return p.post, dinerStands, 0
+		return p.stand, dinerStands, 0
 	}
-	r, to := q.round(), p.cups[q.cup]+6
+	r, to := q.round(), p.cups[q.cup]+p.front.cast.reach
+	pace := math.Max(dinerWalks, float64(max(p.stand-to, to-p.stand))/dinerWalk[q.cup])
 	step := func(from, to int, secs float64) int {
-		d := int(float64(secs*dinerWalks)) / 2 * 2
+		d := int(float64(secs*pace)) / 2 * 2
 		if to < from {
 			return max(to, from-d)
 		}
@@ -174,17 +210,17 @@ func (q *dinerNight) server(p *dinerPlan, t float64) (x, doing, arm int) {
 	}
 	switch {
 	case q.t < r.up:
-		return p.post, dinerStands, 0
+		return p.stand, dinerStands, 0
 	case q.t < r.filled:
-		return p.post, dinerFills, 0
+		return p.stand, dinerFills, 0
 	case q.t < r.there:
-		return step(p.post, to, q.t-r.filled), dinerCarries, 0
+		return step(p.stand, to, q.t-r.filled), dinerCarries, 0
 	case q.t < r.poured:
 		return to, dinerPours, 0
 	case q.t < r.leaves:
 		return to, dinerCarries, 0
 	}
-	if x = step(to, p.post, q.t-r.leaves); x == p.post {
+	if x = step(to, p.stand, q.t-r.leaves); x == p.stand {
 		return x, dinerStands, 0
 	}
 	return x, dinerCarries, 0
@@ -234,7 +270,7 @@ func (q *dinerNight) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 		return
 	}
 	q.begin(st.seed)
-	k, r, n := dotNight(c, an, st, dinerFit)
+	k, r, n := dotNight(c, an, st, true, dinerFit)
 	q.paint(k, r, st)
 	n.flush()
 }
