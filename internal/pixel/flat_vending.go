@@ -108,7 +108,8 @@ type flatVendLayout struct {
 	lx, ly         float64 // center of the lit display case (our 3D lamp)
 }
 
-func layFlatVending(f *flatArt, an spaceAnchor) flatVendLayout {
+// layFlatVending places it all, a little to the left if there's to be a tree on its right.
+func layFlatVending(f *flatArt, an spaceAnchor, tree bool) flatVendLayout {
 	// Keep clear of any floating right-hand cards when tall enough, otherwise tuck naturally
 	// at the bottom of the open space (below the cards).
 	band := f.bot - f.top
@@ -150,6 +151,10 @@ func layFlatVending(f *flatArt, an spaceAnchor) flatVendLayout {
 		cx = hi - float64(totalW)/2 - 4
 	}
 	x0 := iround(cx - float64(totalW)/2)
+	if tree && hasBin {
+		// (Not so far that it starts to dissolve towards the prose.)
+		x0 = min(x0, max(iround(lo)+10, iround(hi-vendTreeRight)-totalW-vendTreeGap-1))
+	}
 	x0 = max(iround(lo)+1, min(iround(hi)-totalW-2, x0))
 
 	// Plant low in the chat band, leaving 12..18 fine pixels (~4..6 rows) for the glowing street reflection.
@@ -183,8 +188,8 @@ func drawFlatVending(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ 
 	dc := &dotCanvas{w: dw, h: dh, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
 	drawBackdropStars(dc, st.mix(vendSalt+7), .00065)
 
-	v := layFlatVending(f, an)
 	wx, t := st.weather(), vendTime(st)
+	v := layFlatVending(f, an, wx == weatherBlossom)
 
 	// Clear stars on and below the street line.
 	groundDotY := max(0, min(dh, int(float64(v.groundY)*4/fineH)))
@@ -193,9 +198,9 @@ func drawFlatVending(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ 
 	}
 	f.dots(dc)
 
-	// 1. Subtle petite sakura branch on cherry blossom days (behind the falling petals).
+	// 1. The cherry tree on blossom days (flat_vending_tree.go), behind the falling petals.
 	if wx == weatherBlossom && !v.compact && f.h() >= 52 {
-		v.drawFlatBough(f, st, t)
+		v.drawFlatTree(f, st, t)
 	}
 
 	// 2. Solid 2×3 pixel art: cute miniature vending machine + optional tiny recycling bin.
@@ -696,79 +701,6 @@ func (v flatVendLayout) drawFlatLedge(f *flatArt, wx streetWeather, st ambientSt
 		if v.binW > 0 {
 			f.dot(v.binX+3, v.binY0-1, fvPetalHi)
 			f.dot(v.binX+4, v.binY0-1, fvPetalMid)
-		}
-	}
-}
-
-// drawFlatBough draws a slender Japanese street-side cherry sapling rooted quietly on the
-// street beside the recycling bin, arching delicate pink blossoms softly over the machine.
-func (v flatVendLayout) drawFlatBough(f *flatArt, st ambientState, t float64) {
-	baseX := float64(v.x1 + v.side + 9)
-	if v.binW > 0 {
-		baseX = float64(v.binX + v.binW + v.binSide + 4)
-	}
-	if baseX > f.hi-6 {
-		return
-	}
-	footY := float64(v.groundY - 1)
-	topY := math.Max(f.top+6, float64(v.y0)-11)
-	sway := sinOf(t*0.55) * 0.65
-
-	// Slender curving dark bark trunk rooted cleanly on the street (warm-lit on its left edge).
-	trunkH := max(8, iround(footY-topY))
-	for i := 0; i <= trunkH; i++ {
-		u := float64(i) / float64(trunkH)
-		px := iround(baseX - 2.2*u + 1.8*math.Sin(u*2.6) + sway*u*u*0.6)
-		py := iround(footY - float64(i))
-		f.dot(px, py, fvBarkHi)
-		if u < 0.72 {
-			f.dot(px+1, py, fvBark)
-		}
-	}
-	// Tiny dark root flare at street level.
-	f.dot(iround(baseX)-1, iround(footY), fvBark)
-	f.dot(iround(baseX)+2, iround(footY), fvBark)
-
-	crownX := baseX - 2.2 + 1.8*math.Sin(2.6) + sway*0.6
-	limbs := [4][4]float64{
-		{0, 6, -18, -1},
-		{0, 2, -12, -6},
-		{0, 4, 8, -3},
-		{-9, 2, -22, 4},
-	}
-	for _, l := range limbs {
-		x0, y0 := crownX+l[0], topY+l[1]
-		x1, y1 := crownX+l[2]+sway, topY+l[3]
-		n := int(math.Ceil(math.Max(math.Abs(x1-x0), math.Abs(y1-y0)))) + 1
-		for i := 0; i <= n; i++ {
-			u := float64(i) / float64(n)
-			px, py := iround(lerpF(x0, x1, u)), iround(lerpF(y0, y1, u))
-			f.dot(px, py, fvBark)
-		}
-	}
-	salt := st.mix(vendSalt + 70)
-	for i := 0; i < 15; i++ {
-		l := limbs[i%len(limbs)]
-		h := func(k int) float64 { return hash01(i*7+k, salt) }
-		u := 0.25 + 0.75*h(1)
-		bx := crownX + lerpF(l[0], l[2], u) + sway*u + (h(2)-0.5)*3.5
-		by := topY + lerpF(l[1], l[3], u) + (h(3)-0.5)*3.5
-		rad := 1.4 + 1.3*h(4)
-		cx, cy := iround(bx), iround(by)
-		for dy := -3; dy <= 3; dy++ {
-			for dx := -3; dx <= 3; dx++ {
-				d := math.Hypot(float64(dx), float64(dy)) / rad
-				if d > 1 || iceHash(cx+dx, cy+dy, salt+uint32(i)) > 1.12-0.55*d {
-					continue
-				}
-				c := fvPetalMid
-				if dy < 0 {
-					c = fvPetalHi
-				} else if dy > 1 {
-					c = fvPetalLow
-				}
-				f.dot(cx+dx, cy+dy, c)
-			}
 		}
 	}
 }
