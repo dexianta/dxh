@@ -1,8 +1,6 @@
 package work
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -141,11 +139,16 @@ func (c *threadReadCache) Save(id, raw string, isJSON bool) error {
 	if err != nil {
 		return err
 	}
-	if err := writePrivateFileAtomic(dir, id+".dat", []byte(raw)); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return err
 	}
-	if err := writePrivateFileAtomic(dir, id+".json", metaBytes); err != nil {
-		_ = os.Remove(filepath.Join(dir, id+".dat"))
+	defer root.Close()
+	if err := writeRootFileAtomic(root, id+".dat", []byte(raw), 0o600); err != nil {
+		return err
+	}
+	if err := writeRootFileAtomic(root, id+".json", metaBytes, 0o600); err != nil {
+		_ = root.Remove(id+".dat")
 		return err
 	}
 	return nil
@@ -203,7 +206,7 @@ func (c *threadReadCache) Load(id string) (string, bool, bool) {
 	// Best-effort LRU touch.
 	meta.LastUsedAt = now.UnixNano()
 	if updated, err := json.Marshal(meta); err == nil {
-		_ = writePrivateFileAtomic(dir, id+".json", updated)
+		_ = writeRootFileAtomic(sroot, id+".json", updated, 0o600)
 	}
 	return string(data), meta.IsJSON, true
 }
@@ -323,31 +326,6 @@ func readRegularRootFile(root *os.Root, name string, maxBytes int) ([]byte, bool
 		return nil, false
 	}
 	return data, true
-}
-
-func writePrivateFileAtomic(dir, name string, data []byte) error {
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	tmpName := ".tmp-" + hex.EncodeToString(rnd[:])
-	tmpPath := filepath.Join(dir, tmpName)
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, name)); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
 }
 
 func removeEntryFiles(dir, id string) {

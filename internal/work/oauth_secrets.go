@@ -1,8 +1,6 @@
 package work
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,29 +208,7 @@ func saveStoredOAuthClient(serverDataDir, key, clientID, clientSecret string) er
 		}
 	}
 
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return err
-	}
-	tmpName := ".oauth_secrets.tmp." + hex.EncodeToString(rnd[:])
-	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("create temp %s: %w", oauthSecretsFileName, err)
-	}
-	if _, err := f.Write(payload); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmpName)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = root.Remove(tmpName)
-		return err
-	}
-	if err := root.Rename(tmpName, oauthSecretsFileName); err != nil {
-		_ = root.Remove(tmpName)
-		return err
-	}
-	return nil
+	return writeRootFileAtomic(root, oauthSecretsFileName, payload, 0o600)
 }
 
 // OAuthProviderStatuses returns non-secret readiness hints for known and saved OAuth providers

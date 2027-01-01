@@ -3,8 +3,6 @@ package work
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -993,28 +991,7 @@ func (r *Registry) saveUserDeviceConfig(ig IntegrationConfig, server, token, ema
 		return err
 	}
 	payload = append(payload, '\n')
-	var randBuf [8]byte
-	_, _ = rand.Read(randBuf[:])
-	tmpRel := rel + ".tmp." + hex.EncodeToString(randBuf[:])
-	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("write config temp file: %w", err)
-	}
-	_, werr := f.Write(payload)
-	cerr := f.Close()
-	if werr != nil {
-		_ = root.Remove(tmpRel)
-		return werr
-	}
-	if cerr != nil {
-		_ = root.Remove(tmpRel)
-		return cerr
-	}
-	if err := root.Rename(tmpRel, rel); err != nil {
-		_ = root.Remove(tmpRel)
-		return err
-	}
-	return nil
+	return writeRootFileAtomic(root, rel, payload, 0o600)
 }
 
 func (r *Registry) removeUserDeviceConfig(ig IntegrationConfig) error {

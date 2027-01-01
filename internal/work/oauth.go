@@ -746,28 +746,7 @@ func (r *Registry) saveUserOAuthToken(name string, tok savedOAuthToken) error {
 		return err
 	}
 	payload = append(payload, '\n')
-	var randBuf [8]byte
-	_, _ = rand.Read(randBuf[:])
-	tmp := fname + ".tmp." + hex.EncodeToString(randBuf[:])
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(payload)
-	cerr := f.Close()
-	if werr != nil {
-		_ = root.Remove(tmp)
-		return werr
-	}
-	if cerr != nil {
-		_ = root.Remove(tmp)
-		return cerr
-	}
-	if err := root.Rename(tmp, fname); err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeRootFileAtomic(root, fname, payload, 0o600)
 }
 
 func (r *Registry) removeUserOAuthToken(name string) {
@@ -1119,18 +1098,7 @@ func (r *Registry) ensureDCRClient(ctx context.Context, regEndpoint, redirectURI
 	if dir != "" && os.MkdirAll(dir, 0o700) == nil {
 		if root, err := os.OpenRoot(dir); err == nil {
 			if payload, err := json.MarshalIndent(client, "", "  "); err == nil {
-				var rb [8]byte
-				_, _ = rand.Read(rb[:])
-				tmp := fname + ".tmp." + hex.EncodeToString(rb[:])
-				if f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
-					_, werr := f.Write(append(payload, '\n'))
-					cerr := f.Close()
-					if werr == nil && cerr == nil {
-						_ = root.Rename(tmp, fname)
-					} else {
-						_ = root.Remove(tmp)
-					}
-				}
+				_ = writeRootFileAtomic(root, fname, append(payload, '\n'), 0o600)
 			}
 			root.Close()
 		}
