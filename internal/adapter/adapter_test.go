@@ -992,7 +992,7 @@ func TestRPCPeerStartCallAfterEOFSweepFailsFast(t *testing.T) {
 		close(releaseOnExit)
 		t.Fatal("expected IsClosed() == true immediately after EOF sweep while onExit is running")
 	}
-	if _, _, err := peer.StartCall("session/prompt", map[string]any{}); err == nil {
+	if _, _, err := peer.StartCall(context.Background(), "session/prompt", map[string]any{}); err == nil {
 		close(releaseOnExit)
 		t.Fatal("expected StartCall to fail fast after EOF sweep while onExit is running")
 	}

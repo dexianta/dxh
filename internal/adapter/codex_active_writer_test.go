@@ -157,7 +157,7 @@ func TestWSRPCPeerBidirectional(t *testing.T) {
 			notifyCh <- method
 		},
 		func(id json.RawMessage, method string, params json.RawMessage) {
-			_ = peer.ReplyResult(id, map[string]any{"answer": "yes"})
+			_ = peer.ReplyResult(context.Background(), id, map[string]any{"answer": "yes"})
 		},
 		func(err error) {
 			exitCh <- err
@@ -174,7 +174,7 @@ func TestWSRPCPeerBidirectional(t *testing.T) {
 	if err := peer.Call(ctx, "fail", nil, nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected rpc error boom, got %v", err)
 	}
-	if err := peer.Notify("client/note", map[string]any{"k": "v"}); err != nil {
+	if err := peer.Notify(context.Background(), "client/note", map[string]any{"k": "v"}); err != nil {
 		t.Fatalf("Notify: %v", err)
 	}
 

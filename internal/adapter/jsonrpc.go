@@ -70,7 +70,7 @@ type rpcPeer struct {
 	ws           *websocket.Conn
 	wsCtx        context.Context
 	wsCancel     context.CancelFunc
-	writeMu      sync.Mutex
+	writer       pipeWriter
 	rawLog       io.Writer
 	rawMu        sync.Mutex
 	maxLineBytes int
@@ -513,24 +513,20 @@ func (p *rpcPeer) dispatch(msg rpcMessage) {
 	}
 }
 
-func (p *rpcPeer) sendRaw(v any) error {
+func (p *rpcPeer) sendRaw(ctx context.Context, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	p.logRaw(">>", b)
 	if p.ws != nil {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
-		writeCtx, cancel := context.WithTimeout(p.wsCtx, 10*time.Second)
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		stop := context.AfterFunc(p.wsCtx, cancel)
+		defer stop()
 		return p.ws.Write(writeCtx, websocket.MessageText, b)
 	}
-	b = append(b, '\n')
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_, err = p.w.Write(b)
-	return err
+	return p.writer.write(ctx, p.w, append(b, '\n'))
 }
 
 // IsClosed reports whether the underlying read loop has exited (EOF / broken pipe).
@@ -554,7 +550,7 @@ func (p *rpcPeer) IsClosed() bool {
 
 // StartCall synchronously writes a JSON-RPC request and returns a channel that receives
 // the matching response (or closes on EOF) along with a cleanup func to deregister on cancel.
-func (p *rpcPeer) StartCall(method string, params any) (<-chan rpcMessage, func(), error) {
+func (p *rpcPeer) StartCall(ctx context.Context, method string, params any) (<-chan rpcMessage, func(), error) {
 	if p == nil {
 		return nil, func() {}, errors.New("rpc connection closed")
 	}
@@ -579,7 +575,7 @@ func (p *rpcPeer) StartCall(method string, params any) (<-chan rpcMessage, func(
 	if params != nil {
 		req["params"] = params
 	}
-	if err := p.sendRaw(req); err != nil {
+	if err := p.sendRaw(ctx, req); err != nil {
 		p.pendingMu.Lock()
 		delete(p.pending, key)
 		p.pendingMu.Unlock()
@@ -595,7 +591,7 @@ func (p *rpcPeer) StartCall(method string, params any) (<-chan rpcMessage, func(
 
 // Call sends a JSON-RPC request and blocks until the response arrives or ctx expires.
 func (p *rpcPeer) Call(ctx context.Context, method string, params any, out any) error {
-	ch, cleanup, err := p.StartCall(method, params)
+	ch, cleanup, err := p.StartCall(ctx, method, params)
 	if err != nil {
 		return err
 	}
@@ -621,7 +617,7 @@ func (p *rpcPeer) Call(ctx context.Context, method string, params any, out any) 
 }
 
 // Notify sends a JSON-RPC notification (no id, no response expected).
-func (p *rpcPeer) Notify(method string, params any) error {
+func (p *rpcPeer) Notify(ctx context.Context, method string, params any) error {
 	if p.IsClosed() {
 		return errors.New("rpc connection closed")
 	}
@@ -632,17 +628,17 @@ func (p *rpcPeer) Notify(method string, params any) error {
 	if params != nil {
 		msg["params"] = params
 	}
-	return p.sendRaw(msg)
+	return p.sendRaw(ctx, msg)
 }
 
 // ReplyResult responds to a server-initiated JSON-RPC request.
-func (p *rpcPeer) ReplyResult(id json.RawMessage, result any) error {
+func (p *rpcPeer) ReplyResult(ctx context.Context, id json.RawMessage, result any) error {
 	resp := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"result":  result,
 	}
-	return p.sendRaw(resp)
+	return p.sendRaw(ctx, resp)
 }
 
 // ReplyError responds with a JSON-RPC error to a server-initiated request.
@@ -655,5 +651,5 @@ func (p *rpcPeer) ReplyError(id json.RawMessage, code int, message string) error
 			"message": message,
 		},
 	}
-	return p.sendRaw(resp)
+	return p.sendRaw(context.Background(), resp)
 }

@@ -30,7 +30,7 @@ type claudePendingControl struct {
 // ClaudeAdapter drives `claude` in bidirectional stream-json + stdio permission mode.
 type ClaudeAdapter struct {
 	mu        sync.Mutex
-	writeMu   sync.Mutex
+	writer    pipeWriter
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	stderrBuf *ringBuffer
@@ -287,33 +287,27 @@ func (c *ClaudeAdapter) logRaw(dir string, line []byte) {
 }
 
 func (c *ClaudeAdapter) writeJSON(v any) error {
-	return c.writeJSONBatch(v)
+	return c.writeJSONBatch(context.Background(), v)
 }
 
-func (c *ClaudeAdapter) writeJSONBatch(items ...any) error {
-	payloads := make([][]byte, 0, len(items))
+func (c *ClaudeAdapter) writeJSONBatch(ctx context.Context, items ...any) error {
+	var frame []byte
 	for _, v := range items {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
-		payloads = append(payloads, b)
+		c.logRaw(">>", b)
+		frame = append(frame, b...)
+		frame = append(frame, '\n')
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	stdin := c.stdin
 	c.mu.Unlock()
 	if stdin == nil {
 		return errors.New("claude adapter not started")
 	}
-	for _, b := range payloads {
-		c.logRaw(">>", b)
-		if _, err := stdin.Write(append(b, '\n')); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.writer.write(ctx, stdin, frame)
 }
 
 func claudeUserMessage(msgUUID, text string, attachments []core.Attachment) map[string]any {
@@ -365,7 +359,7 @@ func (c *ClaudeAdapter) PromptMultimodal(ctx context.Context, text string, attac
 	c.inTurn.Store(true)
 
 	msg := claudeUserMessage("", text, attachments)
-	if err := c.writeJSON(msg); err != nil {
+	if err := c.writeJSONBatch(ctx, msg); err != nil {
 		c.inTurn.Store(false)
 		return err
 	}
@@ -404,9 +398,9 @@ func (c *ClaudeAdapter) SteerPrompt(ctx context.Context, text string, attachment
 			"send_now": true,
 		},
 	}
-	// Write user + send_now interrupt back-to-back under writeMu so no concurrent
+	// Write user + send_now interrupt back-to-back as one frame so no concurrent
 	// control frame can slip between them on stdin.
-	if err := c.writeJSONBatch(msg, interruptReq); err != nil {
+	if err := c.writeJSONBatch(ctx, msg, interruptReq); err != nil {
 		c.mu.Lock()
 		delete(c.unstartedSteers, msgUUID)
 		c.mu.Unlock()
@@ -466,7 +460,7 @@ func (c *ClaudeAdapter) PlanUsage(ctx context.Context) (json.RawMessage, error) 
 		delete(c.ctlWait, reqID)
 		c.ctrlMu.Unlock()
 	}()
-	if err := c.writeJSON(map[string]any{
+	if err := c.writeJSONBatch(ctx, map[string]any{
 		"type":       "control_request",
 		"request_id": reqID,
 		"request":    map[string]any{"subtype": "get_usage"},
@@ -492,7 +486,7 @@ func (c *ClaudeAdapter) Cancel(ctx context.Context) error {
 	clear(c.unstartedSteers)
 	c.mu.Unlock()
 	reqID := fmt.Sprintf("dxh-int-%d", c.reqSeq.Add(1))
-	return c.writeJSON(map[string]any{
+	return c.writeJSONBatch(ctx, map[string]any{
 		"type":       "control_request",
 		"request_id": reqID,
 		"request": map[string]any{
@@ -567,7 +561,7 @@ func (c *ClaudeAdapter) Respond(ctx context.Context, decision core.InputDecision
 		}
 	}
 
-	err := c.writeJSON(map[string]any{
+	err := c.writeJSONBatch(ctx, map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
 			"subtype":    "success",
@@ -1154,7 +1148,7 @@ func (c *ClaudeAdapter) closeEvents() {
 
 func (c *ClaudeAdapter) Close() error {
 	c.closing.Store(true)
-	// Close stdin without waiting for writeMu so a blocked stdin.Write unblocks
+	// Close stdin without waiting for the writer so a blocked stdin.Write unblocks
 	// immediately instead of deadlocking Close().
 	c.mu.Lock()
 	stdin := c.stdin
