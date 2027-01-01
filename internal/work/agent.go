@@ -558,49 +558,75 @@ func buildUserContent(text string, atts []core.Attachment) any {
 	return parts
 }
 
-func trimMessagesForContext(msgs []chatMessage, contextWindow int) []chatMessage {
-	maxChars := contextWindow * 3 // ~75% of token window at 4 chars/token
-	if maxChars < 24000 {
-		maxChars = 24000
+// messageBytes estimates the text budget. Image payloads are charged by the
+// provider as images, not as the length of their base64 transport encoding.
+func messageBytes(m chatMessage) int {
+	n := len(m.ReasoningContent) + len(m.ToolCallID) + len(m.Role)
+	switch c := m.Content.(type) {
+	case string:
+		n += len(c)
+	case []map[string]any:
+		for _, part := range c {
+			text, _ := part["text"].(string)
+			n += len(text)
+		}
 	}
-	totalChars := func(list []chatMessage) int {
-		n := 0
-		for _, m := range list {
-			if s, ok := m.Content.(string); ok {
-				n += len(s)
+	for _, tc := range m.ToolCalls {
+		n += len(tc.ID) + len(tc.Function.Name) + len(tc.Function.Arguments)
+	}
+	return n
+}
+
+func trimMessagesForContext(msgs []chatMessage, contextWindow int) ([]chatMessage, error) {
+	if contextWindow <= 0 {
+		contextWindow = DefaultContextWindow
+	}
+	budget := contextWindow * 3
+	total, last := 0, 0
+	for i, m := range msgs {
+		total += messageBytes(m)
+		if m.Role == "user" {
+			last = i
+		}
+	}
+	if total <= budget {
+		return msgs, nil
+	}
+	// Drop whole older user exchanges. A tool call and all its results
+	// always stay together, even for parallel calls.
+	start := 1
+	for start < last && total > budget {
+		for {
+			total -= messageBytes(msgs[start])
+			start++
+			if start >= last || msgs[start].Role == "user" {
+				break
 			}
-			n += len(m.ReasoningContent)
-			for _, tc := range m.ToolCalls {
-				n += len(tc.Function.Name) + len(tc.Function.Arguments)
-			}
-		}
-		return n
-	}
-	out := append([]chatMessage(nil), msgs...)
-	if totalChars(out) <= maxChars {
-		return out
-	}
-	// First trim bulky tool outputs from older turns (keep the last 6 messages intact).
-	cutoff := max(1, len(out)-6)
-	for i := 1; i < cutoff && totalChars(out) > maxChars; i++ {
-		if out[i].Role == "tool" {
-			if s, ok := out[i].Content.(string); ok && len(s) > 400 {
-				out[i].Content = s[:200] + fmt.Sprintf("\n…[trimmed earlier tool output: %d chars]", len(s))
-			}
-		}
-		if out[i].Role == "assistant" && len(out[i].ReasoningContent) > 0 {
-			out[i].ReasoningContent = ""
 		}
 	}
-	// If still over budget, drop oldest non-system exchanges in clean chunks.
-	for len(out) > 4 && totalChars(out) > maxChars {
-		out = append(out[:1], out[2:]...)
-		// Avoid leaving an orphaned tool result without its assistant tool_calls.
-		for len(out) > 2 && out[1].Role == "tool" {
-			out = append(out[:1], out[2:]...)
+	out := append([]chatMessage(nil), msgs[:1]...)
+	out = append(out, msgs[start:]...)
+	const marker = "…[tool output truncated]"
+	for i := range out {
+		if total <= budget {
+			break
 		}
+		if out[i].Role != "tool" {
+			continue
+		}
+		text, ok := out[i].Content.(string)
+		if !ok || len(text) <= len(marker) {
+			continue
+		}
+		keep := max(0, len(text)-(total-budget)-len(marker))
+		shortened := truncateUTF8Bytes(text, keep) + marker
+		out[i].Content = shortened
+		total -= len(text) - len(shortened)
 	}
-	return out
+	if total > budget {
+		return nil, errors.New("current request and required tool context exceed the model context window")
+	}
+	return out, nil
 }
 
 func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment) string {
@@ -648,7 +674,10 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 			}
 			wireEffort = autoReason.current()
 		}
-		reqMsgs := trimMessagesForContext(messages, a.cfg.LLM.ContextWindow)
+		reqMsgs, err := trimMessagesForContext(messages, a.cfg.LLM.ContextWindow)
+		if err != nil {
+			return err.Error()
+		}
 		res, err := a.streamCompletion(ctx, reqMsgs, tools, stepModel, wireEffort, &stripEffort)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1286,7 +1315,7 @@ func (a *Agent) invokeTool(ctx context.Context, results *turnResults, callID, na
 			Title:           args.Title,
 			Source:          args.Source,
 			SourceKey:       args.SourceKey,
-			SourceURL:       args.SourceURL,
+			SourceURL:       todoSourceURL(args.SourceURL),
 			Detail:          args.Detail,
 			SuggestedPrompt: args.SuggestedPrompt,
 			Priority:        args.Priority,

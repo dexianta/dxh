@@ -779,7 +779,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 
 	reg.workspaceScope = s.cfg.WorkspaceAuth[bearerToken(r)]
 	reg.DeviceCapable = reg.DeviceCapable && s.devicesEnabled() && bearerToken(r) == "" && !s.peerAllowedForScope(reg.workspaceScope)
-	t, reconnectedClients, _, err := s.registerHost(reg, baseURL, ownerIP, sendQ, ctx, cancel)
+	t, _, _, err := s.registerHost(reg, baseURL, ownerIP, sendQ, ctx, cancel)
 	if err != nil {
 		_ = writeWSJSON(ctx, conn, HostEnvelope{Type: "error", Error: err.Error()})
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
@@ -819,16 +819,6 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-
-	// If clients were already waiting during a brief reconnect, let both sides resync immediately.
-	for _, rc := range reconnectedClients {
-		sendQ.PushJSON(HostEnvelope{
-			Type:        "client_joined",
-			ClientID:    rc.id,
-			ClientCount: len(reconnectedClients),
-			E2E:         rc.e2e,
-		}, "")
-	}
 
 	revoked := false
 	for {
@@ -916,6 +906,7 @@ type reconnectedClient struct {
 }
 
 func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *boundedQueue, hostCtx context.Context, cancel context.CancelFunc) (*tunnel, []reconnectedClient, string, error) {
+	sendQ.cancelOnOverflow = cancel
 	tid := strings.TrimSpace(reg.TunnelID)
 	if tid != "" && !ValidTunnelID(tid) {
 		return nil, nil, "", errors.New("invalid tunnel_id (want 6-64 chars of A-Z a-z 0-9 _ -)")
@@ -1021,6 +1012,16 @@ func (s *Server) registerHost(reg HostEnvelope, baseURL, ownerIP string, sendQ *
 				}, "")
 			}
 			s.announceRegistrationLocked(existing)
+			// Replay membership before unlocking. A waiting phone's next
+			// command or departure must follow its join on the new stream.
+			for _, rc := range rcs {
+				sendQ.PushJSON(HostEnvelope{
+					Type:        "client_joined",
+					ClientID:    rc.id,
+					ClientCount: len(rcs),
+					E2E:         rc.e2e,
+				}, "")
+			}
 			return existing, rcs, bridgeSec, nil
 		}
 	} else {
@@ -1424,14 +1425,17 @@ func (s *Server) attachClient(tunnelID, token, cid string, e2e bool, sendQ *boun
 	}
 	// Enqueue auth_ok BEFORE exposing this client to the host (t.clients + client_joined)
 	// so auth_ok is strictly guaranteed to precede the host's initial state_sync frame.
-	sendQ.PushJSON(ClientEnvelope{
+	sendQ.cancelOnOverflow = cancel
+	if !sendQ.PushJSON(ClientEnvelope{
 		Type:       "auth_ok",
 		TunnelID:   tunnelID,
 		HostName:   t.hostName,
 		DXHVersion: core.Version,
 		Online:     t.hostOnline,
 		E2E:        e2e,
-	}, "")
+	}, "") {
+		return "", false, false
+	}
 	t.clients[cid] = &tunnelClient{
 		id:       cid,
 		e2e:      e2e,

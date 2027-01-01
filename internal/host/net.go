@@ -665,8 +665,16 @@ type resolvedPeer struct {
 // mergedPeers combines live relay peers with saved direct peers. When a live relay peer and a
 // saved direct peer share a name both stay selectable: the relay peer keeps "@name" and the saved
 // one becomes "@name-direct", so older direct-paired tasks stay reachable and removing a peer
-// never deletes a hidden row.
-func (n *network) mergedPeers() []resolvedPeer {
+// never deletes a hidden row. The second result reports a pending relay roster refresh.
+func (n *network) mergedPeers() ([]resolvedPeer, bool) {
+	n.mu.Lock()
+	agent, roster := n.agent, n.relayPeers
+	n.mu.Unlock()
+	var pending bool
+	if agent != nil {
+		roster, pending = agent.RelayPeerRoster()
+	}
+
 	var out []resolvedPeer
 	used := map[string]bool{}
 	var saved []store.PeerRecord
@@ -674,7 +682,7 @@ func (n *network) mergedPeers() []resolvedPeer {
 		saved, _ = n.st.ListPeers()
 	}
 
-	for _, rp := range n.RemoteState().Peers {
+	for _, rp := range roster {
 		name := strings.ToLower(stripTerminalControl(rp.Name))
 		if name == "" || used[name] {
 			continue
@@ -718,7 +726,7 @@ func (n *network) mergedPeers() []resolvedPeer {
 			ID: p.ID, Name: disp, URL: p.URL, StorageName: p.Name, LastSeenAt: p.LastSeenAt,
 		}})
 	}
-	return out
+	return out, pending
 }
 
 func (n *network) hasSavedPeer(name string) bool {
@@ -730,7 +738,7 @@ func (n *network) hasSavedPeer(name string) bool {
 }
 
 func (n *network) PeerEntries() []backend.PeerEntry {
-	merged := n.mergedPeers()
+	merged, _ := n.mergedPeers()
 	out := make([]backend.PeerEntry, len(merged))
 	for i, rp := range merged {
 		out[i] = rp.entry
@@ -743,7 +751,8 @@ func (n *network) resolvePeer(name string) (store.PeerRecord, bool) {
 	if want == "" {
 		return store.PeerRecord{}, false
 	}
-	for _, rp := range n.mergedPeers() {
+	merged, _ := n.mergedPeers()
+	for _, rp := range merged {
 		if strings.ToLower(strings.TrimSpace(rp.record.Name)) == want {
 			return rp.record, true
 		}
@@ -754,6 +763,7 @@ func (n *network) resolvePeer(name string) (store.PeerRecord, bool) {
 // errPeerNotFound indicates the requested peer does not exist (or was removed) in the local
 // server's peer roster, so a proxied window should fail permanently instead of redialing.
 var errPeerNotFound = errors.New("peer not found")
+var errRelayRosterPending = errors.New("waiting for the relay peer list to refresh")
 
 // resolveRef is the peer ref names: by name alone, or exactly the peer it pinned.
 func (n *network) resolveRef(ref backend.PeerRef) (store.PeerRecord, error) {
@@ -763,7 +773,11 @@ func (n *network) resolveRef(ref backend.PeerRef) (store.PeerRecord, error) {
 		}
 		return store.PeerRecord{}, fmt.Errorf("peer %q: %w", ref.Name, errPeerNotFound)
 	}
-	for _, rp := range n.mergedPeers() {
+	merged, pending := n.mergedPeers()
+	if pending && ref.ID != "" && peer.IsRelayPeerURL(ref.URL) {
+		return store.PeerRecord{}, errRelayRosterPending
+	}
+	for _, rp := range merged {
 		if rp.record.ID == ref.ID && rp.record.URL == ref.URL {
 			return rp.record, nil
 		}
@@ -855,7 +869,8 @@ func (n *network) PeerPing(peerName string) ([]backend.PeerPingResult, error) {
 		}
 		targets = append(targets, p)
 	} else {
-		for _, rp := range n.mergedPeers() {
+		merged, _ := n.mergedPeers()
+		for _, rp := range merged {
 			targets = append(targets, rp.record)
 		}
 	}

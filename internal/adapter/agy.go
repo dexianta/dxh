@@ -69,7 +69,9 @@ type AgyAdapter struct {
 	replaying       atomic.Bool
 	turnHadText     atomic.Bool
 	promptMu        sync.Mutex
+	promptGate      writeGate
 	promptGen       uint64
+	promptDone      <-chan struct{}
 	turnActive      bool // a session/prompt is in flight (guarded by promptMu)
 }
 
@@ -86,7 +88,7 @@ func NewAgyAdapter() *AgyAdapter {
 	}
 }
 
-func (a *AgyAdapter) Harness() core.Harness    { return core.HarnessAgy }
+func (a *AgyAdapter) Harness() core.Harness     { return core.HarnessAgy }
 func (a *AgyAdapter) Events() <-chan core.Event { return a.bus.Events() }
 func (a *AgyAdapter) SessionID() string {
 	a.mu.Lock()
@@ -493,25 +495,34 @@ func (a *AgyAdapter) PromptMultimodal(ctx context.Context, text string, attachme
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
 
-	return a.startSessionPrompt(peer, sid, blocks)
+	return a.startSessionPrompt(ctx, peer, sid, blocks)
 }
 
-func (a *AgyAdapter) startSessionPrompt(peer *rpcPeer, sid string, blocks []map[string]any) error {
+func (a *AgyAdapter) startSessionPrompt(ctx context.Context, peer *rpcPeer, sid string, blocks []map[string]any) error {
 	params := map[string]any{
 		"sessionId": sid,
 		"prompt":    blocks,
 	}
+	if err := a.promptGate.acquire(ctx); err != nil {
+		return err
+	}
+	defer a.promptGate.release()
 	a.promptMu.Lock()
 	defer a.promptMu.Unlock()
 	a.turnHadText.Store(false)
-	a.promptGen++
-	ch, _, err := peer.StartCall("session/prompt", params)
+	ch, _, err := peer.StartCall(ctx, "session/prompt", params)
 	if err != nil {
 		return err
 	}
+	a.promptGen++
 	a.turnActive = true
 	a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
-	go a.awaitSessionPrompt(a.promptGen, ch)
+	done := make(chan struct{})
+	a.promptDone = done
+	go func(gen uint64) {
+		defer close(done)
+		a.awaitSessionPrompt(gen, ch)
+	}(a.promptGen)
 	return nil
 }
 
@@ -642,7 +653,7 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 	a.qMu.Unlock()
 
 	if peer == nil || sid == "" || peer.IsClosed() {
-		a.cancelPendingPermissions(nil)
+		a.cancelPendingPermissions(ctx, nil)
 		if wasWaitingQuestion {
 			a.emitMany(
 				core.Event{Type: core.EventTurnDone},
@@ -652,10 +663,10 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 		}
 		return errors.New("agy adapter not running")
 	}
-	err := peer.Notify("session/cancel", map[string]any{"sessionId": sid})
+	err := peer.Notify(ctx, "session/cancel", map[string]any{"sessionId": sid})
 	// ACP: after session/cancel the client must answer every outstanding
 	// session/request_permission with the "cancelled" outcome, or agy keeps waiting.
-	a.cancelPendingPermissions(peer)
+	a.cancelPendingPermissions(ctx, peer)
 	if wasWaitingQuestion {
 		a.emitMany(
 			core.Event{Type: core.EventTurnDone},
@@ -668,7 +679,7 @@ func (a *AgyAdapter) Cancel(ctx context.Context) error {
 // cancelPendingPermissions withdraws every outstanding permission request: it emits
 // EventInputCancelled for each so the manager drops the dead prompt, and replies the ACP
 // "cancelled" outcome to agy (when peer is live).
-func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
+func (a *AgyAdapter) cancelPendingPermissions(ctx context.Context, peer *rpcPeer) {
 	a.permMu.Lock()
 	ids := make([]string, 0, len(a.pending))
 	perms := make([]agyPendingPerm, 0, len(a.pending))
@@ -693,7 +704,7 @@ func (a *AgyAdapter) cancelPendingPermissions(peer *rpcPeer) {
 		return
 	}
 	for _, p := range perms {
-		_ = peer.ReplyResult(p.rpcID, map[string]any{
+		_ = peer.ReplyResult(ctx, p.rpcID, map[string]any{
 			"outcome": map[string]any{"outcome": "cancelled"},
 		})
 	}
@@ -724,7 +735,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		}
 		reply := formatAgyQuestionReply(pq.questions, decision)
 		// agy acp answers pending ask_question tools via a text-only session/prompt.
-		return a.startSessionPrompt(peer, sid, []map[string]any{{"type": "text", "text": reply}})
+		return a.startSessionPrompt(ctx, peer, sid, []map[string]any{{"type": "text", "text": reply}})
 	}
 	a.qMu.Unlock()
 
@@ -753,7 +764,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 	}
 
 	if decision.Action == "cancel" {
-		err := a.peer.ReplyResult(p.rpcID, map[string]any{
+		err := a.peer.ReplyResult(ctx, p.rpcID, map[string]any{
 			"outcome": map[string]any{"outcome": "cancelled"},
 		})
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
@@ -762,7 +773,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 
 	if p.isQuestion && decision.Action == "deny" {
 		// Declining a question must decline the gate, never approve it.
-		err := a.replyACPDeny(p)
+		err := a.replyACPDeny(ctx, p)
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 		return err
 	}
@@ -773,7 +784,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		if allowID == "" && len(p.options) > 0 {
 			allowID = p.options[0].OptionID
 		}
-		if err := a.peer.ReplyResult(p.rpcID, map[string]any{
+		if err := a.peer.ReplyResult(ctx, p.rpcID, map[string]any{
 			"outcome": map[string]any{
 				"outcome":  "selected",
 				"optionId": allowID,
@@ -788,7 +799,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 			peer := a.peer
 			a.mu.Unlock()
 			if peer != nil && sid != "" && !peer.IsClosed() {
-				return a.startSessionPrompt(peer, sid, []map[string]any{{"type": "text", "text": reply}})
+				return a.startSessionPrompt(ctx, peer, sid, []map[string]any{{"type": "text", "text": reply}})
 			}
 		}
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
@@ -800,7 +811,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		optID = "" // e.g. a question label: not an option agy offered
 	}
 	if optID == "" && decision.Action == "deny" {
-		err := a.replyACPDeny(p)
+		err := a.replyACPDeny(ctx, p)
 		a.emit(core.Event{Type: core.EventStateChanged, State: core.StateRunning})
 		return keep(err)
 	}
@@ -811,7 +822,7 @@ func (a *AgyAdapter) Respond(ctx context.Context, decision core.InputDecision) e
 		optID = p.options[0].OptionID
 	}
 
-	err := a.peer.ReplyResult(p.rpcID, map[string]any{
+	err := a.peer.ReplyResult(ctx, p.rpcID, map[string]any{
 		"outcome": map[string]any{
 			"outcome":  "selected",
 			"optionId": optID,
@@ -837,13 +848,13 @@ func (a *AgyAdapter) settleQuestionTool(toolCallID string) {
 
 // replyACPDeny rejects a permission request: with agy's reject option when it offers one,
 // otherwise with the ACP "cancelled" outcome — never by falling back to an allow option.
-func (a *AgyAdapter) replyACPDeny(p agyPendingPerm) error {
+func (a *AgyAdapter) replyACPDeny(ctx context.Context, p agyPendingPerm) error {
 	if rejectID := matchACPOption(p.options, "deny"); rejectID != "" {
-		return a.peer.ReplyResult(p.rpcID, map[string]any{
+		return a.peer.ReplyResult(ctx, p.rpcID, map[string]any{
 			"outcome": map[string]any{"outcome": "selected", "optionId": rejectID},
 		})
 	}
-	return a.peer.ReplyResult(p.rpcID, map[string]any{
+	return a.peer.ReplyResult(ctx, p.rpcID, map[string]any{
 		"outcome": map[string]any{"outcome": "cancelled"},
 	})
 }
@@ -1422,8 +1433,14 @@ func (a *AgyAdapter) onExit(err error) {
 			case <-time.After(agyStderrDrainTimeout):
 			}
 		}
-		// Runs before bus.Finish so the turn's failure is never dropped. Bumping promptGen
-		// makes the in-flight awaitSessionPrompt a no-op if it runs after us.
+		// The RPC read loop has already delivered the last response or closed
+		// the outstanding call. Let that waiter settle before classifying EOF.
+		a.promptMu.Lock()
+		done := a.promptDone
+		a.promptMu.Unlock()
+		if done != nil {
+			<-done
+		}
 		a.promptMu.Lock()
 		inTurn := a.turnActive
 		a.turnActive = false

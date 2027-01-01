@@ -233,6 +233,7 @@ func (c *WorkRelayClient) runOnce() (connected bool, revoked bool, err error) {
 	defer connCancel()
 
 	sendQ := newBoundedQueue(defaultQueueMaxFrames*4, defaultQueueMaxBytes*2)
+	sendQ.cancelOnOverflow = connCancel
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)

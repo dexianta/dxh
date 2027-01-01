@@ -349,12 +349,19 @@ func dispatchingDeliveryLocked(mt *managedTask, prompt string) (int, *agentDeliv
 }
 
 // promptTaken records that the harness accepted prompt.
-func (m *Manager) promptTaken(taskID, prompt string) {
+func (m *Manager) promptTaken(taskID, runID, prompt string, token dispatchToken) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mt, ok := m.tasks[taskID]
-	if !ok {
+	if !ok || !token.current(mt, runID) {
 		return
+	}
+	if h := token.handoff; h != "" && strings.HasPrefix(mt.pendingHandoff, h) {
+		mt.pendingHandoff = strings.TrimPrefix(mt.pendingHandoff, h)
+		mt.task.PendingHandoff = mt.pendingHandoff
+		mt.dispatchHandoff = ""
+		task := mt.task
+		m.enqueuePersist(func() { m.saveLatestTask(task) })
 	}
 	if i, d := dispatchingDeliveryLocked(mt, prompt); d != nil {
 		d.handed = true

@@ -207,7 +207,7 @@ func (c *CodexAdapter) codexInitialize(ctx context.Context, peer *rpcPeer) error
 	if err := peer.Call(ctx, "initialize", initParams, &initRes); err != nil {
 		return err
 	}
-	if err := peer.Notify("initialized", nil); err != nil {
+	if err := peer.Notify(ctx, "initialized", nil); err != nil {
 		return fmt.Errorf("initialized notify: %w", err)
 	}
 	return nil
@@ -761,7 +761,7 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 		default:
 			d = "decline"
 		}
-		err = peer.ReplyResult(req.rpcID, map[string]any{"decision": d})
+		err = peer.ReplyResult(ctx, req.rpcID, map[string]any{"decision": d})
 
 	case "item/permissions/requestApproval":
 		if decision.Action == "allow_once" || decision.Action == "allow_always" {
@@ -769,12 +769,12 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 			if decision.Action == "allow_always" {
 				scope = "session"
 			}
-			err = peer.ReplyResult(req.rpcID, map[string]any{
+			err = peer.ReplyResult(ctx, req.rpcID, map[string]any{
 				"permissions": req.permissions,
 				"scope":       scope,
 			})
 		} else {
-			err = peer.ReplyResult(req.rpcID, map[string]any{
+			err = peer.ReplyResult(ctx, req.rpcID, map[string]any{
 				"permissions": map[string]any{},
 			})
 		}
@@ -794,7 +794,7 @@ func (c *CodexAdapter) Respond(ctx context.Context, decision core.InputDecision)
 			}
 			answers[qid] = map[string]any{"answers": []string{ans}}
 		}
-		err = peer.ReplyResult(req.rpcID, map[string]any{"answers": answers})
+		err = peer.ReplyResult(ctx, req.rpcID, map[string]any{"answers": answers})
 
 	default:
 		err = peer.ReplyError(req.rpcID, -32601, "unhandled codex request method: "+req.method)

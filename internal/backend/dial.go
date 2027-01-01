@@ -212,7 +212,11 @@ func DialPeerProxy(ctx context.Context, socketPath string, target PeerRef, hello
 					}
 					return nil, &RefusedError{Reason: bodyMsg}
 				case http.StatusServiceUnavailable:
-					return nil, errServerBusy
+					// The relay roster may still be refreshing. Keep the original
+					// ID and URL in wsURL and let redial retry the same window.
+					if bodyMsg == "" {
+						return nil, errServerBusy
+					}
 				}
 				if bodyMsg != "" {
 					return nil, fmt.Errorf("%s", bodyMsg)

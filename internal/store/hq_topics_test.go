@@ -188,3 +188,65 @@ func TestHQTopicAndSearchUpdateAreAtomic(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 }
+
+func TestHQSearchBoundsEntriesPerTopic(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < hqSearchEntriesPerTopic+5; i++ {
+		if _, err := db.AddHQEntry(core.HQTopicEntry{ProjectRoot: "/one", Kind: "note", Summary: "common % " + time.Unix(int64(i), 0).String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, query := range []string{"common", "%"} {
+		hits, err := db.SearchHQ("/one", query, 1)
+		if err != nil || len(hits) != 1 || len(hits[0].Entries) != hqSearchEntriesPerTopic || hits[0].Entries[0].ID != hqSearchEntriesPerTopic+5 {
+			t.Fatalf("%s: %v %v", query, hits, err)
+		}
+	}
+}
+
+func TestHQSearchFallsBackOnFTSError(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.UpsertHQTopic(core.HQTopic{ProjectRoot: "/one", Slug: "finch", Title: "Finch"}); err != nil {
+		t.Fatal(err)
+	}
+	// Fail ranked MATCH queries while keeping literal reads of the index usable.
+	if _, err := db.db.Exec("INSERT INTO hq_search_fts(hq_search_fts, rank) VALUES('rank', 'missing_rank()')"); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := db.SearchHQ("/one", "Finch", 1)
+	if err != nil || len(hits) != 1 || hits[0].Topic.Slug != "finch" {
+		t.Fatalf("literal fallback: %+v, %v", hits, err)
+	}
+}
+
+func TestHQSearchSkipsStaleSlugsBeforeLimit(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.AddHQEntry(core.HQTopicEntry{ProjectRoot: "/one", Kind: "note", Summary: "Finch %"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertHQTopic(core.HQTopic{ProjectRoot: "/two", Slug: "stale", Title: "Finch %"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`INSERT INTO hq_search_fts(project_root, topic_slug, kind, ref_id, text)
+		VALUES('/one', 'stale', 'topic', 'stale', 'Finch %')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"Finch", "%"} {
+		hits, err := db.SearchHQ("/one", query, 1)
+		if err != nil || len(hits) != 1 || hits[0].Topic.Slug != "" || hits[0].Topic.Title != "General" || len(hits[0].Entries) != 1 {
+			t.Fatalf("%q: %+v, %v", query, hits, err)
+		}
+	}
+}

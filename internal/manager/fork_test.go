@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -329,11 +330,11 @@ func TestPreflightFork_LargeAndSecretWarnings_And_GC(t *testing.T) {
 
 type nativeForkTestAdapter struct {
 	*fakeAdapter
-	forkID      string
-	forkErr     error
-	onResume    func(sessionID string, opts adapter.StartOptions)
-	currentSID  string
-	mu          sync.Mutex
+	forkID     string
+	forkErr    error
+	onResume   func(sessionID string, opts adapter.StartOptions)
+	currentSID string
+	mu         sync.Mutex
 }
 
 func (a *nativeForkTestAdapter) Resume(ctx context.Context, sessionID string, opts adapter.StartOptions) error {
@@ -595,5 +596,36 @@ func TestForkTask_ReuseEmptySessionInPlace_And_RichHandoff(t *testing.T) {
 	}
 	if !strings.Contains(forkRes.Task.PendingHandoff, "- [in_progress] Add tests") {
 		t.Fatalf("expected step checklist preserved in PendingHandoff:\n%s", forkRes.Task.PendingHandoff)
+	}
+}
+
+func TestForkProbeFailureDoesNotFallBack(t *testing.T) {
+	repo := initTestGitRepo(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := PreflightFork(ctx, repo); !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe: %v", err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "dxh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m, err := New(st, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ForkRequest{Cwd: repo, Name: "cancelled", Harness: core.HarnessCodex, Worktree: true, Prompt: "do work"}
+	if _, err := m.ForkTask(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fork: %v", err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err := m.ForkTask(context.Background(), req); err == nil {
+		t.Fatal("missing git fell back")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.tasks) != 0 {
+		t.Fatal("created task on failed probe")
 	}
 }

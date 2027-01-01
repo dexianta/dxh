@@ -371,19 +371,27 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 		return AdminSetupResult{}, err
 	}
 
+	var change *oauthClientChange
 	if ig.OAuth != nil && (strings.TrimSpace(in.OAuthClientID) != "" || strings.TrimSpace(in.OAuthClientSecret) != "") {
 		secretKey := ig.OAuth.Provider
 		if secretKey == "" {
 			secretKey = ig.Name
 		}
-		if err := saveStoredOAuthClient(m.baseCfg.serverRootDataDir(), secretKey, in.OAuthClientID, in.OAuthClientSecret); err != nil {
+		var err error
+		change, err = stageOAuthClient(m.baseCfg.serverRootDataDir(), secretKey, in.OAuthClientID, in.OAuthClientSecret)
+		if err != nil {
 			return AdminSetupResult{}, fmt.Errorf("save OAuth credentials: %w", err)
 		}
 	}
 	if ig.Type == "http" && ig.OAuth != nil {
-		probe := NewRegistry(m.baseCfg)
-		_, _, _, _, credErr := probe.resolveOAuthClientCredentials(ig.Name, ig.OAuth)
-		probe.Close()
+		var credErr error
+		if change != nil {
+			_, _, _, _, credErr = resolveOAuthCredentials(ig.OAuth, change.after)
+		} else {
+			probe := NewRegistry(m.baseCfg)
+			_, _, _, _, credErr = probe.resolveOAuthClientCredentials(ig.Name, ig.OAuth)
+			probe.Close()
+		}
 		if credErr != nil {
 			return AdminSetupResult{}, credErr
 		}
@@ -442,7 +450,10 @@ func (m *AdminManager) SaveAndInstall(ctx context.Context, actorID, actorEmail s
 		return res, err
 	}
 
-	if err := m.persistUpsert(ig, script); err != nil {
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if err := m.persistUpsert(ig, script, change); err != nil {
 		m.appendAudit(adminAuditRecord{
 			ActorUserID:   actorID,
 			ActorEmail:    actorEmail,
@@ -640,7 +651,7 @@ func cloneSetupScripts(in map[string]string) map[string]string {
 	return out
 }
 
-func (m *AdminManager) persistUpsert(ig IntegrationConfig, setupScript string) error {
+func (m *AdminManager) persistUpsert(ig IntegrationConfig, setupScript string, change *oauthClientChange) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -673,12 +684,14 @@ func (m *AdminManager) persistUpsert(ig IntegrationConfig, setupScript string) e
 			next.SetupScripts = nil
 		}
 	}
-	if err := m.writeStoreLocked(next); err != nil {
-		return err
-	}
-	m.store = next
-	m.storeGen++
-	return nil
+	return change.commit(func() error {
+		if err := m.writeStoreLocked(next); err != nil {
+			return err
+		}
+		m.store = next
+		m.storeGen++
+		return nil
+	})
 }
 
 func (m *AdminManager) persistDelete(name string) error {

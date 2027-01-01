@@ -590,6 +590,26 @@ func TestOAuthSecretsSharedProviderAndNoLeak(t *testing.T) {
 
 	// Verify oauth_secrets.json perms are 0600 and managed_integrations.json NEVER contains the secret.
 	secPath := filepath.Join(base.DataDir, oauthSecretsFileName)
+	before, err := os.ReadFile(secPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminMgr.SaveAndInstall(ctx, "u_admin", "admin@fdry.dev", AdminIntegrationInput{Integration: cal, OAuthClientID: "x", SetupScript: "exit 1"}); err == nil {
+		t.Fatal("setup unexpectedly succeeded")
+	}
+	change, err := stageOAuthClient(base.DataDir, "google", "x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change.commit(func() error { return os.ErrPermission }); err == nil {
+		t.Fatal("catalog failure ignored")
+	}
+	if after, err := os.ReadFile(secPath); err != nil || string(after) != string(before) {
+		t.Fatal("failed setup changed credentials")
+	}
+	if maskOAuthClientID("x") != "…" {
+		t.Fatal("short ID not masked")
+	}
 	fi, err := os.Stat(secPath)
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 oauth_secrets.json, got err=%v mode=%o", err, fi.Mode().Perm())
@@ -723,5 +743,29 @@ func TestAuthInvalidatedDuringRequest(t *testing.T) {
 				t.Fatal("saved obsolete credentials")
 			}
 		})
+	}
+}
+
+func TestMCPRejectsStalePublication(t *testing.T) {
+	r := NewRegistry(Config{DataDir: t.TempDir()})
+	defer r.Close()
+	lease := r.mcpLease("tool", r.cat.Load().gen)
+	old := lease
+	if !r.publishMCP(&lease, &mcpSessionState{sessionID: "new"}) {
+		t.Fatal("initial publish failed")
+	}
+	if r.publishMCP(&old, &mcpSessionState{sessionID: "old"}) {
+		t.Fatal("overwrote concurrent session")
+	}
+	r.mu.Lock()
+	r.gen["tool"]++
+	r.mu.Unlock()
+	if r.publishMCP(&lease, &mcpSessionState{}) {
+		t.Fatal("stale credentials")
+	}
+	lease = r.mcpLease("tool", r.cat.Load().gen)
+	r.UpdateCatalog(nil, nil)
+	if r.publishMCP(&lease, &mcpSessionState{}) {
+		t.Fatal("stale catalog")
 	}
 }

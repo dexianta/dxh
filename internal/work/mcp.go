@@ -26,10 +26,42 @@ const (
 )
 
 type mcpSessionState struct {
-	sessionID string
-	tools     []MCPToolSpec
-	fetchedAt time.Time
-	gen       uint64
+	sessionID    string
+	tools        []MCPToolSpec
+	fetchedAt    time.Time
+	gen, authGen uint64
+}
+
+// A session state is immutable once published. Pointer identity also fences
+// concurrent refreshes within the same catalog and credential generations.
+type mcpLease struct {
+	name         string
+	gen, authGen uint64
+	state        *mcpSessionState
+}
+
+var errMCPChanged = errors.New("MCP configuration, credentials or session changed; retry")
+
+func (r *Registry) mcpLease(name string, gen uint64) mcpLease {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return mcpLease{name, gen, r.gen[name], r.mcpSessions[name]}
+}
+
+// publishMCP validates without writing when next is nil.
+func (r *Registry) publishMCP(l *mcpLease, next *mcpSessionState) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cat := r.cat.Load()
+	if cat == nil || cat.gen != l.gen || r.gen[l.name] != l.authGen || r.mcpSessions[l.name] != l.state || r.closeCtx.Err() != nil {
+		return false
+	}
+	if next != nil {
+		next.gen, next.authGen = l.gen, l.authGen
+		r.mcpSessions[l.name] = next
+		l.state = next
+	}
+	return true
 }
 
 type mcpRPCRequest struct {
@@ -328,6 +360,7 @@ func (r *Registry) RefreshMCPTools(ctx context.Context, name string) ([]MCPToolS
 		return nil, fmt.Errorf("unknown MCP integration %q", name)
 	}
 	ig = cloneIntegration(ig)
+	lease := r.mcpLease(ig.Name, snap.gen)
 	var sid string
 	var tools []MCPToolSpec
 	for attempt := 0; attempt < 2; attempt++ {
@@ -345,17 +378,9 @@ func (r *Registry) RefreshMCPTools(ctx context.Context, name string) ([]MCPToolS
 		}
 		return nil, err
 	}
-	r.mu.Lock()
-	if r.mcpSessions == nil {
-		r.mcpSessions = make(map[string]*mcpSessionState)
+	if !r.publishMCP(&lease, &mcpSessionState{sessionID: sid, tools: append([]MCPToolSpec(nil), tools...), fetchedAt: time.Now()}) {
+		return nil, errMCPChanged
 	}
-	r.mcpSessions[ig.Name] = &mcpSessionState{
-		sessionID: sid,
-		tools:     append([]MCPToolSpec(nil), tools...),
-		fetchedAt: time.Now(),
-		gen:       snap.gen,
-	}
-	r.mu.Unlock()
 	return tools, nil
 }
 
@@ -364,7 +389,7 @@ func (r *Registry) effectiveMCPTools(ig IntegrationConfig) []MCPToolSpec {
 	r.mu.Lock()
 	st := r.mcpSessions[ig.Name]
 	var live []MCPToolSpec
-	if st != nil && len(st.tools) > 0 {
+	if cat := r.cat.Load(); cat != nil && st != nil && st.gen == cat.gen && st.authGen == r.gen[ig.Name] && len(st.tools) > 0 {
 		live = append([]MCPToolSpec(nil), st.tools...)
 	}
 	r.mu.Unlock()
@@ -491,6 +516,7 @@ func (r *Registry) callMCPLimited(ctx context.Context, expectedGen uint64, ig In
 	var truncated bool
 	var lastErr error
 
+	lease := r.mcpLease(ig.Name, expectedGen)
 	forceRefresh := false
 	for attempt := 0; attempt < 2; attempt++ {
 		ah, av, secs, err := r.mcpAuthHeaders(ctx, ig, forceRefresh)
@@ -499,12 +525,10 @@ func (r *Registry) callMCPLimited(ctx context.Context, expectedGen uint64, ig In
 			return "", false, err
 		}
 		secrets = secs
-		r.mu.Lock()
 		var sid string
-		if st := r.mcpSessions[ig.Name]; st != nil && st.gen == expectedGen {
+		if st := lease.state; st != nil && st.gen == lease.gen && st.authGen == lease.authGen {
 			sid = st.sessionID
 		}
-		r.mu.Unlock()
 		if sid == "" {
 			newSID, tools, status, _, ierr := r.initAndListMCPTools(ctx, ig, ah, av)
 			if ierr != nil {
@@ -515,34 +539,22 @@ func (r *Registry) callMCPLimited(ctx context.Context, expectedGen uint64, ig In
 				return "", false, ierr
 			}
 			sid = newSID
-			r.mu.Lock()
-			if r.mcpSessions == nil {
-				r.mcpSessions = make(map[string]*mcpSessionState)
+			if !r.publishMCP(&lease, &mcpSessionState{sessionID: sid, tools: tools, fetchedAt: time.Now()}) {
+				return "", false, errMCPChanged
 			}
-			r.mcpSessions[ig.Name] = &mcpSessionState{
-				sessionID: sid,
-				tools:     tools,
-				fetchedAt: time.Now(),
-				gen:       expectedGen,
-			}
-			r.mu.Unlock()
 		}
 
-		// Recheck catalog generation immediately before dispatch.
-		if cur := r.cat.Load(); cur == nil || cur.gen != expectedGen {
-			return "", false, errors.New("integration catalog changed since validation/approval; retry with the updated configuration")
+		if !r.publishMCP(&lease, nil) {
+			return "", false, errMCPChanged
 		}
-
 		res, nextSID, status, _, trunc, err := r.mcpDoRPC(ctx, ig, ah, av, sid, r.mcpReqSeq.Add(1), "tools/call", map[string]any{
 			"name":      toolName,
 			"arguments": args,
 		}, limit)
-		if nextSID != "" && nextSID != sid {
-			r.mu.Lock()
-			if st := r.mcpSessions[ig.Name]; st != nil {
-				st.sessionID = nextSID
-			}
-			r.mu.Unlock()
+		if err == nil && nextSID != "" && nextSID != sid {
+			next := *lease.state
+			next.sessionID = nextSID
+			r.publishMCP(&lease, &next)
 		}
 		if err != nil {
 			lastErr = err
@@ -552,11 +564,11 @@ func (r *Registry) callMCPLimited(ctx context.Context, expectedGen uint64, ig In
 			}
 			if attempt == 0 && status == http.StatusNotFound && sid != "" {
 				// Stale MCP session ID — clear and re-initialize once.
-				r.mu.Lock()
-				if st := r.mcpSessions[ig.Name]; st != nil {
-					st.sessionID = ""
+				next := *lease.state
+				next.sessionID = ""
+				if !r.publishMCP(&lease, &next) {
+					return "", false, errMCPChanged
 				}
-				r.mu.Unlock()
 				continue
 			}
 			return "", false, err
@@ -616,9 +628,9 @@ func formatMCPCallResult(raw json.RawMessage) (string, error) {
 
 // AdminDiscoverMCPResult is returned when an admin probes a remote MCP URL before saving.
 type AdminDiscoverMCPResult struct {
-	Integration IntegrationConfig `json:"integration"`
-	Note        string            `json:"note"`
-	RequiresAuth bool             `json:"requires_auth"`
+	Integration  IntegrationConfig `json:"integration"`
+	Note         string            `json:"note"`
+	RequiresAuth bool              `json:"requires_auth"`
 }
 
 // DiscoverMCP lets a bootstrap admin paste a remote MCP server URL to probe its tools or

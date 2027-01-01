@@ -677,9 +677,16 @@ func (a *Agent) bridgeDialOptions(token, secret string) *websocket.DialOptions {
 // RelayPeers returns a snapshot of the other dxh hosts currently online on the same
 // authenticated relay server. Always empty in local mode or on unauthenticated relays.
 func (a *Agent) RelayPeers() []RelayPeerInfo {
+	peers, _ := a.RelayPeerRoster()
+	return peers
+}
+
+// RelayPeerRoster reads the live peers and refresh state together. An empty
+// peers_update is authoritative, unlike the gap before the first update.
+func (a *Agent) RelayPeerRoster() (peers []RelayPeerInfo, pending bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return cloneRelayPeers(a.relayPeers)
+	return cloneRelayPeers(a.relayPeers), a.relayPeersPending
 }
 
 // RelayPeerHubActive reports whether the relay confirmed peer access for

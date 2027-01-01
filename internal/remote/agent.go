@@ -180,6 +180,7 @@ type Agent struct {
 	relayClientCount  int
 	relaySupportsHMAC bool
 	relayPeerHub      bool
+	relayPeersPending bool
 	deviceKey         string
 	deviceChallenge   string
 	deviceJoined      bool
@@ -371,6 +372,7 @@ func StartAgent(mgr *manager.Manager, cfg AgentConfig) (*Agent, error) {
 			LocalMode: false,
 			ServerURL: a.cfg.ServerURL,
 		}
+		a.relayPeersPending = !cfg.GatewayMode && (cfg.HostToken != "" || a.deviceKey != "")
 		if cfg.GatewayMode {
 			a.status.GatewayURL = a.cfg.ServerURL
 		}
@@ -747,6 +749,7 @@ func (a *Agent) Stop() {
 		a.status.ClientCount = 0
 		hadPeers := len(a.relayPeers) > 0
 		a.relayPeers = nil
+		a.relayPeersPending = false
 		a.mu.Unlock()
 		a.emitStatus()
 		if hadPeers {
@@ -844,6 +847,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 	defer connCancel()
 
 	sendQ := newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes)
+	sendQ.cancelOnOverflow = connCancel
 	revokeCh := make(chan struct{}, 1)
 	revokeResult := make(chan HostEnvelope, 1)
 	a.connMu.Lock()
@@ -871,6 +875,9 @@ func (a *Agent) runOneConnection() (bool, error) {
 		a.mu.Lock()
 		hadPeers := len(a.relayPeers) > 0
 		a.relayPeers = nil
+		// A disconnect clears live peers without confirming any removals.
+		// Keep waiting even if the next connection fails before registration.
+		a.relayPeersPending = a.relayPeersPending || a.relayPeerHub
 		a.deviceChallenge = ""
 		a.deviceJoined = false
 		a.status.Members = nil
@@ -1019,6 +1026,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 					a.deviceKey = ""
 				}
 				a.relayPeerHub = env.PeerHub && a.peerAuthorizedLocked()
+				a.relayPeersPending = a.relayPeerHub
 				a.bridgeSecret = strings.TrimSpace(env.BridgeSecret)
 			}
 			a.connCtx = connCtx
@@ -1138,6 +1146,7 @@ func (a *Agent) runOneConnection() (bool, error) {
 			a.status.DeviceRevision = env.DeviceRevision
 			a.status.Members = env.Members
 			a.relayPeers = cloneRelayPeers(env.Peers)
+			a.relayPeersPending = false
 			a.mu.Unlock()
 			a.emitPeersChanged()
 

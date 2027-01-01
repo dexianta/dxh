@@ -2674,17 +2674,15 @@ func (l *Local) ServePeerWindow(w http.ResponseWriter, r *http.Request, p store.
 // DialPeerBackend opens a full remote *backend.Client directly to target's /api/peer/window
 // endpoint (used by in-process tests and local callers that hold a *Local directly).
 func (l *Local) DialPeerBackend(ctx context.Context, target backend.PeerRef, hello backend.Hello) (*backend.Client, backend.Welcome, error) {
-	p, err := l.network.resolveRef(target)
-	if err != nil {
-		return nil, backend.Welcome{}, err
-	}
-	client := l.network.peerClient()
 	dialFn := func(dctx context.Context) (*websocket.Conn, error) {
-		curPeer, rerr := l.network.resolveRef(target)
-		if rerr != nil {
-			curPeer = p
+		curPeer, err := l.network.resolveRef(target)
+		if errors.Is(err, errPeerNotFound) {
+			return nil, &backend.RefusedError{Reason: err.Error()}
 		}
-		ws, derr := client.DialWindow(dctx, curPeer)
+		if err != nil {
+			return nil, err
+		}
+		ws, derr := l.network.peerClient().DialWindow(dctx, curPeer)
 		if errors.Is(derr, peer.ErrWindowUnsupported) {
 			return nil, &backend.RefusedError{Reason: fmt.Sprintf("peer %q does not support remote host attach yet — update it with /peer update %s", curPeer.Name, curPeer.Name)}
 		}
@@ -2713,6 +2711,10 @@ func (l *Local) ProxyPeerWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := l.network.resolveRef(target)
 	if err != nil {
+		if errors.Is(err, errRelayRosterPending) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, errPeerNotFound) {
 			http.Error(w, err.Error(), http.StatusGone)
 			return

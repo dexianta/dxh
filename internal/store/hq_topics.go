@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -316,76 +317,117 @@ func (s *Store) SearchHQ(projectRoot, query string, limit int) ([]core.HQSearchH
 		return nil, err
 	}
 	defer tx.Rollback()
-	const selectMatch = `SELECT topic_slug, kind, ref_id FROM hq_search_fts WHERE project_root = ? AND `
-	var matches []hqMatch
 	if fts := hqMatchQuery(query); fts != "" {
-		matches, err = readHQMatches(tx, selectMatch+`hq_search_fts MATCH ? ORDER BY rank, rowid DESC`, projectRoot, fts)
-	}
-	if err != nil || len(matches) == 0 {
-		literal := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query)
-		matches, err = readHQMatches(tx, selectMatch+`text LIKE ? ESCAPE '\' ORDER BY rowid DESC`, projectRoot, "%"+literal+"%")
-		if err != nil {
-			return nil, err
+		hits, err := searchHQMatches(tx, projectRoot, fts, limit, true)
+		if err == nil && len(hits) > 0 {
+			return hits, nil
 		}
 	}
-
-	hits := []core.HQSearchHit{}
-	positions := make(map[string]int)
-	for _, match := range matches {
-		pos, exists := positions[match.slug]
-		if !exists {
-			if len(hits) >= limit {
-				continue
-			}
-			topic := core.HQTopic{ProjectRoot: projectRoot, Title: "General"}
-			if match.slug != "" {
-				var ok bool
-				topic, ok, err = getHQTopic(tx, projectRoot, match.slug)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					continue
-				}
-			}
-			pos = len(hits)
-			positions[match.slug] = pos
-			hits = append(hits, core.HQSearchHit{Topic: topic})
-		}
-		hit := &hits[pos]
-		if match.kind == "topic" {
-			hit.MatchNote = "Topic matched"
-			continue
-		}
-		entry, err := scanHQEntry(tx.QueryRow(`SELECT `+hqEntryColumns+` FROM hq_entries WHERE id = ?`, match.refID))
-		if err != nil {
-			return nil, err
-		}
-		hit.Entries = append(hit.Entries, entry)
-		if hit.MatchNote == "" {
-			hit.MatchNote = "Ledger entries matched"
-		}
-	}
-	return hits, nil
+	literal := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(query)
+	return searchHQMatches(tx, projectRoot, "%"+literal+"%", limit, false)
 }
 
-type hqMatch struct {
-	slug, kind, refID string
-}
+const hqSearchEntriesPerTopic = 20
 
-func readHQMatches(tx *sql.Tx, query string, args ...any) ([]hqMatch, error) {
-	rows, err := tx.Query(query, args...)
+// Rank the topics by their first hit, then return a bounded set of entry
+// references in rank order. Keep the topic's own match separate from its entries.
+func searchHQMatches(tx *sql.Tx, root, query string, limit int, fts bool) ([]core.HQSearchHit, error) {
+	predicate, score := "text LIKE ? ESCAPE '\\'", "0"
+	if fts {
+		predicate, score = "hq_search_fts MATCH ?", "rank"
+	}
+	rows, err := tx.Query(`WITH matches AS MATERIALIZED (
+        SELECT topic_slug, kind='topic' AS is_topic, ref_id, rowid AS rid, `+score+` AS score
+        FROM hq_search_fts WHERE project_root=? AND `+predicate+`
+    ), ranked AS (
+        SELECT *, row_number() OVER (ORDER BY score,rid DESC) AS pos,
+            row_number() OVER (PARTITION BY topic_slug,is_topic ORDER BY score,rid DESC) AS n
+        FROM matches
+    ), selected AS (
+        SELECT topic_slug,min(pos) AS first FROM ranked GROUP BY topic_slug
+        HAVING topic_slug='' OR EXISTS (
+            SELECT 1 FROM hq_topics t WHERE t.project_root=? AND t.slug=ranked.topic_slug
+        )
+        ORDER BY first LIMIT ?
+    )
+    SELECT topic_slug,is_topic,ref_id,n FROM selected JOIN ranked USING(topic_slug)
+    WHERE n<=? ORDER BY first,pos`, root, query, root, limit, hqSearchEntriesPerTopic+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var matches []hqMatch
+	hits := []core.HQSearchHit{}
+	positions := map[string]int{}
+	var slugs []string
+	var ids []int64
+	truncated := map[string]bool{}
 	for rows.Next() {
-		var match hqMatch
-		if err := rows.Scan(&match.slug, &match.kind, &match.refID); err != nil {
+		var slug, ref string
+		var topic bool
+		var n int
+		if err := rows.Scan(&slug, &topic, &ref, &n); err != nil {
 			return nil, err
 		}
-		matches = append(matches, match)
+		pos, ok := positions[slug]
+		if !ok {
+			pos = len(hits)
+			positions[slug] = pos
+			slugs = append(slugs, slug)
+			hits = append(hits, core.HQSearchHit{Topic: core.HQTopic{ProjectRoot: root, Slug: slug, Title: "General"}, MatchNote: "Ledger entries matched"})
+		}
+		if topic {
+			hits[pos].MatchNote = "Topic matched"
+			continue
+		}
+		if n > hqSearchEntriesPerTopic {
+			truncated[slug] = true
+			continue
+		}
+		id, err := strconv.ParseInt(ref, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	return matches, rows.Err()
+	if err := rows.Err(); err != nil || len(hits) == 0 {
+		return hits, err
+	}
+	for slug := range truncated {
+		hits[positions[slug]].MatchNote += fmt.Sprintf(" (first %d entries)", hqSearchEntriesPerTopic)
+	}
+
+	// Two batch reads regardless of the number of topics and matching entries.
+	keys, _ := json.Marshal(slugs)
+	topics, err := tx.Query(hqTopicSelect+` WHERE project_root=? AND slug IN (SELECT value FROM json_each(?))`, root, string(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer topics.Close()
+	for topics.Next() {
+		t, err := scanHQTopic(topics)
+		if err != nil {
+			return nil, err
+		}
+		hits[positions[t.Slug]].Topic = t
+	}
+	if err := topics.Err(); err != nil || len(ids) == 0 {
+		return hits, err
+	}
+	refs, _ := json.Marshal(ids)
+	entries, err := tx.Query(`WITH wanted AS (SELECT key AS ord,value AS entry_id FROM json_each(?))
+        SELECT `+hqEntryColumns+` FROM wanted JOIN hq_entries ON id=entry_id WHERE project_root=? ORDER BY ord`, string(refs), root)
+	if err != nil {
+		return nil, err
+	}
+	defer entries.Close()
+	for entries.Next() {
+		e, err := scanHQEntry(entries)
+		if err != nil {
+			return nil, err
+		}
+		if pos, ok := positions[e.TopicSlug]; ok {
+			hits[pos].Entries = append(hits[pos].Entries, e)
+		}
+	}
+	return hits, entries.Err()
 }

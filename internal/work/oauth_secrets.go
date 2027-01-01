@@ -49,6 +49,9 @@ func maskOAuthClientID(id string) string {
 	if id == "" {
 		return ""
 	}
+	if len(id) < 2 {
+		return "…"
+	}
 	if len(id) <= 14 {
 		if len(id) <= 6 {
 			return id[:2] + "…"
@@ -155,60 +158,84 @@ func loadStoredOAuthClient(serverDataDir, key string) (storedOAuthClient, bool) 
 	return c, ok
 }
 
-func saveStoredOAuthClient(serverDataDir, key, clientID, clientSecret string) error {
-	key = normalizeOAuthProviderKey(key)
-	if key == "" {
-		return errors.New("invalid OAuth provider key")
-	}
-	if strings.TrimSpace(serverDataDir) == "" {
-		return errors.New("server data_dir unavailable")
-	}
-	clientID = strings.TrimSpace(clientID)
-	clientSecret = strings.TrimSpace(clientSecret)
-	if clientID == "" && clientSecret == "" {
-		return nil
-	}
+type oauthClientChange struct {
+	dir, key      string
+	before, after storedOAuthClient
+}
 
+func stageOAuthClient(dir, key, id, secret string) (*oauthClientChange, error) {
+	key = normalizeOAuthProviderKey(key)
+	if key == "" || strings.TrimSpace(dir) == "" {
+		return nil, errors.New("invalid OAuth provider or server data directory")
+	}
 	oauthSecretsMu.Lock()
 	defer oauthSecretsMu.Unlock()
-
-	if err := os.MkdirAll(serverDataDir, 0o700); err != nil {
-		return fmt.Errorf("create server data dir: %w", err)
+	sf, err := readOAuthSecretsFileLocked(dir)
+	if err != nil {
+		return nil, err
 	}
-	sf, err := readOAuthSecretsFileLocked(serverDataDir)
+	c := &oauthClientChange{dir: dir, key: key, before: sf.Clients[key], after: sf.Clients[key]}
+	if id = strings.TrimSpace(id); id != "" {
+		c.after.ClientID = id
+	}
+	if secret = strings.TrimSpace(secret); secret != "" {
+		c.after.ClientSecret = secret
+	}
+	return c, nil
+}
+
+// commit holds the provider lock across both atomic replacements. No reader
+// can see temporary credentials if the catalog write fails.
+func (c *oauthClientChange) commit(publish func() error) error {
+	if c == nil {
+		return publish()
+	}
+	oauthSecretsMu.Lock()
+	defer oauthSecretsMu.Unlock()
+	sf, err := readOAuthSecretsFileLocked(c.dir)
 	if err != nil {
 		return err
+	}
+	if sf.Clients[c.key] != c.before {
+		return errors.New("OAuth credentials changed during setup; retry")
 	}
 	if sf.Clients == nil {
 		sf.Clients = make(map[string]storedOAuthClient)
 	}
-	cur := sf.Clients[key]
-	if clientID != "" {
-		cur.ClientID = clientID
-	}
-	if clientSecret != "" {
-		cur.ClientSecret = clientSecret
-	}
-	sf.Clients[key] = cur
-
+	sf.Clients[c.key] = c.after
 	payload, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err
 	}
-	payload = append(payload, '\n')
-
-	root, err := os.OpenRoot(serverDataDir)
+	if len(payload)+1 > 256<<10 {
+		return errors.New("OAuth credential store too large")
+	}
+	root, err := os.OpenRoot(c.dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if fi, err := root.Lstat(oauthSecretsFileName); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
-			return fmt.Errorf("refusing to overwrite non-regular %s", oauthSecretsFileName)
-		}
+	original, err := root.ReadFile(oauthSecretsFileName)
+	missing := os.IsNotExist(err)
+	if err != nil && !missing {
+		return err
 	}
-
-	return writeRootFileAtomic(root, oauthSecretsFileName, payload, 0o600)
+	if err := writeRootFileAtomic(root, oauthSecretsFileName, append(payload, '\n'), 0600); err != nil {
+		return err
+	}
+	if err := publish(); err != nil {
+		var rollback error
+		if missing {
+			rollback = root.Remove(oauthSecretsFileName)
+		} else {
+			rollback = writeRootFileAtomic(root, oauthSecretsFileName, original, 0600)
+		}
+		if rollback != nil {
+			return errors.Join(err, fmt.Errorf("restore OAuth credentials: %w", rollback))
+		}
+		return err
+	}
+	return nil
 }
 
 // OAuthProviderStatuses returns non-secret readiness hints for known and saved OAuth providers

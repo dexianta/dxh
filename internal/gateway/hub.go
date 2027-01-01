@@ -44,6 +44,7 @@ func (c *liveDirectClient) disconnect(reason string) {
 	default:
 	}
 }
+
 type liveHost struct {
 	*socket
 	id, uid, name string
@@ -54,11 +55,12 @@ type liveHost struct {
 }
 type liveClient struct {
 	*socket
-	revokeCh       chan string
-	uid            string
-	sid            string
-	expires        int64
-	hostInFlight   atomic.Int32
+	revokeCh     chan string
+	uid          string
+	sid          string
+	expires      int64
+	hostInFlight int // protected by hub.mu, including writer callbacks
+	leftPending  bool
 }
 type outItem struct {
 	data   []byte
@@ -661,21 +663,34 @@ func (s *Server) relayClient(p *socket, a session, id string, expected *liveHost
 		if h.clients[cid] == c {
 			if c.expires <= now() {
 				h.detach(cid, "Session expired")
-			} else if h.shared {
-				// Fair per-client budget on shared hosts: drop only this abusive/slow client
-				// instead of overflowing and disconnecting the shared host for everyone else.
-				if c.hostInFlight.Add(1) > 64 {
-					c.hostInFlight.Add(-1)
-					h.detach(cid, "")
-				} else if !h.trySendWithHook(frame, func() { c.hostInFlight.Add(-1) }) {
-					c.hostInFlight.Add(-1)
-					h.detach(cid, "")
-				}
 			} else {
-				h.send(frame)
+				s.forwardClientLocked(h, cid, c, frame)
 			}
 		}
 		s.mu.Unlock()
+	}
+}
+
+// A shared host must survive an individual client exhausting its budget.
+// Track accepted writes on personal hosts too so departure can follow the last one.
+func (s *Server) forwardClientLocked(h *liveHost, id string, c *liveClient, frame []byte) {
+	if h.shared && c.hostInFlight >= 64 {
+		h.detach(id, "")
+		return
+	}
+	if h.trySendWithHook(frame, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		c.hostInFlight--
+		if c.hostInFlight == 0 && c.leftPending {
+			h.notifyLeft(id)
+		}
+	}) {
+		c.hostInFlight++
+	} else if h.shared {
+		h.detach(id, "")
+	} else {
+		h.cancel()
 	}
 }
 
@@ -696,8 +711,18 @@ func (h *liveHost) detach(id, reason string) {
 	if c := h.clients[id]; c != nil {
 		delete(h.clients, id)
 		c.disconnect(reason)
-		h.ctrlEnvelope(remote.HostEnvelope{Type: "client_left", ClientID: id, ClientCount: len(h.clients)})
+		// Work removes the virtual client on client_left. Only revocation may
+		// overtake its commands. Don't require space in a full data queue.
+		if reason == "" && c.hostInFlight > 0 {
+			c.leftPending = true
+			return
+		}
+		h.notifyLeft(id)
 	}
+}
+
+func (h *liveHost) notifyLeft(id string) {
+	h.ctrlEnvelope(remote.HostEnvelope{Type: "client_left", ClientID: id, ClientCount: len(h.clients)})
 }
 
 func (s *Server) dropHost(h *liveHost, reason string) {

@@ -2,8 +2,18 @@ package work
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
+
+func todoSourceURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	return raw
+}
 
 // BuildTodoScanPrompt returns a focused scan prompt tailored to the user's currently connected
 // integrations so clicking "Scan" (or running an optional morning Cron job) checks real sources
