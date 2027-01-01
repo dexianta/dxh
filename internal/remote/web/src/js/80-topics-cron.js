@@ -32,18 +32,45 @@
     hqTopicsRoot = root;
   }
 
+  function deleteHQRequest(action) {
+    const req = hqRequests.get(action);
+    if (req?.timer) clearTimeout(req.timer);
+    hqRequests.delete(action);
+  }
+
+  function clearHQRequests() {
+    clearTimeout(hqTimer);
+    hqTimer = null;
+    for (const req of hqRequests.values()) {
+      if (req?.timer) clearTimeout(req.timer);
+    }
+    hqRequests.clear();
+    if (hqHistoryOpen) {
+      hqHistoryOpen = false;
+      $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = true;
+      $('hqList').hidden = false;
+      $('hqHistory').textContent = 'History';
+      $('hqResults').replaceChildren();
+    }
+    hqRoot = '';
+    hqTopicsRoot = '';
+    hqSignature = '';
+    hqMetaSig = '';
+  }
+
   function hqRequest(action, extra = {}) {
     const task = state.task?.id;
     if (!task) return;
     if (action !== 'history' && hqRequests.has(action)) return;
+    if (action === 'history') deleteHQRequest('history');
     const req = nextReqId();
     if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: task, req_id: req, ...extra})) {
       return hqError(action, 'Host offline');
     }
-    const request = {req, root: hqRoot, task};
+    const request = {req, root: hqRoot, task, timer: null};
     hqRequests.set(action, request);
     const timeoutMs = action === 'topic_auto' ? 65000 : 12000;
-    setTimeout(() => {
+    request.timer = setTimeout(() => {
       if (hqRequests.get(action) !== request) return;
       hqRequests.delete(action);
       hqError(action, 'Host did not respond. Try again.');
@@ -65,7 +92,7 @@
   function receiveHQ(msg) {
     const request = hqRequests.get(msg.action);
     if (!request || request.req !== msg.req_id) return;
-    hqRequests.delete(msg.action);
+    deleteHQRequest(msg.action);
     if (!msg.ok) return hqError(msg.action, msg.error || 'Topics and sub-agents are unavailable');
     if (msg.action === 'clear_fresh') {
       hqHidden.delete(request.root);
@@ -137,7 +164,7 @@
       hqRequest(action, {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
       return;
     }
-    hqRequests.delete('clear');
+    deleteHQRequest('clear');
     hqHidden.delete(hqRoot);
     renderAll();
     showToast('View restored');
@@ -656,7 +683,7 @@
 
   function showHQHistory(open, query = '') {
     clearTimeout(hqTimer);
-    hqRequests.delete('history');
+    deleteHQRequest('history');
     hqHistoryOpen = open;
     $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
@@ -1046,7 +1073,7 @@
   $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
   $('hqQuery').oninput = () => {
     clearTimeout(hqTimer);
-    hqRequests.delete('history');
+    deleteHQRequest('history');
     hqTimer = setTimeout(() => hqRequest('history', {text: $('hqQuery').value}), 200);
   };
   $('hqClose').onclick = () => {

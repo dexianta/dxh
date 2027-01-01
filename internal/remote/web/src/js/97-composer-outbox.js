@@ -753,7 +753,7 @@
   // goes out again by itself: its id makes the host run it once however often it arrives.
   //   waiting: for a connection · sending: on its way · accepted: not in the conversation
   //   yet · failed: up to the user
-  const OUTBOX_KEY = 'dxh_outbox';
+  const OUTBOX_KEY = storagePrefix + 'dxh_outbox';
   const OUTBOX_MAX_WAIT = 10 * 60 * 1000; // don't surprise anyone with an old message
   let outboxTimer = null;
 

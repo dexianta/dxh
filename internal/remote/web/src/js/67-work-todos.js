@@ -59,7 +59,7 @@
       const due = td.due_at ? `<span class="todo-meta-item">${esc(td.due_at)}</span>` : '';
       const age = td.updated_at ? `<span class="todo-meta-item">${esc(relTime(td.updated_at))}</span>` : '';
       const meta = [src, due, age].filter(Boolean).join('');
-      const openLink = td.source_url
+      const openLink = isSafeHttpURL(td.source_url)
         ? `<a class="work-tool-link-btn todo-ext-link" href="${esc(td.source_url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>`
         : '';
       const actions = isDone
@@ -134,6 +134,7 @@
       return;
     }
     workTodoState.scanning = true;
+    workTodoState.scanTaskId = '';
     renderWorkTodos();
     sendBgAction({ type: 'work_scan_todos' }, {
       kind: 'work_scan_todos',

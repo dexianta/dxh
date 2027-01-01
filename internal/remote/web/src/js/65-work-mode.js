@@ -345,7 +345,13 @@
       return;
     }
     if (msg.auth_type === 'oauth' && msg.message) {
-      const authURL = String(msg.message);
+      const authURL = String(msg.message).trim();
+      if (!isSafeHttpURL(authURL)) {
+        if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
+        renderWorkToolsDialog();
+        showToast('Error: Invalid sign-in URL');
+        return;
+      }
       activeWorkOAuthName = msg.name || bgAct?.name || '';
       activeWorkOAuthHost = tunnelId || '';
       activeWorkOAuthState = extractOAuthStateParam(authURL);
@@ -810,9 +816,12 @@
               `</div>` +
             `</div>`;
           } else if (st.pending) {
+            const authLink = isSafeHttpURL(ig.auth_pending_url)
+              ? `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(label)} to approve ↗</a>`
+              : '';
             accountSection = `<div class="work-auth-box">` +
               `<div class="work-auth-actions">` +
-                `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(label)} to approve ↗</a>` +
+                authLink +
                 `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
               `</div>` +
             `</div>`;

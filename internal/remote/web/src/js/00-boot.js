@@ -4,6 +4,16 @@ const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
 const PWA_VERSION = 'v153';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
+function isSafeHttpURL(raw) {
+  const s = String(raw || '').trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
+}
 let gatewayCallback = null;
 if (gatewayMode) {
   document.documentElement.dataset.gateway = 'portal';

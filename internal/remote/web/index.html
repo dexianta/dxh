@@ -5554,6 +5554,16 @@ const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
 const PWA_VERSION = 'v153';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
+function isSafeHttpURL(raw) {
+  const s = String(raw || '').trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
+}
 let gatewayCallback = null;
 if (gatewayMode) {
   document.documentElement.dataset.gateway = 'portal';
@@ -9402,7 +9412,8 @@ function startRemote(gateway, distributed) {
     state.bootId = '';
     state.sessions = [];
     state.hqTopics = [];
-    hqRequests.clear();
+    clearHQRequests();
+    closeSuperviseForm();
     state.cronJobs = [];
     clearCronRequests();
     resetCron();
@@ -14778,7 +14789,13 @@ function startRemote(gateway, distributed) {
       return;
     }
     if (msg.auth_type === 'oauth' && msg.message) {
-      const authURL = String(msg.message);
+      const authURL = String(msg.message).trim();
+      if (!isSafeHttpURL(authURL)) {
+        if (popup && !popup.closed) { try { popup.close(); } catch (_) {} }
+        renderWorkToolsDialog();
+        showToast('Error: Invalid sign-in URL');
+        return;
+      }
       activeWorkOAuthName = msg.name || bgAct?.name || '';
       activeWorkOAuthHost = tunnelId || '';
       activeWorkOAuthState = extractOAuthStateParam(authURL);
@@ -15243,9 +15260,12 @@ function startRemote(gateway, distributed) {
               `</div>` +
             `</div>`;
           } else if (st.pending) {
+            const authLink = isSafeHttpURL(ig.auth_pending_url)
+              ? `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(label)} to approve ↗</a>`
+              : '';
             accountSection = `<div class="work-auth-box">` +
               `<div class="work-auth-actions">` +
-                `<a class="opt-btn primary work-auth-link" href="${esc(ig.auth_pending_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(label)} to approve ↗</a>` +
+                authLink +
                 `<button type="button" class="opt-btn" data-tool-cancel-auth="${esc(ig.name)}">Cancel</button>` +
               `</div>` +
             `</div>`;
@@ -17086,7 +17106,7 @@ function startRemote(gateway, distributed) {
       const due = td.due_at ? `<span class="todo-meta-item">${esc(td.due_at)}</span>` : '';
       const age = td.updated_at ? `<span class="todo-meta-item">${esc(relTime(td.updated_at))}</span>` : '';
       const meta = [src, due, age].filter(Boolean).join('');
-      const openLink = td.source_url
+      const openLink = isSafeHttpURL(td.source_url)
         ? `<a class="work-tool-link-btn todo-ext-link" href="${esc(td.source_url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>`
         : '';
       const actions = isDone
@@ -17161,6 +17181,7 @@ function startRemote(gateway, distributed) {
       return;
     }
     workTodoState.scanning = true;
+    workTodoState.scanTaskId = '';
     renderWorkTodos();
     sendBgAction({ type: 'work_scan_todos' }, {
       kind: 'work_scan_todos',
@@ -17729,18 +17750,45 @@ function startRemote(gateway, distributed) {
     hqTopicsRoot = root;
   }
 
+  function deleteHQRequest(action) {
+    const req = hqRequests.get(action);
+    if (req?.timer) clearTimeout(req.timer);
+    hqRequests.delete(action);
+  }
+
+  function clearHQRequests() {
+    clearTimeout(hqTimer);
+    hqTimer = null;
+    for (const req of hqRequests.values()) {
+      if (req?.timer) clearTimeout(req.timer);
+    }
+    hqRequests.clear();
+    if (hqHistoryOpen) {
+      hqHistoryOpen = false;
+      $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = true;
+      $('hqList').hidden = false;
+      $('hqHistory').textContent = 'History';
+      $('hqResults').replaceChildren();
+    }
+    hqRoot = '';
+    hqTopicsRoot = '';
+    hqSignature = '';
+    hqMetaSig = '';
+  }
+
   function hqRequest(action, extra = {}) {
     const task = state.task?.id;
     if (!task) return;
     if (action !== 'history' && hqRequests.has(action)) return;
+    if (action === 'history') deleteHQRequest('history');
     const req = nextReqId();
     if (!state.connected || !state.hostOnline || !sendWS({type: 'hq', action, task_id: task, req_id: req, ...extra})) {
       return hqError(action, 'Host offline');
     }
-    const request = {req, root: hqRoot, task};
+    const request = {req, root: hqRoot, task, timer: null};
     hqRequests.set(action, request);
     const timeoutMs = action === 'topic_auto' ? 65000 : 12000;
-    setTimeout(() => {
+    request.timer = setTimeout(() => {
       if (hqRequests.get(action) !== request) return;
       hqRequests.delete(action);
       hqError(action, 'Host did not respond. Try again.');
@@ -17762,7 +17810,7 @@ function startRemote(gateway, distributed) {
   function receiveHQ(msg) {
     const request = hqRequests.get(msg.action);
     if (!request || request.req !== msg.req_id) return;
-    hqRequests.delete(msg.action);
+    deleteHQRequest(msg.action);
     if (!msg.ok) return hqError(msg.action, msg.error || 'Topics and sub-agents are unavailable');
     if (msg.action === 'clear_fresh') {
       hqHidden.delete(request.root);
@@ -17834,7 +17882,7 @@ function startRemote(gateway, distributed) {
       hqRequest(action, {hq_cleared: Object.fromEntries(hqHidden.get(hqRoot) || [])});
       return;
     }
-    hqRequests.delete('clear');
+    deleteHQRequest('clear');
     hqHidden.delete(hqRoot);
     renderAll();
     showToast('View restored');
@@ -18353,7 +18401,7 @@ function startRemote(gateway, distributed) {
 
   function showHQHistory(open, query = '') {
     clearTimeout(hqTimer);
-    hqRequests.delete('history');
+    deleteHQRequest('history');
     hqHistoryOpen = open;
     $('hqHistoryHeading').hidden = $('hqQuery').hidden = $('hqResults').hidden = !open;
     $('hqList').hidden = open;
@@ -18743,7 +18791,7 @@ function startRemote(gateway, distributed) {
   $('hqHistory').onclick = () => showHQHistory(!hqHistoryOpen);
   $('hqQuery').oninput = () => {
     clearTimeout(hqTimer);
-    hqRequests.delete('history');
+    deleteHQRequest('history');
     hqTimer = setTimeout(() => hqRequest('history', {text: $('hqQuery').value}), 200);
   };
   $('hqClose').onclick = () => {
@@ -22190,7 +22238,7 @@ function startRemote(gateway, distributed) {
   // goes out again by itself: its id makes the host run it once however often it arrives.
   //   waiting: for a connection · sending: on its way · accepted: not in the conversation
   //   yet · failed: up to the user
-  const OUTBOX_KEY = 'dxh_outbox';
+  const OUTBOX_KEY = storagePrefix + 'dxh_outbox';
   const OUTBOX_MAX_WAIT = 10 * 60 * 1000; // don't surprise anyone with an old message
   let outboxTimer = null;
 

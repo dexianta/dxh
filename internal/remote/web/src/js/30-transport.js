@@ -639,7 +639,8 @@
     state.bootId = '';
     state.sessions = [];
     state.hqTopics = [];
-    hqRequests.clear();
+    clearHQRequests();
+    closeSuperviseForm();
     state.cronJobs = [];
     clearCronRequests();
     resetCron();
