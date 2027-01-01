@@ -1616,3 +1616,29 @@ echo "helloctl ready"
 		t.Fatal("Bob did not receive live state_sync removing helloctl")
 	}
 }
+
+func TestBuildWorkRuntimeRejectsInvalidServerTokenAndClosesRegistry(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := work.Config{
+		Title:       "Test Work",
+		DataDir:     filepath.Join(tmp, "data"),
+		ServerURL:   "https://dxh.example.com",
+		ServerToken: "dxgs_shared_not_personal",
+		LLM: work.LLMConfig{
+			BaseURL: "http://127.0.0.1:1/v1",
+			Model:   "test-model",
+		},
+	}
+	cfg.ApplyDefaults()
+	reg := work.NewRegistry(cfg)
+	rt, err := buildWorkRuntimeWithAdmin(cfg, reg, false, false, nil)
+	if err == nil {
+		rt.Close()
+		t.Fatal("expected error for non-dxgh_ ServerToken in single-user gateway mode")
+	}
+	if !strings.Contains(err.Error(), "dxgh_") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Calling Close again must be idempotent after buildWorkRuntimeWithAdmin cleaned up reg.
+	reg.Close()
+}
