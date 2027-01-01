@@ -203,6 +203,10 @@ func (r *Registry) resolveOAuthClientCredentials(igName string, oa *OAuthConfig)
 	if !hasStored && igName != "" {
 		stored, hasStored = loadStoredOAuthClient(serverDir, igName)
 	}
+	return resolveOAuthCredentials(oa, stored)
+}
+
+func resolveOAuthCredentials(oa *OAuthConfig, stored storedOAuthClient) (clientID, clientSecret, secretEnv string, fromStore bool, err error) {
 	envID, envSec := envFallbackOAuthCredentials(oa.Provider)
 
 	clientID = strings.TrimSpace(oa.ClientID)
