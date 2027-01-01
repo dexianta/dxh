@@ -245,6 +245,8 @@ func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []Integ
 	// exchange and refresh can all be in flight without a pending entry.
 	r.mu.Lock()
 	prev := r.cat.Swap(next)
+	// Session state belongs to a single catalog generation.
+	clear(r.mcpSessions)
 	for name, old := range prev.byName {
 		ig, ok := next.byName[name]
 		if ok && sameAuthConfig(old, ig) {
@@ -256,7 +258,6 @@ func (r *Registry) UpdateCatalogVersioned(sourceGen uint64, integrations []Integ
 			delete(r.pending, name)
 		}
 		delete(r.oauthPending, name)
-		delete(r.mcpSessions, name)
 	}
 	r.mu.Unlock()
 }

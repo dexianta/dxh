@@ -388,6 +388,13 @@ func (r *Registry) StartOAuth(ctx context.Context, name, redirectURI string) (OA
 	}
 	r.gen[ig.Name]++
 	gen := r.gen[ig.Name]
+	// Starting another login supersedes in-flight discovery but does not
+	// replace the current credentials. Completion invalidates the session.
+	if old := r.mcpSessions[ig.Name]; old != nil {
+		next := *old
+		next.authGen = gen
+		r.mcpSessions[ig.Name] = &next
+	}
 	if r.oauthPending == nil {
 		r.oauthPending = make(map[string]*pendingOAuthState)
 	}

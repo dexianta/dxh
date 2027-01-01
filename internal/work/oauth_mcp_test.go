@@ -745,3 +745,27 @@ func TestAuthInvalidatedDuringRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPRejectsStalePublication(t *testing.T) {
+	r := NewRegistry(Config{DataDir: t.TempDir()})
+	defer r.Close()
+	lease := r.mcpLease("tool", r.cat.Load().gen)
+	old := lease
+	if !r.publishMCP(&lease, &mcpSessionState{sessionID: "new"}) {
+		t.Fatal("initial publish failed")
+	}
+	if r.publishMCP(&old, &mcpSessionState{sessionID: "old"}) {
+		t.Fatal("overwrote concurrent session")
+	}
+	r.mu.Lock()
+	r.gen["tool"]++
+	r.mu.Unlock()
+	if r.publishMCP(&lease, &mcpSessionState{}) {
+		t.Fatal("stale credentials")
+	}
+	lease = r.mcpLease("tool", r.cat.Load().gen)
+	r.UpdateCatalog(nil, nil)
+	if r.publishMCP(&lease, &mcpSessionState{}) {
+		t.Fatal("stale catalog")
+	}
+}
