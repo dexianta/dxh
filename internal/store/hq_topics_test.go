@@ -188,3 +188,22 @@ func TestHQTopicAndSearchUpdateAreAtomic(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 }
+
+func TestHQSearchBoundsEntriesPerTopic(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < hqSearchEntriesPerTopic+5; i++ {
+		if _, err := db.AddHQEntry(core.HQTopicEntry{ProjectRoot: "/one", Kind: "note", Summary: "common % " + time.Unix(int64(i), 0).String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, query := range []string{"common", "%"} {
+		hits, err := db.SearchHQ("/one", query, 1)
+		if err != nil || len(hits) != 1 || len(hits[0].Entries) != hqSearchEntriesPerTopic || hits[0].Entries[0].ID != hqSearchEntriesPerTopic+5 {
+			t.Fatalf("%s: %v %v", query, hits, err)
+		}
+	}
+}
