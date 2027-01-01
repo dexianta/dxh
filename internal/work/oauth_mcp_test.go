@@ -649,3 +649,79 @@ func TestOAuthSecretsSharedProviderAndNoLeak(t *testing.T) {
 		t.Fatalf("expected shared google client_id in authorize URL, got %s", startRes.AuthorizeURL)
 	}
 }
+
+func TestAuthInvalidatedDuringRequest(t *testing.T) {
+	for _, op := range []string{"exchange", "refresh", "device", "close", "revoke"} {
+		t.Run(op, func(t *testing.T) {
+			var reg *Registry
+			var requested atomic.Bool
+			// Invalidate after the request starts but before its response arrives.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requested.Store(true)
+				switch op {
+				case "refresh":
+					if err := reg.DisconnectIntegration(r.Context(), "example"); err != nil {
+						t.Error(err)
+					}
+				case "close":
+					reg.Close()
+				case "revoke":
+					if err := reg.saveUserOAuthToken("example", savedOAuthToken{AccessToken: "reconnected"}); err != nil {
+						t.Error(err)
+					}
+				default:
+					reg.UpdateCatalog(nil, nil)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "stale", "device_code": "test", "user_code": "test"})
+			}))
+			defer srv.Close()
+			ig := IntegrationConfig{Name: "example", Type: "http", OAuth: &OAuthConfig{ClientID: "example", AuthorizeURL: srv.URL + "/authorize", TokenURL: srv.URL + "/token"}}
+			if op == "device" || op == "close" {
+				ig = IntegrationConfig{Name: "example", Type: "cli", DeviceAuth: &DeviceAuthConfig{ServerURL: srv.URL, StartPath: "/start", VerifyPath: "/verify"}}
+			}
+			reg = NewRegistry(Config{DataDir: t.TempDir(), OAuthCallbackOrigins: []string{"https://dxh.fdry.dev"}, Integrations: []IntegrationConfig{ig}})
+			defer reg.Close()
+			ctx := context.Background()
+			switch op {
+			case "exchange":
+				res, err := reg.StartOAuth(ctx, ig.Name, "https://dxh.fdry.dev/oauth/callback")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := reg.CompleteOAuth(ctx, ig.Name, "code", res.State); err == nil {
+					t.Fatal("accepted obsolete exchange")
+				}
+			case "refresh", "revoke":
+				tok := savedOAuthToken{AccessToken: "original", RefreshToken: "refresh", TokenURL: ig.OAuth.TokenURL}
+				if op == "revoke" {
+					tok.RevokeURL = srv.URL + "/revoke"
+				}
+				if err := reg.saveUserOAuthToken(ig.Name, tok); err != nil {
+					t.Fatal(err)
+				}
+				if op == "revoke" {
+					if err := reg.DisconnectIntegration(ctx, ig.Name); err != nil {
+						t.Fatal(err)
+					}
+					if got, _ := reg.readUserOAuthToken(ig.Name); got.AccessToken != "reconnected" {
+						t.Fatal("lost new credentials")
+					}
+					return
+				}
+				if _, _, err := reg.oauthAccessToken(ctx, ig, true); err == nil {
+					t.Fatal("accepted obsolete refresh")
+				}
+			default:
+				if _, err := reg.StartDeviceAuth(ctx, ig.Name, nil); err == nil {
+					t.Fatal("started obsolete poll")
+				}
+			}
+			if !requested.Load() {
+				t.Fatal("no request")
+			}
+			if _, ok := reg.readUserOAuthToken(ig.Name); ok {
+				t.Fatal("saved obsolete credentials")
+			}
+		})
+	}
+}

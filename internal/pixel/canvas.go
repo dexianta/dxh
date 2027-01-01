@@ -139,14 +139,6 @@ func (c *dotCanvas) disc(cx, cy, r float64, ink uint8, keep func(x, y int) bool)
 	}
 }
 
-func (c *dotCanvas) fillRect(x0, y0, x1, y1 int, ink uint8) {
-	for y := y0; y <= y1; y++ {
-		for x := x0; x <= x1; x++ {
-			c.set(x, y, ink)
-		}
-	}
-}
-
 func (c *dotCanvas) rect(x0, y0, x1, y1 int, ink uint8) {
 	c.line(x0, y0, x1, y0, ink)
 	c.line(x0, y1, x1, y1, ink)

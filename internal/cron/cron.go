@@ -342,12 +342,25 @@ func (s Schedule) Interval() time.Duration { return s.every }
 // much later as the clocks moved, and one repeated in autumn runs the first time only. A job
 // with a wildcard hour follows real time instead.
 func (s Schedule) Next(after time.Time, loc *time.Location) (next time.Time, ok bool) {
+	return s.NextFrom(after, after, loc)
+}
+
+// NextFrom is Next with a stable origin for interval parts. Reuse the same
+// anchor across calls so one part firing cannot reset another part's clock.
+// A zero anchor starts the intervals at after.
+func (s Schedule) NextFrom(after, anchor time.Time, loc *time.Location) (time.Time, bool) {
 	if loc == nil {
 		loc = time.Local
 	}
 	switch s.kind {
 	case kindEvery:
-		return after.Add(s.every).In(loc), true
+		if anchor.IsZero() {
+			anchor = after
+		}
+		if after.Before(anchor) {
+			return anchor.Add(s.every).In(loc), true
+		}
+		return after.Add(s.every - after.Sub(anchor)%s.every).In(loc), true
 	case kindOnce:
 		at := s.at
 		if !s.zoned {
@@ -360,7 +373,7 @@ func (s Schedule) Next(after time.Time, loc *time.Location) (next time.Time, ok 
 		var earliest time.Time
 		var found bool
 		for _, p := range s.parts {
-			t, pok := p.Next(after, loc)
+			t, pok := p.NextFrom(after, anchor, loc)
 			if pok && (!found || t.Before(earliest)) {
 				earliest, found = t, true
 			}

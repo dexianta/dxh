@@ -1616,3 +1616,45 @@ echo "helloctl ready"
 		t.Fatal("Bob did not receive live state_sync removing helloctl")
 	}
 }
+
+func TestBuildWorkRuntimeRejectsInvalidServerTokenAndClosesRegistry(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := work.Config{
+		Title:       "Test Work",
+		DataDir:     filepath.Join(tmp, "data"),
+		ServerURL:   "https://dxh.example.com",
+		ServerToken: "dxgs_shared_not_personal",
+		LLM: work.LLMConfig{
+			BaseURL: "http://127.0.0.1:1/v1",
+			Model:   "test-model",
+		},
+		Integrations: []work.IntegrationConfig{
+			{
+				Name:    "stub",
+				Label:   "Stub",
+				Type:    "cli",
+				Command: "sh",
+				DeviceAuth: &work.DeviceAuthConfig{
+					ServerURL: "https://auth.example.com",
+				},
+			},
+		},
+	}
+	cfg.ApplyDefaults()
+	reg := work.NewRegistry(cfg)
+	rt, err := buildWorkRuntimeWithAdmin(cfg, reg, false, false, nil)
+	if err == nil {
+		rt.Close()
+		t.Fatal("expected error for non-dxgh_ ServerToken in single-user gateway mode")
+	}
+	if !strings.Contains(err.Error(), "dxgh_") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Observable proof that buildWorkRuntimeWithAdmin closed reg on failure:
+	// StartDeviceAuth must reject immediately because reg's closeCtx is cancelled.
+	if _, serr := reg.StartDeviceAuth(context.Background(), "stub", nil); serr == nil || !strings.Contains(serr.Error(), "cancelled") {
+		t.Fatalf("expected closed registry to cancel StartDeviceAuth, got %v", serr)
+	}
+	// Calling Close again must remain idempotent.
+	reg.Close()
+}

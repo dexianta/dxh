@@ -657,7 +657,13 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 			return err.Error()
 		}
 
-		// Record assistant turn in memory and SQLite.
+		// Normalize once so the assistant, tool results and cancellation
+		// markers use the same IDs for JSON and streaming completions.
+		for i := range res.ToolCalls {
+			if res.ToolCalls[i].ID == "" {
+				res.ToolCalls[i].ID = fmt.Sprintf("call_dxh_%d", a.reqSeq.Add(1))
+			}
+		}
 		var storedCalls []store.WorkToolCall
 		for _, tc := range res.ToolCalls {
 			storedCalls = append(storedCalls, store.WorkToolCall{
@@ -690,23 +696,16 @@ func (a *Agent) runTurn(ctx context.Context, text string, atts []core.Attachment
 			if ctx.Err() != nil {
 				// Persist interrupted tool markers for any remaining tool calls so resume stays valid.
 				for _, rem := range res.ToolCalls[idx:] {
-					remID := rem.ID
-					if remID == "" {
-						remID = fmt.Sprintf("call_%d", a.reqSeq.Add(1))
-					}
 					_ = a.persistMessage(store.WorkMessage{
 						Role:       "tool",
 						Content:    "Error: turn cancelled before tool execution.",
-						ToolCallID: remID,
+						ToolCallID: rem.ID,
 						ToolName:   rem.Function.Name,
 					})
 				}
 				return ""
 			}
 			callID := tc.ID
-			if callID == "" {
-				callID = fmt.Sprintf("call_%d", a.reqSeq.Add(1))
-			}
 			output, toolErr := a.executeToolCall(ctx, &results, callID, tc.Function.Name, tc.Function.Arguments)
 			roundOutcomes = append(roundOutcomes, toolStepOutcome{
 				name:   tc.Function.Name,
@@ -1031,12 +1030,8 @@ func (a *Agent) parseSSECompletion(ctx context.Context, r io.Reader) (completion
 		if pc.name == "" {
 			continue
 		}
-		id := pc.id
-		if id == "" {
-			id = fmt.Sprintf("call_%d", a.reqSeq.Add(1))
-		}
 		toolCalls = append(toolCalls, openAIToolCall{
-			ID:   id,
+			ID:   pc.id,
 			Type: "function",
 			Function: openAIToolFunction{
 				Name:      pc.name,

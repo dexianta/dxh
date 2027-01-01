@@ -531,3 +531,32 @@ func TestNativeResumeFiltersRemovedTools(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONToolIDsSurviveResume(t *testing.T) {
+	var steps atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if steps.Add(1) == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"tool_calls":[
+				{"type":"function","function":{"name":"update_steps","arguments":"{}"}},
+				{"type":"function","function":{"name":"update_steps","arguments":"{}"}}
+			]}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"done"}}]}`)
+	}))
+	defer srv.Close()
+	a := nativeAgent(t, srv.URL)
+	if err := a.runTurn(t.Context(), "read twice", nil); err != "" {
+		t.Fatal(err)
+	}
+	h, err := a.loadHistoryMessages(a.toolSchemas())
+	if err != nil || len(h) != 5 || len(h[1].ToolCalls) != 2 {
+		t.Fatalf("resume: %v, %#v", err, h)
+	}
+	for i, call := range h[1].ToolCalls {
+		if call.ID == "" || call.ID != h[2+i].ToolCallID || h[2].ToolCallID == h[3].ToolCallID {
+			t.Fatalf("inconsistent tool IDs: %#v", h)
+		}
+	}
+}

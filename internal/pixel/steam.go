@@ -232,8 +232,6 @@ func (v trainView) drawEngine() {
 	}
 }
 
-func cosOf(a float64) float64 { _, c := mbSinCos(a); return c }
-
 // drawTender: the tender, heaped with coal.
 func (v trainView) drawTender() {
 	const a, b, w = steamTender, steamTender + 4.9, 1.35

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -793,46 +792,41 @@ var ErrWindowUnauthorized = errors.New("peer rejected authentication (pairing re
 // DialWindow opens a raw authenticated WebSocket to peer p's /api/peer/window endpoint
 // (over direct HTTPS/Tailscale or the relay tunnel), with WebSocket compression enabled.
 func (c *Client) DialWindow(ctx context.Context, p store.PeerRecord) (*websocket.Conn, error) {
-	base, err := ValidatePeerURL(p.URL)
+	conn, status, err := c.dialPeerWS(ctx, p, "/api/peer/window", nil, websocket.CompressionContextTakeover)
 	if err != nil {
+		switch status {
+		case http.StatusNotFound, http.StatusNotImplemented:
+			return nil, ErrWindowUnsupported
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, ErrWindowUnauthorized
+		}
 		return nil, err
 	}
-	var (
-		u  *url.URL
-		hc = c.http
-	)
-	if targetID, ok := ParseRelayTargetID(base); ok {
-		dialer := c.effectiveRelayDialer()
-		if dialer == nil {
-			return nil, fmt.Errorf("relay peer %q unavailable — connect to your remote server first", p.Name)
-		}
-		u = &url.URL{
-			Scheme: "ws",
-			Host:   "relay.peer",
-			Path:   "/api/peer/window",
-		}
-		hc = &http.Client{
-			Transport: &http.Transport{
-				DisableKeepAlives: true,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return dialer(ctx, targetID)
-				},
-			},
-			CheckRedirect: rejectPeerRedirect,
-		}
-	} else {
-		u, err = url.Parse(base)
-		if err != nil {
-			return nil, err
-		}
-		if strings.EqualFold(u.Scheme, "https") {
-			u.Scheme = "wss"
-		} else {
-			u.Scheme = "ws"
-		}
-		u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/window"
-	}
+	conn.SetReadLimit(256 << 20)
+	return conn, nil
+}
 
+func (c *Client) dialPeerWS(ctx context.Context, p store.PeerRecord, path string, query url.Values, compression websocket.CompressionMode) (*websocket.Conn, int, error) {
+	base, hc, cleanup, err := c.prepareRequest(p, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cleanup()
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, 0, err
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	q := u.Query()
+	for k, v := range query {
+		q[k] = v
+	}
+	u.RawQuery = q.Encode()
 	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer dialCancel()
 
@@ -843,24 +837,15 @@ func (c *Client) DialWindow(ctx context.Context, p store.PeerRecord) (*websocket
 	conn, resp, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
 		HTTPClient:      hc,
 		HTTPHeader:      hdr,
-		CompressionMode: websocket.CompressionContextTakeover,
+		CompressionMode: compression,
 	})
-	if err != nil {
-		if resp != nil && resp.Body != nil {
+	if err != nil && resp != nil {
+		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		if resp != nil {
-			switch resp.StatusCode {
-			case http.StatusNotFound, http.StatusNotImplemented:
-				return nil, ErrWindowUnsupported
-			case http.StatusUnauthorized, http.StatusForbidden:
-				return nil, ErrWindowUnauthorized
-			}
-		}
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
-	conn.SetReadLimit(256 << 20)
-	return conn, nil
+	return conn, 0, err
 }
 
 // DialStream opens a live /api/peer/ws stream to peer p (optionally pre-selecting initialTaskID).
@@ -891,65 +876,14 @@ func (c *Client) CatalogSessions(ctx context.Context, p store.PeerRecord) ([]Pee
 }
 
 func (c *Client) dialStream(ctx context.Context, p store.PeerRecord, initialTaskID string, catalogOnly bool) (*StreamClient, error) {
-	base, err := ValidatePeerURL(p.URL)
-	if err != nil {
-		return nil, err
-	}
-	var (
-		u  *url.URL
-		hc = c.http
-	)
-	if targetID, ok := ParseRelayTargetID(base); ok {
-		dialer := c.effectiveRelayDialer()
-		if dialer == nil {
-			return nil, fmt.Errorf("relay peer %q unavailable — connect to your remote server first", p.Name)
-		}
-		u = &url.URL{
-			Scheme: "ws",
-			Host:   "relay.peer",
-			Path:   "/api/peer/ws",
-		}
-		hc = &http.Client{
-			Transport: &http.Transport{
-				DisableKeepAlives: true,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return dialer(ctx, targetID)
-				},
-			},
-			CheckRedirect: rejectPeerRedirect,
-		}
-	} else {
-		u, err = url.Parse(base)
-		if err != nil {
-			return nil, err
-		}
-		if strings.EqualFold(u.Scheme, "https") {
-			u.Scheme = "wss"
-		} else {
-			u.Scheme = "ws"
-		}
-		u.Path = strings.TrimRight(u.Path, "/") + "/api/peer/ws"
-	}
-	q := u.Query()
+	q := url.Values{}
 	if id := strings.TrimSpace(initialTaskID); id != "" {
 		q.Set("task_id", id)
 	}
 	if catalogOnly {
 		q.Set("catalog_only", "1")
 	}
-	u.RawQuery = q.Encode()
-
-	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
-	defer dialCancel()
-
-	hdr := http.Header{}
-	if p.OutboundToken != "" {
-		hdr.Set("Authorization", "Bearer "+p.OutboundToken)
-	}
-	conn, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
-		HTTPClient: hc,
-		HTTPHeader: hdr,
-	})
+	conn, _, err := c.dialPeerWS(ctx, p, "/api/peer/ws", q, websocket.CompressionDisabled)
 	if err != nil {
 		return nil, err
 	}

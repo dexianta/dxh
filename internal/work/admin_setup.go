@@ -2,7 +2,6 @@ package work
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -766,36 +765,4 @@ func excerptAudit(out string) string {
 		return s
 	}
 	return s[:512] + "…"
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	var randBuf [8]byte
-	_, _ = rand.Read(randBuf[:])
-	tmp := base + ".tmp." + hex.EncodeToString(randBuf[:])
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr != nil {
-		_ = root.Remove(tmp)
-		return werr
-	}
-	if cerr != nil {
-		_ = root.Remove(tmp)
-		return cerr
-	}
-	if err := root.Rename(tmp, base); err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	return nil
 }

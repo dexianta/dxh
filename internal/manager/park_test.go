@@ -2,6 +2,7 @@ package manager
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -222,5 +223,61 @@ func TestQuickParkAndLoadParkedIntoTask(t *testing.T) {
 	mu.Unlock()
 	if len(gotPrompts) != 1 || !strings.Contains(gotPrompts[0], "Cache forecast query results in DuckDB") || !strings.Contains(gotPrompts[0], "What TTL makes sense here?") {
 		t.Fatalf("expected prompt with parked brief + follow-up question, got %+v", gotPrompts)
+	}
+}
+
+func TestParkedHandoffsSurviveRestart(t *testing.T) {
+	w := newCronWorld(t)
+	w.mgr.SetParkedDir(t.TempDir())
+	item, err := w.mgr.QuickPark("", "first context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := w.mgr.CreateTaskFromParked(item.ID, "", core.HarnessClaude, w.dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err := w.mgr.CreateTask("existing", core.HarnessClaude, w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.mgr.LoadParkedIntoTask(existing.ID, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.mgr.Close()
+	w.open()
+	for _, id := range []string{task.ID, existing.ID} {
+		w.mgr.mu.RLock()
+		h := w.mgr.tasks[id].pendingHandoff
+		w.mgr.mu.RUnlock()
+		if h != buildParkedHandoff(item) {
+			t.Fatalf("restored %s handoff = %q", id, h)
+		}
+	}
+}
+
+func TestParkFailedWritesKeepPublishedItems(t *testing.T) {
+	w := newCronWorld(t)
+	dir := t.TempDir()
+	w.mgr.SetParkedDir(dir)
+	item, err := w.mgr.QuickPark("", "keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.mgr.QuickPark("", "rollback"); err == nil {
+		t.Fatal("save succeeded on closed store")
+	}
+	if err := w.mgr.DeleteParked(item.ID); err == nil {
+		t.Fatal("delete succeeded on closed store")
+	}
+	if got := w.mgr.ListParked(); len(got) != 1 || got[0].ID != item.ID {
+		t.Fatalf("published: %v", got)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*.md"))
+	if err != nil || len(files) != 1 || files[0] != item.FilePath {
+		t.Fatalf("files %v, %v", files, err)
 	}
 }

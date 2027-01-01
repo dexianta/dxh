@@ -21,8 +21,6 @@ func (b *bioScenes) of(s Scene) bioScene {
 	return nil
 }
 
-func isBio(s Scene) bool { return s == SceneAbyss }
-
 func bioToast(s Scene) (string, bool) {
 	if s == SceneAbyss {
 		return abyssToast, true

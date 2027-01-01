@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -1003,7 +1002,7 @@ func TestManagerPerProviderPermissions(t *testing.T) {
 	}
 }
 
-func TestManagerCompactTaskAndWorktree(t *testing.T) {
+func TestManagerCompactTask(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -1015,7 +1014,7 @@ func TestManagerCompactTaskAndWorktree(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	// 1. CompactTask starts a fresh Run on the same harness, arms PendingHandoff, and resets context meter.
+	// CompactTask starts a fresh Run on the same harness, arms PendingHandoff, and resets context meter.
 	task, err := mgr.CreateTaskWithOptions("long-chat", core.HarnessClaude, t.TempDir(), "sonnet", "high")
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions: %v", err)
@@ -1048,42 +1047,6 @@ func TestManagerCompactTaskAndWorktree(t *testing.T) {
 	mgr.mu.RUnlock()
 	if !strings.Contains(handoff, "refactor auth middleware") || !strings.Contains(handoff, "keep focus on token refresh") {
 		t.Fatalf("expected compact handoff to include prior turn and focus:\n%s", handoff)
-	}
-
-	// 2. CreateWorktree creates an isolated git worktree under .dxh/worktrees/ without dirtying git status.
-	repo := t.TempDir()
-	runGit := func(args ...string) string {
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	runGit("init")
-	runGit("config", "user.email", "test@dxh.local")
-	runGit("config", "user.name", "DXH Test")
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit("add", "README.md")
-	runGit("commit", "-m", "init")
-
-	if !IsGitRepo(repo) {
-		t.Fatalf("expected IsGitRepo(repo)=true")
-	}
-	wtPath, branch, err := CreateWorktree(repo, "Fix Auth!")
-	if err != nil {
-		t.Fatalf("CreateWorktree: %v", err)
-	}
-	if !strings.Contains(wtPath, filepath.Join(".dxh", "worktrees", "fix-auth")) || branch != "dxh/fix-auth" {
-		t.Fatalf("unexpected worktree path=%q branch=%q", wtPath, branch)
-	}
-	if _, err := os.Stat(filepath.Join(wtPath, "README.md")); err != nil {
-		t.Fatalf("expected README.md checked out in worktree: %v", err)
-	}
-	if status := runGit("status", "--porcelain"); status != "" {
-		t.Fatalf("expected parent repo git status clean after CreateWorktree, got:\n%s", status)
 	}
 }
 

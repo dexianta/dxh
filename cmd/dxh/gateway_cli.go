@@ -370,10 +370,6 @@ type legacyRelayOptions struct {
 	deviceFile    string
 }
 
-func serveGateway(cfg gateway.Config, out io.Writer) error {
-	return serveGatewayWithLegacyOptions(cfg, legacyRelayOptions{}, out)
-}
-
 func unifiedServerHandler(gw *gateway.Server, legacy *remote.Server) http.Handler {
 	if legacy == nil {
 		return gw.Handler()
@@ -400,10 +396,6 @@ func unifiedServerHandler(gw *gateway.Server, legacy *remote.Server) http.Handle
 			gwH.ServeHTTP(w, r)
 		}
 	})
-}
-
-func serveGatewayWithLegacy(cfg gateway.Config, legacyAuth map[string]string, out io.Writer) error {
-	return serveGatewayWithLegacyOptions(cfg, legacyRelayOptions{workspaceAuth: legacyAuth}, out)
 }
 
 func serveGatewayWithLegacyOptions(cfg gateway.Config, legacyOpts legacyRelayOptions, out io.Writer) error {

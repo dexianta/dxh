@@ -481,20 +481,11 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 	reqTunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
 	reqTaskID := strings.TrimSpace(authMsg.TaskID)
 
-	cidTok, err := core.RandomToken(8)
+	dc, cctx, err := a.newDirectClient()
 	if err != nil {
 		return
 	}
-	clientID := "ts:" + cidTok
-	cctx, ccancel := context.WithCancel(a.ctx)
-	defer ccancel()
-
-	dc := &directClient{
-		id:       clientID,
-		sendQ:    newBoundedQueue(defaultQueueMaxFrames, defaultQueueMaxBytes),
-		revokeCh: make(chan []byte, 1),
-		cancel:   ccancel,
-	}
+	defer dc.cancel()
 
 	// Atomically verify secret + secretGen + capacity and register BEFORE sending auth_ok
 	// so Rotate() cannot race past an in-flight handshake.
@@ -525,44 +516,16 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 		}
 	}
 
-	a.connMu.Lock()
-	if a.stopping || len(a.directClients) >= maxClientsPerTunnel {
-		a.connMu.Unlock()
-		a.mu.RUnlock()
+	ok := a.registerDirectClient(dc, sel)
+	a.mu.RUnlock()
+	if !ok {
 		_ = writePreAuthJSON(r.Context(), conn, ClientEnvelope{Type: "auth_err", Error: "Host busy or shutting down"})
 		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
 		return
 	}
-	now := time.Now()
-	a.directClients[clientID] = dc
-	a.clientTasks[clientID] = sel
-	a.devices[clientID] = ConnectedDevice{
-		ClientID:    clientID,
-		Route:       "direct",
-		ConnectedAt: now,
-		LastSeenAt:  now,
-	}
-	directCount := a.directClientCount.Add(1)
-	a.connMu.Unlock()
-	a.mu.RUnlock()
-
 	releaseSem()
-	a.updateClientCount(int(directCount), false, 0)
-
-	defer func() {
-		a.connMu.Lock()
-		_, existed := a.directClients[clientID]
-		if existed {
-			delete(a.directClients, clientID)
-			a.forgetClientLocked(clientID)
-		}
-		a.connMu.Unlock()
-		if existed {
-			rem := a.directClientCount.Add(-1)
-			a.updateClientCount(int(rem), false, 0)
-		}
-	}()
-
+	defer a.unregisterDirectClient(dc)
+	a.updateClientCount(int(a.directClientCount.Load()), false, 0)
 	if err := writePreAuthJSON(cctx, conn, ClientEnvelope{
 		Type:     "auth_ok",
 		HostName: hostName,
@@ -570,74 +533,7 @@ func (a *Agent) handleDirectClientWS(w http.ResponseWriter, r *http.Request, ori
 	}); err != nil {
 		return
 	}
-	conn.SetReadLimit(MaxClientFrameBytes)
-
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
-		defer dc.sendQ.Close()
-		ticker := time.NewTicker(25 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case revPayload := <-dc.revokeCh:
-				if len(revPayload) > 0 {
-					wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
-					_ = conn.Write(wctx, websocket.MessageText, revPayload)
-					_ = conn.Close(websocket.StatusNormalClosure, "revoked")
-					wcancel()
-				}
-				ccancel()
-				return
-			default:
-			}
-			if payload, ok := dc.sendQ.Pop(); ok {
-				wctx, wcancel := context.WithTimeout(cctx, 10*time.Second)
-				err := conn.Write(wctx, websocket.MessageText, payload)
-				wcancel()
-				if err != nil {
-					ccancel()
-					return
-				}
-				continue
-			}
-			select {
-			case revPayload := <-dc.revokeCh:
-				if len(revPayload) > 0 {
-					wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
-					_ = conn.Write(wctx, websocket.MessageText, revPayload)
-					_ = conn.Close(websocket.StatusNormalClosure, "revoked")
-					wcancel()
-				}
-				ccancel()
-				return
-			case <-cctx.Done():
-				return
-			case <-dc.sendQ.Notify():
-			case <-ticker.C:
-				pctx, pcancel := context.WithTimeout(cctx, 8*time.Second)
-				err := conn.Ping(pctx)
-				pcancel()
-				if err != nil {
-					ccancel()
-					return
-				}
-			}
-		}
-	}()
-
-	a.sendFullState(clientID, sel)
-
-	for {
-		_, msg, err := conn.Read(cctx)
-		if err != nil {
-			break
-		}
-		a.handleClientFrame(clientID, json.RawMessage(msg), true)
-	}
-
-	ccancel()
-	<-writerDone
+	a.serveDirectWS(cctx, conn, dc, sel, nil)
 }
 
 // ServeDirectConn attaches an already-authenticated WebSocket connection (for example from an
@@ -653,15 +549,34 @@ func (a *Agent) ServeDirectConn(parentCtx context.Context, conn *websocket.Conn,
 	a.connMu.Unlock()
 	defer a.wg.Done()
 
-	cidTok, err := core.RandomToken(8)
+	dc, cctx, err := a.newDirectClient()
 	if err != nil {
 		return
 	}
+	defer dc.cancel()
+	stopParent := context.AfterFunc(parentCtx, dc.cancel)
+	defer stopParent()
+
+	a.mu.RLock()
+	sel := a.defaultTaskID
+	a.mu.RUnlock()
+	if !a.registerDirectClient(dc, sel) {
+		_ = writePreAuthJSON(cctx, conn, ClientEnvelope{Type: "error", Error: "Host busy or shutting down"})
+		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
+		return
+	}
+	defer a.unregisterDirectClient(dc)
+	a.updateClientCount(int(a.directClientCount.Load()), false, 0)
+	a.serveDirectWS(cctx, conn, dc, sel, revokeCh)
+}
+
+func (a *Agent) newDirectClient() (*directClient, context.Context, error) {
+	cidTok, err := core.RandomToken(8)
+	if err != nil {
+		return nil, nil, err
+	}
 	clientID := "ts:" + cidTok
 	cctx, ccancel := context.WithCancel(a.ctx)
-	defer ccancel()
-	stopParent := context.AfterFunc(parentCtx, ccancel)
-	defer stopParent()
 
 	dc := &directClient{
 		id:       clientID,
@@ -670,44 +585,40 @@ func (a *Agent) ServeDirectConn(parentCtx context.Context, conn *websocket.Conn,
 		cancel:   ccancel,
 	}
 
-	a.mu.RLock()
-	sel := a.defaultTaskID
-	a.mu.RUnlock()
+	return dc, cctx, nil
+}
 
+// The Tailscale handshake holds a.mu.RLock across authentication and
+// registration. Publish status only after releasing that lock.
+func (a *Agent) registerDirectClient(dc *directClient, sel string) bool {
 	a.connMu.Lock()
-	if a.stopping || len(a.directClients) >= maxClientsPerTunnel {
-		a.connMu.Unlock()
-		_ = writePreAuthJSON(cctx, conn, ClientEnvelope{Type: "error", Error: "Host busy or shutting down"})
-		_ = conn.Close(websocket.StatusTryAgainLater, "busy")
-		return
+	defer a.connMu.Unlock()
+	if a.stopping || len(a.directClients) >= maxClientsPerTunnel || a.directClients[dc.id] != nil {
+		return false
 	}
 	now := time.Now()
-	a.directClients[clientID] = dc
-	a.clientTasks[clientID] = sel
-	a.devices[clientID] = ConnectedDevice{
-		ClientID:    clientID,
-		Route:       "direct",
-		ConnectedAt: now,
-		LastSeenAt:  now,
-	}
-	directCount := a.directClientCount.Add(1)
-	a.connMu.Unlock()
+	a.directClients[dc.id] = dc
+	a.clientTasks[dc.id] = sel
+	a.devices[dc.id] = ConnectedDevice{ClientID: dc.id, Route: "direct", ConnectedAt: now, LastSeenAt: now}
+	a.directClientCount.Add(1)
+	return true
+}
 
-	a.updateClientCount(int(directCount), false, 0)
-	defer func() {
-		a.connMu.Lock()
-		_, existed := a.directClients[clientID]
-		if existed {
-			delete(a.directClients, clientID)
-			a.forgetClientLocked(clientID)
-		}
+func (a *Agent) unregisterDirectClient(dc *directClient) {
+	a.connMu.Lock()
+	if a.directClients[dc.id] != dc {
 		a.connMu.Unlock()
-		if existed {
-			rem := a.directClientCount.Add(-1)
-			a.updateClientCount(int(rem), false, 0)
-		}
-	}()
+		return
+	}
+	delete(a.directClients, dc.id)
+	a.forgetClientLocked(dc.id)
+	rem := a.directClientCount.Add(-1)
+	a.connMu.Unlock()
+	a.updateClientCount(int(rem), false, 0)
+}
 
+func (a *Agent) serveDirectWS(cctx context.Context, conn *websocket.Conn, dc *directClient, sel string, revokeCh <-chan string) {
+	clientID, ccancel := dc.id, dc.cancel
 	conn.SetReadLimit(MaxClientFrameBytes)
 
 	writerDone := make(chan struct{})

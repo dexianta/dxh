@@ -24,13 +24,13 @@ import (
 var ownerSideImports = map[string][]string{
 	"store":   nil,
 	"host":    nil,
-	"peer":    {"app.go", "host_switch.go", "peer_cmd.go"},
+	"peer":    {"app.go", "host_switch.go", "inline_panels.go", "peer_cmd.go"},
 	"remote":  {"app.go", "remote_panel.go"},
-	"adapter": {"app.go", "btw.go", "catalog_connection.go", "catalog_insights.go", "catalog_topics.go"},
+	"adapter": {"app.go", "btw.go", "catalog_connection.go", "catalog_insights.go", "catalog_topics.go", "catalog_view.go"},
 	// discover is fine for its static tables (model lists, profiles); scanning the harness
 	// stores on disk belongs to the server. Each file here needs sorting into one or the other.
 	"workspace": nil,
-	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "connection_picker.go", "harness_updates.go", "host_switch.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "supervise_cmd.go", "usage_panel.go"},
+	"discover":  {"app.go", "btw.go", "catalog_brief_data.go", "catalog_cockpit.go", "catalog_folder_search.go", "catalog_insights.go", "catalog_insights_data.go", "catalog_view.go", "connection_picker.go", "harness_updates.go", "host_switch.go", "inline_panels.go", "peer_cmd.go", "permissions_panel.go", "prose.go", "review_cmd.go", "skills_panel.go", "slash_exec.go", "supervise_cmd.go", "usage_panel.go"},
 }
 
 // execFiles run processes. Clipboard, opening links and the native-CLI hand-off stay in the
@@ -41,16 +41,16 @@ var execFiles = []string{"attachments.go", "copy_find.go", "markdown.go", "notif
 // (parsing, names, path predicates) can stay; the ones that read the disk —
 // ResolveProjectRootForCwd, WorktreeContainerDir — move behind backend.Backend.
 var managerFuncs = map[string][]string{
-	"DefaultForkName":          {"app.go"},
+	"DefaultForkName":          {"inline_panels.go"},
 	"IsIsolatedRemoteForkPath": {"catalog_cockpit.go"},
 	"IsNativeKilledAt":         {"catalog_insights_data.go", "host_switch.go"},
 	"MatchesDirScope":          {"app.go"},
 	"OutsideForkWorktreeRoot":  {"catalog_cockpit.go"},
-	"ParseSubagentArgs":        {"app.go"},
+	"ParseSubagentArgs":        {"slash_exec.go"},
 	"ParseSubagentCommand":     {"app.go"},
 	"ResolveProjectRootForCwd": {"catalog_cockpit.go"},
-	"SubagentParents":          {"app.go", "hq.go", "hq_history.go"},
-	"WorktreeContainerDir":     {"app.go"},
+	"SubagentParents":          {"catalog_view.go", "hq.go", "hq_history.go"},
+	"WorktreeContainerDir":     {"inline_panels.go"},
 }
 
 func TestTUIReachesOwnerOnlyThroughBackend(t *testing.T) {

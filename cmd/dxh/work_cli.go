@@ -1267,14 +1267,27 @@ func startWorkRuntime(cfg work.Config, reg *work.Registry, directOnly bool) (*wo
 	return buildWorkRuntimeWithAdmin(cfg, reg, directOnly, true, nil)
 }
 
-func buildWorkRuntime(cfg work.Config, reg *work.Registry, directOnly, startCron bool) (*workRuntime, error) {
-	return buildWorkRuntimeWithAdmin(cfg, reg, directOnly, startCron, nil)
-}
-
 func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, startCron bool, adminHooks *workRuntimeAdminHooks) (*workRuntime, error) {
 	if reg == nil {
 		reg = work.NewRegistry(cfg)
 	}
+	var (
+		st  *store.Store
+		mgr *manager.Manager
+		ok  bool
+	)
+	defer func() {
+		if ok {
+			return
+		}
+		reg.Close()
+		if mgr != nil {
+			mgr.Close()
+		}
+		if st != nil {
+			_ = st.Close()
+		}
+	}()
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create work data dir: %w", err)
 	}
@@ -1290,13 +1303,12 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 		defaultCwd = existing[0]
 	}
 
-	st, err := store.Open(cfg.DBPath())
+	st, err = store.Open(cfg.DBPath())
 	if err != nil {
 		return nil, fmt.Errorf("open work db: %w", err)
 	}
-	mgr, err := manager.New(st, "")
+	mgr, err = manager.New(st, "")
 	if err != nil {
-		_ = st.Close()
 		return nil, fmt.Errorf("init work manager: %w", err)
 	}
 	mgr.SetAdapterFactory(func(h core.Harness) (adapter.Adapter, error) {
@@ -1403,9 +1415,7 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 		// Authenticated WebSockets are attached directly via ServeDirectConn.
 	} else if cfg.ServerURL != "" {
 		if !strings.HasPrefix(cfg.ServerToken, "dxgh_") {
-			mgr.Close()
-			_ = st.Close()
-			return nil, fmt.Errorf("server_url %q requires a personal dxgh_ or shared dxgs_ credential", cfg.ServerURL)
+			return nil, fmt.Errorf("single-user server_url %q requires a personal dxgh_ credential", cfg.ServerURL)
 		}
 		agentCfg.ServerURL = cfg.ServerURL
 		agentCfg.HostToken = cfg.ServerToken
@@ -1424,12 +1434,10 @@ func buildWorkRuntimeWithAdmin(cfg work.Config, reg *work.Registry, directOnly, 
 
 	ag, err := remote.StartAgent(mgr, agentCfg)
 	if err != nil {
-		reg.Close()
-		mgr.Close()
-		_ = st.Close()
 		return nil, fmt.Errorf("start work remote agent: %w", err)
 	}
 	agPtr.Store(ag)
+	ok = true
 	return &workRuntime{
 		cfg:   cfg,
 		reg:   reg,

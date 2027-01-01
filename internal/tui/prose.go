@@ -1515,11 +1515,6 @@ type subagentDockRow struct {
 	child   manager.TaskSnapshot
 }
 
-func renderSubagentsTree(subs []core.SubagentInfo, width int, spinnerChar string, maxRows int) []string {
-	lines, _ := renderSubagentsDock(subs, nil, width, spinnerChar, maxRows, time.Now(), 0)
-	return lines
-}
-
 func renderSubagentsDock(subs []core.SubagentInfo, children []manager.TaskSnapshot, width int, spinnerChar string, maxRows int, now time.Time, baseItemIdx int) ([]string, []dockRowHit) {
 	var runningSubs []core.SubagentInfo
 	doneCount := 0
