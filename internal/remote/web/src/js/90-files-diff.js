@@ -803,19 +803,65 @@
   };
 
   let mention = null;
+  function findMentionSessions(query, limit) {
+    const q = String(query || '').trim().toLowerCase();
+    const chars = Array.from(q);
+    const curId = state.task?.id || '';
+    const curCwd = state.task?.cwd || '';
+    const results = [];
+    for (const s of (state.sessions || [])) {
+      if (!s || !s.task_id || s.task_id === curId || s.archived) continue;
+      const name = String(s.name || '').trim();
+      if (!name) continue;
+      const low = name.toLowerCase();
+      const hits = [];
+      let at = 0;
+      let score = -name.length / 10;
+      for (const ch of chars) {
+        const pos = low.indexOf(ch, at);
+        if (pos < 0) break;
+        score += (pos === at ? 8 : 0) + (!pos || /[\s/_.-]/.test(low[pos - 1]) ? 7 : 0);
+        hits.push([pos, ch.length]);
+        at = pos + ch.length;
+      }
+      if (hits.length !== chars.length) {
+        const idLow = String(s.task_id).toLowerCase();
+        if (!q || (idLow !== q && !(q.startsWith('t_') && idLow.startsWith(q)))) continue;
+        hits.length = 0;
+        score = -50;
+      }
+      if (curCwd && s.cwd === curCwd) score += 20;
+      if (isYourTurnSession(s)) score += 15;
+      else if (isWorkingSession(s)) score += 10;
+      results.push({ sess: s, name, hits, score });
+    }
+    return results.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, limit);
+  }
   function updateFilePicker() {
     const caret = elInput.selectionStart;
-    const match = elInput.value.slice(0,caret).match(/(?:^|\s)@([^\s@"]*)$/);
-    if (!match || !state.task || !state.hostOnline || state.voice || state.slashOpen || elInput.selectionEnd !== caret) {
+    if (!state.task || !state.hostOnline || state.voice || state.slashOpen || elInput.selectionEnd !== caret) {
       filePicker.hidden = true;
       return;
     }
-    mention = {query:match[1], start:caret-match[1].length-1, end:caret, cursor:0};
-    renderFilePicker(fileIndex());
+    const before = elInput.value.slice(0, caret);
+    const fileMatch = before.match(/(?:^|\s)@([^\s@"]*)$/);
+    if (fileMatch) {
+      mention = { kind: 'file', query: fileMatch[1], start: caret - fileMatch[1].length - 1, end: caret, cursor: 0 };
+      renderFilePicker(fileIndex());
+      return;
+    }
+    const sessMatch = !isWorkMode() && before.match(/(?:^|\s)#([^\s#"]*)$/);
+    if (sessMatch) {
+      mention = { kind: 'session', query: sessMatch[1], start: caret - sessMatch[1].length - 1, end: caret, cursor: 0 };
+      renderSessionPicker();
+      return;
+    }
+    filePicker.hidden = true;
   }
   function renderFilePicker(index) {
-    if (!mention) return;
+    if (!mention || mention.kind !== 'file') return;
     const matches = findFiles(index,mention.query,40);
+    filePicker.setAttribute('aria-label', 'Project files');
     filePicker.hidden = false;
     filePicker.innerHTML = matches.map(({entry,hits},i) =>
       `<div class="file-option${i === mention.cursor ? ' active' : ''}" data-rel="${esc(entry.rel_path)}">
@@ -824,9 +870,40 @@
       </div>`
     ).join('') || `<div class="fv-status">${esc(index.error || (index.request ? 'Loading files…' : 'No matching files'))}</div>`;
   }
+  function renderSessionPicker() {
+    if (!mention || mention.kind !== 'session') return;
+    const matches = findMentionSessions(mention.query, 24);
+    if (mention.query && !matches.length) {
+      filePicker.hidden = true;
+      return;
+    }
+    filePicker.setAttribute('aria-label', 'Live sessions');
+    filePicker.hidden = false;
+    filePicker.innerHTML = matches.map(({ sess, name, hits }, i) => {
+      const meta = [sess.harness, isYourTurnSession(sess) ? 'needs you' : isWorkingSession(sess) ? 'running' : ''].filter(Boolean).join(' · ');
+      return `<div class="file-option session-option${i === mention.cursor ? ' active' : ''}" data-session-id="${esc(sess.task_id)}" data-session-name="${esc(name)}">
+        <button type="button" class="file-choice"><span>#${markedPath(name, hits)}</span>${meta ? `<span class="sess-pick-meta">${esc(meta)}</span>` : ''}</button>
+        <button type="button" class="file-peek" aria-label="Open ${esc(name)}">Open</button>
+      </div>`;
+    }).join('') || `<div class="fv-status">No other live sessions</div>`;
+  }
   function pickFile(row, preview) {
-    const rel = row.dataset.rel;
     filePicker.hidden = true;
+    if (row.dataset.sessionId) {
+      const sid = row.dataset.sessionId;
+      if (preview) {
+        const sess = (state.sessions || []).find(s => s.task_id === sid);
+        if (sess) { openSessionEntry(sess); renderAll(); }
+        return;
+      }
+      const name = row.dataset.sessionName || '';
+      const ref = /[\s"#]/.test(name) ? JSON.stringify(name) : name;
+      elInput.setRangeText('#' + ref + ' ', mention.start, mention.end, 'end');
+      elInput.focus();
+      elInput.dispatchEvent(new Event('input'));
+      return;
+    }
+    const rel = row.dataset.rel;
     if (preview) return openFileViewer(rel);
     const ref = /[\s"@]/.test(rel) ? JSON.stringify(rel) : rel;
     elInput.setRangeText('@' + ref + ' ',mention.start,mention.end,'end');
@@ -849,6 +926,56 @@
       } else if (!looksLikeInlineFilePath(path) && !fileIndexes.get(indexKey())?.entries.has(path)) continue;
       const end = match.index + match[0].length;
       yield {start:end-match[1].length,end,path};
+    }
+  }
+  function resolveSessionMention(raw) {
+    const target = String(raw || '').trim();
+    if (!target) return null;
+    const curId = state.task?.id || '';
+    const list = state.sessions || [];
+    const byId = list.find(s => s && s.task_id && s.task_id !== curId && s.task_id === target && !s.archived);
+    if (byId) return byId;
+    const low = target.toLowerCase();
+    const matches = list.filter(s => s && s.task_id && s.task_id !== curId && !s.archived && String(s.name || '').trim().toLowerCase() === low);
+    if (!matches.length) return null;
+    if (matches.length === 1) return matches[0];
+    const curCwd = state.task?.cwd || '';
+    return (curCwd && matches.find(s => s.cwd === curCwd)) || matches[0];
+  }
+  function* draftSessionRefs(text) {
+    const src = String(text || '');
+    if (isWorkMode() || !src.includes('#')) return;
+    let inFence = false;
+    let fenceChar = '';
+    let offset = 0;
+    const lines = src.split('\n');
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const lineStart = offset;
+      offset += line.length + 1;
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        const ch = trimmed[0];
+        if (!inFence) { inFence = true; fenceChar = ch; continue; }
+        if (ch === fenceChar) { inFence = false; fenceChar = ''; continue; }
+      }
+      if (inFence) continue;
+      for (const match of line.matchAll(/(?:^|\s)(#("(?:\\.|[^"\\])*"|[^\s#"]+))/g)) {
+        let raw = match[2];
+        let endTrim = 0;
+        if (raw.startsWith('"')) {
+          try { raw = JSON.parse(raw); } catch { continue; }
+        } else {
+          const cleaned = raw.replace(/[,.:;?!)\]}`'"]+$/, '');
+          endTrim = raw.length - cleaned.length;
+          raw = cleaned;
+        }
+        const sess = resolveSessionMention(raw);
+        if (!sess) continue;
+        const fullEnd = lineStart + match.index + match[0].length;
+        const start = fullEnd - match[1].length;
+        yield { start, end: fullEnd - endTrim, taskId: sess.task_id, name: sess.name || raw };
+      }
     }
   }
   elInput.addEventListener('click', () => {

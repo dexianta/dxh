@@ -481,7 +481,7 @@ func renderTimelineFullWithOlder(snap manager.TaskSnapshot, width int, showFullT
 		lines = append(lines, gutterBlank+"  "+styleBold.Render(truncateDisplay(snap.Task.Name, max(12, proseWidth-12)))+" "+harnessStyle(snap.Task.ActiveHarness).Render("· "+string(snap.Task.ActiveHarness)))
 		lines = append(lines, gutterBlank+"  "+styleDim.Render(truncateLeft(shortenPath(snap.Task.Cwd), proseWidth)))
 		lines = append(lines, "")
-		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands or @session to relay.", proseWidth) {
+		for _, ln := range wrapPlain("Ready for your prompt. Type / for commands, @ for files, or # to reference a session.", proseWidth) {
 			lines = append(lines, gutterBlank+"  "+styleMuted.Render(ln))
 		}
 		return lines, nil, nil, nil, nil

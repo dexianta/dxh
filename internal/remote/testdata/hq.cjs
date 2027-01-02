@@ -168,7 +168,7 @@ const { [engine]: playwright } = require('playwright');
     assert.match(await phone.locator('#hqAgents').getAttribute('aria-label'), /4 agents, 2 working, 1 waiting/);
     await shot(phone, 'phone-button-live');
     await phone.click('#btnDrawer');
-    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v154');
+    assert.equal(await phone.locator('#pwaVersionDrawer').textContent(), 'v155');
     await session(phone, 'Project chat').locator('.sess-hq-wait', {hasText: '1 waiting'}).waitFor();
     await session(phone, 'Project chat').locator('.sess-hq-working', {hasText: '1 working'}).waitFor();
     await session(phone, 'Planning chat').waitFor();
@@ -354,6 +354,27 @@ const { [engine]: playwright } = require('playwright');
     await hidden(phone.locator('#hqLive'));
     await phone.click('#hqHistory');
     await phone.locator('#hqResults', {hasText: 'release checklist'}).waitFor();
+
+    // #session picker and clickable session chips in Code mode (spaces quoted, headings/issue numbers ignored).
+    await desktop.fill('#promptInput', '## Heading');
+    await hidden(desktop.locator('#filePicker'));
+    await desktop.fill('#promptInput', 'Issue #123');
+    await hidden(desktop.locator('#filePicker'));
+    await desktop.fill('#promptInput', 'Check #Plan');
+    await desktop.locator('#filePicker[aria-label="Live sessions"] .session-option .file-choice', {hasText: '#Planning chat'}).waitFor();
+    await desktop.locator('#promptInput').press('Tab');
+    assert.equal(await desktop.inputValue('#promptInput'), 'Check #"Planning chat" ');
+    await desktop.fill('#promptInput', 'Jump #Bui');
+    await desktop.locator('#filePicker .session-option[data-session-name="Build"] .file-peek').click();
+    await title(desktop, 'Build');
+    await desktop.getByRole('button', {name: 'Back to Project chat'}).click();
+    await title(desktop, 'Project chat');
+    await send(desktop, 'Check #Build and #"Planning chat"');
+    const sessLinks = desktop.locator('#timelineInner .user-bubble .session-link');
+    await sessLinks.nth(1).waitFor();
+    assert.deepEqual(await sessLinks.allTextContents(), ['#Build', '#"Planning chat"']);
+    await sessLinks.first().click();
+    await title(desktop, 'Build');
     assert.deepEqual(errors, []);
     console.log('Completed workers hide on clear and return on restore. A fresh thread receives the live worker’s pending reply.');
   } catch (e) {

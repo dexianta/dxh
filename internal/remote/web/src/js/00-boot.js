@@ -2,7 +2,7 @@
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v154';
+const PWA_VERSION = 'v155';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 function isSafeHttpURL(raw) {
   const s = String(raw || '').trim();

@@ -39,7 +39,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "/update codex", Body: "fill in the command that updates codex (or claude) as installed here", IsCmd: true},
 	{Trigger: "/compact", Body: "start a fresh thread with a compact summary when context fills", IsCmd: true},
 	{Trigger: "/fork", Body: "branch a session with smart worktree & full native history (f in Catalog)", IsCmd: true},
-	{Trigger: "@file", Body: "fuzzy-pick repo files or @session to relay mid-prompt"},
+	{Trigger: "@file", Body: "fuzzy-pick repo files anywhere in your prompt"},
 	{Trigger: "→", Body: "on empty input focuses Topics & Agents, Notes or Cron (Tab switches)"},
 	{Trigger: "←", Body: "on empty input jumps back to the Session Catalog"},
 	{Trigger: "Ctrl+O", Body: "pop out to native CLI & auto-sync history on return"},
@@ -48,7 +48,7 @@ var dxhTips = []floatingTip{
 	{Trigger: "Ctrl+Y", Body: "toggle auto-approve vs. ask permission mode"},
 	{Trigger: "Ctrl+V", Body: "paste a screenshot or drop an image into the prompt"},
 	{Trigger: "Alt+M", Body: "dictate into the composer with local Whisper (or /voice)"},
-	{Trigger: "@name", Body: "relay a message directly to another running session"},
+	{Trigger: "#session", Body: "point to another live session anywhere in your prompt (or /send to relay directly)"},
 	{Trigger: "Ctrl+\\", Body: "toggle the top-right floating sessions panel"},
 	{Trigger: "/tips off", Body: "hide these tip cards (remembered)", IsCmd: true},
 }

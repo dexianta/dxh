@@ -3016,14 +3016,69 @@ func TestCoreDailyDriverFeatures(t *testing.T) {
 	m.mode = modeChat
 	m.activeTaskID = task.ID
 
-	// 1. @file fuzzy picker: ignores emails, triggers on @app, ranks internal/tui/app.go, inserts on Tab.
-	if ok, _, _ := mentionTokenAtCursor([]rune("mail me@example.com"), 19); ok {
+	// 1. @file fuzzy picker: ignores emails, triggers on @app anywhere (including start of prompt),
+	//    ranks internal/tui/app.go, inserts on Tab; # triggers session picker anywhere without
+	//    hijacking Markdown headings or non-matching issue numbers.
+	if ok, _, _, _ := mentionTokenAtCursor([]rune("mail me@example.com"), 19); ok {
 		t.Fatalf("expected email address NOT to trigger @file mention picker")
 	}
+	if ok, _, _, _ := mentionTokenAtCursor([]rune("## Heading"), 10); ok {
+		t.Fatalf("expected Markdown ## heading NOT to trigger #session picker")
+	}
+	if ok, _, _, _ := mentionTokenAtCursor([]rune("C#"), 2); ok {
+		t.Fatalf("expected non-boundary C# NOT to trigger #session picker")
+	}
+	if ok, kind, start, q := mentionTokenAtCursor([]rune("@notes#1"), 8); !ok || kind != "file" || start != 0 || q != "notes#1" {
+		t.Fatalf("expected @notes#1 to stay a file mention, got ok=%v kind=%q start=%d q=%q", ok, kind, start, q)
+	}
+
+	sibSimple, err := mgr.CreateTask("reviewer", core.HarnessClaude, repo)
+	if err != nil {
+		t.Fatalf("CreateTask sibling: %v", err)
+	}
+	sibSpaced, err := mgr.CreateTask("Audit Runner", core.HarnessAgy, repo)
+	if err != nil {
+		t.Fatalf("CreateTask spaced sibling: %v", err)
+	}
+	_ = sibSimple
+	_ = sibSpaced
+
 	m.fileCache[repo] = fileCacheEntry{
 		Files:    workspace.ListFiles(repo),
 		LoadedAt: time.Now(),
 	}
+	// @ at index 0 must show only files (no sessions mixed in).
+	m.inputRunes = []rune("@rev")
+	m.inputPos = len(m.inputRunes)
+	if active, kind, _, _, matches, _ := m.mentionDropdownState(func() manager.TaskSnapshot { s, _ := mgr.Snapshot(task.ID); return s }()); !active || kind != "file" || len(matches) != 0 {
+		t.Fatalf("expected @rev at index 0 to stay file-only with no session match, got active=%v kind=%q matches=%+v", active, kind, matches)
+	}
+
+	// # mid-prompt picks sibling sessions (including ones with spaces) and ignores non-matching #123.
+	m.inputRunes = []rune("check #123")
+	m.inputPos = len(m.inputRunes)
+	if active, _, _, _, _, _ := m.mentionDropdownState(func() manager.TaskSnapshot { s, _ := mgr.Snapshot(task.ID); return s }()); active {
+		t.Fatalf("expected non-matching #123 NOT to open session dropdown")
+	}
+	m.inputRunes = []rune("ask #rev")
+	m.inputPos = len(m.inputRunes)
+	sessView := m.View()
+	assertLayoutFits(t, "chat-session-mention-124x28", sessView, 124, 28)
+	if !strings.Contains(stripANSI(sessView), "#reviewer") {
+		t.Fatalf("expected #rev dropdown to list #reviewer:\n%s", stripANSI(sessView))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if got := string(m.inputRunes); got != "ask #reviewer " {
+		t.Fatalf("expected Tab to insert #reviewer , got %q", got)
+	}
+	// Spaced session names are quoted cleanly.
+	m.inputRunes = []rune("check #Audit")
+	m.inputPos = len(m.inputRunes)
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if got := string(m.inputRunes); got != `check #"Audit Runner" ` {
+		t.Fatalf("expected Tab to insert quoted session name, got %q", got)
+	}
+
 	m.inputRunes = []rune("check @app")
 	m.inputPos = len(m.inputRunes)
 	mentionView := m.View()

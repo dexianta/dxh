@@ -3492,6 +3492,7 @@ func (m *Manager) preparePromptLocked(mt *managedTask, q queuedPrompt, now time.
 	wire := q.text
 	if !q.shown {
 		wire = m.firstTopicsPromptLocked(mt, m.cronAssistWireLocked(mt, wire))
+		wire = m.sessionMentionWireLocked(mt, q.text, wire)
 		mt.modelFallbackTried = false
 	}
 	// Keep the durable brief until the harness accepts this dispatch. Busy

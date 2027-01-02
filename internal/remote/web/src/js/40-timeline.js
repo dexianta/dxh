@@ -446,8 +446,18 @@
     const m = raw.match(/^(\/[a-zA-Z0-9_-]+)([\s\S]*)$/);
     let html = m ? `<span class="cmd-tok">${esc(m[1])}</span>` : '';
     let start = m ? m[1].length : 0;
-    for (const ref of draftFiles(raw)) {
-      html += esc(raw.slice(start,ref.start)) + `<button type="button" class="file-link" data-fpath="${esc(ref.path)}">${esc(raw.slice(ref.start,ref.end))}</button>`;
+    const refs = [
+      ...Array.from(draftFiles(raw), r => ({ ...r, kind: 'file' })),
+      ...Array.from(draftSessionRefs(raw), r => ({ ...r, kind: 'session' })),
+    ].filter(r => r.start >= start).sort((a, b) => a.start - b.start);
+    for (const ref of refs) {
+      if (ref.start < start) continue;
+      const tok = esc(raw.slice(ref.start, ref.end));
+      if (ref.kind === 'session') {
+        html += esc(raw.slice(start, ref.start)) + `<button type="button" class="file-link session-link" data-session-ref="${esc(ref.taskId)}" title="Open ${esc(ref.name)}">${tok}</button>`;
+      } else {
+        html += esc(raw.slice(start, ref.start)) + `<button type="button" class="file-link" data-fpath="${esc(ref.path)}">${tok}</button>`;
+      }
       start = ref.end;
     }
     return html + esc(raw.slice(start));

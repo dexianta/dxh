@@ -120,7 +120,7 @@ func chatKeymap() []keySection {
 			{Keys: "Alt+O  click 📎", Desc: "Pop up pasted image preview in system viewer"},
 			{Keys: "F6", Desc: "Browse session images"},
 			{Keys: "Ctrl+S", Desc: "Save the composer as a note"},
-			{Keys: "/  !  @", Desc: "Commands · run a shell command · mention file/session"},
+			{Keys: "/  !  @  #", Desc: "Commands · shell · @file · #session"},
 		}},
 		{"SHELL  !cmd", []keyBinding{
 			{Keys: "!cmd Enter", Desc: "Run in this folder on a real terminal: its card below takes your keys (passwords, y/n)"},

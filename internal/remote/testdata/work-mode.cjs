@@ -234,6 +234,9 @@ async function checkNoOverflow(page, label) {
     await phone.setViewportSize({ width: 320, height: 640 });
     await checkNoOverflow(phone, 'phone-320-models');
     await phone.screenshot({ path: path.join(shotDir, 'phone-320.png') });
+    await phone.fill('#promptInput', '#');
+    assert.strictEqual(await phone.locator('#filePicker').isVisible(), false, '#session picker must stay hidden in Work Mode');
+    await phone.fill('#promptInput', '');
 
     assert.strictEqual(errors.length, 0, 'Unexpected page errors: ' + errors.join('; '));
     console.log('DXH Work browser E2E passed! Screenshots saved to ' + shotDir);

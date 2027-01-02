@@ -1522,6 +1522,16 @@
     }
     const fl = ev.target && ev.target.closest ? ev.target.closest('.file-link') : null;
     if (!fl) return;
+    if (fl.dataset.sessionRef) {
+      const sess = (state.sessions || []).find(s => s.task_id === fl.dataset.sessionRef);
+      if (sess) {
+        openSessionEntry(sess);
+        renderAll();
+      } else {
+        showToast('Session is no longer active');
+      }
+      return;
+    }
     const fpath = fl.dataset.fpath || '';
     if (!fpath) return;
     openFileViewer(fpath);

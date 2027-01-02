@@ -15,7 +15,7 @@ description: >-
 # dxh — Dexian Harness Guide & Cross-Harness CLI
 
 `dxh` is a unified, prose-first Bubble Tea TUI, mobile/tablet PWA, and session bridge for **`agy`**, **`codex`**, and **`claude`**.
-For deeper subsystem details (PWA file reader & preview tunnel, multi-user Gateway, permissions & side-effect guard, `/park` & `/note`, `/btw`, `@file` & `@session`, `Ctrl+O` native escape hatch, multi-host `/peer`, and troubleshooting), read [references/guide.md](references/guide.md).
+For deeper subsystem details (PWA file reader & preview tunnel, multi-user Gateway, permissions & side-effect guard, `/park` & `/note`, `/btw`, `@file` & `#session`, `Ctrl+O` native escape hatch, multi-host `/peer`, and troubleshooting), read [references/guide.md](references/guide.md).
 
 ## 0. Agent UX Playbook (Give Users a Better Experience)
 
@@ -75,7 +75,7 @@ Type `/` at the start of the composer to filter and autocomplete:
 | `/notify` | `[on\|off]` | Toggle unfocused desktop/bell notifications on turn finish or prompt. |
 | `/sessions` | — | Return to the unified Session Catalog. |
 | `/rename` | `<new-name>` | Rename the current session. |
-| `/send` | `<session> <message>` | Relay a message directly to another live session (same as `@session <msg>`). |
+| `/send` | `<session> <message>` | Relay a message directly to another live session. |
 | `/sidebar` | — | Toggle the top-right floating **Topics & Agents / Notes / Cron** panel (`Ctrl+\`). |
 | `/subagents` | `gc [<hours>\|off]` | Archive sub-agent sessions idle longer than this (default 24h; `off` keeps them). Never touches working, needs-you, pinned, or open ones. |
 | `/sticky` | `[on\|off]` | Toggle the pinned question header while scrolling long replies. |
@@ -105,7 +105,7 @@ Type `/` at the start of the composer to filter and autocomplete:
   - **`→`** focuses the top-right floating panel and steps right across tabs (`Composer → Topics & Agents → Notes → Cron`; `Tab` also cycles tabs; `Esc` returns to composer; `q` hides).
   - **`Ctrl+\`** toggles the floating panel (auto-hidden on plain chats with no relevant topics/agents/notes/cron; collapses to a compact badge below 140 cols until focused).
   - **`Alt+↑`/`Alt+↓`** (or `Alt+1..9`) switch sessions · **`Alt+A`** / **`Ctrl+]`** jump to next session needing attention.
-- **Composer & Mentions**: **`@file`** fuzzy-pick repo files · **`@session <msg>`** relay to another session · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save note / open Notes · **`Ctrl+V`** paste screenshot (shows clickable **`📎`** chip(s) above the composer: click **`📎`** or **`Alt+O`** to pop up full-res native preview, click **`[×]`** to remove one) · **`Alt+M`** dictate via local mic & Whisper (`/voice`; `Enter` stops, `Alt+S` sends immediately, `Esc` cancels) · **`Ctrl+X`** clear attachments or cancel queued prompts (newest first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt & send queued prompt (press again after 1.5s to force-restart a hung turn).
+- **Composer & Mentions**: **`@file`** fuzzy-pick repo files anywhere in your prompt · **`#session`** tag/reference another live session anywhere in your prompt (use `/send` for direct relay) · **`Alt+Enter`** / **`Ctrl+J`** newline · **`↑`/`↓`** prompt history · **`Option+←`/`→`** word jump · **`Ctrl+W`** / **`Alt+D`** delete word · **`Ctrl+S`** save note / open Notes · **`Ctrl+V`** paste screenshot (shows clickable **`📎`** chip(s) above the composer: click **`📎`** or **`Alt+O`** to pop up full-res native preview, click **`[×]`** to remove one) · **`Alt+M`** dictate via local mic & Whisper (`/voice`; `Enter` stops, `Alt+S` sends immediately, `Esc` cancels) · **`Ctrl+X`** clear attachments or cancel queued prompts (newest first) · **`Enter`** (empty composer) or **`Alt+S`** interrupt & send queued prompt (press again after 1.5s to force-restart a hung turn).
 - **Drawers & Views**: **`Ctrl+O`** native CLI · **`Ctrl+Y`** toggle `auto`/`ask` · **`Ctrl+T`** toggle full thinking · **`Ctrl+R`** reload history · **`?`** keys · **`/log`** recent toasts/errors · **`/tips off`** hide tips · **`Alt+P`** Parked drawer · **`PgUp`/`PgDn`** or wheel scroll · **`Ctrl+↑`/`Ctrl+↓`** scroll `/btw` · **`Esc`** dismiss `/btw`.
 - **Question / Permission Drawer**: **`↑`/`↓`** select · **`Space`** toggle multi-select · **`Enter`** confirm · **`1`–`9`** quick-pick · **`←`/`Shift+Tab`** previous question · **`y`/`a a`/`n`** allow once / always (press `a` twice) / deny.
 

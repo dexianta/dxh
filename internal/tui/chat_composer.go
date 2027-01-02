@@ -146,7 +146,7 @@ func (m *Model) typeChatRunes(runes []rune, cwd string) tea.Cmd {
 	}
 	m.slashCursor, m.slashHidden = 0, false
 	m.mentionCursor, m.mentionHidden = 0, false
-	if active, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active {
+	if active, kind, _, _ := mentionTokenAtCursor(m.inputRunes, m.inputPos); active && kind == "file" {
 		return m.ensureRepoFilesCmd(cwd)
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -11,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/dexianta/dxh/internal/core"
 	"github.com/dexianta/dxh/internal/manager"
 )
 
@@ -39,31 +41,49 @@ type mentionCandidate struct {
 
 const fileCacheTTL = 15 * time.Second
 
-// mentionTokenAtCursor returns (active, atIdx, query) when the composer cursor sits inside
-// an @mention token preceded by start-of-input or whitespace (never inside emails like a@b.com).
-func mentionTokenAtCursor(runes []rune, pos int) (bool, int, string) {
+// formatSessionMention formats a session name as a composer #mention token,
+// quoting names that contain whitespace or delimiter characters.
+func formatSessionMention(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if strings.ContainsAny(name, " \t\r\n\"#") {
+		return "#" + strconv.Quote(name)
+	}
+	return "#" + name
+}
+
+// mentionTokenAtCursor returns (active, kind, startIdx, query) when the composer cursor sits
+// inside an @file or #session mention token preceded by start-of-input or whitespace.
+// Never triggers inside emails (a@b.com), identifiers (C#), or Markdown headings (## / # ).
+func mentionTokenAtCursor(runes []rune, pos int) (bool, string, int, string) {
 	if len(runes) == 0 || pos <= 0 {
-		return false, -1, ""
+		return false, "", -1, ""
 	}
 	if pos > len(runes) {
 		pos = len(runes)
 	}
-	// Scan backward until whitespace or '@'.
+	// Scan backward until whitespace; trigger only when '@' or '#' sits at a word boundary.
 	i := pos - 1
 	for i >= 0 {
 		r := runes[i]
-		if r == '@' {
-			if i == 0 || unicode.IsSpace(runes[i-1]) {
-				return true, i, string(runes[i+1 : pos])
-			}
-			return false, -1, ""
-		}
 		if unicode.IsSpace(r) {
-			return false, -1, ""
+			return false, "", -1, ""
+		}
+		if r == '@' && (i == 0 || unicode.IsSpace(runes[i-1])) {
+			return true, "file", i, string(runes[i+1 : pos])
+		}
+		if r == '#' && (i == 0 || unicode.IsSpace(runes[i-1])) {
+			// Ignore Markdown headings like "## Sub" (multiple leading '#').
+			if i+1 < pos && runes[i+1] == '#' {
+				return false, "", -1, ""
+			}
+			return true, "session", i, string(runes[i+1 : pos])
 		}
 		i--
 	}
-	return false, -1, ""
+	return false, "", -1, ""
 }
 
 // ensureRepoFilesCmd triggers a non-blocking async file list refresh for cwd if stale or missing.
@@ -140,41 +160,74 @@ func fuzzyMatchScore(candidate, query string) (bool, int) {
 	return true, score - len(candidate)
 }
 
-func (m *Model) mentionDropdownState(snap manager.TaskSnapshot) (bool, int, string, []mentionCandidate, bool) {
+func (m *Model) mentionDropdownState(snap manager.TaskSnapshot) (bool, string, int, string, []mentionCandidate, bool) {
 	if m.mentionHidden {
-		return false, -1, "", nil, false
+		return false, "", -1, "", nil, false
 	}
-	active, start, query := mentionTokenAtCursor(m.inputRunes, m.inputPos)
+	active, kind, start, query := mentionTokenAtCursor(m.inputRunes, m.inputPos)
 	if !active {
-		return false, -1, "", nil, false
+		return false, "", -1, "", nil, false
 	}
 
-	var out []mentionCandidate
-	// At start of prompt, include matching sibling sessions first so @session relay stays instant.
-	if start == 0 {
-		for _, s := range m.mgr.SortedSnapshots() {
-			if s.Task.ID == snap.Task.ID {
-				continue
-			}
-			name := strings.TrimSpace(s.Task.Name)
-			if name == "" || strings.ContainsAny(name, " \t") {
-				continue
-			}
-			if ok, sc := fuzzyMatchScore(name, query); ok {
-				out = append(out, mentionCandidate{
-					Kind:   "session",
-					Label:  name,
-					Detail: string(s.Task.ActiveHarness),
-					Insert: "@" + name + " ",
-					Score:  sc + 600,
-				})
-			}
+	if kind == "session" {
+		out := sessionMentionCandidates(m.mgr.SortedSnapshots(), snap, query)
+		// Don't hijack typing/Enter for non-matching tokens like issue numbers (#123).
+		if query != "" && len(out) == 0 {
+			return false, "", -1, "", nil, false
 		}
+		return true, "session", start, query, out, false
 	}
 
 	entry := m.fileCache[snap.Task.Cwd]
-	out = rankMentionCandidates(append(out, fileMentionCandidates(entry.Files, query)...))
-	return true, start, query, out, entry.Loading
+	out := rankMentionCandidates(fileMentionCandidates(entry.Files, query))
+	return true, "file", start, query, out, entry.Loading
+}
+
+// sessionMentionCandidates returns live sibling sessions matching query for the # dropdown.
+func sessionMentionCandidates(snaps []manager.TaskSnapshot, current manager.TaskSnapshot, query string) []mentionCandidate {
+	curCwd := filepath.Clean(strings.TrimSpace(current.Task.Cwd))
+	var out []mentionCandidate
+	for _, s := range snaps {
+		if s.Task.ID == current.Task.ID || s.Task.Archived || s.Task.ActiveHarness == core.HarnessWork {
+			continue
+		}
+		name := strings.TrimSpace(s.Task.Name)
+		if name == "" {
+			continue
+		}
+		ok, sc := fuzzyMatchScore(name, query)
+		if !ok && query != "" {
+			qLow := strings.ToLower(query)
+			idLow := strings.ToLower(s.Task.ID)
+			if qLow == idLow || (strings.HasPrefix(qLow, "t_") && strings.HasPrefix(idLow, qLow)) {
+				ok = true
+				sc = 2400 - len(s.Task.ID)
+			}
+		}
+		if !ok {
+			continue
+		}
+		if curCwd != "" && curCwd != "." && filepath.Clean(strings.TrimSpace(s.Task.Cwd)) == curCwd {
+			sc += 200
+		}
+		detail := string(s.Task.ActiveHarness)
+		switch s.Task.State {
+		case core.StateRunning:
+			sc += 120
+			detail += " · running"
+		case core.StateNeedsInput:
+			sc += 150
+			detail += " · needs you"
+		}
+		out = append(out, mentionCandidate{
+			Kind:   "session",
+			Label:  name,
+			Detail: detail,
+			Insert: formatSessionMention(name) + " ",
+			Score:  sc,
+		})
+	}
+	return rankMentionCandidates(out)
 }
 
 // fileMentionCandidates are the files matching query, for the @ dropdown.
@@ -218,13 +271,13 @@ func (m *Model) mentionMenuKey(key string, start int, matches []mentionCandidate
 	case "up", "ctrl+p":
 		if len(matches) > 0 {
 			m.mentionCursor = (m.mentionCursor + len(matches) - 1) % len(matches)
+			return true
 		}
-		return true
 	case "down", "ctrl+n":
 		if len(matches) > 0 {
 			m.mentionCursor = (m.mentionCursor + 1) % len(matches)
+			return true
 		}
-		return true
 	case "tab", "enter":
 		if len(matches) > 0 {
 			m.applyMentionCandidate(start, matches[m.mentionCursor])
@@ -252,13 +305,15 @@ func (m *Model) applyMentionCandidate(start int, cand mentionCandidate) {
 	m.mentionHidden = false
 }
 
-func renderMentionDropdown(query string, matches []mentionCandidate, cursor int, loading bool, width int) []string {
+func renderMentionDropdown(kind, query string, matches []mentionCandidate, cursor int, loading bool, width int) []string {
 	const maxVisible = 6
 
 	var rows []string
 	if len(matches) == 0 {
-		msg := "  No matching files or sessions"
-		if loading {
+		msg := "  No matching files"
+		if kind == "session" {
+			msg = "  No other live sessions"
+		} else if loading {
 			msg = "  Indexing workspace files…"
 		} else if query != "" {
 			msg = "  No files matching @" + query
@@ -301,7 +356,7 @@ func renderMentionDropdown(query string, matches []mentionCandidate, cursor int,
 
 		var labelStyled string
 		if c.Kind == "session" {
-			name := truncateDisplay("@"+c.Label, availPath)
+			name := truncateDisplay("#"+c.Label, availPath)
 			if isSel {
 				labelStyled = styleSelectName.Render(name)
 			} else {
@@ -333,6 +388,9 @@ func renderMentionDropdown(query string, matches []mentionCandidate, cursor int,
 	}
 
 	hint := "  ↑/↓ pick · Tab/Enter insert @file · Esc dismiss"
+	if kind == "session" {
+		hint = "  ↑/↓ pick · Tab/Enter insert #session · Esc dismiss"
+	}
 	rows = append(rows, styleDim.Render(truncateDisplay(hint, max(12, width-2))))
 	return rows
 }

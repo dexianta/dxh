@@ -2725,8 +2725,8 @@ func (m *Model) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return mm, cmd
 	}
 
-	// @file / @session fuzzy dropdown interception when cursor sits inside an @token.
-	if mActive, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
+	// @file and #session fuzzy dropdown interception when cursor sits inside a mention token.
+	if mActive, _, mStart, _, mMatches, _ := m.mentionDropdownState(snap); mActive && m.mentionMenuKey(key, mStart, mMatches) {
 		return m, nil
 	}
 
@@ -3054,19 +3054,6 @@ func (m *Model) sendPromptText(snap manager.TaskSnapshot, txt string, atts []cor
 	m.slashCursor = 0
 	m.slashHidden = false
 	m.scrollFromBottom = 0
-	// Support direct cross-session relay via "@session-name message"
-	if len(atts) == 0 && strings.HasPrefix(txt, "@") {
-		parts := strings.SplitN(txt[1:], " ", 2)
-		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-			if target, ok := m.mgr.FindTaskByNameOrID(parts[0]); ok && target.ID != m.activeTaskID {
-				fromName := snap.Task.Name
-				msgBody := strings.TrimSpace(parts[1])
-				m.setToast(fmt.Sprintf("→ Sending to %s [%s]…", target.Name, target.ActiveHarness))
-				m.triggerPixelSendEvent()
-				return m, m.sendAgentMessageCmd(fromName, target, msgBody, txt)
-			}
-		}
-	}
 	force := m.confirmForceID == m.activeTaskID && m.confirmForceTxt == txt && len(m.confirmForceAtts) == len(atts)
 	m.confirmForceID = ""
 	m.confirmForceTxt = ""
@@ -3610,9 +3597,9 @@ func (m *Model) renderChatMainPane(snap manager.TaskSnapshot, paneWidth int, spi
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden && len(argOpts) > 0 {
 			cur := min(m.slashCursor, len(argOpts)-1)
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, cur, paneWidth, m.spinnerIdx+spinnerLap*len(spinnerFrames))
-		} else if mActive, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
+		} else if mActive, mKind, _, mQuery, mMatches, mLoading := m.mentionDropdownState(snap); mActive {
 			cur := min(m.mentionCursor, max(0, len(mMatches)-1))
-			belowComposerLines = renderMentionDropdown(mQuery, mMatches, cur, mLoading, paneWidth)
+			belowComposerLines = renderMentionDropdown(mKind, mQuery, mMatches, cur, mLoading, paneWidth)
 		} else if argActive, argCmd, argQuery, argOpts := m.slashArgDropdown(input); argActive && !m.slashHidden {
 			belowComposerLines = renderSlashArgDropdown(argCmd, argQuery, argOpts, 0, paneWidth, m.spinnerIdx+spinnerLap*len(spinnerFrames))
 		} else if st := m.activeShell(); m.mode == modeChat && st != nil && st.Visible && (st.Focused || m.lastBelowCard != "btw" || !m.btwCardOpen()) {
