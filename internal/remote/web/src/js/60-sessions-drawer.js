@@ -431,7 +431,7 @@
     el.setAttribute('aria-current', selected ? 'true' : 'false');
     const status = s.hostOffline ? 'Offline' : needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
     const clock = el.querySelector('.sess-time');
-    clock.textContent = relTime(s.updated_at);
+    clock.textContent = listAge(s.updated_at);
     if (s.updated_at) clock.dataset.relTs = s.updated_at;
     else delete clock.dataset.relTs;
     const root = !!s.hq_root && s.hq_root === s.task_id;
@@ -844,7 +844,10 @@
     const pin = section.querySelector('.folder-pin');
     pin.hidden = !canPin || special;
     pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
-    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder'));
+    const pinLabel = f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + `<span>${pinLabel}</span>`;
+    pin.title = pinLabel;
+    pin.setAttribute('aria-label', pinLabel);
     return section;
   }
 

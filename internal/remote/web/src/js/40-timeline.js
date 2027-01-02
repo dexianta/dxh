@@ -7,6 +7,8 @@
     if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
     return Math.floor(diff / 86400) + 'd ago';
   }
+  // In the session list a bare "23m" leaves the room to the name.
+  const listAge = iso => relTime(iso).replace(/^just | ago$/, '');
 
   function splitTableRow(raw) {
     let s = String(raw || '').trim();
@@ -1585,7 +1587,7 @@
       el.textContent = cronNext(el.dataset.cronNext);
     });
     document.querySelectorAll('[data-rel-ts]').forEach(el => {
-      const txt = relTime(el.dataset.relTs);
+      const txt = (el.classList.contains('sess-time') ? listAge : relTime)(el.dataset.relTs);
       if (el.textContent !== txt) el.textContent = txt;
     });
   }

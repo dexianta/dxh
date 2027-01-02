@@ -35,6 +35,14 @@ const fails = []; const ok = (c, w) => { if (!c) { fails.push(w); console.error(
   ok((await row('microset').innerText()).replace(/\s+/g, ' ').trim() === '1 needs you 2 new 12'.replace(/^/, 'microset '), 'microset: ' + (await row('microset').innerText()).replace(/\s+/g, ' '));
   ok(await page.locator('.sess-host:visible').count() === 0, 'no repeated computer name');
   const w = await page.evaluate(() => { const l = document.getElementById('sessList'); return l.scrollWidth <= l.clientWidth; }); ok(w, 'nothing sticks out sideways');
+  // Sessions sit one step in: their names start under the folder's name, and the row below them stays one line.
+  const left = async l => (await l.boundingBox()).x;
+  const step = await left(page.locator('.sess-item:visible .sess-name').first()) - await left(row('dxh').locator('.folder-row-name'));
+  ok(Math.abs(step) <= 1, `session names line up with the folder name: ${step}px off`);
+  ok(await left(page.locator('.sess-item:visible').first()) > await left(row('dxh').locator('svg').first()), 'sessions are indented');
+  for (const width of [320, 390]) { await page.setViewportSize({ width, height: 844 }); await page.waitForTimeout(100);
+    ok(await page.evaluate(() => new Set([...document.querySelectorAll('.folder-foot button')].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().top))).size) === 1, `buttons below the sessions share one line at ${width}px`); }
+  ok(!/ago|just/.test((await page.locator('.sess-item:visible .sess-time').allTextContents()).join()), 'short times in the list');
   await page.click('.folder-more:visible'); ok((await items()).length === 20, 'Show more lists all');
   // tapping a folder below: stays under the finger
   await page.evaluate(() => { const l = document.getElementById('sessList'); l.scrollTop = l.scrollHeight; }); await page.waitForTimeout(80);

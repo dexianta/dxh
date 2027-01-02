@@ -3947,11 +3947,21 @@ html[data-work-mode="1"] .hq-tabs button::before { width: 1.02em; height: 1.02em
 .drawer-head #btnNewDrawer { background: none; }
 .folder-row { gap: 7px; }
 .folder-row-name { font-size: 13.5px; line-height: 1.7; }
-.folder-foot { gap: 2px 0; }
+.folder-foot { gap: 2px 0; padding-left: 2px; }
 .folder-foot button { font-size: 12px; white-space: nowrap; padding: 0 8px; }
 .folder-badge { padding: 0; background: none; }
 .folder-badge.attention { background: none; color: var(--ask); }
-.folder-kids { border: 0; padding: 0; margin-left: 0; }
+/* One step in: a session's name starts where its folder's name does. */
+.folder-kids { border: 0; padding: 0; margin-left: 23px; container-type: inline-size; }
+/* The pin keeps to its icon where its word would wrap onto a line of its own. */
+.folder-foot .folder-pin { min-width: 28px; justify-content: flex-end; }
+@container (max-width: 335px) { .folder-foot .folder-pin:not(.pinned) > span { display: none; } }
+@container (max-width: 300px) {
+  .folder-foot .folder-pin > span { display: none; }
+  .folder-foot { padding-left: 5px; }
+  .folder-foot button { padding-inline: 5px; }
+}
+.folder-kids .folder-empty { padding-inline: 10px; }
 .sess-item { border: 0; border-bottom: 1px solid var(--border); }
 .sess-item.active { background: var(--surface-2); border-color: transparent; border-radius: 12px; }
 .sess-name { font-size: 13.5px; font-weight: 500; }
@@ -5554,7 +5564,7 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v155';
+const PWA_VERSION = 'v156';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
 function isSafeHttpURL(raw) {
   const s = String(raw || '').trim();
@@ -10369,6 +10379,8 @@ function startRemote(gateway, distributed) {
     if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
     return Math.floor(diff / 86400) + 'd ago';
   }
+  // In the session list a bare "23m" leaves the room to the name.
+  const listAge = iso => relTime(iso).replace(/^just | ago$/, '');
 
   function splitTableRow(raw) {
     let s = String(raw || '').trim();
@@ -11947,7 +11959,7 @@ function startRemote(gateway, distributed) {
       el.textContent = cronNext(el.dataset.cronNext);
     });
     document.querySelectorAll('[data-rel-ts]').forEach(el => {
-      const txt = relTime(el.dataset.relTs);
+      const txt = (el.classList.contains('sess-time') ? listAge : relTime)(el.dataset.relTs);
       if (el.textContent !== txt) el.textContent = txt;
     });
   }
@@ -13061,7 +13073,7 @@ function startRemote(gateway, distributed) {
     el.setAttribute('aria-current', selected ? 'true' : 'false');
     const status = s.hostOffline ? 'Offline' : needsTurn ? 'Needs you' : isUnread ? 'Unread' : stKey === 'running' ? 'Running' : '';
     const clock = el.querySelector('.sess-time');
-    clock.textContent = relTime(s.updated_at);
+    clock.textContent = listAge(s.updated_at);
     if (s.updated_at) clock.dataset.relTs = s.updated_at;
     else delete clock.dataset.relTs;
     const root = !!s.hq_root && s.hq_root === s.task_id;
@@ -13474,7 +13486,10 @@ function startRemote(gateway, distributed) {
     const pin = section.querySelector('.folder-pin');
     pin.hidden = !canPin || special;
     pin.className = 'folder-pin' + (f.pinned ? ' pinned' : '');
-    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + (f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder'));
+    const pinLabel = f.pinned ? 'Unpin' : (workOn ? 'Pin project' : 'Pin folder');
+    pin.innerHTML = (f.pinned ? PIN_ICON_FILLED : PIN_ICON_OUTLINE) + `<span>${pinLabel}</span>`;
+    pin.title = pinLabel;
+    pin.setAttribute('aria-label', pinLabel);
     return section;
   }
 
