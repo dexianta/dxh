@@ -233,7 +233,7 @@ function startGateway() {
       localStorage.setItem(personalModeKey, '1');
       sessionStorage.setItem(personalSelKey, JSON.stringify(sel));
     } catch (_) {}
-    location.replace('/');
+    replacePage('/');
   }
   function enterAccountMode(hostId = '', targetMode = '') {
     if (leaving) return;
@@ -249,7 +249,7 @@ function startGateway() {
       if (hostId) sessionStorage.setItem(selectionKey, hostId);
       else sessionStorage.removeItem(selectionKey);
     } catch (_) {}
-    location.replace('/');
+    replacePage('/');
   }
 
   function remember(id, hostObj = null) {
@@ -293,7 +293,7 @@ function startGateway() {
         return;
       }
     }
-    location.replace('/');
+    replacePage('/');
   }
   $('gwLogout').onclick = $('gwMenuLogout').onclick = () => leave({logout:true});
   window.addEventListener('pagehide', () => {
@@ -818,7 +818,7 @@ function startDistributed() {
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     root.dataset.gateway = 'portal';
-    location.replace(appBase);
+    replacePage(appBase);
   }
   function activate(url, host = '') {
     if (active && url === active.url && host === selected?.host_id) {

@@ -311,7 +311,7 @@
     workspaceKey = '';
     localStorage.removeItem(workspaceStorage);
     clearWorkspaceView();
-    history.replaceState(null, '', appBase);
+    setAddress(appBase);
     location.reload();
   };
   $('btnDrawerScan').onclick = openQRScanner;
@@ -442,6 +442,13 @@
     showToast('Refreshing sessions…');
   };
 
+  function closeSlashMenu() {
+    state.slashForced = false;
+    state.slashOpen = false;
+    elSlashMenu.style.display = 'none';
+    elBtnSlash?.classList.remove('active');
+  }
+
   elInput.addEventListener('input', () => {
     resizeComposerInput();
     updateComposerState();
@@ -471,10 +478,7 @@
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
-        state.slashForced = false;
-        state.slashOpen = false;
-        elSlashMenu.style.display = 'none';
-        if (elBtnSlash) elBtnSlash.classList.remove('active');
+        closeSlashMenu();
         return;
       }
     }
@@ -486,13 +490,7 @@
   });
   if (elBtnSlash) {
     elBtnSlash.onclick = () => {
-      if (state.slashOpen) {
-        state.slashForced = false;
-        state.slashOpen = false;
-        elSlashMenu.style.display = 'none';
-        elBtnSlash.classList.remove('active');
-        return;
-      }
+      if (state.slashOpen) { closeSlashMenu(); return; }
       state.slashForced = true;
       state.slashCursor = 0;
       if (!elInput.value.trim()) {

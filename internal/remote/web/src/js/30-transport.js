@@ -623,7 +623,7 @@
     secret = newSec;
     try {
       if (typeof history !== 'undefined' && history.replaceState) {
-        history.replaceState(null, '', hosted || !tunnelId || machines.has(tunnelId) ? appBase : '/r/' + encodeURIComponent(tunnelId));
+        setAddress(hosted || !tunnelId || machines.has(tunnelId) ? appBase : '/r/' + encodeURIComponent(tunnelId));
       }
     } catch (_) {}
     upsertSavedHost(tunnelId, secret, '');
@@ -1125,7 +1125,7 @@
         state.moving = true;
         clearDirectProbe();
         setBanner('This dxh moved to a new address — opening it…', false);
-        setTimeout(() => { try { location.replace(link.href); } catch (_) {} }, 600);
+        setTimeout(() => { try { replacePage(link.href); } catch (_) {} }, 600);
         break;
       }
 

@@ -5564,8 +5564,27 @@ html[data-work-mode="1"] #btnNewDrawer { display: none; }
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v156';
+const PWA_VERSION = 'v157';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
+// Which back step is on screen: see 98-back.js, which keeps some for Android's back gesture.
+let backAt = history.state?.dxhBack || 0;
+let pageAddress = location.href;
+// Change the address of this page, but not which step it is.
+function setAddress(url) {
+  history.replaceState(history.state, '', url);
+  pageAddress = location.href;
+}
+// Load a page in place of this one. From the first step, so that no step leads back to the old page.
+function replacePage(url) {
+  let gone = false;
+  const go = () => { if (!gone) { gone = true; location.replace(url); } };
+  if (!backAt) { go(); return; }
+  addEventListener('popstate', go, {once: true});
+  setTimeout(go, 400);
+  const steps = backAt;
+  backAt = 0;
+  history.go(-steps);
+}
 function isSafeHttpURL(raw) {
   const s = String(raw || '').trim();
   if (!/^https?:\/\//i.test(s)) return false;
@@ -5581,7 +5600,7 @@ if (gatewayMode) {
   document.documentElement.dataset.gateway = 'portal';
   const params = new URLSearchParams(location.search);
   if (params.has('magic') || params.has('auth_error')) {
-    history.replaceState({}, '', '/');
+    setAddress('/');
     gatewayCallback = params;
   }
 } else {
@@ -5594,7 +5613,7 @@ function takeGatewayFragment() {
   if (location.pathname.startsWith('/r/')) return;
   const fragment = new URLSearchParams(location.hash.slice(1));
   if (['gateway','gw_gateway','gw_code','gw_error'].some(k => fragment.has(k))) {
-    history.replaceState(null, '', appBase);
+    setAddress(appBase);
     return fragment;
   }
 }
@@ -5607,7 +5626,7 @@ function takeWorkOAuthFragment() {
   const state = p.get('work_oauth_state') || '';
   const error = p.get('work_oauth_error') || '';
   const error_description = p.get('work_oauth_error_desc') || '';
-  try { history.replaceState(null, '', appBase); } catch (_) {}
+  try { setAddress(appBase); } catch (_) {}
   if (!code && !error) return null;
   return { code, state, error, error_description };
 }
@@ -6785,7 +6804,7 @@ function startGateway() {
       localStorage.setItem(personalModeKey, '1');
       sessionStorage.setItem(personalSelKey, JSON.stringify(sel));
     } catch (_) {}
-    location.replace('/');
+    replacePage('/');
   }
   function enterAccountMode(hostId = '', targetMode = '') {
     if (leaving) return;
@@ -6801,7 +6820,7 @@ function startGateway() {
       if (hostId) sessionStorage.setItem(selectionKey, hostId);
       else sessionStorage.removeItem(selectionKey);
     } catch (_) {}
-    location.replace('/');
+    replacePage('/');
   }
 
   function remember(id, hostObj = null) {
@@ -6845,7 +6864,7 @@ function startGateway() {
         return;
       }
     }
-    location.replace('/');
+    replacePage('/');
   }
   $('gwLogout').onclick = $('gwMenuLogout').onclick = () => leave({logout:true});
   window.addEventListener('pagehide', () => {
@@ -7370,7 +7389,7 @@ function startDistributed() {
     stopWorkspace?.();
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     root.dataset.gateway = 'portal';
-    location.replace(appBase);
+    replacePage(appBase);
   }
   function activate(url, host = '') {
     if (active && url === active.url && host === selected?.host_id) {
@@ -7762,7 +7781,7 @@ function startRemote(gateway, distributed) {
   const defaultRelay = hosted ? '' : location.origin;
   let relayOrigin = defaultRelay;
   let workspaceRelay = defaultRelay;
-  if (hosted && location.hash) history.replaceState(null, '', appBase);
+  if (hosted && location.hash) setAddress(appBase);
 
   function validRelay(origin) {
     try {
@@ -7828,7 +7847,7 @@ function startRemote(gateway, distributed) {
   }
 
   async function activateWorkspace(key, origin = defaultRelay) {
-    history.replaceState(null, '', location.pathname);
+    setAddress(location.pathname);
     if (!hasWebCrypto()) { showToast('Open the HTTPS relay to pair a workspace'); return; }
     if (workspaceKey && (workspaceKey !== key || workspaceRelay !== origin) && !confirm('Replace the current workspace on this phone?')) return;
     closeOverlays();
@@ -8298,7 +8317,7 @@ function startRemote(gateway, distributed) {
     secret = location.hash.slice(1);
     upsertSavedHost(tunnelId, secret, '');
     // Strip the secret from the address bar and browser history once persisted locally.
-    try { history.replaceState(null, '', location.pathname); } catch (_) {}
+    try { setAddress(location.pathname); } catch (_) {}
   } else if (tunnelId) {
     try { secret = sessionStorage.getItem('dxh_remote_secret_' + tunnelId) || ''; } catch (_) {}
     if (!secret) {
@@ -8557,7 +8576,7 @@ function startRemote(gateway, distributed) {
   if ($('pwaVersionDrawer')) $('pwaVersionDrawer').textContent = PWA_VERSION;
   if ($('pwaVersionMenu')) $('pwaVersionMenu').textContent = PWA_VERSION;
   if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(location.search).has('_r')) {
-    try { history.replaceState(null, '', location.pathname + location.hash); } catch (_) {}
+    try { setAddress(location.pathname + location.hash); } catch (_) {}
     setTimeout(() => showToast('PWA reloaded · ' + PWA_VERSION), 250);
   }
 
@@ -8630,7 +8649,7 @@ function startRemote(gateway, distributed) {
   try {
     const sp = new URLSearchParams(location.search);
     if (sp.has('_r') && Array.from(sp.keys()).length === 1) {
-      history.replaceState(null, '', location.pathname);
+      setAddress(location.pathname);
     }
   } catch (_) {}
 
@@ -8663,7 +8682,7 @@ function startRemote(gateway, distributed) {
       }
     } catch (_) {}
     const url = location.pathname + '?_r=' + Date.now();
-    location.replace(url);
+    replacePage(url);
   }
 
   let deferredInstallPrompt = null;
@@ -8758,7 +8777,7 @@ function startRemote(gateway, distributed) {
     elBanner.innerHTML = `<span>${esc('dxh now uses a new address. Open this link there so it keeps working.')}</span><button class="banner-btn" id="btnBannerMove" type="button">Open</button>`;
     elBanner.style.display = 'flex';
     const b = $('btnBannerMove');
-    if (b) b.onclick = () => { try { location.replace(href); } catch (_) {} };
+    if (b) b.onclick = () => { try { replacePage(href); } catch (_) {} };
   }
 
   function setBanner(msg, isErr, showSwitch, showReconnect) {
@@ -9408,7 +9427,7 @@ function startRemote(gateway, distributed) {
     secret = newSec;
     try {
       if (typeof history !== 'undefined' && history.replaceState) {
-        history.replaceState(null, '', hosted || !tunnelId || machines.has(tunnelId) ? appBase : '/r/' + encodeURIComponent(tunnelId));
+        setAddress(hosted || !tunnelId || machines.has(tunnelId) ? appBase : '/r/' + encodeURIComponent(tunnelId));
       }
     } catch (_) {}
     upsertSavedHost(tunnelId, secret, '');
@@ -9910,7 +9929,7 @@ function startRemote(gateway, distributed) {
         state.moving = true;
         clearDirectProbe();
         setBanner('This dxh moved to a new address — opening it…', false);
-        setTimeout(() => { try { location.replace(link.href); } catch (_) {} }, 600);
+        setTimeout(() => { try { replacePage(link.href); } catch (_) {} }, 600);
         break;
       }
 
@@ -23235,6 +23254,87 @@ function startRemote(gateway, distributed) {
     }
   };
 
+  // Android's back gesture leaves an app that has nothing to go back to, and the app alone knows
+  // what "back" means here. So keep some steps in the browser's history; each swipe takes one,
+  // and what's on screen decides where it goes.
+  // Chrome skips steps added without a tap since the last swipe, so they are only added on a tap.
+  const BACK_STEPS = 20;
+
+  function shown(el) {
+    return !!el && !el.hidden && el.offsetParent !== null;
+  }
+
+  function closeTopDialog(open) {
+    const dialog = open.find(d => d.contains(document.activeElement)) || open.at(-1);
+    // As with Escape, a dialog may refuse, or close in its own way.
+    if (dialog.dispatchEvent(new Event('cancel', {cancelable: true})) && dialog.open) dialog.close();
+    return !dialog.open;
+  }
+
+  // Undo the last thing opened, or go to the session before. False when there's nothing left.
+  function goBack() {
+    const dialogs = [...document.querySelectorAll('dialog[open]')].filter(d => d.matches(':modal'));
+    if (dialogs.length) return closeTopDialog(dialogs);
+    const files = elFileSheet.classList;
+    if (!modelMenu.hidden) closeModelMenu();
+    else if (drawerPages.length) backFromTool();
+    else if (files.contains('open') && files.contains('fullscreen')) setReaderFull(false);
+    else if (files.contains('open') && files.contains('tree-open') && !wideReader.matches) toggleFileTree(false);
+    else if (files.contains('open') && shown($('btnFileBack'))) $('btnFileBack').click();
+    else if (skillsPageBack()) skillsPageBack().click();
+    else if (document.querySelector('.sheet.open:not(#fileSheet)') || (files.contains('open') && !workPaneView())) closeOverlays();
+    else if (elDrawer.classList.contains('open') && !sideDocked()) backInDrawer();
+    else if (workPaneView()) closeWorkPane();
+    else if (!filePicker.hidden) filePicker.hidden = true;
+    else if (shown(elSlashMenu)) closeSlashMenu();
+    else if (!$('turnJumpPop').hidden) toggleTurnJumpPop(false);
+    else if (!$('chatFindBar').hidden) closeChatFind();
+    else if (superviseForm) closeSuperviseForm();
+    else if (findVisit(-1) >= 0) goVisit(-1);
+    else return false;
+    return true;
+  }
+
+  // The back button inside Skills. Not while something is typed there: closing the page keeps that,
+  // and the button would throw it away.
+  function skillsPageBack() {
+    if (workPaneView() !== 'skills') return null;
+    if ([...$('workToolsAdmin').querySelectorAll('input, textarea')].some(f => f.value !== f.defaultValue)) return null;
+    return [$('btnWorkCatalogBack'), $('btnWorkAdminBack')].find(shown);
+  }
+
+  function backInDrawer() {
+    if (shown($('workNewProjForm'))) toggleWorkNewProjectForm(false);
+    else if ($('sessFilter').value) {
+      $('sessFilter').value = '';
+      elDrawer.classList.remove('searching');
+      renderSessions();
+    } else if (elDrawer.classList.contains('choosing-host') && machineFilter) selectDrawerHost(machineFilter);
+    else closeOverlays();
+  }
+
+  if (isAndroid) {
+    if (history.state?.dxhBack === undefined) history.replaceState({dxhBack: backAt}, '');
+    window.addEventListener('click', ev => {
+      if (!ev.isTrusted || navigator.userActivation?.isActive === false) return;
+      while (backAt < BACK_STEPS) history.pushState({dxhBack: ++backAt}, '');
+    }, true);
+    window.addEventListener('popstate', ev => {
+      const at = ev.state?.dxhBack;
+      if (at === undefined) { // a link to a place on this page, not a swipe
+        history.replaceState({dxhBack: ++backAt}, '');
+        pageAddress = location.href;
+        return;
+      }
+      // Steps remember the address they were added at; the computer may have changed since.
+      if (location.href !== pageAddress) setAddress(pageAddress);
+      const swiped = at < backAt;
+      backAt = at;
+      if (!swiped || goBack()) return;
+      showToast('Go back once more to leave dxh');
+      if (at) { backAt = 0; history.go(-at); } // drop the steps left over, so the next swipe leaves
+    });
+  }
   // /supervise: another agent checks this session's work after each turn and sends it back
   // until it is done. Turning it on is a form above the message box; while it is on, a line
   // in the same place says so. The supervisor may change files too.
@@ -23690,7 +23790,7 @@ function startRemote(gateway, distributed) {
     workspaceKey = '';
     localStorage.removeItem(workspaceStorage);
     clearWorkspaceView();
-    history.replaceState(null, '', appBase);
+    setAddress(appBase);
     location.reload();
   };
   $('btnDrawerScan').onclick = openQRScanner;
@@ -23821,6 +23921,13 @@ function startRemote(gateway, distributed) {
     showToast('Refreshing sessions…');
   };
 
+  function closeSlashMenu() {
+    state.slashForced = false;
+    state.slashOpen = false;
+    elSlashMenu.style.display = 'none';
+    elBtnSlash?.classList.remove('active');
+  }
+
   elInput.addEventListener('input', () => {
     resizeComposerInput();
     updateComposerState();
@@ -23850,10 +23957,7 @@ function startRemote(gateway, distributed) {
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
-        state.slashForced = false;
-        state.slashOpen = false;
-        elSlashMenu.style.display = 'none';
-        if (elBtnSlash) elBtnSlash.classList.remove('active');
+        closeSlashMenu();
         return;
       }
     }
@@ -23865,13 +23969,7 @@ function startRemote(gateway, distributed) {
   });
   if (elBtnSlash) {
     elBtnSlash.onclick = () => {
-      if (state.slashOpen) {
-        state.slashForced = false;
-        state.slashOpen = false;
-        elSlashMenu.style.display = 'none';
-        elBtnSlash.classList.remove('active');
-        return;
-      }
+      if (state.slashOpen) { closeSlashMenu(); return; }
       state.slashForced = true;
       state.slashCursor = 0;
       if (!elInput.value.trim()) {

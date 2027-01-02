@@ -2,8 +2,27 @@
 const appBase = document.documentElement.dataset.appBase || '/';
 const hosted = appBase !== '/';
 const storagePrefix = hosted ? appBase : '';
-const PWA_VERSION = 'v156';
+const PWA_VERSION = 'v157';
 const gatewayMode = !!document.head.querySelector('meta[name="dxh-gateway"][content="1"]');
+// Which back step is on screen: see 98-back.js, which keeps some for Android's back gesture.
+let backAt = history.state?.dxhBack || 0;
+let pageAddress = location.href;
+// Change the address of this page, but not which step it is.
+function setAddress(url) {
+  history.replaceState(history.state, '', url);
+  pageAddress = location.href;
+}
+// Load a page in place of this one. From the first step, so that no step leads back to the old page.
+function replacePage(url) {
+  let gone = false;
+  const go = () => { if (!gone) { gone = true; location.replace(url); } };
+  if (!backAt) { go(); return; }
+  addEventListener('popstate', go, {once: true});
+  setTimeout(go, 400);
+  const steps = backAt;
+  backAt = 0;
+  history.go(-steps);
+}
 function isSafeHttpURL(raw) {
   const s = String(raw || '').trim();
   if (!/^https?:\/\//i.test(s)) return false;
@@ -19,7 +38,7 @@ if (gatewayMode) {
   document.documentElement.dataset.gateway = 'portal';
   const params = new URLSearchParams(location.search);
   if (params.has('magic') || params.has('auth_error')) {
-    history.replaceState({}, '', '/');
+    setAddress('/');
     gatewayCallback = params;
   }
 } else {
@@ -32,7 +51,7 @@ function takeGatewayFragment() {
   if (location.pathname.startsWith('/r/')) return;
   const fragment = new URLSearchParams(location.hash.slice(1));
   if (['gateway','gw_gateway','gw_code','gw_error'].some(k => fragment.has(k))) {
-    history.replaceState(null, '', appBase);
+    setAddress(appBase);
     return fragment;
   }
 }
@@ -45,7 +64,7 @@ function takeWorkOAuthFragment() {
   const state = p.get('work_oauth_state') || '';
   const error = p.get('work_oauth_error') || '';
   const error_description = p.get('work_oauth_error_desc') || '';
-  try { history.replaceState(null, '', appBase); } catch (_) {}
+  try { setAddress(appBase); } catch (_) {}
   if (!code && !error) return null;
   return { code, state, error, error_description };
 }

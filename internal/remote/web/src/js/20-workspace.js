@@ -76,7 +76,7 @@ function startRemote(gateway, distributed) {
   const defaultRelay = hosted ? '' : location.origin;
   let relayOrigin = defaultRelay;
   let workspaceRelay = defaultRelay;
-  if (hosted && location.hash) history.replaceState(null, '', appBase);
+  if (hosted && location.hash) setAddress(appBase);
 
   function validRelay(origin) {
     try {
@@ -142,7 +142,7 @@ function startRemote(gateway, distributed) {
   }
 
   async function activateWorkspace(key, origin = defaultRelay) {
-    history.replaceState(null, '', location.pathname);
+    setAddress(location.pathname);
     if (!hasWebCrypto()) { showToast('Open the HTTPS relay to pair a workspace'); return; }
     if (workspaceKey && (workspaceKey !== key || workspaceRelay !== origin) && !confirm('Replace the current workspace on this phone?')) return;
     closeOverlays();
@@ -612,7 +612,7 @@ function startRemote(gateway, distributed) {
     secret = location.hash.slice(1);
     upsertSavedHost(tunnelId, secret, '');
     // Strip the secret from the address bar and browser history once persisted locally.
-    try { history.replaceState(null, '', location.pathname); } catch (_) {}
+    try { setAddress(location.pathname); } catch (_) {}
   } else if (tunnelId) {
     try { secret = sessionStorage.getItem('dxh_remote_secret_' + tunnelId) || ''; } catch (_) {}
     if (!secret) {
@@ -871,7 +871,7 @@ function startRemote(gateway, distributed) {
   if ($('pwaVersionDrawer')) $('pwaVersionDrawer').textContent = PWA_VERSION;
   if ($('pwaVersionMenu')) $('pwaVersionMenu').textContent = PWA_VERSION;
   if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(location.search).has('_r')) {
-    try { history.replaceState(null, '', location.pathname + location.hash); } catch (_) {}
+    try { setAddress(location.pathname + location.hash); } catch (_) {}
     setTimeout(() => showToast('PWA reloaded · ' + PWA_VERSION), 250);
   }
 
@@ -944,7 +944,7 @@ function startRemote(gateway, distributed) {
   try {
     const sp = new URLSearchParams(location.search);
     if (sp.has('_r') && Array.from(sp.keys()).length === 1) {
-      history.replaceState(null, '', location.pathname);
+      setAddress(location.pathname);
     }
   } catch (_) {}
 
@@ -977,7 +977,7 @@ function startRemote(gateway, distributed) {
       }
     } catch (_) {}
     const url = location.pathname + '?_r=' + Date.now();
-    location.replace(url);
+    replacePage(url);
   }
 
   let deferredInstallPrompt = null;
@@ -1072,7 +1072,7 @@ function startRemote(gateway, distributed) {
     elBanner.innerHTML = `<span>${esc('dxh now uses a new address. Open this link there so it keeps working.')}</span><button class="banner-btn" id="btnBannerMove" type="button">Open</button>`;
     elBanner.style.display = 'flex';
     const b = $('btnBannerMove');
-    if (b) b.onclick = () => { try { location.replace(href); } catch (_) {} };
+    if (b) b.onclick = () => { try { replacePage(href); } catch (_) {} };
   }
 
   function setBanner(msg, isErr, showSwitch, showReconnect) {
