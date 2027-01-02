@@ -28,6 +28,8 @@ async function admin(action) {
   const resize = async width => {
     await page.setViewportSize({width,height:width < 700 ? 844 : 860});
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    // Measure the drawer where it comes to rest, not halfway through sliding in.
+    await page.evaluate(() => Promise.all((document.getElementById('drawer')?.getAnimations() || []).map(a => a.finished.catch(() => {}))));
   };
   async function checkWidths(...selectors) {
     for (const width of [320,390,768,979,980,1024,1280,1440]) {
@@ -136,6 +138,7 @@ async function admin(action) {
     await page.locator('.cron-job',{hasText:'Alice scheduled review'}).getByText('Europe/Madrid').waitFor();
     assert.ok(sent.includes('cron_create') && frames.includes('cron_update'));
     if (await page.locator('#hqDialog[open]').count()) await page.click('#hqClose');
+    await resize(390); // open it as a phone does: a docked sidebar slides away when the window shrinks
     await page.click('#btnDrawer');
     await page.locator('#sessList',{hasText:'API documentation'}).waitFor();
     await noPairing();
@@ -155,6 +158,7 @@ async function admin(action) {
     await page.getByRole('button',{name:/Studio Mac/}).click();
     await page.locator('#sessTitle',{hasText:'Alice'}).waitFor();
     await page.locator('#hqRail .cron-job',{hasText:'Alice scheduled review'}).waitFor();
+    await resize(390);
     await page.click('#btnDrawer');
     await page.locator('#sessList .sess-item',{hasText:'API documentation'}).click();
     await page.locator('#sessTitle',{hasText:'API documentation'}).waitFor();
