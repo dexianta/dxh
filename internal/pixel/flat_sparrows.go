@@ -2,23 +2,35 @@ package pixel
 
 import "math"
 
-// /pixel sparrows as a mixed scene: the wire and the sparrows in 2×3 blocks, a few stars in dots.
+// /pixel sparrows as a mixed scene: the sparrows in 2×3 blocks, the wire and a few stars in
+// dots.
 
 func drawFlatSparrows(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _ HDOptions) {
 	w, rows := f.c.dotCols*2, f.c.h/fineH*4
 	mo.hdBuf.dotInk, mo.hdBuf.dotMat = reuseBytes(mo.hdBuf.dotInk, w*rows), reuseMats(mo.hdBuf.dotMat, w*rows)
 	dc := &dotCanvas{w: w, h: rows, ink: mo.hdBuf.dotInk, mat: mo.hdBuf.dotMat}
 	drawBackdropStars(dc, st.mix(1601), .0008)
-	f.dots(dc)
 	q := &mo.wire
 	q.begin(st.seed)
-	cx, base := 2*math.Round((f.lo+f.hi)/4), 3*math.Round((f.top+f.h()*.55)/3)
-	q.fit((f.hi-f.lo)/2, f.hi-an.cards*.5-cx, base-f.top-26)
+	cx, base, right, aloft := wirePlace(f.lo, f.hi, f.top, f.bot, an.cards*.5, fineH)
+	q.fit((f.hi-f.lo)/2, right, aloft)
+	f.side = false // they keep clear of the text by themselves
+	// The wire is a row of dots: in blocks it would be as thick as a sparrow's leg is long, and
+	// break up where it slopes. It thins out towards the text.
 	for x := int(f.lo); x < int(f.hi); x++ {
+		if from := x - int(f.lo); from < 8 && x%4 != 0 || from < 20 && x%2 != 0 {
+			continue
+		}
 		dx := float64(x) - cx
-		l := math.Exp(-dx * dx / (q.half * q.half * .5))
-		f.dot(x, int(math.Round(base+q.at(dx))), stepIn(hexes(0x2c2a2e, 0x3d3a3e, 0x514d50, 0x66605f), .15+.85*l))
+		y := int(math.Floor((base + q.at(dx)) * 4 / 3))
+		if y < 0 || y >= rows {
+			continue
+		}
+		dc.clear(x, y)
+		dc.use(toneWire.at(.2 + .8*math.Exp(-dx*dx/(q.half*q.half*.5))))
+		dc.set(x, y, inkLight)
 	}
+	f.dots(dc)
 	for _, flying := range []bool{false, true} {
 		for i := range q.birds {
 			b := &q.birds[i]
@@ -27,14 +39,11 @@ func drawFlatSparrows(mo *Motion, f *flatArt, an spaceAnchor, st ambientState, _
 			}
 			lit := .42 + .22*math.Exp(-b.px*b.px/(q.half*q.half*.6))
 			if flying {
-				f.animal(b.pose(), cx+b.px, base+b.py, b.face < 0, &sparrowHide, lit, .8)
+				// On whole cells, or its colours run together.
+				f.animal(b.pose(), cx+2*math.Round(b.px/2), base+3*math.Round(b.py/3), b.face < 0, &sparrowHide, lit, .8)
 				continue
 			}
-			y := base + b.py
-			if b.hops != 0 && b.hop > .08 {
-				y -= 1
-			}
-			f.animal(b.pose(), cx+b.px, y, b.face < 0, &sparrowHide, lit, 1)
+			f.animal(b.pose(), cx+b.px, base+b.py, b.face < 0, &sparrowHide, lit, 1)
 		}
 	}
 }

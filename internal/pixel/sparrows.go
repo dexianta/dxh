@@ -14,10 +14,10 @@ import (
 
 const (
 	wireNodes  = 73
-	wireSag    = 13.0
+	wireSag    = 13.0 // how far a long wire hangs down in the middle; a short one is tighter
 	wireStep   = .05  // the simulation's longest step, in seconds
 	wireLoop   = 5.2  // seconds round the sky
-	wireSnug   = 13.0 // two sparrows side by side
+	wireSnug   = 16.0 // two sparrows side by side: as wide as one is, tail and all
 	wireAloft  = 84.0 // how high they fly, if there's room
 	wirePerSec = 38.0 // how fast a wave runs along the wire, in nodes a second
 	wirePerch  = .72  // how much of it they sit on
@@ -53,6 +53,7 @@ type sparrow struct {
 type sparrowWire struct {
 	on     bool
 	half   float64 // how far the wire goes, either way
+	sag    float64 // how far down it hangs in the middle
 	right  float64 // how far to the right they may fly: the note window may be over the rest
 	aloft  float64 // how high there's room to
 	birds  []sparrow
@@ -75,15 +76,13 @@ func (q *sparrowWire) begin(seed uint32) {
 }
 
 func (q *sparrowWire) settle(half float64, salt uint32) {
-	*q = sparrowWire{on: true, half: half, right: half, aloft: wireAloft, salt: salt}
-	taken := []float64{}
-	for range max(3, min(int(2*half*wirePerch/17), 9)) {
-		b := sparrow{x: q.place(taken, 0, false), face: 1, left: float64(3 * q.rnd()), beat: q.rnd(), calm: float64(20 * q.rnd())}
+	*q = sparrowWire{on: true, half: half, sag: min(wireSag, float64(.085*half)), right: half, aloft: wireAloft, salt: salt}
+	for _, x := range q.seats(max(2, min(int(2*half*wirePerch/(wireSnug+1)), 9))) {
+		b := sparrow{x: x, face: 1, left: float64(3 * q.rnd()), beat: q.rnd(), calm: float64(20 * q.rnd())}
 		if q.rnd() < .5 {
 			b.face = -1
 		}
 		b.y = q.at(b.x)
-		taken = append(taken, b.x)
 		q.birds = append(q.birds, b)
 	}
 	for range 100 {
@@ -98,7 +97,21 @@ func (q *sparrowWire) fit(half, right, aloft float64) {
 		q.settle(half, q.salt)
 	}
 	q.right = clampF(right, min(50-half, half), half) // (with hardly any room, they go behind it)
-	q.aloft = clampF(aloft, 24, wireAloft)
+	q.aloft = clampF(aloft, 18, wireAloft)
+}
+
+// wirePlace is where the wire goes in the open space (lo..hi) and the chat's rows (top..bot, down to
+// a terminal row): its middle, and how far to the right and up the flock has. Where the cards at the
+// upper right cover most of the sky, the wire hangs lower and they fly below the cards.
+func wirePlace(lo, hi, top, bot, cards, down float64) (cx, base, right, aloft float64) {
+	cx = float64(2 * math.Round((lo+hi)/4))
+	right, aloft = hi-cards-cx, wireAloft
+	level := .55
+	if right < .35*(hi-cx) {
+		right, aloft, level = hi-cx, 20, .68
+	}
+	base = top + float64(down*math.Round((bot-top)*level/down))
+	return cx, base, right, min(aloft, float64((base-top)*fineH/down)-26)
 }
 
 // advance moves them on by secs, the wire stirring while you type (typing: 0..1).
@@ -120,7 +133,7 @@ func (q *sparrowWire) at(x float64) float64 {
 	u := clampF(x/q.half, -1, 1)
 	p := q.node(x)
 	i := min(int(p), wireNodes-2)
-	return float64(wireSag*(1-float64(u*u))) - float64(3*u) + lerpF(q.u[i], q.u[i+1], p-float64(i))
+	return float64(q.sag*(1-float64(u*u))) - float64(.23*q.sag*u) + lerpF(q.u[i], q.u[i+1], p-float64(i))
 }
 
 // knock pushes the wire at x.
@@ -145,44 +158,59 @@ func (q *sparrowWire) send(seed uint32) {
 		j := int(q.rnd() * float64(i+1))
 		order[i], order[j] = order[j], order[i]
 	}
-	taken := []float64{}
+	seats := q.seats(len(order))
 	for k, i := range order {
 		b := &q.birds[i]
 		b.off = .04 + float64(.34*q.rnd())
 		b.home = wireLoop*.86 + float64(float64(k)*(.30+float64(.22*q.rnd())))
-		b.to = q.place(taken, 0, false)
+		b.to = seats[k]
 		b.alone, b.hops = false, 0
 		b.lag = float64(.3 * q.rnd())
 		b.dx, b.dy = q.formation(order[:k])
-		taken = append(taken, b.to)
 	}
 }
 
-// place finds somewhere on the wire that isn't taken: as often as not right beside someone, and not
-// far from x if near.
-func (q *sparrowWire) place(taken []float64, x float64, near bool) float64 {
-	best, room := 0.0, -1.0
+// seats is n places along the wire, some of them right beside each other, in a row from the left.
+func (q *sparrowWire) seats(n int) []float64 {
+	gaps, all := make([]float64, n+1), 0.0
+	for i := range gaps {
+		r := q.rnd()
+		gaps[i] = float64(r * r * r) // (a few wide ones, and the rest close)
+		all += gaps[i]
+	}
+	wide := float64(q.half * wirePerch)
+	spare := max(0, float64(2*wide)-float64(wireSnug*float64(n-1)))
+	at := make([]float64, n)
+	x := -wide
+	for i := range at {
+		x += float64(spare * gaps[i] / all)
+		at[i] = x + float64(wireSnug*float64(i))
+	}
+	return at
+}
+
+// place finds somewhere else for a sparrow at x, not far off and clear of those taken: as often as
+// not right beside someone.
+func (q *sparrowWire) place(taken []float64, x float64) float64 {
+	gap := func(at float64) float64 {
+		g := math.Inf(1)
+		for _, o := range taken {
+			g = min(g, math.Abs(o-at))
+		}
+		return g
+	}
+	wide := float64(q.half * wirePerch)
 	for range 60 {
-		at := float64(q.half * .68 * (float64(2*q.rnd()) - 1))
+		at := float64(wide * (float64(2*q.rnd()) - 1))
 		snug := len(taken) > 0 && q.rnd() < .6
 		if snug {
 			at = taken[int(q.rnd()*float64(len(taken)))] + math.Copysign(wireSnug, q.rnd()-.5)
 		}
-		gap := math.Inf(1)
-		for _, o := range taken {
-			gap = min(gap, math.Abs(o-at))
-		}
-		if math.Abs(at) > q.half*wirePerch {
-			continue
-		}
-		if gap >= wireSnug-.5 && (snug || gap >= 24 && (!near || math.Abs(at-x) < 90)) {
+		if g := gap(at); math.Abs(at) <= wide && math.Abs(at-x) < 90 && g >= wireSnug-.5 && (snug || g >= wireSnug+8) {
 			return at
 		}
-		if gap > room {
-			best, room = at, gap
-		}
 	}
-	return best
+	return x // it's full: back where it was
 }
 
 // seat is where a sparrow is sitting, or is going to.
@@ -196,9 +224,9 @@ func (b *sparrow) seat() float64 {
 // formation is a place in the flock, clear of those of the birds before.
 func (q *sparrowWire) formation(before []int) (dx, dy float64) {
 	left, right := q.sky()
-	room, wide := -1.0, min(66, float64(.36*(right-left)))
+	room, wide, tall := -1.0, min(66, float64(.36*(right-left))), min(38, float64(1.3*q.aloft))
 	for range 12 {
-		x, y := float64(wide*(q.rnd()-.5)), float64(38*(q.rnd()-.5))
+		x, y := float64(wide*(q.rnd()-.5)), float64(tall*(q.rnd()-.5))
 		gap := math.Inf(1)
 		for _, i := range before {
 			gap = min(gap, math.Hypot(x-q.birds[i].dx, 1.4*(y-q.birds[i].dy)))
@@ -210,8 +238,8 @@ func (q *sparrowWire) formation(before []int) (dx, dy float64) {
 	return dx, dy
 }
 
-// sky is how far to the left and right they fly.
-func (q *sparrowWire) sky() (left, right float64) { return 10 - q.half, q.right - 16 }
+// sky is how far to the left and right they fly, clear of the text on the left.
+func (q *sparrowWire) sky() (left, right float64) { return 28 - q.half, q.right - 16 }
 
 // flock is where the middle of the flock is, t seconds after the clap.
 func (q *sparrowWire) flock(t float64) (x, y float64) {
@@ -253,7 +281,7 @@ func (q *sparrowWire) step(dt, typing float64) {
 					taken = append(taken, o.seat())
 				}
 			}
-			b.to = q.place(taken, b.x, true)
+			b.to = q.place(taken, b.x)
 			b.alone = true
 			q.leave(b, math.Copysign(1, b.to-b.x))
 		}
@@ -448,7 +476,7 @@ func (q *sparrowWire) readout() string {
 
 var (
 	toneWire    = shades(3, 0x3D3A3E, 0x8A8480)
-	sparrowDots = dotHide{}.with("c", 0, shades(3, 0x7F4630, 0xC0754A)).with("ws", .1, shades(3, 0x958A7E, 0xF4EAD4)).with("mMt", 0, shades(3, 0x5A4032, 0xAF855D)).with("bkl", 0, shades(2, 0x3D3737, 0x504847))
+	sparrowDots = dotHide{}.with("c", 0, shades(3, 0x7F4630, 0xC0754A)).with("ws", .1, shades(3, 0x958A7E, 0xF4EAD4)).with("mMtd", 0, shades(3, 0x5A4032, 0xAF855D)).with("kl", 0, shades(2, 0x3D3737, 0x504847))
 )
 
 // draw is the wire in dots, for the web gallery and for terminals without the finer blocks.
@@ -457,8 +485,8 @@ func (q *sparrowWire) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 	q.begin(st.seed)
 	d := newDotField(c, an)
 	lo, hi, top, bot := float64(d.lo), float64(d.hi), float64(d.top), float64(d.bot)
-	cx, base := float64(2*math.Round((lo+hi)/4)), top+float64(4*math.Round((bot-top)*.55/4))
-	q.fit((hi-lo)/2, hi-an.cards-cx, float64((base-top)*.75)-26)
+	cx, base, right, aloft := wirePlace(lo, hi, top, bot, an.cards, 4)
+	q.fit((hi-lo)/2, right, aloft)
 	down := func(y float64) int { return int(base + math.Floor(y*4/3)) }
 	lit := func(x float64) float64 { return math.Exp(-x * x / (q.half * q.half * .5)) }
 	for x := d.lo; x < d.hi; x++ {

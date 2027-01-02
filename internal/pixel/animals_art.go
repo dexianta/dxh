@@ -144,27 +144,27 @@ var (
 
 	// Sparrows: c cap, w cheek, k beak, b bib, e eye, m back, M its stripes, s breast, t tail, l feet.
 	sparSide = newSprite(
-		"...cccc.....",
-		"..cccccc....",
-		"..cccccc....",
-		".mwwwewkk...",
-		"mmwwwwbk....",
-		"mMmmmsss....",
-		"MmMmmsss....",
-		"mMmMmsss....",
-		".mmMmss.....",
-		"..mmsss.....",
-		".tt..l......",
-		"tt..........",
+		"........cccc....",
+		".......cccccc...",
+		"......cccccccc..",
+		"......ccwwewwwkk",
+		"......wwwwwwwwk.",
+		"....mmmmwwwwww..",
+		"..mmmmmmwwwwss..",
+		"..mmMMMMssssss..",
+		"..mmmmMMsssssss.",
+		".tmmmmmmsssssss.",
+		"tttt..ssssssss..",
+		"tt.......l..l...",
 	)
 	sparFront = newSprite(
 		"....cccc....",
 		"...cccccc...",
 		"..cccccccc..",
-		"..wewkkwew..",
+		"..wewwwwew..",
 		"..wwwkkwww..",
-		".swwwbbwwws.",
-		"msssssssssm.",
+		".swwwkkwwws.",
+		"mssssssssssm",
 		"mssssssssssm",
 		"mssssssssssm",
 		".ssssssssss.",
@@ -173,96 +173,105 @@ var (
 	)
 	sparSleep = newSprite(
 		"............",
+		"............",
+		"............",
 		"....cccc....",
-		"...cccccc...",
 		"..cccccccc..",
-		"..wcwkkwcw..",
-		".swwwkkwwws.",
-		"msswwbbwwssm",
-		"mssssssssssm",
+		"..cccccccc..",
+		"..wwwwwwww..",
+		".wwwwkkwwww.",
+		"mwddwkkwddwm",
+		"msssssssssss",
 		"mssssssssssm",
 		".ssssssssss.",
-		"..ssssssss..",
-		"............",
 	)
 	sparPreen = newSprite(
-		"............",
-		"............",
-		"....cccc....",
-		"...cccccc...",
-		"..kkwwecc...",
-		".mmkwwwcss..",
-		"mMmmwwssss..",
-		"MmMmmsssss..",
-		".mmMmssss...",
-		"..mmssss....",
-		".tt..l......",
-		"tt..........",
+		"................",
+		"................",
+		"................",
+		"........cccc....",
+		".......cccccc...",
+		"......cccccccc..",
+		"......wewwwwcc..",
+		"....kkwwwwwwcs..",
+		"..mmkkwwwwwwsss.",
+		"..mmMMMMsssssss.",
+		".tmmmmMMsssssss.",
+		"tttt..mmssssss..",
 	)
 	sparUp = newSprite(
-		"....M.......",
-		"...MM.......",
-		"..MMm..cc...",
-		"..mMm.cccc..",
-		"..mmmmmcwek.",
-		"tttmmmmswb..",
-		".tt.sssss...",
-		"............",
-		"............",
+		"...mm...........",
+		"...mmmm.........",
+		"...mmmmmm.......",
+		"....mmmmmmcccc..",
+		"....MMmmcccccc..",
+		"tt..MMMmccwwwwkk",
+		"tttttmmmwwwwewk.",
+		"..tttmmmwwwwww..",
+		".....mmmwwwwww..",
+		"......ssssssss..",
+		".......ssssss...",
+		"................",
 	)
 	sparDown = newSprite(
-		"............",
-		"............",
-		".......cc...",
-		"......cccc..",
-		"tttmmmmcwek.",
-		".tttmmmswb..",
-		"...mMmsss...",
-		"...MMm......",
-		"...MM.......",
+		"................",
+		"................",
+		"................",
+		"..........cccc..",
+		"........cccccc..",
+		"tt..mmmmccwwwwkk",
+		"tttttmmmwwwwewk.",
+		"..ttmmmmwwwwww..",
+		"....mmmmwwwwww..",
+		"...mmmmmssssss..",
+		"...MMmmmssss....",
+		"...MMMm.........",
 	)
 
 	sparGlide = newSprite(
-		"............",
-		"............",
-		"............",
-		".......cc...",
-		"ttmmMMccwek.",
-		"..mmmmmswb..",
-		"....ssss....",
-		"............",
-		"............",
+		"................",
+		"................",
+		"................",
+		"..........cccc..",
+		"........cccccc..",
+		"tt...mmmccwwwwkk",
+		"ttttmmMMwwwwewk.",
+		"..ttmMMMwwwwww..",
+		".....mmmwwwwww..",
+		"......ssssssss..",
+		".......ssssss...",
+		"................",
 	)
 
 	// Ducks: g green head, w white ring, r breast, s side, S its shade, k tail, y bill, e eye;
 	// the duck: m brown, M its scallops, h head, c cap.
 	drakeSwim = newSprite(
-		".............ggg....",
-		"............ggggg...",
-		"............gggeg...",
-		"............ggggyyy.",
-		"............gggggyy.",
-		"............wwww....",
-		".k.........rrrrr....",
-		"kk..SSSSSSrrrrrrr...",
-		".kSSSSSSSSSrrrrrr...",
-		"..sSSSSSSSssrrrr....",
-		"..kssssssssssrr.....",
-		"...sssssssssss......",
+		"............gggg....",
+		"...........gggggg...",
+		"...........ggggeg...",
+		"...........gggggyyyy",
+		"...........gggggyyy.",
+		"............gggg....",
+		"w...........wwww....",
+		"ww....SSSSSSrrrrrr..",
+		".kkSSSSSSSSSrrrrrr..",
+		"..kkssssssssrrrrrr..",
+		"..ssssssssssssrrrr..",
+		"...sssssssssssrrr...",
 	)
 	hennSwim = newSprite(
 		"....................",
-		".............ccc....",
-		"............ccccc...",
-		"............hehhc...",
-		"............hhhhyyy.",
-		"............hhhhhyy.",
-		".m..........hhh.....",
-		"mm..mMmMmMmmmmm.....",
-		".mmMmMmMmMmmmmmm....",
-		"..mmMmMmMmMmmmm.....",
-		"..mMmMmMmMmmmmm.....",
-		"...mmmmmmmmmmm......",
+		"............cccc....",
+		"...........cccccc...",
+		"...........hhhhehyy.",
+		"...........hhhhhhyyy",
+		"............hhhh....",
+		"m...........hhhh....",
+		"mm....MMMMMMmmmmmm..",
+		".mmMMMMMMMMMmmmmmm..",
+		"..mmMMMMMMmmmmmmmm..",
+		"..mmmmmmmmmmmmmmmm..",
+		"...mmmmmmmmmmmmmm...",
 	)
 	drakeDab = newSprite(
 		"....................",
@@ -271,12 +280,12 @@ var (
 		"....................",
 		"....................",
 		"....................",
-		".k..........ggg.....",
-		"kk..SSSSSSrrgggg....",
-		".kSSSSSSSSSrgggeg...",
-		"..sSSSSSSSssrggggyy.",
-		"..kssssssssssrr..yyy",
-		"...sssssssssss......",
+		"w...................",
+		"ww....SSSSSSrrgggg..",
+		".kkSSSSSSSSSrrggggg.",
+		"..kkssssssssrrggeggg",
+		"..ssssssssssssggggyy",
+		"...sssssssssss..yyyy",
 	)
 	hennDab = newSprite(
 		"....................",
@@ -285,56 +294,56 @@ var (
 		"....................",
 		"....................",
 		"....................",
-		".m..........ccc.....",
-		"mm..mMmMmMmmcccc....",
-		".mmMmMmMmMmmhheh....",
-		"..mmMmMmMmMmhhhhyy..",
-		"..mMmMmMmMmmmm..yyy.",
-		"...mmmmmmmmmmm......",
+		"m...................",
+		"mm....MMMMMMmmcccc..",
+		".mmMMMMMMMMMmmccccc.",
+		"..mmMMMMMMmmmmhhehhh",
+		"..mmmmmmmmmmmmhhhhyy",
+		"...mmmmmmmmmmm..yyyy",
 	)
 	ducklingDab = newSprite(
 		"..........",
 		"..........",
-		"....ccy...",
-		"y.yyyyyey.",
-		"yyyyyyyyoo",
-		".yyyyy....",
+		"..........",
+		"c.yyyyyy..",
+		"ccyyyyey..",
+		".yyyyyyyoo",
 	)
 	duckTip = newSprite(
 		"....................",
 		"....................",
-		"....................",
-		".......kk...........",
-		".......kkk..........",
-		"......ssskk.........",
-		"......ssssk.........",
-		".....sssssss........",
-		".....ssssssss.......",
-		"....SssssssssS......",
-		"....SSSssssSSSS.....",
-		"....SSSSSSSSSSS.....",
+		"..tt................",
+		"..ttt...............",
+		"...ttkkk............",
+		"...tkkkkSSS.........",
+		"....kkkkSSSSSS......",
+		"....ssssSSSSSSSS....",
+		"....ssssSSSSSSSSSS..",
+		"oo..ssssssssSSSSSS..",
+		"ooo.ssssssssssssrrr.",
+		".....sssssssssssrrr.",
 	)
 	duckTipKick = newSprite(
 		"....................",
 		"....................",
-		"....................",
-		".......kk...........",
-		".......kkk..........",
-		"......ssskk.yy......",
-		"......ssssk..yy.....",
-		".....sssssss.y......",
-		".....ssssssss.......",
-		"....SssssssssS......",
-		"....SSSssssSSSS.....",
-		"....SSSSSSSSSSS.....",
+		"..tt................",
+		"..ttt...............",
+		"...ttkkk............",
+		"...tkkkkSSS.........",
+		"....kkkkSSSSSS......",
+		"oo..ssssSSSSSSSS....",
+		"ooo.ssssSSSSSSSSSS..",
+		"....ssssssssSSSSSS..",
+		"....ssssssssssssrrr.",
+		".....sssssssssssrrr.",
 	)
 	duckling = newSprite(
-		"....cc....",
-		"...cyyy...",
-		"...yyeyoo.",
-		"y.yyyyy...",
-		"yyyyyyy...",
-		".yyyyy....",
+		"....yyyy..",
+		"....yyyy..",
+		"....yyeyoo",
+		"c.yyyyyy..",
+		"ccyyyyyy..",
+		".yyyyyy...",
 	)
 )
 
@@ -368,29 +377,34 @@ var (
 			with('m', 0, 0x33251f, 0x4e372a, 0x6f4e37, 0x916a49, 0xaf855d).
 			with('M', 0, 0x1f1819, 0x2d211f, 0x412e27, 0x5a4032, 0x5a4032).
 			with('t', 0, 0x2a201d, 0x3f2e26, 0x5a4232, 0x745740, 0x8a6a4e).
-			with('b', 0, 0x17141a, 0x1d191d, 0x272124).
-			with('k', 0, 0x2a2628, 0x3d3737, 0x504847).
+			with('k', 0, 0x3d3737, 0x504847, 0x6b5f58).
+			with('d', 0, 0x4a3026, 0x6b4636).
 			with('e', 0, 0x100d11).
-			with('l', 0, 0x6b4a38, 0x8d6247)
+			with('l', 0, 0x8a5f45, 0xa8775a)
 	drakeHide = hide{}.with('g', 0, 0x14302b, 0x1d4a3d, 0x2a6b53, 0x3d8f6b, 0x62b388).
 			with('w', .5, 0x86888c, 0xb9b8b3, 0xe6e2d5).
+			with('t', .5, 0x86888c, 0xb9b8b3, 0xe6e2d5).
 			with('r', 0, 0x35201f, 0x4e2e28, 0x6d4133, 0x8c573f, 0xa66c4d).
-			with('s', 0, 0x4d5058, 0x757780, 0x9d9d9f, 0xc0beb8, 0xdbd7cc).
-			with('S', 0, 0x3d3b42, 0x5a565a, 0x7a7472, 0x99918a, 0xb3aaa0).
-			with('k', 0, 0x1e1d24, 0x2b2a32, 0x3d3b45, 0x54515b).
+			with('s', 0, 0x5d6068, 0x82848a, 0xa5a5a5, 0xc6c4bd, 0xdfdbd0).
+			with('S', 0, 0x45413f, 0x605a55, 0x7f776f, 0x9d9388, 0xb5aa9c).
+			with('k', 0, 0x15151a, 0x1e1d24, 0x2b2a32, 0x3d3b45).
 			with('y', .4, 0x7a6429, 0xa58a33, 0xcfae45, 0xe8cc65).
+			with('o', .4, 0x8a4f26, 0xb56c33, 0xd98a45).
 			with('e', 0, 0x0c0e10)
-	duckHide = hide{}.with('m', 0, 0x33261f, 0x4f3a2c, 0x70533c, 0x937050, 0xb48d68).
-			with('M', 0, 0x211917, 0x33261f, 0x4b372a, 0x664c38, 0x7d6047).
-			with('h', 0, 0x47372b, 0x6b533e, 0x937556, 0xb89871, 0xd3b48c).
-			with('c', 0, 0x241a18, 0x38291f, 0x523c2c, 0x6b4f3a, 0x856449).
-			with('y', .2, 0x6b4a24, 0x96682f, 0xbf8a42, 0xd9a759).
-			with('s', 0, 0x47372b, 0x6b533e, 0x937556, 0xb89871, 0xd3b48c).
-			with('S', 0, 0x33261f, 0x4f3a2c, 0x70533c, 0x937050, 0xb48d68).
-			with('k', 0, 0x33261f, 0x4f3a2c, 0x937050, 0xb48d68).
+	duckHide = hide{}.with('m', 0, 0x4f3a2c, 0x6f533d, 0x947151, 0xb8926a, 0xd0ab80).
+			with('M', 0, 0x33261f, 0x4b372a, 0x664c38, 0x806148, 0x967255).
+			with('h', .2, 0x5f4938, 0x866a50, 0xab8a66, 0xcba981, 0xdec09a).
+			with('c', 0, 0x33261f, 0x4b372a, 0x664c38, 0x806148, 0x967255).
+			with('y', .3, 0x7d5527, 0xa5722f, 0xcc9344, 0xe0ae5e).
+			with('t', .4, 0x947151, 0xb8926a, 0xdec09a).
+			with('k', 0, 0x4f3a2c, 0x6f533d, 0x947151, 0xb8926a).
+			with('s', 0, 0x4f3a2c, 0x6f533d, 0x947151, 0xb8926a, 0xd0ab80).
+			with('S', 0, 0x33261f, 0x4b372a, 0x664c38, 0x806148, 0x967255).
+			with('r', 0, 0x4f3a2c, 0x6f533d, 0x947151, 0xb8926a, 0xd0ab80).
+			with('o', .4, 0x8a4f26, 0xb56c33, 0xd98a45).
 			with('e', 0, 0x100c0c)
-	ducklingHide = hide{}.with('y', 0, 0x6d5526, 0x9b7a30, 0xc9a340, 0xe8c65c, 0xf7dd82).
-			with('c', 0, 0x3d2f1f, 0x5a4428, 0x7a5d33, 0x947241).
-			with('o', 0, 0x8a4f26, 0xb56c33, 0xd98a45).
+	ducklingHide = hide{}.with('y', 0, 0x7d6229, 0xa98534, 0xcfa944, 0xe8c65c, 0xf7dd82).
+			with('c', 0, 0x5a4428, 0x7a5d33, 0x947241, 0xb08c4e).
+			with('o', .2, 0x8a4f26, 0xb56c33, 0xd98a45).
 			with('e', 0, 0x100c0c)
 )

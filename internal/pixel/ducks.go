@@ -160,6 +160,16 @@ func (q *duckPond) snap() {
 	}
 }
 
+// pondPlace is where the pool goes in the open space (lo..hi) and the chat's rows (top..bot, down to a
+// terminal row): its middle, its far edge, and how far it may go either way and towards us, in pixels
+// of the mixed drawing. It keeps above the small notes in the corner if there's the height.
+func pondPlace(lo, hi, top, bot, down float64) (cx, foot, half, near float64) {
+	cx, foot, half = yardPlace(lo, hi, top, bot, down)
+	above := math.Max(bot-float64(17*down), top+float64(down*math.Round((bot-top)*.5/down)))
+	foot = math.Min(foot-float64(2*down), top+float64(down*math.Floor((above-top)/down)))
+	return cx, foot, half, float64((bot-foot)*fineH/down) - 15
+}
+
 // advance moves the pool on by secs, oats falling as fast as you type (typing: 0..1).
 func (q *duckPond) advance(secs, typing float64, seed uint32) {
 	q.begin(seed)
@@ -422,16 +432,20 @@ func (q *duckPond) move(i int, dt float64, afloat bool, taken map[int]bool) {
 	}
 	for j := range q.ducks { // round anyone in the way
 		o := &q.ducks[j]
-		room := 26.0
-		if d.kind == duckBaby || o.kind == duckBaby {
-			room = 14
-			if o.kind != duckBaby {
-				room = 21
+		room, push := 27.0, 38.0
+		switch {
+		case d.kind == duckBaby && o.kind == duckBaby:
+			room = 14.5
+		case d.kind == duckBaby:
+			room = 22
+		case o.kind == duckBaby:
+			if room = 20; d.kind == duckMother { // (they're the ones to keep out of her way)
+				room = 0
 			}
 		}
 		ex, ey := d.x-o.x, float64(2.4*(d.y-o.y))
-		if h := math.Hypot(ex, ey) + .1; j != i && h < room && !(d.kind != duckBaby && o.kind == duckBaby) && (to < 0 || r > 7) {
-			k := 20 * (1 - h/room) / h
+		if h := math.Hypot(ex, ey) + .1; j != i && h < room && (to < 0 || r > 7) {
+			k := push * (1 - h/room) / h
 			vx, vy = vx+float64(ex*k), vy+(ey+.3)*k/2.4
 		}
 	}
@@ -566,8 +580,8 @@ var (
 	toneReed = shades(3, 0x2F3A31, 0x566948)
 	toneBill = shades(2, 0xA58A33, 0xE8CC65)
 
-	drakeDots    = dotHide{}.with("g", 0, shades(3, 0x2A6B53, 0x62B388)).with("wsS", 0, shades(3, 0x7A7472, 0xDBD7CC)).with("r", 0, shades(2, 0x6D4133, 0xA66C4D)).with("y", .2, toneBill)
-	duckDots     = dotHide{}.with("mMcSk", 0, shades(3, 0x5A4334, 0xB48D68)).with("hs", 0, shades(2, 0x937556, 0xD3B48C)).with("y", 0, toneBill)
+	drakeDots    = dotHide{}.with("g", 0, shades(3, 0x2A6B53, 0x62B388)).with("wtsS", 0, shades(3, 0x7A7472, 0xDBD7CC)).with("r", 0, shades(2, 0x6D4133, 0xA66C4D)).with("k", -.3, toneWire).with("yo", .2, toneBill)
+	duckDots     = dotHide{}.with("mMckSs", 0, shades(3, 0x5A4334, 0xB48D68)).with("rht", 0, shades(2, 0x937556, 0xD3B48C)).with("yo", 0, toneBill)
 	ducklingDots = dotHide{}.with("y", 0, shades(3, 0x9B7A30, 0xF7DD82)).with("c", 0, shades(2, 0x5A4428, 0x947241)).with("o", 0, toneBill)
 )
 
@@ -576,9 +590,8 @@ func (q *duckPond) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 	drawBackdropStars(c, st.mix(1601), .0008)
 	q.begin(st.seed)
 	d := newDotField(c, an)
-	cx, foot, half := yardPlace(float64(d.lo), float64(d.hi), float64(d.top), float64(d.bot), 4)
-	foot -= 8
-	q.fit(half, float64(d.hi)-cx, float64((float64(d.bot)-foot)*.75)-6)
+	cx, foot, half, near := pondPlace(float64(d.lo), float64(d.hi), float64(d.top), float64(d.bot), 4)
+	q.fit(half, float64(d.hi)-cx, near)
 	down := func(y float64) int { return int(foot + math.Floor(y*4/3)) }
 	T := math.Floor(q.t*2) / 2
 	for y := down(-9); y < d.bot; y++ {
@@ -594,7 +607,7 @@ func (q *duckPond) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 			}
 		}
 	}
-	for i := range 9 { // reeds on the far side
+	for i := range q.reeds() { // reeds on the far side
 		x, y, tall, lean := q.reed(i)
 		for k := range int(tall) {
 			u := float64(k) / tall
@@ -636,8 +649,17 @@ func (q *duckPond) draw(c *dotCanvas, an spaceAnchor, st ambientState) {
 	}
 }
 
+// reeds is how many there's room for.
+func (q *duckPond) reeds() int {
+	if q.half < 75 {
+		return 5
+	}
+	return 9
+}
+
 // reed is where reed i stands, how tall it is, and how far over its tip leans and sways.
 func (q *duckPond) reed(i int) (x, y, tall, lean float64) {
 	sway := math.Round(1.2 * math.Sin(float64(q.t*.8)+float64(float64(i)*.35)))
-	return float64(q.half*.60) + float64((float64(4*i)+float64(3*hash01(i, 701)))*min(1, q.half/90)), -3 + float64(4*hash01(i, 702)), 11 + float64(11*hash01(i, 703)), float64((hash01(i, 704)-.4)*5) + sway
+	tall = float64((11 + float64(11*hash01(i, 703))) * (.7 + float64(.3*min(1, q.half/90))))
+	return float64(q.half*.60) + float64(4*float64(i)) + float64(3*hash01(i, 701)), -3 + float64(4*hash01(i, 702)), tall, float64((hash01(i, 704)-.4)*5) + sway
 }

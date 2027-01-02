@@ -107,11 +107,14 @@ func TestSparrowsComeBack(t *testing.T) {
 				if math.Abs(b.x) > q.half || b.y > wireSag+20 || b.y < -q.aloft-40 {
 					t.Fatalf("seed %d, step %d: bird %d is at (%.1f, %.1f), half %.0f", seed, k, i, b.x, b.y, q.half)
 				}
+				if b.px-8 < -q.half-4 {
+					t.Fatalf("seed %d, step %d: bird %d is over the text, %.0f from the middle of %.0f", seed, k, i, b.px, q.half)
+				}
 				if half > 100 && b.doing == sparFlies && b.y < -44 && b.x+6 > q.right {
 					t.Fatalf("seed %d, step %d: bird %d flies behind the note window, at (%.1f, %.1f)", seed, k, i, b.x, b.y)
 				}
 				for j := range i {
-					if o := &q.birds[j]; b.doing < sparFlies && o.doing < sparFlies && math.Abs(b.x-o.x) < 12 {
+					if o := &q.birds[j]; b.doing < sparFlies && o.doing < sparFlies && math.Abs(b.x-o.x) < 15 {
 						t.Fatalf("seed %d, step %d: birds %d and %d of %d sit %.1f apart", seed, k, i, j, n, math.Abs(b.x-o.x))
 					}
 				}
@@ -323,5 +326,38 @@ func TestTheyEatAfterAResize(t *testing.T) {
 	}
 	if crowds > 6 {
 		t.Errorf("back in a wide yard, the birds are still crowded together %d times in 60", crowds)
+	}
+}
+
+// TestBirdsHaveAllTheirColours: a letter with no colour would leave a hole in the bird.
+func TestBirdsHaveAllTheirColours(t *testing.T) {
+	sparrows := []*flatSprite{&sparSide, &sparFront, &sparSleep, &sparPreen, &sparUp, &sparDown, &sparGlide}
+	tips := []*flatSprite{&duckTip, &duckTipKick}
+	for _, c := range []struct {
+		name    string
+		sprites []*flatSprite
+		h       *hide
+		dots    *dotHide
+	}{
+		{"sparrow", sparrows, &sparrowHide, &sparrowDots},
+		{"drake", append([]*flatSprite{&drakeSwim, &drakeDab}, tips...), &drakeHide, &drakeDots},
+		{"duck", append([]*flatSprite{&hennSwim, &hennDab}, tips...), &duckHide, &duckDots},
+		{"duckling", []*flatSprite{&duckling, &ducklingDab}, &ducklingHide, &ducklingDots},
+	} {
+		for k, s := range c.sprites {
+			if s.w%fineW != 0 || s.h%fineH != 0 {
+				t.Errorf("%s %d is %d×%d, not whole cells", c.name, k, s.w, s.h)
+			}
+			for j := range s.h {
+				if len(s.rows[j]) != s.w {
+					t.Errorf("%s %d, row %d is %d wide, not %d", c.name, k, j, len(s.rows[j]), s.w)
+				}
+				for i := range s.w {
+					if b := s.at(i, j); b != '.' && (c.h[b] == nil || b != 'e' && c.dots[b].n == 0) {
+						t.Fatalf("%s %d has a %q at (%d, %d), which has no colour", c.name, k, b, i, j)
+					}
+				}
+			}
+		}
 	}
 }
